@@ -292,6 +292,9 @@ it('retains overview filters across detail changes and ignores a late snapshot f
     return snapshot
   })
   render(<StatsPane />)
+  // The default range is 7d, which this mock holds open; 30d resolves so the
+  // overview can render before the pending-snapshot assertions below.
+  fireEvent.click(screen.getByRole('button', { name: 'Last 30 days' }))
   await screen.findByText('Total tokens')
   fireEvent.click(screen.getByRole('button', { name: 'All local sessions' }))
   await screen.findByText('Total tokens')
@@ -475,5 +478,5 @@ it('charts the daily token trend with one color per provider across the overview
   expect(await screen.findByText('Daily token trend')).toBeInTheDocument()
   // The section reads the window's codex day into its summary label. Stacking,
   // ticks and the color map are covered in UsageDailyTrendChart.test.tsx.
-  expect(screen.getByRole('img', { name: /tokens$/ })).toBeInTheDocument()
+  expect(screen.getByRole('group', { name: /tokens$/ })).toBeInTheDocument()
 })

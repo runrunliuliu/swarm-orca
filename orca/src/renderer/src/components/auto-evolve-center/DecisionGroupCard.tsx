@@ -1,13 +1,16 @@
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
+import { cn } from '@/lib/utils'
 import type { AutoEvolveDecisionScope } from '../../../../shared/auto-evolve-center-types'
 import type { DecisionGroup } from './auto-evolve-center-model'
 import {
   decisionGroupActionable,
   formatCenterRemaining,
+  isDecisionOptionSubmittable,
   itemProject
 } from './auto-evolve-center-model'
+import { decisionOptionLabel } from './auto-evolve-center-labels'
 
 export function decisionTypeLabel(type: string): string {
   switch (type) {
@@ -56,11 +59,16 @@ export function DecisionGroupCard({
   group,
   now,
   pending,
+  highlighted = false,
+  stale = false,
   onOpenDetail
 }: {
   group: DecisionGroup
   now: number
   pending: boolean
+  highlighted?: boolean
+  /** Stale snapshot (#392): display-only, every confirm path stays disabled. */
+  stale?: boolean
   onOpenDetail: (choice: string | null) => void
 }): React.JSX.Element {
   const { decision } = group
@@ -71,7 +79,11 @@ export function DecisionGroupCard({
     <article
       data-testid="decision-group-card"
       data-decision-key={group.key}
-      className="flex flex-col gap-2.5 rounded-lg bg-card px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--border)]"
+      data-highlighted={highlighted ? 'true' : undefined}
+      className={cn(
+        'flex flex-col gap-2.5 rounded-lg bg-card px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--border)]',
+        highlighted && 'ring-2 ring-status-warning/60'
+      )}
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant="outline">{decisionTypeLabel(decision.type)}</Badge>
@@ -107,46 +119,69 @@ export function DecisionGroupCard({
           {decision.options.map((option) => {
             const comparison = decision.comparison?.[option]
             const isRecommended = option === recommended
+            const submittable = isDecisionOptionSubmittable(decision, option)
+            const comparisonText = comparison
+              ? [
+                  comparison.benefit &&
+                    translate(
+                      'auto.components.auto-evolve-center.card.benefit',
+                      'Benefit: {{value}}',
+                      { value: comparison.benefit }
+                    ),
+                  comparison.cost &&
+                    translate('auto.components.auto-evolve-center.card.cost', 'Cost: {{value}}', {
+                      value: comparison.cost
+                    }),
+                  comparison.risk &&
+                    translate('auto.components.auto-evolve-center.card.risk', 'Risk: {{value}}', {
+                      value: comparison.risk
+                    })
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : ''
+            if (!submittable) {
+              return (
+                <div
+                  key={option}
+                  className="flex flex-col gap-1 rounded-md border border-dashed border-border/80 bg-muted/20 px-3 py-2 text-left"
+                >
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    {decisionOptionLabel(decision.type, option)}
+                    <Badge variant="outline">
+                      {translate(
+                        'auto.components.auto-evolve-center.permission.notSubmittable',
+                        'Not submittable'
+                      )}
+                    </Badge>
+                  </span>
+                  {comparisonText ? (
+                    <span className="text-[11px] leading-snug text-muted-foreground">
+                      {comparisonText}
+                    </span>
+                  ) : null}
+                </div>
+              )
+            }
             return (
               <button
                 key={option}
                 type="button"
-                disabled={pending || expired}
+                disabled={pending || expired || stale}
                 onClick={() => onOpenDetail(option)}
                 className="flex flex-col gap-1 rounded-md bg-muted/40 px-3 py-2 text-left shadow-[inset_0_0_0_1px_var(--border)] transition-colors hover:bg-muted/70 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                  {option}
+                  {decisionOptionLabel(decision.type, option)}
                   {isRecommended ? (
                     <Badge variant="secondary">
                       {translate('auto.components.auto-evolve-center.card.recommended', 'Rec.')}
                     </Badge>
                   ) : null}
                 </span>
-                {comparison ? (
+                {comparisonText ? (
                   <span className="text-[11px] leading-snug text-muted-foreground">
-                    {[
-                      comparison.benefit &&
-                        translate(
-                          'auto.components.auto-evolve-center.card.benefit',
-                          'Benefit: {{value}}',
-                          { value: comparison.benefit }
-                        ),
-                      comparison.cost &&
-                        translate(
-                          'auto.components.auto-evolve-center.card.cost',
-                          'Cost: {{value}}',
-                          { value: comparison.cost }
-                        ),
-                      comparison.risk &&
-                        translate(
-                          'auto.components.auto-evolve-center.card.risk',
-                          'Risk: {{value}}',
-                          { value: comparison.risk }
-                        )
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
+                    {comparisonText}
                   </span>
                 ) : null}
               </button>
@@ -176,8 +211,8 @@ export function DecisionGroupCard({
       <div className="flex items-center gap-2 border-t border-border/60 pt-2">
         <Button
           size="sm"
-          disabled={pending || !actionable}
-          onClick={() => onOpenDetail(decision.recommended || decision.options[0] || null)}
+          disabled={pending || !actionable || stale}
+          onClick={() => onOpenDetail(null)}
         >
           {translate('auto.components.auto-evolve-center.card.choose', 'Choose…')}
         </Button>

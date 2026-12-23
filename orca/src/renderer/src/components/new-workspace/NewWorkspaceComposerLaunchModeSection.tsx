@@ -1,9 +1,16 @@
 import React from 'react'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
-import { parseSwarmMaxWorkers, type NewWorkspaceLaunchMode } from '@/lib/swarm-launch-prompt'
+import {
+  parseSwarmMaxWorkers,
+  type MentoredLaunchLayout,
+  type NewWorkspaceLaunchMode
+} from '@/lib/swarm-launch-prompt'
 import type { PeerComposeHook } from '@/hooks/use-peer-compose'
+import type { AgentCatalogEntry } from '@/lib/agent-catalog'
+import type { TuiAgent } from '../../../../shared/tui-agent'
 import { NewWorkspaceComposerPeerSection } from './NewWorkspaceComposerPeerSection'
+import { NewWorkspaceComposerMentorSection } from './NewWorkspaceComposerMentorSection'
 
 type NewWorkspaceComposerLaunchModeSectionProps = {
   launchMode: NewWorkspaceLaunchMode
@@ -25,6 +32,17 @@ type NewWorkspaceComposerLaunchModeSectionProps = {
    * but its block says so instead of pretending to be a launch surface.
    */
   peer?: PeerComposeHook
+  /**
+   * Mentored mode: the Mentor picker value and its handlers. `mentorAgents` is
+   * the same filtered catalog the Worker picker shows; absent means the surface
+   * did not wire Mentored launches, so the mode shows the "not wired" line.
+   */
+  mentorAgent?: TuiAgent | null
+  onMentorAgentChange?: (agent: TuiAgent | null) => void
+  onRecommendedMentorSelect?: (agent: TuiAgent, profile: string) => void
+  mentorLayout?: MentoredLaunchLayout
+  onMentorLayoutChange?: (layout: MentoredLaunchLayout) => void
+  mentorAgents?: AgentCatalogEntry[]
 }
 
 const SEGMENT_CLASS =
@@ -48,7 +66,13 @@ export function NewWorkspaceComposerLaunchModeSection({
   coordinatorAgentLabel,
   taskSourceLabel,
   launchTermsSummary = null,
-  peer
+  peer,
+  mentorAgent = null,
+  onMentorAgentChange,
+  onRecommendedMentorSelect,
+  mentorLayout = 'split',
+  onMentorLayoutChange,
+  mentorAgents
 }: NewWorkspaceComposerLaunchModeSectionProps): React.JSX.Element {
   const labelId = React.useId()
   const maxWorkersInputId = React.useId()
@@ -69,6 +93,11 @@ export function NewWorkspaceComposerLaunchModeSection({
       mode: 'peer',
       glyph: '◎',
       label: translate('auto.components.new.workspace.launch.mode.peer', 'Peer Swarm')
+    },
+    {
+      mode: 'mentored',
+      glyph: '◐',
+      label: translate('auto.components.new.workspace.launch.mode.mentored', 'Mentored')
     }
   ]
 
@@ -115,6 +144,27 @@ export function NewWorkspaceComposerLaunchModeSection({
             {translate(
               'auto.components.new.workspace.launch.mode.peerUnwired',
               'Peer launch is not wired on this surface.'
+            )}
+          </p>
+        )
+      ) : null}
+      {launchMode === 'mentored' ? (
+        onMentorAgentChange && mentorAgents ? (
+          <NewWorkspaceComposerMentorSection
+            mentorAgent={mentorAgent}
+            onMentorAgentChange={onMentorAgentChange}
+            {...(onRecommendedMentorSelect ? { onRecommendedMentorSelect } : {})}
+            layout={mentorLayout}
+            onLayoutChange={onMentorLayoutChange ?? (() => {})}
+            agents={mentorAgents}
+            workerAgentLabel={coordinatorAgentLabel}
+            taskSourceLabel={taskSourceLabel}
+          />
+        ) : (
+          <p className="pt-2.5 text-xs text-muted-foreground">
+            {translate(
+              'auto.components.new.workspace.launch.mode.mentoredUnwired',
+              'Mentored launch is not wired on this surface.'
             )}
           </p>
         )

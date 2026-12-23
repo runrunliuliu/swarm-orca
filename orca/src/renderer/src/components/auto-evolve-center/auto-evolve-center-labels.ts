@@ -1,5 +1,45 @@
 import { translate } from '@/i18n/i18n'
-import type { AutoEvolveStop } from '../../../../shared/auto-evolve-center-types'
+import type {
+  AutoEvolveCandidateReason,
+  AutoEvolveStop
+} from '../../../../shared/auto-evolve-center-types'
+
+export function candidateReasonLabel({ code, count }: AutoEvolveCandidateReason): string {
+  switch (code) {
+    case 'acceptance_missing':
+      return translate(
+        'auto.components.auto-evolve-center.candidates.acceptanceMissing',
+        'Missing acceptance criteria ({{count}})',
+        { count }
+      )
+    case 'dependency_unverified':
+      return translate(
+        'auto.components.auto-evolve-center.candidates.dependencyUnverified',
+        'Unverified dependencies ({{count}})',
+        { count }
+      )
+    case 'dependency_open':
+      return translate(
+        'auto.components.auto-evolve-center.candidates.dependencyOpen',
+        'Open dependencies ({{count}})',
+        { count }
+      )
+    case 'existing_pull_request':
+      return translate(
+        'auto.components.auto-evolve-center.candidates.existingPullRequest',
+        'Existing pull request ({{count}})',
+        { count }
+      )
+    case 'existing_pull_request_linked_worktree':
+      return translate(
+        'auto.components.auto-evolve-center.candidates.linkedPullRequest',
+        'Worktree linked to a pull request ({{count}})',
+        { count }
+      )
+    default:
+      return `${stopCodeLabel(code)} (${count})`
+  }
+}
 
 /** Where a guardrail stop applies; pool stops name their poolId as the target. */
 export function stopScopeLabel(stop: AutoEvolveStop): string {
@@ -58,6 +98,25 @@ const STOP_CODE_LABELS: Record<string, string> = {
 /** Readable stop cause; unknown codes degrade to their underscored text. */
 export function stopCodeLabel(code: string): string {
   return STOP_CODE_LABELS[code] ?? code.replace(/_/g, ' ')
+}
+
+/** Human-readable option label; permission options carry explicit terminal-action copy. */
+export function decisionOptionLabel(decisionType: string, option: string): string {
+  if (decisionType === 'permission') {
+    if (option === 'continue') {
+      return translate(
+        'auto.components.auto-evolve-center.permission.optionContinue',
+        'continue · I handled it in the terminal, continue'
+      )
+    }
+    if (option === 'keep_waiting') {
+      return translate(
+        'auto.components.auto-evolve-center.permission.optionKeepWaiting',
+        'keep_waiting · Keep waiting for now'
+      )
+    }
+  }
+  return option
 }
 
 /** Human label for a task state; unknown states pass through unchanged. */

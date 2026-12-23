@@ -14,6 +14,11 @@ import auto_evolve_lifecycle as lifecycle
 SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
 VERDICTS = frozenset({'accepted', 'rejected'})
+VERIFICATION_SCOPES = frozenset({'targeted', 'full', 'unknown', 'not-applicable'})
+# Explicit allowlist by location: the documentation trees plus a top-level *.md.
+# Skills, profiles and generated indexes (swarm/AGENTS.md, swarm/ORIENTATION.md)
+# stay code paths even when their name ends in .md.
+DOCS_ONLY_ROOTS = ('swarm/docs/', 'docs/')
 LOG_DIGEST_LIMIT = 256 * 1024 * 1024
 
 
@@ -33,6 +38,15 @@ def _relative(value, code):
     require(isinstance(value, str) and value and not Path(value).is_absolute()
             and all(part not in ('.', '..', '') for part in value.split('/')), code, value)
     return value
+
+
+def _docs_only_path(path):
+    return path.startswith(DOCS_ONLY_ROOTS) or ('/' not in path and path.endswith('.md'))
+
+
+def docs_only(changed_paths):
+    return bool(changed_paths) and all(_docs_only_path(item['path'])
+                                       for item in changed_paths)
 
 
 def validate_change(value, attempt_id):
@@ -102,7 +116,7 @@ def validate_verification(value):
                 'verification_log_changed', path)
         normalized_log = {'path': path, 'sha256': expected}
     scope = value.get('scope', 'unknown')
-    require(scope in ('targeted', 'full', 'unknown'), 'verification_scope_invalid')
+    require(scope in VERIFICATION_SCOPES, 'verification_scope_invalid')
     return {'command': value['command'], 'cwd': value['cwd'], 'startedAt': started,
             'finishedAt': finished, 'exitCode': exit_code, 'passed': passed,
             'headSha': value['headSha'], 'log': normalized_log, 'scope': scope}
@@ -171,17 +185,19 @@ def _verified_attempt(root, ref):
 
 
 def _latest_for_head(runs, head_sha):
-    matching = [summary for _, summary in runs if summary.get('headSha') == head_sha]
+    matching = [value for value, summary in runs if summary.get('headSha') == head_sha]
     return matching[-1] if matching else None
 
 
-def ready_for_review(change_summary, runs):
-    if change_summary is None:
+def ready_for_review(change_value, runs):
+    if change_value is None:
         return False, 'change_evidence_required'
-    latest = _latest_for_head(runs, change_summary['headSha'])
+    latest = _latest_for_head(runs, change_value['headSha'])
     if latest is None:
         return False, ('verification_stale' if runs else 'verification_missing')
-    return (True, None) if latest.get('passed') else (False, 'verification_failed')
+    satisfied = lifecycle.verification_satisfied(
+        docs_only(change_value['changedPaths']), latest)
+    return (True, None) if satisfied else (False, 'verification_failed')
 
 
 def record_change(root, ref, value, *, at=None):
@@ -193,7 +209,8 @@ def record_change(root, ref, value, *, at=None):
                              {'headSha': normalized['headSha'], 'baseSha': normalized['baseSha'],
                               'worktree': normalized['worktree'],
                               **({'risk': normalized['risk']} if 'risk' in normalized else {}),
-                              'changedPathCount': len(normalized['changedPaths'])}, at=at)
+                              'changedPathCount': len(normalized['changedPaths']),
+                              'docsOnly': docs_only(normalized['changedPaths'])}, at=at)
     if attempt['state'] != 'Validating':
         lifecycle.transition(root, ref, 'Validating', reason='development_completed',
                              evidence={'changeSha': normalized['headSha'],
@@ -210,14 +227,15 @@ def record_verification(root, ref, value, *, at=None):
                              {'headSha': normalized['headSha'],
                               'passed': normalized['passed'],
                               'exitCode': normalized['exitCode'],
+                              'scope': normalized['scope'],
                               'command': normalized['command']}, at=at)
     return status(root, ref['taskKey'])
 
 
 def submit_for_review(root, ref, *, at=None):
-    task_dir, attempt, _, change_summary, runs = _verified_attempt(root, ref)
+    task_dir, attempt, change_value, change_summary, runs = _verified_attempt(root, ref)
     require(attempt['state'] == 'Validating', 'review_state_not_allowed', attempt['state'])
-    ok, code = ready_for_review(change_summary, runs)
+    ok, code = ready_for_review(change_value, runs)
     require(ok, code or 'verification_not_passed')
     latest = _latest_for_head(runs, change_summary['headSha'])
     lifecycle.transition(root, ref, 'ReadyForReview', reason='verification_passed',
@@ -228,13 +246,14 @@ def submit_for_review(root, ref, *, at=None):
 
 
 def record_review(root, ref, value, *, at=None):
-    task_dir, attempt, _, change_summary, runs = _verified_attempt(root, ref)
+    task_dir, attempt, change_value, change_summary, runs = _verified_attempt(root, ref)
     require(attempt['state'] == 'ReadyForReview', 'review_state_not_allowed', attempt['state'])
     normalized = validate_review(value)
     require(change_summary is not None, 'change_evidence_required')
     require(normalized['reviewedHeadSha'] == change_summary['headSha'], 'review_stale')
     latest = _latest_for_head(runs, change_summary['headSha'])
-    passed = bool(latest and latest.get('passed'))
+    passed = lifecycle.verification_satisfied(
+        docs_only(change_value['changedPaths']), latest)
     if normalized['verdict'] == 'accepted':
         require(passed, 'verification_not_passed')
     lifecycle.store_evidence(root, ref, 'review', normalized,
@@ -276,13 +295,13 @@ def status(root, task_key_value):
     for attempt in report['attempts']:
         change = attempt['evidence']['change']
         runs = attempt['evidence']['verification']
-        change_summary = None
+        change_value = change_summary = None
         if change:
-            _, change_summary = _verified(task_dir, change)
+            change_value, change_summary = _verified(task_dir, change)
         verified_runs = []
         for entry in runs:
             verified_runs.append(_verified(task_dir, entry))
-        ok, code = ready_for_review(change_summary, verified_runs)
+        ok, code = ready_for_review(change_value, verified_runs)
         review = attempt['evidence']['review']
         review_summary = _verified(task_dir, review)[1] if review else None
         accepted = bool(ok and review_summary and review_summary.get('verdict') == 'accepted'

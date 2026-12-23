@@ -139,6 +139,16 @@ class DeliveryArchiveTests(unittest.TestCase):
         self.assertEqual(lookup(str(self.root), issue=109)["state"], ARCHIVED)
         self.assertEqual(len(lookup(str(self.root), issue=109)["archived"]), 2)
 
+    def test_exact_name_refuses_a_taken_destination_while_default_still_stamps(self):
+        first = self.run_create()
+        name = Path(first["path"]).name
+        with self.assertRaises(ValueError) as ctx:
+            self.run_create(name=name, exact_name=True)
+        self.assertEqual(str(ctx.exception), "archive_destination_exists")
+        second = self.run_create(name=name)
+        self.assertNotEqual(Path(second["path"]).name, name)
+        self.assertEqual(len((self.root / INDEX).read_bytes().splitlines()), 2)
+
     def test_a_shared_writable_root_is_refused(self):
         os.chmod(self.root, 0o777)
         self.addCleanup(os.chmod, self.root, 0o700)

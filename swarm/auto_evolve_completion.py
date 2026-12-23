@@ -5,8 +5,10 @@ reads the private archive directory and the worktree's real git state, then
 drives the AE-09 gates in :mod:`auto_evolve_evidence`. Only a
 ``verification.json`` whose records pass ``validate_verification`` (schema,
 ``passed == (exitCode == 0)``, log read-back SHA256) can reach
-``ReadyForReview``; anything missing, stale or contradictory settles ``Failed``
-and releases the execution slot and quota reservation.
+``ReadyForReview``; a change whose paths are all documentation may instead
+rely on a ``not-applicable`` record or an empty ``run_blast.sh`` selection.
+Anything missing, stale or contradictory settles ``Failed`` and releases the
+execution slot and quota reservation.
 
 The archive contract the receiving agent must satisfy is stated in the launch
 prompt: ``<archiveDir>/<name>/verification.json`` holds a JSON array (or a
@@ -18,6 +20,7 @@ computed here from git, not trusted from the agent.
 """
 
 import json
+import math
 import os
 import subprocess
 from pathlib import Path
@@ -34,6 +37,148 @@ FILE_DIGEST_LIMIT = 32 * 1024 * 1024
 # duplicated because that script directory is not importable from here.
 TURN_STATES = frozenset({'working', 'permission'})
 TURN_ENDED_STATES = frozenset({'idle', 'done'})
+# Raw hook states on a `terminal.agentTurnEvidence` row. `blocked`/`waiting` are
+# the hook vocabulary for a turn parked on a human, never a finished one.
+EVIDENCE_LIVE_STATES = frozenset({'working', 'blocked', 'waiting'})
+EVIDENCE_STATES = EVIDENCE_LIVE_STATES | {'done'}
+
+
+def _evidence_number(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
+def _evidence_session(evidence):
+    session = evidence.get('providerSession')
+    if not isinstance(session, dict) or not session.get('id'):
+        return None
+    return {'key': session.get('key'), 'id': session.get('id')}
+
+
+def _evidence_row(evidence, *, agent, worktree_id, handle):
+    """The binding checks shared by baseline capture and end verification.
+
+    Returns ``{'reason': <hold>}`` or the normalized row fields. Nothing here
+    trusts the row's state — a `done` row and a `working` row pass the same
+    identity and timestamp-chain gates.
+    """
+    if not isinstance(evidence, dict):
+        return {'reason': 'no_hook_record'}
+    if evidence.get('connectionId') is not None:
+        return {'reason': 'remote_row'}
+    if evidence.get('providerSessionOnly') is True \
+            or evidence.get('restoredUnconfirmed') is True:
+        return {'reason': 'unusable_row'}
+    row_agent = evidence.get('agentType')
+    if not isinstance(row_agent, str) or not row_agent:
+        return {'reason': 'agent_unverifiable'}
+    if agent and row_agent != agent:
+        return {'reason': 'agent_mismatch'}
+    row_worktree = evidence.get('worktreeId')
+    if not worktree_id or not isinstance(row_worktree, str) or not row_worktree:
+        return {'reason': 'worktree_unbound'}
+    if row_worktree != worktree_id:
+        return {'reason': 'worktree_mismatch'}
+    row_handle = evidence.get('terminalHandle')
+    if row_handle is not None and row_handle != handle:
+        return {'reason': 'terminal_mismatch'}
+    state = evidence.get('state')
+    if state not in EVIDENCE_STATES:
+        return {'reason': 'unusable_row'}
+    state_started = evidence.get('stateStartedAt')
+    received = evidence.get('receivedAt')
+    turn_started = evidence.get('turnStartedAt')
+    if not (_evidence_number(state_started) and _evidence_number(received)) \
+            or received < state_started:
+        return {'reason': 'chain_incomplete'}
+    # `stateStartedAt` pins the whole working run while `turnStartedAt` tracks
+    # the current turn, so the turn clock may postdate the state clock; it can
+    # never postdate the row's own receipt.
+    if turn_started is not None and (not _evidence_number(turn_started)
+                                     or turn_started > received):
+        return {'reason': 'chain_incomplete'}
+    return {'agentType': row_agent, 'worktreeId': row_worktree,
+            'terminalHandle': row_handle, 'paneKey': evidence.get('paneKey'),
+            'state': state, 'stateStartedAt': state_started,
+            'receivedAt': received, 'turnStartedAt': turn_started,
+            'executionId': evidence.get('executionId'),
+            'providerSession': _evidence_session(evidence),
+            'sessionBoundary': evidence.get('sessionBoundary') is True,
+            'interrupted': evidence.get('interrupted') is True}
+
+
+def first_turn_baseline(evidence, *, agent, worktree_id, handle, at):
+    """The launch-time first-turn binding, or None when the row cannot prove it.
+
+    Called once inside the launch window: the terminal was just created for
+    this attempt, so any usable row on it is provably the launch's first turn
+    regardless of its state — a fast finisher's `done` binds exactly like a
+    still-running `working` row. A missing turn clock or a failed binding
+    check yields no baseline; the attempt then only ever holds, never settles
+    on unverifiable evidence.
+    """
+    row = _evidence_row(evidence, agent=agent, worktree_id=worktree_id, handle=handle)
+    if 'reason' in row or not _evidence_number(row['turnStartedAt']):
+        return None
+    return {'turnStartedAt': row['turnStartedAt'],
+            'providerSession': row['providerSession'],
+            'executionId': row['executionId'],
+            'agentType': row['agentType'],
+            'paneKey': row['paneKey'],
+            'worktreeId': row['worktreeId'],
+            'terminalHandle': row['terminalHandle'],
+            'capturedAt': at}
+
+
+def turn_end_evidence(evidence, *, agent, worktree_id, handle, baseline, at):
+    """Verified historical turn-end verdict for a stale live status (issue #433).
+
+    ``evidence`` is the host's newest hook row for the terminal, read through
+    ``terminal.agentTurnEvidence`` with no freshness gate. It only counts as this
+    attempt's turn end when every binding holds: local row, matching agent /
+    worktree / terminal, a complete timestamp chain, and — for `done` — the same
+    ``turnStartedAt`` (plus provider session and process incarnation when the
+    baseline recorded them) as the attempt's launch-time turn binding.
+    Anything missing or contradictory is a hold reason, never a settlement.
+
+    This verdict never yields a baseline: the binding is captured once at
+    launch by ``first_turn_baseline`` while the terminal is provably new, so a
+    later turn observed during reconcile can never back-fill it (#433).
+    """
+    verdict = {'ended': False, 'reason': None}
+    row = _evidence_row(evidence, agent=agent, worktree_id=worktree_id, handle=handle)
+    if 'reason' in row:
+        return {**verdict, 'reason': row['reason']}
+    state = row['state']
+    turn_started = row['turnStartedAt']
+    known = baseline if isinstance(baseline, dict) else {}
+    baseline_turn = known.get('turnStartedAt')
+    if state in EVIDENCE_LIVE_STATES:
+        if not _evidence_number(turn_started):
+            return {**verdict, 'reason': 'turn_clock_missing'}
+        if _evidence_number(baseline_turn) and turn_started != baseline_turn:
+            return {**verdict, 'reason': 'newer_turn'}
+        return {**verdict,
+                'reason': 'turn_running' if state == 'working' else 'permission_wait'}
+    if row['sessionBoundary']:
+        return {**verdict, 'reason': 'session_boundary'}
+    if not _evidence_number(turn_started) or not _evidence_number(baseline_turn):
+        return {**verdict, 'reason': 'turn_unbound'}
+    if turn_started != baseline_turn:
+        return {**verdict, 'reason': 'turn_mismatch'}
+    base_session = known.get('providerSession')
+    if isinstance(base_session, dict) and base_session.get('id'):
+        session = row['providerSession']
+        if not (session and session.get('key') == base_session.get('key')
+                and session.get('id') == base_session.get('id')):
+            return {**verdict, 'reason': 'session_mismatch'}
+    base_execution = known.get('executionId')
+    if isinstance(base_execution, str) and base_execution \
+            and row['executionId'] != base_execution:
+        return {**verdict, 'reason': 'process_mismatch'}
+    return {'ended': True, 'reason': None, 'endedAt': row['stateStartedAt'],
+            'turnStartedAt': turn_started,
+            'interrupted': row['interrupted']}
 
 
 class CompletionError(ValueError):

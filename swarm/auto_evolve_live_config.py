@@ -14,11 +14,17 @@ Canonical live contract:
 - `live.reviewer` metadata plus a backend-generated `command` argv array
   targeting the trusted `auto_evolve_reviewer_adapter.py`. A renderer-supplied
   command is always overwritten, never trusted.
+- `live.goals.judge` is optional. When configured it holds the fast-tier
+  relevance judge metadata (`agent`, `model`, `reasoningEffort`,
+  `timeoutSeconds`, `maxIssues`, `totalBudgetSeconds`) plus a backend-generated
+  `command` argv array targeting `auto_evolve_goal_judge.py relevance`; a
+  renderer-supplied command is overwritten just like the reviewer's. Absent
+  (None) means no judge calls at all and the rule baseline is unchanged.
 - `live.efficiency.policy` matches `normalize_policy`; `newCosts` entries are
   `{value, unit, basis:'estimate'}` or `'unknown'`; `qualityRisk` carries
   `verificationPlan` (string[]) and `checks`.
-- `live.sources` covers all six discovery agents (pi, codex, codex-ark, trae,
-  agy, devin), `discoverSessions`, `sessionScope` and `allowedRepos`.
+- `live.sources` covers all seven discovery agents (pi, codex, codex-ark, trae,
+  agy, devin, codebuddy), `discoverSessions`, `sessionScope` and `allowedRepos`.
 
 Invariants:
 - Unknown top-level keys, other host sections, unknown keys inside `live` and
@@ -59,7 +65,7 @@ KINDS = ('failure', 'efficiency')
 COST_KINDS = ('development', 'analysis', 'review', 'maintenance')
 REASONING_EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 PRIMARY_METRICS = ('time', 'tokens', 'amount')
-SESSION_AGENTS = ('pi', 'codex', 'codex-ark', 'trae', 'agy', 'devin')
+SESSION_AGENTS = ('pi', 'codex', 'codex-ark', 'trae', 'agy', 'devin', 'codebuddy')
 SESSION_SCOPES = ('repository', 'ledger')
 
 
@@ -90,6 +96,7 @@ DEFAULT_SESSION_ROOTS = {
     'trae': ['~/.trae/cli/sessions'],
     'agy': ['~/.gemini/antigravity-cli/brain'],
     'devin': _devin_session_roots(),
+    'codebuddy': ['~/.codebuddy/projects'],
 }
 REPO_PATTERN = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 MAX_TEXT_CHARS = 4000
@@ -97,6 +104,7 @@ MAX_COST_MINUTES = 100000
 MAX_RECENT_RUNS = 20
 MAX_SESSION_FILES = 5000
 REVIEWER_ADAPTER = Path(__file__).resolve().with_name('auto_evolve_reviewer_adapter.py')
+GOAL_JUDGE_ADAPTER = Path(__file__).resolve().with_name('auto_evolve_goal_judge.py')
 
 
 class LiveConfigError(Exception):
@@ -160,6 +168,9 @@ def default_live():
             'rounds': 2,
             'maxRevisions': 2,
         },
+        # Optional: an explicit configured dict when the operator enables the
+        # relevance judge; None keeps collect_snapshot on the zero-call baseline.
+        'goals': {'judge': None},
         'efficiency': {
             'policy': {
                 'version': '1',
@@ -210,6 +221,26 @@ def reviewer_command(reviewer):
     ]
     if reviewer.get('model'):
         command.extend(['--model', reviewer['model']])
+    return command
+
+
+def goal_judge_command(judge):
+    """Trusted goal relevance judge command; never taken from input.
+
+    Mirror of ``reviewer_command`` for the ``goals.judge`` section. The
+    collector appends ``--live`` only when invoking the trusted adapter;
+    storing the metadata-only template keeps the config side-effect free.
+    """
+    executable = sys.executable or 'python3'
+    command = [
+        executable, '-B', str(GOAL_JUDGE_ADAPTER),
+        'relevance',
+        '--agent', judge['agent'],
+        '--reasoning-effort', judge['reasoningEffort'],
+        '--timeout-seconds', str(judge['timeoutSeconds']),
+    ]
+    if judge.get('model'):
+        command.extend(['--model', judge['model']])
     return command
 
 
@@ -536,6 +567,69 @@ def normalize_live(raw, *, strict=False):
     # Trusted adapter command is always regenerated server-side.
     reviewer['command'] = reviewer_command(reviewer)
     live['reviewer'] = reviewer
+
+    goals_raw = _section(raw, 'goals', strict)
+    goals = _deep_copy(goals_raw)
+    judge_raw = goals_raw.get('judge')
+    if judge_raw is None:
+        goals['judge'] = None
+    elif not isinstance(judge_raw, dict):
+        if strict:
+            raise LiveConfigError('live_goals_judge_invalid')
+        goals['judge'] = None
+    else:
+        judge = _deep_copy(judge_raw)
+        agent = _string(judge_raw.get('agent'), 'codex', strict,
+                        'live_goals_judge_agent_invalid', allow_empty=False)
+        model_raw = judge_raw.get('model')
+        if model_raw is None:
+            model = None
+        elif isinstance(model_raw, str):
+            model = model_raw.strip() or None
+        elif strict:
+            raise LiveConfigError('live_goals_judge_model_invalid')
+        else:
+            model = None
+        effort = judge_raw.get('reasoningEffort', 'low')
+        if effort is None:
+            effort = 'low'
+        if effort not in REASONING_EFFORTS:
+            if strict:
+                raise LiveConfigError('live_goals_judge_reasoning_invalid', effort)
+            effort = 'low'
+        timeout_raw = judge_raw.get('timeoutSeconds')
+        if timeout_raw is None:
+            timeout_raw = judge_raw.get('perIssueTimeoutSeconds')
+        max_issues_raw = judge_raw.get('maxIssues')
+        if max_issues_raw is None:
+            for alias in ('maxIssuesPerCollect', 'maxIssuesPerRound', 'maxPerRound'):
+                if judge_raw.get(alias) is not None:
+                    max_issues_raw = judge_raw.get(alias)
+                    break
+        budget_raw = judge_raw.get('totalBudgetSeconds')
+        if budget_raw is None:
+            for alias in ('budgetSeconds', 'roundBudgetSeconds', 'totalBudget',
+                          'timeBudgetSeconds'):
+                if judge_raw.get(alias) is not None:
+                    budget_raw = judge_raw.get(alias)
+                    break
+        judge.update({
+            'agent': agent,
+            'model': model,
+            'reasoningEffort': effort,
+            'timeoutSeconds': _int_in_range(
+                timeout_raw, 60, 1, 3600, strict,
+                'live_goals_judge_timeout_invalid'),
+            'maxIssues': _int_in_range(
+                max_issues_raw, 20, 1, 200, strict,
+                'live_goals_judge_max_issues_invalid'),
+            'totalBudgetSeconds': _int_in_range(
+                budget_raw, 180, 1, 3600, strict,
+                'live_goals_judge_budget_invalid'),
+        })
+        judge['command'] = goal_judge_command(judge)
+        goals['judge'] = judge
+    live['goals'] = goals
 
     efficiency_raw = _section(raw, 'efficiency', strict)
     policy_raw = efficiency_raw.get('policy')
@@ -1351,6 +1445,24 @@ def validate_live(host_doc, now, *, state_dirs=None, github_probe=None):
         add('reviewer_effort', 'blocked', 'Reviewer reasoning strength unavailable',
             str(reviewer['reasoningEffort']))
 
+    judge = (live.get('goals') or {}).get('judge')
+    if judge is not None:
+        if judge['agent'] not in ('codex', 'agy', 'antigravity'):
+            add('goals_judge', 'blocked', 'Goals judge agent unavailable',
+                'Agent %s is not supported by the trusted goal judge adapter.' % judge['agent'])
+        elif not GOAL_JUDGE_ADAPTER.is_file():
+            add('goals_judge', 'blocked', 'Trusted goals judge adapter missing',
+                str(GOAL_JUDGE_ADAPTER.name))
+        elif judge['command'] != goal_judge_command(judge):
+            add('goals_judge', 'blocked',
+                'Goals judge command is not trusted adapter output',
+                'Save the configuration again to regenerate the adapter command.')
+        else:
+            add('goals_judge', 'ok', 'Goals judge available',
+                '%s · reasoning %s · %ds per issue · %ds round budget'
+                % (judge['agent'], judge['reasoningEffort'], judge['timeoutSeconds'],
+                   judge['totalBudgetSeconds']))
+
     # Authorization / pause / expiry
     state = authorization_state(live, now)
     repo = live['authorization'].get('repo') or ''
@@ -1525,6 +1637,11 @@ def reset_live(host_doc):
     for key, value in existing_raw.items():
         if key not in reset and key not in ('publish', 'quality', 'repo'):
             reset[key] = _deep_copy(value)
+    reset_goals = existing_raw.get('goals')
+    if isinstance(reset_goals, dict):
+        for key, value in reset_goals.items():
+            if key != 'judge':
+                reset['goals'][key] = _deep_copy(value)
     for section in ('authorization', 'github', 'reviewer', 'efficiency', 'triage', 'sources'):
         raw_section = existing_raw.get(section)
         if isinstance(raw_section, dict):

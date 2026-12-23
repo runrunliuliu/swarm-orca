@@ -131,7 +131,8 @@ function emptyOverviewInput(): UsageOverviewInput {
     pi: off,
     antigravity: off,
     devin: off,
-    codebuddy: off
+    codebuddy: off,
+    trae: off
   }
 }
 
@@ -551,7 +552,8 @@ describe('usage overview model', () => {
       pi: 3_800,
       antigravity: 2_200,
       devin: null,
-      codebuddy: null
+      codebuddy: null,
+      trae: null
     })
     expect(overview.newInputTokens).toBe(1_500)
     expect(overview.cacheTokens).toBe(4_000)

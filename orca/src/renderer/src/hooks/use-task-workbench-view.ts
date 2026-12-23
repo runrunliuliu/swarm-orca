@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useAppStore } from '@/store'
-import { isAgentJournalTurnOutcome } from '../../../shared/agent-turn-outcome'
+import { useMentoredPairs } from '@/lib/mentor-pair-state'
 import type { DashboardCard, DashboardWorkspace } from '../../../shared/dashboard-snapshot'
 import { LOCAL_EXECUTION_HOST_ID, getRepoExecutionHostId } from '../../../shared/execution-host'
 import type { TaskSourceContext } from '../../../shared/task-source-context'
@@ -27,7 +27,7 @@ import {
   selectProviders,
   sessionTokenClaims
 } from '@/lib/task-workbench/task-workbench-usage-providers'
-import type { JoinAgentInput } from '@/lib/task-workbench/task-workbench-selector-types'
+import { buildTaskWorkbenchAgentInputs } from '@/lib/task-workbench/task-workbench-agent-inputs'
 import { selectTaskWorkbenchUsage } from '@/lib/task-workbench/task-workbench-usage'
 
 /**
@@ -96,6 +96,9 @@ export function useTaskWorkbenchView(args: TaskWorkbenchViewArgs): TaskWorkbench
   // record dedupe below has to know about it, or the same session would print
   // twice (the retained row and the observation the record kept).
   const retainedAgentsByPaneKey = useAppStore((state) => state.retainedAgentsByPaneKey)
+  // Issue #389: the recorded Mentor handle per worktree marks its agent row, so
+  // the deliver projection applies the reviewer rules instead of one-writer.
+  const mentoredPairs = useMentoredPairs()
   // The four `*UsageProjectBreakdown` keys are `worktree:<worktreeId>`
   // (README §7.6); the four `*UsageRecentSessions` arrays are the only source of
   // a per-agent number, because a worktree rollup cannot be split per agent.
@@ -355,23 +358,17 @@ export function useTaskWorkbenchView(args: TaskWorkbenchViewArgs): TaskWorkbench
       cardsByWorktree: cards,
       bindings: record?.bindings ?? []
     })
-    // Per-row facts a projected card cannot carry. `outcome` goes through
-    // `isAgentJournalTurnOutcome` instead of a cast, so an absent or unexpected
-    // verdict stays unknown and a plain Stop is never read as success.
-    const agentsByWorktree: Record<string, JoinAgentInput[]> = {}
-    for (const worktreeId of [...activeIds, ...archivedIds]) {
-      agentsByWorktree[worktreeId] = (cards.get(worktreeId) ?? []).map((card) => {
-        const entry = agentStatusByPaneKey[card.paneKey]
-        const verdict = entry?.mainAgent?.outcome
-        const tokens = usage.agentTokens[card.paneKey] ?? archivedTokens.get(card.paneKey)
-        return {
-          card,
-          ...(isAgentJournalTurnOutcome(verdict) ? { outcome: verdict } : {}),
-          ...(entry?.sessionBoundary === true ? { sessionBoundary: true } : {}),
-          ...(tokens ? { tokens } : {})
-        }
-      })
-    }
+    // Per-row facts a projected card cannot carry (outcome guard, session
+    // boundary, tokens, and the issue #389 Mentor marking) live in the join
+    // inputs builder — this hook only supplies the slices it reads.
+    const agentsByWorktree = buildTaskWorkbenchAgentInputs({
+      worktreeIds: [...activeIds, ...archivedIds],
+      cardsByWorktree: cards,
+      agentStatusByPaneKey,
+      agentTokens: usage.agentTokens,
+      archivedTokens,
+      mentoredPairs
+    })
     const join = joinTaskWorkbench({
       identity: resolution,
       worktrees: joinedWorktrees,
@@ -439,6 +436,7 @@ export function useTaskWorkbenchView(args: TaskWorkbenchViewArgs): TaskWorkbench
     snapshot,
     agentStatusByPaneKey,
     retainedAgentsByPaneKey,
+    mentoredPairs,
     usageEnabled,
     claudeBreakdown,
     codexBreakdown,

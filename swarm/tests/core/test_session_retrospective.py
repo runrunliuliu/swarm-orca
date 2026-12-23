@@ -10,12 +10,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from session_fixtures import (WORKTREE, dispatch_body, dispatched_worker, iso, pi_session, rollout,
-                             rollout_calls, worker_preamble, write_jsonl)
+from session_fixtures import (WORKTREE, codebuddy_session, dispatch_body, dispatched_worker, iso,
+                             pi_session, rollout, rollout_calls, worker_preamble, write_jsonl)
 import session_retrospective as retrospective
 
 # The subdirectory each session store occupies under a case's scratch base dir.
-ROOT_DIRS = {"pi": "pi", "trae": "trae", "codex-ark": "codex", "agy": "agy"}
+ROOT_DIRS = {"pi": "pi", "trae": "trae", "codex-ark": "codex", "agy": "agy",
+             "codebuddy": "codebuddy"}
 
 
 class RetrospectiveCase(unittest.TestCase):
@@ -142,6 +143,54 @@ class DiscoveryAndIntentTests(RetrospectiveCase):
         self.assertEqual(facts["completeness"]["verdict"], "unavailable")
         statuses = {item["agent"]: item["status"] for item in facts["completeness"]["discovered"]}
         self.assertEqual(statuses, {"pi": "root_missing"})
+
+
+class CodeBuddyDiscoveryTests(RetrospectiveCase):
+    agents = ("codebuddy",)
+
+    def store(self, *parts):
+        return self.base / "codebuddy" / Path(*parts)
+
+    def test_record_cwd_not_bucket_name_decides_membership(self):
+        write_jsonl(self.store("unrelated-bucket", "s1.jsonl"),
+                    codebuddy_session(session_id="cb-1"))
+        write_jsonl(self.store(retrospective.pi_slug(WORKTREE), "s2.jsonl"),
+                    codebuddy_session(session_id="cb-2", cwd="/scratch/elsewhere/x"))
+        write_jsonl(self.store("bucket", "s3.jsonl"),
+                    codebuddy_session(session_id="cb-3", cwd=WORKTREE + "/swarm"))
+        facts = self.facts()
+        ids = sorted(session["session_id"] for session in facts["sessions"])
+        self.assertEqual(ids, ["cb-1", "cb-3"])
+        self.assertTrue(all(session["agent"] == "codebuddy" for session in facts["sessions"]))
+        self.assertTrue(all(session["contract"] == "codebuddy-jsonl-v1"
+                            for session in facts["sessions"]))
+
+    def test_symlinks_and_nested_subagent_directories_are_ignored(self):
+        outside_file = self.base / "outside.jsonl"
+        write_jsonl(outside_file, codebuddy_session(session_id="outside"))
+        outside_bucket = self.base / "outside-bucket"
+        write_jsonl(outside_bucket / "s.jsonl", codebuddy_session(session_id="outside-bucket"))
+        bucket = self.store("bucket")
+        bucket.mkdir(parents=True)
+        (bucket / "linked.jsonl").symlink_to(outside_file)
+        (self.store("linked-bucket")).symlink_to(outside_bucket)
+        write_jsonl(bucket / "s4" / "subagents" / "agent-1.jsonl",
+                    codebuddy_session(session_id="subagent"))
+        facts = self.facts()
+        self.assertEqual(facts["sessions"], [])
+        discovered = {item["agent"]: item for item in facts["completeness"]["discovered"]}
+        self.assertEqual(discovered["codebuddy"]["status"], "ok")
+
+    def test_intent_comes_from_the_user_message_text(self):
+        write_jsonl(self.store("bucket", "match.jsonl"),
+                    codebuddy_session(session_id="cb-match", user_text="fix issue #89"))
+        write_jsonl(self.store("bucket", "other.jsonl"),
+                    codebuddy_session(session_id="cb-other", user_text="please fix issue #7"))
+        facts = self.facts(issue="#89")
+        self.assertEqual([session["session_id"] for session in facts["sessions"]],
+                         ["cb-match"])
+        self.assertEqual([item["reason"] for item in facts["completeness"]["excluded_sessions"]],
+                         ["intent_mismatch"])
 
 
 class DispatchedWorkerIntentTests(RetrospectiveCase):

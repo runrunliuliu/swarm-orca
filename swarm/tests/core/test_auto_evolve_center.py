@@ -2,16 +2,22 @@
 
 import json
 import os
+import sqlite3
 from unittest.mock import patch
 
 import auto_evolve_center as center
 import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
+import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
+import auto_evolve_plan as planner
 import auto_evolve_record as record
+import auto_evolve_scheduler as scheduler
 from auto_evolve_fixture import change, verification
-from auto_evolve_plan_fixture import NOW
+from auto_evolve_plan_fixture import NOW, issue, snapshot
 from core.test_auto_evolve_ops import OpsCase
+
+HOUR = 3_600_000
 
 
 class CenterTests(OpsCase):
@@ -91,6 +97,26 @@ class CenterTests(OpsCase):
         self.assertEqual(sorted(item['state'] for item in view['items']),
                          ['NeedsDecision', 'Running'])
         self.assertEqual(len(view['policies']), 1)
+        # The decide receipt names each submitted id's verdict (#394).
+        result = view['decisionResult']
+        self.assertEqual(result['scope'], 'all')
+        self.assertEqual(result['choice'], 'a')
+        self.assertEqual(sorted(result['ids']), sorted(ids))
+        self.assertEqual(len(result['applied']), 1)
+        self.assertEqual(sorted(result['outcomes'].values()),
+                         ['applied', 'apply_failed'])
+        self.assertEqual(set(result['outcomes']), set(ids))
+
+    def test_decide_reports_applied_outcome_per_item(self):
+        self.paired()
+        self.pending()
+        item_id = self.call()['items'][0]['id']
+        view = self.confirm('once')
+        result = view['decisionResult']
+        self.assertEqual(result['outcomes'], {item_id: 'applied'})
+        self.assertEqual(result['applied'], [item_id])
+        # A later snapshot carries no receipt: it is a decide-only field.
+        self.assertNotIn('decisionResult', self.call())
 
     def test_project_policy_applies_only_until_revoked(self):
         self.paired()
@@ -278,6 +304,79 @@ class CenterTests(OpsCase):
         self.assertEqual(second['poolId'], 'pool-a')
         self.assertEqual(second['reconcileSummary'], '1 settled')
         self.assertNotIn('stateDir', second['detail'])
+
+    def test_snapshot_reports_candidate_supply_from_the_latest_plan(self):
+        path = self.root / 'snapshot-001.json'
+        for document in (None, {'snapshot': {'at': self.at}}, {'plan': []}):
+            with self.subTest(document=document):
+                if document is not None:
+                    path.write_text(json.dumps(document))
+                self.assertIsNone(self.call()['runs'][0].get('candidateSupply'))
+
+        issues = [issue(number, body='Missing criteria') for number in range(1, 6)]
+        issues.append(issue(6, dependencies=[99]))
+        data = snapshot(issues=issues, pullRequests=[
+            {'number': 20, 'linkedIssues': [1], 'state': 'open'},
+            {'number': 21, 'linkedIssues': [1], 'state': 'open'},
+        ])
+        plan = planner.build_plan(data)
+        path.write_text(json.dumps({'snapshot': data, 'plan': plan}))
+
+        supply = self.call()['runs'][0]['candidateSupply']
+        self.assertEqual(
+            {key: supply[key] for key in ('planAt', 'authorized', 'launchable', 'waiting', 'excluded')},
+            dict(planAt=self.at, authorized=6, launchable=0, waiting=1, excluded=5))
+        acceptance, dependency, pull_request = supply['reasons']
+        self.assertEqual((acceptance['code'], acceptance['count']), ('acceptance_missing', 5))
+        self.assertEqual(acceptance['issues'],
+                         [{'issue': row['number'], 'title': row['title'], 'url': row['url']}
+                          for row in issues[:3]])
+        self.assertEqual((dependency['code'], dependency['count'], dependency['issues'][0]['issue']),
+                         ('dependency_unverified', 1, 6))
+        self.assertEqual((pull_request['code'], pull_request['count'],
+                          pull_request['issues'][0]['issue']), ('existing_pull_request', 1, 1))
+
+    def test_pool_stops_only_pause_the_run_when_no_observed_pool_is_available(self):
+        data = snapshot()
+        pools = data['quotaDecision']['poolSnapshots']
+        pools['pool']['admission'] = {'status': 'held', 'reason': 'manual_activity'}
+        (self.root / 'snapshot-001.json').write_text(json.dumps({'snapshot': data}))
+        for scope, target, code, paused, available in (
+                ('pool', 'pool', 'pool_held', False, 1),
+                ('pool', 'pool', 'pool_cooldown', False, 1),
+                ('repo', 'id:unrelated', 'user_pause', False, 1),
+                ('path', '/test/path', 'config_mismatch', False, 1),
+                ('pool', 'pool2', 'pool_held', True, 0),
+        ):
+            with self.subTest(scope=scope, target=target, code=code):
+                self.store.pause(scope=scope, target=target, code=code, reason=code)
+                view = self.call()
+                self.assertIs(view['runs'][0]['paused'], paused)
+                self.assertEqual(view['runs'][0]['availablePoolCount'], available)
+                if scope == 'pool':
+                    self.assertTrue(any(stop['target'] == target for stop in view['stops']))
+                    pool_events = [event for event in view['ticks'] if event['poolId'] == target]
+                    self.assertTrue(pool_events)
+                    self.assertEqual({event['action'] for event in pool_events}, {'event'})
+
+    def test_project_wide_stops_pause_even_with_an_admitted_pool(self):
+        (self.root / 'snapshot-001.json').write_text(json.dumps({'snapshot': snapshot()}))
+        for scope, target in (('global', ''), ('repo', self.auth['repo']), ('user', 'operator')):
+            with self.subTest(scope=scope):
+                self.store.pause(scope=scope, target=target, code='user_pause', reason='test stop')
+                self.assertTrue(self.call()['runs'][0]['paused'])
+                self.store.resume(scope=scope, target=target, actor='operator', reason='test resume',
+                                  recovery_basis='verified', recheck=lambda: True)
+
+    def test_no_candidate_tick_reports_its_own_filter_reasons(self):
+        data = snapshot(issues=[issue(12, body='Missing criteria')])
+        result = self.store.tick(data, runtime_id=self.auth['runtimeId'],
+                                 launch=lambda _: self.fail('attempted launch'))
+        self.assertEqual(result['reason'], 'no_candidate')
+        event = next(event for event in self.call()['ticks'] if event['kind'] == 'tick')
+        self.assertEqual([(group['code'], group['count'])
+                          for group in event['candidateSupply']['reasons']],
+                         [('acceptance_missing', 1)])
 
     def test_tick_log_tail_uses_only_trusted_path_and_sanitizes_json(self):
         # Unconfigured returns configured=False even if request tries to inject a path.
@@ -557,3 +656,342 @@ class CenterTests(OpsCase):
         view = self.call()
         self.assertLessEqual(len(view['decisionRecords']), center.DEFAULT_DECISION_RECORDS_LIMIT)
         self.assertFalse(any(r['issue'] == 999 for r in view['decisionRecords']))
+    def renew(self, roots=None, _runtime_id='runtime-new', **request):
+        return center.execute(
+            roots if roots is not None else [self.root],
+            dict(request, action='renew-authorization'),
+            now=lambda: self.at, runtime_id=_runtime_id)
+
+    def test_renew_authorization_exhausted_preserves_boundary_and_syncs_host_file(self):
+        # A bounded grant that one reservation exhausts while still unexpired.
+        self.store.revoke_authorization(self.auth['authId'], actor='operator',
+                                        reason='test reset', at=self.at)
+        scope = {'requiredWindows': [30], 'reservePercent': 10,
+                 'localBudgetBuffer': 5, 'buffers': {'30': 2}}
+        budget = {'dailyTokens': 500}
+        self.auth = self.store.authorize(
+            repo='id:repo-test', runtime_id='runtime-test',
+            deadline_at=NOW + 6 * HOUR, provider_identity=self.identity,
+            max_starts=1, launch_mode='single', write_scope='worktree',
+            budget=budget, scope=scope, at=self.at)
+        self.scheduler_reserve('attempt-x', 124)
+        self.assertEqual(self.store.authorization()['startsUsed'], 1)
+
+        auth_file = self.root / 'plan-authorization.json'
+        auth_file.write_text(json.dumps({
+            'repo': 'id:repo-test', 'query': 'is:open',
+            'providerIdentity': self.identity, 'expiresAt': NOW + 3 * HOUR}))
+        host = self.root / 'auto-evolve-host.json'
+        host.write_text(json.dumps({
+            'schemaVersion': 1, 'stateDir': str(self.root),
+            'authorizationFile': str(auth_file)}))
+
+        view = center.execute(
+            [self.root],
+            {'action': 'renew-authorization', 'repo': 'id:repo-test',
+             'durationHours': 6, 'confirmed': True},
+            now=lambda: self.at, runtime_id='runtime-new',
+            host_config_path=str(host))
+
+        renewed = self.store.latest_authorization()
+        self.assertEqual(renewed['status'], 'active')
+        self.assertEqual(renewed['authId'] != self.auth['authId'], True)
+        self.assertEqual(renewed['runtimeId'], 'runtime-new')
+        self.assertEqual(renewed['startsUsed'], 0)
+        self.assertEqual(renewed['maxStarts'], 1)
+        self.assertEqual(renewed['deadlineAt'], self.at + 6 * HOUR)
+        self.assertEqual(renewed['providerIdentity'], self.auth['providerIdentity'])
+        self.assertEqual(renewed['launchMode'], 'single')
+        self.assertEqual(renewed['writeScope'], 'worktree')
+        self.assertEqual(renewed['budget'], budget)
+        self.assertEqual(renewed['scope'], scope)
+
+        connection = sqlite3.connect(str(self.root / scheduler.STORE_RELATIVE))
+        try:
+            old_status = connection.execute(
+                'SELECT status FROM authorizations WHERE auth_id = ?',
+                (self.auth['authId'],)).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(old_status, 'revoked')
+        kinds = [event['kind'] for event in self.store.events()]
+        self.assertIn('authorization_revoked', kinds)
+        self.assertIn('authorized', kinds)
+
+        document = json.loads(auth_file.read_text())
+        self.assertEqual(document['expiresAt'], self.at + 6 * HOUR)
+        self.assertEqual(view['runs'][0]['deadlineAt'], self.at + 6 * HOUR)
+        self.assertEqual(view['runs'][0]['startsUsed'], 0)
+
+    def test_renew_authorization_expired_resets_starts_and_bounds_duration(self):
+        self.at = NOW + 13 * HOUR
+        self.assertEqual(self.store.authorization(), None)
+        view = self.renew(repo='id:repo-test', confirmed=True,
+                          maxStarts=3, durationHours=4)
+        renewed = self.store.latest_authorization()
+        self.assertEqual(renewed['status'], 'active')
+        self.assertEqual(renewed['runtimeId'], 'runtime-new')
+        self.assertEqual(renewed['startsUsed'], 0)
+        self.assertEqual(renewed['maxStarts'], 3)
+        self.assertEqual(renewed['deadlineAt'], self.at + 4 * HOUR)
+        self.assertEqual(view['runs'][0]['deadlineAt'], self.at + 4 * HOUR)
+
+    def test_renew_authorization_fail_closed(self):
+        repo = 'id:repo-test'
+        base = {'repo': repo, 'confirmed': True}
+        # A healthy active authorization is not renewable.
+        with self.assertRaisesRegex(ops.OpsError, 'authorization_not_renewable'):
+            self.renew(**base)
+        with self.assertRaisesRegex(ops.OpsError, 'confirmation_required'):
+            self.renew(repo=repo, confirmed=False)
+        for key in ('runtimeId', 'runtime_id', 'authorizationFile',
+                    'authorization_file', 'hostConfig', 'host_config',
+                    'stateDir', 'state_dir'):
+            with self.assertRaisesRegex(ops.OpsError, 'untrusted_renew_input'):
+                self.renew(**{**base, key: 'forged'})
+        with self.assertRaisesRegex(ops.OpsError, 'runtime_identity_required'):
+            self.renew(_runtime_id=None, **base)
+        with self.assertRaisesRegex(ops.OpsError, 'explicit_repo_id_required'):
+            self.renew(**{**base, 'repo': 'repo-test'})
+        with self.assertRaisesRegex(ops.OpsError, 'project_not_found'):
+            self.renew(**{**base, 'repo': 'id:missing'})
+        for bad in (0, 6, 'x', True):
+            with self.assertRaisesRegex(ops.OpsError, 'authorization_max_starts_invalid'):
+                self.renew(maxStarts=bad, **base)
+        for bad in (0, 13, 1.5, 'x'):
+            with self.assertRaisesRegex(ops.OpsError, 'authorization_duration_invalid'):
+                self.renew(durationHours=bad, **base)
+        # Every refusal above must leave the original authorization untouched.
+        self.assertEqual(self.store.authorization()['authId'], self.auth['authId'])
+
+    def test_renew_authorization_never_revives_revoked_or_older_rows(self):
+        self.store.revoke_authorization(self.auth['authId'], actor='operator',
+                                        reason='operator revoke', at=self.at)
+        with self.assertRaisesRegex(ops.OpsError, 'authorization_not_renewable'):
+            self.renew(repo='id:repo-test', confirmed=True)
+        # A newer authorization for another repo makes the older same-repo
+        # row unreachable: it is history, not a renewal candidate.
+        self.store.authorize(repo='id:repo-other', runtime_id='runtime-test',
+                             deadline_at=NOW + HOUR,
+                             provider_identity=self.identity, at=self.at)
+        with self.assertRaisesRegex(ops.OpsError, 'project_not_found'):
+            self.renew(repo='id:repo-test', confirmed=True)
+        renewed = self.store.latest_authorization()
+        self.assertEqual(renewed['repo'], 'id:repo-other')
+
+    def test_renew_authorization_rejects_ambiguous_state_dirs(self):
+        other = OpsCase()
+        other.setUp()
+        self.addCleanup(other.doCleanups)
+        roots = [self.root, other.root]
+        with self.assertRaisesRegex(ops.OpsError, 'authorization_renewal_ambiguous'):
+            self.renew(roots=roots, repo='id:repo-test', confirmed=True)
+        self.assertEqual(self.store.authorization()['authId'], self.auth['authId'])
+
+    def test_renew_authorization_rolls_back_when_host_file_write_fails(self):
+        self.store.revoke_authorization(self.auth['authId'], actor='operator',
+                                        reason='test reset', at=self.at)
+        self.auth = self.store.authorize(
+            repo='id:repo-test', runtime_id='runtime-test',
+            deadline_at=NOW + 6 * HOUR, provider_identity=self.identity,
+            max_starts=1, launch_mode='single', write_scope='worktree',
+            at=self.at)
+        self.scheduler_reserve('attempt-x', 124)
+        self.assertEqual(self.store.authorization()['startsUsed'], 1)
+
+        auth_file = self.root / 'plan-authorization.json'
+        auth_file.write_text(json.dumps({
+            'repo': 'id:repo-test', 'query': 'is:open',
+            'providerIdentity': self.identity, 'expiresAt': NOW + 3 * HOUR}))
+        host = self.root / 'auto-evolve-host.json'
+        host.write_text(json.dumps({
+            'schemaVersion': 1, 'stateDir': str(self.root),
+            'authorizationFile': str(auth_file)}))
+        before = auth_file.read_text()
+        events_before = len(self.store.events())
+
+        with patch.object(live_config, 'write_document_atomic',
+                          side_effect=OSError('disk full')):
+            with self.assertRaisesRegex(ops.OpsError, 'host_config_write_failed'):
+                center.execute(
+                    [self.root],
+                    {'action': 'renew-authorization', 'repo': 'id:repo-test',
+                     'confirmed': True},
+                    now=lambda: self.at, runtime_id='runtime-new',
+                    host_config_path=str(host))
+
+        # The revoke/insert rolled back together with the failed host write.
+        latest = self.store.latest_authorization()
+        self.assertEqual(latest['authId'], self.auth['authId'])
+        self.assertEqual(latest['status'], 'active')
+        self.assertEqual(latest['startsUsed'], 1)
+        self.assertEqual(auth_file.read_text(), before)
+        self.assertEqual(len(self.store.events()), events_before)
+
+    def test_takeover_requires_confirmation_and_settles_both_stores(self):
+        self.paired()
+        with self.assertRaisesRegex(ops.OpsError, 'confirmation_required'):
+            self.call('takeover', repo='id:repo-test', attemptId='attempt-1',
+                      process='unknown', reason='stuck')
+        with self.assertRaisesRegex(ops.OpsError, 'takeover_process_invalid'):
+            self.call('takeover', repo='id:repo-test', attemptId='attempt-1',
+                      process='bogus', reason='stuck', confirmed=True)
+        with self.assertRaisesRegex(ops.OpsError, 'attempt_not_found'):
+            self.call('takeover', repo='id:repo-test', attemptId='missing',
+                      process='unknown', reason='stuck', confirmed=True)
+        with self.assertRaisesRegex(ops.OpsError, 'task_key_mismatch'):
+            self.call('takeover', repo='id:repo-test', attemptId='attempt-1',
+                      taskKey='wrong-task', process='unknown',
+                      reason='stuck', confirmed=True)
+
+        view = self.call('takeover', repo='id:repo-test', attemptId='attempt-1',
+                         process='unknown', reason='reconcile stuck',
+                         confirmed=True)
+        self.assertEqual(self.scheduler_state('attempt-1'), 'ManualTakeover')
+        # ManualTakeover is terminal: the slot is released and the held
+        # attempt disappears from the health section; the unknown process
+        # pauses the pool.
+        project = view['health']['projects'][0]
+        self.assertFalse(any(row['attemptId'] == 'attempt-1'
+                             for row in project['running']))
+        self.assertGreaterEqual(project['heldSlots'], 0)
+        self.assertTrue(any(stop['scope'] == 'pool' for stop in view['stops']))
+
+        # Repeating the takeover is a duplicate, never a second release.
+        again = self.call('takeover', repo='id:repo-test', attemptId='attempt-1',
+                          process='unknown', reason='reconcile stuck',
+                          confirmed=True)
+        self.assertEqual(again['health']['projects'][0]['running'], [])
+
+    def test_snapshot_health_reports_vitals_and_launch_agents(self):
+        self.paired()
+        self.store.record_tick_event({
+            'action': 'no_launch', 'reason': 'concurrency_full',
+            'at': self.at + 10}, mode='execute')
+        launch_file = self.root / 'launch.json'
+        launch_file.write_text(json.dumps({
+            'allowedAgents': ['devin', 'codex', '*'],
+            'startupAgent': 'devin', 'privatePath': '/secret/never-shown'}))
+
+        view = center.execute(
+            [self.root], {'action': 'snapshot'},
+            now=lambda: self.at, runtime_id='runtime-test',
+            launch_file_path=str(launch_file))
+        project = view['health']['projects'][0]
+        self.assertEqual(project['repo'], 'id:repo-test')
+        self.assertTrue(project['schedulerPresent'])
+        self.assertEqual(project['lastTickAction'], 'no_launch')
+        self.assertEqual(project['lastTickReason'], 'concurrency_full')
+        self.assertGreaterEqual(project['heldSlots'], 1)
+        self.assertEqual(project['runtimeAligned'], True)
+        self.assertEqual([row['attemptId'] for row in project['running']],
+                         ['attempt-1'])
+        self.assertEqual(project['reconcileErrors'], [])
+        self.assertIsNotNone(project['worktrees'])
+        launch = view['health']['launch']
+        self.assertTrue(launch['configured'])
+        self.assertEqual(launch['allowedAgents'], ['devin', 'codex'])
+        self.assertEqual(launch['startupAgent'], 'devin')
+        self.assertNotIn('privatePath', json.dumps(launch))
+
+        # A mismatched trusted runtime id flips the alignment flag.
+        mismatched = center.execute(
+            [self.root], {'action': 'snapshot'},
+            now=lambda: self.at, runtime_id='runtime-other')
+        self.assertEqual(mismatched['health']['projects'][0]['runtimeAligned'],
+                         False)
+
+    def test_reconcile_streaks_stop_at_resolution_and_only_cover_held_slots(self):
+        self.paired()
+        self.store.record_tick_event({
+            'action': 'reconciled', 'reason': 'reconcile_only',
+            'at': self.at + 20}, mode='execute', reconciliation=[
+                {'attemptId': 'attempt-1', 'error': 'runtime_identity_mismatch'}])
+        self.store.record_tick_event({
+            'action': 'reconciled', 'reason': 'reconcile_only',
+            'at': self.at + 10}, mode='execute', reconciliation=[
+                {'attemptId': 'attempt-1', 'error': None}])
+        view = center.execute([self.root], {'action': 'snapshot'},
+                              now=lambda: self.at + 30)
+        # Newest tick still errors, older success does not erase it.
+        project = view['health']['projects'][0]
+        self.assertEqual([row['attemptId'] for row in project['reconcileErrors']],
+                         ['attempt-1'])
+
+        # Resolved attempt: a newer tick without error clears the blocker.
+        self.store.record_tick_event({
+            'action': 'reconciled', 'reason': 'reconcile_only',
+            'at': self.at + 40}, mode='execute', reconciliation=[
+                {'attemptId': 'attempt-1', 'error': None}])
+        view = center.execute([self.root], {'action': 'snapshot'},
+                              now=lambda: self.at + 50)
+        self.assertEqual(view['health']['projects'][0]['reconcileErrors'], [])
+
+        # Settled attempt is never reported as an actionable blocker.
+        ops.takeover(self.root, 'attempt-1', process='unknown',
+                     reason='stuck', at=self.at + 60)
+        self.store.record_tick_event({
+            'action': 'reconciled', 'reason': 'reconcile_only',
+            'at': self.at + 70}, mode='execute', reconciliation=[
+                {'attemptId': 'attempt-1', 'error': 'runtime_identity_mismatch'}])
+        view = center.execute([self.root], {'action': 'snapshot'},
+                              now=lambda: self.at + 80)
+        self.assertEqual(view['health']['projects'][0]['reconcileErrors'], [])
+
+    def test_item_without_attempts_emits_string_state_and_reason(self):
+        # A ledger task recorded without any scheduler row or ledger attempt has
+        # entry['state'] == None; the snapshot wire contract requires strings.
+        entry = {
+            'taskKey': 'task-no-attempt',
+            'issue': 59,
+            'repo': 'id:repo-test',
+            'title': 'Task without attempts',
+            'issueUrl': 'https://github.com/org/repo/issues/59',
+            'providerIdentity': None,
+            'state': None,
+            'schedulerState': None,
+            'ledgerState': None,
+            'stateMismatch': False,
+            'scheduler': None,
+            'ledger': None,
+            'occupancy': None,
+            'attemptCount': {'scheduler': 0, 'ledger': 0},
+        }
+        item = center._item(self.root, entry, {}, 'rev-1', self.at)
+        self.assertEqual(item['state'], '')
+        self.assertEqual(item['reason'], '')
+        self.assertEqual(item['kind'], 'notification')
+
+    def test_decision_card_context_is_passed_through_when_present(self):
+        self.paired()
+        card = {
+            'type': 'permission',
+            'recommended': 'continue',
+            'impact': 'Paused on permission prompt.',
+            'consequence': 'Confirming returns to Running.',
+            'evidence': 'terminal.agentStatus reported permission.',
+            'rollback': 'Use takeover or cancel.',
+            'reversibility': 'reversible',
+            'comparison': {
+                'continue': {'benefit': 'Resumes', 'cost': 'Approve first', 'risk': 'May re-prompt'},
+                'keep_waiting': {'benefit': 'Stays paused', 'cost': 'Holds slot', 'risk': 'May expire'},
+            },
+            'context': {'worktreeId': 'repo-test::/wt', 'terminalHandle': 'term-42'},
+        }
+        ops.request_decision(
+            self.root, 'attempt-1',
+            question='Approve permission in terminal term-42?',
+            options=['continue', 'keep_waiting'],
+            valid_until=NOW + 1000, at=self.at, card=card)
+        item = self.call()['items'][0]
+        self.assertEqual(item['kind'], 'decision')
+        self.assertEqual(item['decision']['type'], 'permission')
+        self.assertEqual(item['decision']['context'],
+                         {'worktreeId': 'repo-test::/wt', 'terminalHandle': 'term-42'})
+
+    def test_decision_card_without_context_omits_context_field(self):
+        self.paired()
+        self.pending()
+        item = self.call()['items'][0]
+        self.assertEqual(item['kind'], 'decision')
+        self.assertNotIn('context', item['decision'])

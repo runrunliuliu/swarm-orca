@@ -27,6 +27,7 @@ import { resolvePiSessionsRootDirs } from '../pi-usage/pi-session-discovery'
 import { resolveAntigravityConversationsDir } from '../antigravity-usage/antigravity-conversation-db'
 import { resolveDevinUsageRoots } from '../devin-usage/devin-usage-paths'
 import { resolveCodebuddyProjectsDir } from '../codebuddy-usage/codebuddy-session-discovery'
+import { resolveTraeSessionsDir } from '../trae-usage/trae-session-discovery'
 import { isMissingPathError } from './usage-file-errors'
 import type { UsageProviderId } from './usage-provider-contract'
 
@@ -252,6 +253,14 @@ export const USAGE_PROVIDER_REGISTRY = [
         maxDepth: 3,
         fileNamePattern: /\.jsonl$/
       })
+  },
+  {
+    id: 'trae',
+    label: 'Trae',
+    supportsScan: true,
+    channelPrefix: 'traeUsage',
+    // ~/.trae/cli/sessions/<yyyy>/<mm>/<dd>/rollout-*.jsonl
+    detect: () => probeSessionRoots([resolveTraeSessionsDir()], { maxDepth: 4 })
   }
 ] as const satisfies readonly UsageProviderDescriptor[]
 

@@ -1926,4 +1926,265 @@ describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376
     await service.recommend({ mode: 'auto' }, NOW + 61_000)
     expect(probe).toHaveBeenCalledTimes(1)
   })
+
+  it('ranks against post-refresh time when now is not pinned (issue #406)', async () => {
+    const refreshedAt = NOW + 5_000
+    let sampleAt = STALE_OBSERVED_AT
+    let nowMs = NOW
+    const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+    const refreshRateLimits = vi.fn(async () => {
+      // The provider refresh takes seconds: the wall clock and the new
+      // observation both land after the read's entry instant.
+      nowMs = refreshedAt
+      sampleAt = refreshedAt
+    })
+    const service = makeService({
+      rateLimits: () => autoLimits(sampleAt),
+      refreshRateLimits
+    })
+
+    try {
+      const first = await service.recommend({ mode: 'auto' })
+      const snapshot = first.poolSnapshots.codex_pool
+      expect(refreshRateLimits).toHaveBeenCalledTimes(1)
+      expect(snapshot?.observedAt).toBe(refreshedAt)
+      expect(snapshot?.admission).toMatchObject({ status: 'admitted' })
+      expect(first.selectedCandidateId).toBe('codex:default')
+      expect(first.decidedAt).toBe(refreshedAt)
+
+      const second = await service.recommend({ mode: 'auto' })
+      expect(second.selectedCandidateId).toBe(first.selectedCandidateId)
+      expect(second.rankedCandidates.map((row) => row.candidateId)).toEqual(
+        first.rankedCandidates.map((row) => row.candidateId)
+      )
+    } finally {
+      dateNow.mockRestore()
+    }
+  })
+})
+
+describe('AgentQuotaRoutingService auto soft-budget midnight refresh (issue #377)', () => {
+  const YESTERDAY_SCAN = new Date(2026, 11, 19, 23, 55, 0).getTime()
+  const AFTER_MIDNIGHT = new Date(2026, 11, 20, 0, 1, 0).getTime()
+  const SOFT_DAILY_CONFIG = {
+    schemaVersion: 1,
+    pools: [
+      {
+        poolId: 'devin_free_models',
+        label: 'Devin Free',
+        kind: 'rate_limit_only',
+        costTier: 'free',
+        maxConcurrency: 2,
+        defaultCooldownSec: 60,
+        softBudget: {
+          window: 'daily',
+          usageProvider: 'devin',
+          maxTokens: 1_000_000
+        },
+        admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
+      }
+    ],
+    candidates: [
+      {
+        candidateId: 'devin:free-flash',
+        agent: 'devin',
+        profile: 'swe-2-flash',
+        modelId: 'swe-2-flash',
+        poolId: 'devin_free_models',
+        enabled: true,
+        allowedTaskTiers: ['light', 'standard'],
+        taskAffinity: { standard: 80 }
+      }
+    ]
+  }
+
+  let userDataDir: string | null = null
+
+  afterEach(() => {
+    if (userDataDir) {
+      rmSync(userDataDir, { recursive: true, force: true })
+      userDataDir = null
+    }
+  })
+
+  it('refreshes yesterday stale daily soft-budget scan after midnight and admits 0% used', async () => {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(
+      join(userDataDir, 'agent-quota-routing.json'),
+      JSON.stringify(SOFT_DAILY_CONFIG)
+    )
+    let lastScanCompletedAt = YESTERDAY_SCAN
+    const refresh = vi.fn(async (force?: boolean) => {
+      if (force) {
+        lastScanCompletedAt = AFTER_MIDNIGHT
+      }
+    })
+    const service = new AgentQuotaRoutingService({
+      userDataDir,
+      getPoolActivityEvidence: () => ({
+        byPool: new Map(),
+        poolsWithUnattributedRows: new Set()
+      }),
+      readDefaultLaunchIdentity: () => ({ profile: 'swe-2-flash', modelId: 'swe-2-flash' }),
+      getDevinUsageReader: () => ({
+        getScanState: () => ({
+          enabled: true,
+          lastScanCompletedAt,
+          lastScanError: null,
+          hasAnyData: true
+        }),
+        getCachedDailyAggregates: () => [
+          { day: '2026-12-19', model: 'swe-2-flash', eventCount: 3, totalTokens: 200_000 }
+        ],
+        refresh
+      })
+    })
+
+    const decision = await service.recommend({ mode: 'auto' }, AFTER_MIDNIGHT)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(refresh).toHaveBeenCalledWith(true)
+    const snapshot = decision.poolSnapshots.devin_free_models
+    expect(snapshot?.source).toBe('local_budget')
+    expect(snapshot?.localBudgetUsedPercent).toBe(0)
+    expect(snapshot?.localBudgetFreshness).toBe('fresh')
+    expect(snapshot?.admission).toEqual({ status: 'admitted' })
+    expect(decision.selectedCandidateId).toBe('devin:free-flash')
+  })
+
+  it('stays fail-closed with quota_unobserved and backs off when midnight soft-budget refresh fails', async () => {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(
+      join(userDataDir, 'agent-quota-routing.json'),
+      JSON.stringify(SOFT_DAILY_CONFIG)
+    )
+    let lastScanError: string | null = null
+    const refresh = vi.fn(async () => {
+      lastScanError = 'disk read error'
+      throw new Error('disk read error')
+    })
+    const service = new AgentQuotaRoutingService({
+      userDataDir,
+      getPoolActivityEvidence: () => ({
+        byPool: new Map(),
+        poolsWithUnattributedRows: new Set()
+      }),
+      readDefaultLaunchIdentity: () => ({ profile: 'swe-2-flash', modelId: 'swe-2-flash' }),
+      getDevinUsageReader: () => ({
+        getScanState: () => ({
+          enabled: true,
+          lastScanCompletedAt: YESTERDAY_SCAN,
+          lastScanError,
+          hasAnyData: true
+        }),
+        getCachedDailyAggregates: () => [
+          { day: '2026-12-19', model: 'swe-2-flash', eventCount: 3, totalTokens: 200_000 }
+        ],
+        refresh
+      })
+    })
+
+    const first = await service.recommend({ mode: 'auto' }, AFTER_MIDNIGHT)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(first.poolSnapshots.devin_free_models?.source).toBe('unknown')
+    expect(first.poolSnapshots.devin_free_models?.admission).toMatchObject({
+      status: 'held',
+      reason: 'quota_unobserved'
+    })
+    expect(first.selectedCandidateId).toBeNull()
+
+    await service.recommend({ mode: 'auto' }, AFTER_MIDNIGHT + 61_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('calls a class-based pi usage reader refresh with its receiver bound', async () => {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(
+      join(userDataDir, 'agent-quota-routing.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        pools: [
+          {
+            poolId: 'pi_daily',
+            label: 'Pi Daily',
+            kind: 'rate_limit_only',
+            costTier: 'free',
+            maxConcurrency: 2,
+            defaultCooldownSec: 60,
+            softBudget: { window: 'daily', usageProvider: 'pi', maxTokens: 1_000_000 },
+            admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
+          }
+        ],
+        candidates: [
+          {
+            candidateId: 'pi:model-x',
+            agent: 'pi',
+            profile: 'model-x',
+            modelId: 'model-x',
+            poolId: 'pi_daily',
+            enabled: true,
+            allowedTaskTiers: ['light', 'standard'],
+            taskAffinity: { standard: 80 }
+          }
+        ]
+      })
+    )
+    class ClassReader {
+      lastScanCompletedAt = YESTERDAY_SCAN
+      refreshCalls = 0
+      async refresh(force?: boolean): Promise<void> {
+        this.refreshCalls += 1
+        if (force) {
+          this.lastScanCompletedAt = AFTER_MIDNIGHT
+        }
+      }
+      getScanState() {
+        return {
+          enabled: true,
+          lastScanCompletedAt: this.lastScanCompletedAt,
+          lastScanError: null,
+          hasAnyPiData: true
+        }
+      }
+      getCachedDailyAggregates() {
+        return [
+          {
+            day: '2026-12-19',
+            model: 'model-x',
+            projectKey: 'proj',
+            projectLabel: 'proj',
+            repoId: null,
+            worktreeId: null,
+            eventCount: 2,
+            inputTokens: 80,
+            cachedInputTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 20,
+            reasoningOutputTokens: 0,
+            totalTokens: 100,
+            costUsd: 1,
+            providerPricedTurns: 2,
+            estimatedPricedTurns: 0,
+            unpricedTurns: 0
+          }
+        ]
+      }
+    }
+    const reader = new ClassReader()
+    const service = new AgentQuotaRoutingService({
+      userDataDir,
+      getPoolActivityEvidence: () => ({
+        byPool: new Map(),
+        poolsWithUnattributedRows: new Set()
+      }),
+      readDefaultLaunchIdentity: () => ({ profile: 'model-x', modelId: 'model-x' }),
+      getPiUsageReader: () => reader
+    })
+
+    const decision = await service.recommend({ mode: 'auto' }, AFTER_MIDNIGHT)
+    expect(reader.refreshCalls).toBe(1)
+    expect(decision.poolSnapshots.pi_daily?.source).toBe('local_budget')
+    expect(decision.poolSnapshots.pi_daily?.localBudgetUsedPercent).toBe(0)
+    expect(decision.poolSnapshots.pi_daily?.localBudgetFreshness).toBe('fresh')
+    expect(decision.poolSnapshots.pi_daily?.admission).toEqual({ status: 'admitted' })
+  })
 })

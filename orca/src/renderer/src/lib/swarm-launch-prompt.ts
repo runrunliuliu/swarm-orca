@@ -1,7 +1,7 @@
 /**
  * The new-workspace composer's launch mode: today's single agent, a Swarm
- * Coordinator that dispatches Workers itself, or a Peer trial launched on the
- * execution host (`orchestration.peer.v1`).
+ * Coordinator that dispatches Workers itself, a Peer trial launched on the
+ * execution host (`orchestration.peer.v1`), or a Mentored Worker+Mentor pair.
  *
  * Peer mode does not build a prompt and does not create an Orca worktree: the
  * Runner provisions its own worktrees from the pinned plan, so this module only
@@ -15,16 +15,30 @@
  * writes in Settings; the repository supplies no budget, writable root or merge
  * permission as a default.
  */
-export type NewWorkspaceLaunchMode = 'single' | 'swarm' | 'peer'
+import type { TuiAgent } from '../../../shared/tui-agent'
+
+export type NewWorkspaceLaunchMode = 'single' | 'swarm' | 'peer' | 'mentored'
+
+/** Pane arrangement for a Mentored launch: side-by-side split (default) or two tabs. */
+export type MentoredLaunchLayout = 'split' | 'tabs'
+
+/** What the composer collects for a Mentored launch besides the Worker agent. */
+export type MentoredLaunchSelection = {
+  mentorAgent: TuiAgent | null
+  layout: MentoredLaunchLayout
+  /** One-shot model override from the Mentor's quota-routing recommendation. */
+  mentorModel?: string | null
+}
 
 /**
  * What the composer's launch-mode section hands to submit. `maxWorkers` is the
  * parsed field, so a blank or invalid entry arrives as null and the swarm branch
- * is skipped rather than guessed at.
+ * is skipped rather than guessed at. `mentored` is present only in mentored mode.
  */
 export type NewWorkspaceLaunchSelection = {
   mode: NewWorkspaceLaunchMode
   maxWorkers: number | null
+  mentored?: MentoredLaunchSelection
 }
 
 /** Form default, not a repository policy: the user still sees and can edit it. */
@@ -59,13 +73,20 @@ export function parseSwarmMaxWorkers(value: string): number | null {
 export function launchModeBlocksCreate(
   launchMode: NewWorkspaceLaunchMode,
   rawMaxWorkers: string,
-  agentSelected: boolean
+  agentSelected: boolean,
+  mentorSelected = false
 ): boolean {
   if (launchMode === 'peer') {
     // Peer mode has its own gate (resolved plan + capabilities). Reusing the
     // coordinator's agent/max_workers rule here would hide a Peer trial behind a
     // field it never sends.
     return true
+  }
+  if (launchMode === 'mentored') {
+    // A Mentored start needs both roles: the Worker writes, the Mentor reviews.
+    // Either missing means there is no pair to launch, so block rather than
+    // silently degrading to a single agent.
+    return !agentSelected || !mentorSelected
   }
   return launchMode === 'swarm' && (!agentSelected || parseSwarmMaxWorkers(rawMaxWorkers) === null)
 }
@@ -184,6 +205,20 @@ export function planQuickCreateLaunchPrompt(args: {
   note: string
 }): QuickCreateLaunchPromptPlan {
   const { selection } = args
+  if (selection.mode === 'mentored' && args.agentSelected && selection.mentored?.mentorAgent) {
+    // Why empty prompts: the Run id and each pane's terminal handle only exist
+    // after the worktree and both terminals are up, so the role prompts are
+    // composed and delivered by the post-create mentored launch, not here. The
+    // agent still launches clean (no argv/draft prompt) and the request carries
+    // `submit-after-ready` so nothing is submitted on its behalf early.
+    return {
+      commandPrompt: '',
+      draftPrompt: null,
+      pasteAfterReadyPrompt: null,
+      deliveredPrompt: '',
+      promptDelivery: 'submit-after-ready'
+    }
+  }
   const swarmPrompt =
     selection.mode === 'swarm' && args.agentSelected && selection.maxWorkers !== null
       ? buildSwarmLaunchPrompt({

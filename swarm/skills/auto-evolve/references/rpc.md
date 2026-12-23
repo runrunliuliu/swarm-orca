@@ -34,12 +34,13 @@ python3 -B "$SKILL_DIR/scripts/rpc.py" \
 | `github.repoSlug` / `github.repoUpstream` | 同上 | 核对 issue source 与 fork/upstream，不能只用 checkout origin 猜 |
 | `github.listWorkItems` | 上例 | 候选，限制页数并记录未覆盖范围 |
 | `github.workItem` / `github.workItemDetails` | `{"repo":"id:<repo-id>","number":123,"type":"issue"}` | 当前状态、标题/URL及详情（两个响应形状不同，不预设同一 schema） |
-| `worktree.list` | `{"repo":"id:<repo-id>","limit":100}` | 检查 truncated 与 hostScope，再对每条核验 |
+| `worktree.list` | `{"repo":"id:<repo-id>","limit":200,"includeArchived":false}` | 只数未归档工作区（截断在过滤之后）；检查 truncated 与 hostScope，再对每条核验 |
 | `worktree.show` | `{"worktree":"id:<完整worktree.id>"}` | 绑定与 taskWorkspace readiness |
 | `worktree.createStatus` | `{"repo":"id:<repo-id>","limit":20}` | 任务 sparse 创建日志，只读对账，不是通用幂等查询 |
 | `terminal.list` | `{"worktree":"id:<完整worktree.id>"}` | 新工作区的终端 |
 | `terminal.show` | `{"terminal":"<handle>"}` | 终端身份与事实 |
 | `terminal.agentStatus` | `{"terminal":"<handle>"}` | 只读送达断言：`isRunningAgent` 与 agent 自己上报的 `status` |
+| `terminal.agentTurnEvidence` | `{"terminal":"<handle>"}` | 只读历史回合证据：最新 hook 行（无 30 分钟新鲜度门），含 `state`/`turnStartedAt`/`providerSession`/`executionId`；能力 `terminal.agent-turn-evidence.v1`，旧端不支持时按无证据处理 |
 | `terminal.read` | `{"terminal":"<handle>","limit":1000}` | 启动证据；后续按原生 cursor 分页 |
 
 返回原生 envelope `{id,ok,result|error,_meta}`，不能只看进程退出码。
@@ -288,10 +289,34 @@ Codex 的显式 profile 由主机实现：`codex --profile <name>` 只认独立�
 其他供应商；宿主会拒绝自定义启动命令或环境覆盖。实际 Profile 由终端钩子报告的
 Agent、模型与宿主配置唯一反查，并非钩子直接报告。无法唯一归属时停止该路径。
 
+### 任务分档 taskTier（issue #260）
+
+`agent.quota.recommend` params 可带可选 `taskTier`（`"light" | "standard" | "heavy"`）：
+主机按该档做候选过滤与打分，不支持该档的候选以 `task_tier_unsupported` 跳过；result 必须回显
+同值 `taskTier`，缺失或不同值时 helper 以 `task_tier_not_honored` 拒绝，不回退默认档。
+`auto_evolve_tick` 的派发准入自动解析并携带（规则见 SKILL.md「任务分档」）；手工
+`worktree.create` 可用 `--task-tier <档>` 与 `--task-tier-source <来源>`（仅在走
+`--auto-refill`/显式候选准入路径时有效，否则 `task_tier_requires_admission`）。
+
+`scripts/task_tier.py` 是分档的唯一实现：`prompt` 打印分类提示与 verdict 契约
+（`{"tier": ...}` / `{"insufficient": true}`），`resolve` 离线解析有效档（标签优先，
+冲突/非法/范围变化回落 verdict 再回落 `standard`），`labels` 规划或写入
+`task-tier:*` 标签（默认 plan 只读，加 `--execute --repo --issue --metadata
+--runtime-id` 才发 `github.updateIssue`，写后读回校验）。三者均为标准库，不调用模型。
+
+批量与建单接入同一契约：`backfill --repo … (--issues 1,2 或 --query … --limit N)
+--verdicts-file verdicts.json [--execute]` 逐条补标并把 `missing_verdict` /
+`classifier_error` / `verify_failed` 汇总进 `retry`；`after-create --repo … --issue <编号>
+[--verdict-file …] [--execute]` 是建单后的后置打标钩子，分类不足或分类器故障时
+返回 `ok` + `status` 供记录与重试，绝不阻断建单。两者都只经 `github.workItem` /
+`github.updateIssue` 写 `task-tier:*`，写后读回校验。
+
 ### 只读计划预览与固定时刻回放（AE-04/AE-06）
 
 `scripts/plan.py` 只发只读 RPC，读取授权 issue、`github.workItemDetails`、`worktree.list` 和
-`agent.quota.recommend`（`{"mode":"auto"}`，不带 `clientMutationId`，因此只复用准入结论、不绑定启动），
+`agent.quota.recommend`（`{"mode":"auto"}`，不带 `clientMutationId`，因此只复用准入结论、不绑定启动；
+当派发目标 issue 解析出非 `standard` 的 taskTier 时会补发一次带 `taskTier` 的同参数读，
+使快照与 `prepare` 的派发准入使用同一分档），
 再交给控制平面的 `auto_evolve_plan.build_plan`。它不创建工作区、不启动 Agent、不写文件。
 
 ```bash
@@ -331,8 +356,12 @@ python3 -B "$SKILL_DIR/scripts/plan.py" --snapshot "$PRIVATE_DIR/plan-snapshot.j
 结束，不证明创建失败：服务端的 `git worktree add` 在自身等待到点后仍继续跑，工作区可能随后建成，
 Agent 也可能已经启动。这时按固定顺序只读对账，不重提请求：
 
-1. `worktree.list`（`{"repo":"id:<repo-id>","limit":100}`）：先看 `truncated` 与 `hostScope`，
-   再按 provider 身份 + issue 号 + owner runtime/repo 匹配绑定，不按显示名或数字猜。
+1. 已知 `worktree.id` 时直接 `worktree.show`（`{"worktree":"id:<id>"}`）核验绑定；
+   只有 id 未知（如创建超时冷恢复）才 `worktree.list`
+   （`{"repo":"id:<repo-id>","limit":200,"includeArchived":false}`）：先看 `truncated` 与
+   `hostScope`，再按 provider 身份 + issue 号 + owner runtime/repo 匹配绑定，不按显示名或数字猜。
+   `includeArchived:false` 让截断与计数只覆盖未归档工作区；旧 runtime 忽略该字段、
+   仍按全量截断时照旧 fail-closed。
 2. `worktree.show`（`{"worktree":"id:<完整worktree.id>"}`）：核对 `linkedWorkItem`、
    `linkedTaskSourceContext`、`createdWithAgent` 与 `taskWorkspace` readiness；Agent 可能已提交，
    所以核验 pinned base 是否为 HEAD 祖先，不能只因为 HEAD 不再等于 base 就判错。
@@ -446,6 +475,10 @@ python3 -B "$CODE_ROOT/auto_evolve_record.py" record-review --state-dir "$STATE_
 
 `submit-for-review` 只在当前 head 的最新验证通过时进入 `ReadyForReview`；缺失/失败/旧 head
 分别拒绝为 `verification_missing` / `verification_failed` / `verification_stale`。
+`tests/run_blast.sh --dry-run` 是选区预览，不作为 verification 证据；docs-only 变更
+（`changedPaths` 全在 `swarm/docs/**`、`docs/**` 或顶层 `*.md`）记 `scope: "not-applicable"`，
+`run_blast.sh` 空选择（exit 2）也只在 docs-only 变更上被接受；含任一代码路径仍为
+`verification_failed`。
 `Accepted` 不隐含 `merged`；合并用 `record-merge --commit <sha>` 或 `--not-merged` 单独记录。
 另有 `record-intervention`、`fail`、`cancel`、`takeover`、`release-claim`。拒绝时退出 1，
 stderr 为 `{ok:false,error:{code,message}}`。

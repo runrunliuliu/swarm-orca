@@ -1,4 +1,5 @@
 """One live round with native-shaped RPCs and real private stores."""
+import copy
 import hashlib
 import io
 import json
@@ -6,13 +7,14 @@ import stat
 import subprocess
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import auto_evolve_center as center
 import auto_evolve_cli as cli
 import auto_evolve_tick as tick
 from auto_evolve_fixture import LifecycleCase
-from auto_evolve_plan_fixture import NOW, issue
+from auto_evolve_plan_fixture import NOW, issue, quota
 from core.test_auto_evolve_plan import FakeTransport
 from core.test_auto_evolve_scheduler import queue
 
@@ -29,7 +31,11 @@ class TickTests(LifecycleCase):
         self.calls, self.creates = [], []
         self.lost = False
         self.status = 'working'
+        self.is_running_agent = True
         self.identity = {'status': 'verified', 'poolId': 'pool'}
+        self.turn_evidence = None
+        self.turn_evidence_capability = False
+        self.repo_path = None
         self.state = self.root.resolve() / 'state'
         self.state.mkdir(mode=0o700)
         self.config = {'startupAgent': 'pi', 'startupPrompt': 'Implement and test',
@@ -45,9 +51,12 @@ class TickTests(LifecycleCase):
         self.calls.append(method)
         terminal = {'worktreeId': 'repo-test::/test', 'handle': 'term'}
         if method == 'status.get':
-            result = {'capabilities': list(tick.CAPABILITIES)}
+            capabilities = list(tick.CAPABILITIES)
+            if self.turn_evidence_capability:
+                capabilities.append(tick.TURN_EVIDENCE_CAPABILITY)
+            result = {'capabilities': capabilities}
         elif method == 'repo.show':
-            result = {'repo': {'id': 'repo-test'}}
+            result = {'repo': {'id': 'repo-test', 'path': self.repo_path}}
         elif method == 'worktree.create':
             self.creates.append((params, timeout))
             self.tree = dict(id=terminal['worktreeId'], repoId='repo-test',
@@ -68,7 +77,11 @@ class TickTests(LifecycleCase):
         elif method == 'terminal.show':
             result = {'terminal': terminal}
         elif method == 'terminal.agentStatus':
-            result = {'agentStatus': {'handle': 'term', 'isRunningAgent': True, 'status': self.status}}
+            result = {'agentStatus': {'handle': 'term',
+                                      'isRunningAgent': self.is_running_agent,
+                                      'status': self.status}}
+        elif method == 'terminal.agentTurnEvidence':
+            result = {'turnEvidence': self.turn_evidence}
         elif method == 'terminal.read':
             result = {}
         elif method == 'agent.quota.launchOutcome':
@@ -77,14 +90,22 @@ class TickTests(LifecycleCase):
             return self.fake(metadata, runtime, method, params, timeout)
         return {'ok': True, 'result': result}
 
-    def run_tick(self, *flags):
+    def run_tick(self, *flags, runtime='rt'):
         auth, config = self.root / 'auth', self.root / 'config'
         auth.write_text(json.dumps(self.auth))
         config.write_text(json.dumps(self.config))
-        return tick.run(['--state-dir', str(self.state), '--metadata', 'fake', '--runtime-id', 'rt',
+        return tick.run(['--state-dir', str(self.state), '--metadata', 'fake',
+                         '--runtime-id', runtime,
                          '--authorization-file', str(auth), '--launch-file', str(config), *flags],
                         transport=self.transport, clock=lambda: self.at,
                         monotonic=lambda: self.at / 1000, sleep=self.advance)
+
+    def rebind(self, runtime='rt2', *, at=None):
+        return self.store.rebind_runtime(
+            runtime_id=runtime, actor='operator', reason='orca restarted',
+            expected_repo=self.auth['repo'],
+            expected_provider_identity=self.auth['providerIdentity'],
+            at=self.at if at is None else at)
 
     def advance(self, seconds):
         self.at += int(seconds * 1000)
@@ -106,6 +127,30 @@ class TickTests(LifecycleCase):
         self.assertTrue(saved['plan']['items'][1]['reasons'])
         self.assertFalse(self.creates)
 
+    def test_goals_judge_annotates_snapshot_and_goals_store_is_read_once(self):
+        tick.goals_module.save(
+            self.state,
+            [{'id': 'g1', 'title': 'Speed', 'priority': 'P0', 'match': {}}],
+            at=self.at, repo=self.auth['repo'])
+        judge_calls = []
+
+        def judge(payload):
+            judge_calls.append(payload['issue']['number'])
+            return {'goalId': 'g1', 'reason': 'serves speed'}
+
+        with patch.object(tick, 'goal_judge_config', return_value=judge), \
+                patch.object(tick.goals_module, 'load_for_plan',
+                             wraps=tick.goals_module.load_for_plan) as loader:
+            report = self.run_tick()
+        self.assertEqual(loader.call_count, 1)
+        self.assertEqual(judge_calls, [1])
+        saved = json.loads(Path(report['snapshotPath']).read_text())
+        self.assertEqual(saved['snapshot']['issues'][0]['goalJudgement']['goalId'], 'g1')
+        self.assertEqual(
+            saved['plan']['goals']['ranking'][0]['matchedGoals'][0]['via'],
+            ['agent:serves speed'])
+        self.assertFalse(self.creates)
+
     def test_default_launch_and_readers(self):
         self.authorize(starts=1)
         result = self.run_tick('--execute')['result']
@@ -114,6 +159,7 @@ class TickTests(LifecycleCase):
         self.assertEqual((params['clientMutationId'], timeout), (result['attemptId'], 600))
         self.assertNotIn('autoEvolveCandidate', params)
         self.assertEqual(params['launchSource'], 'auto_evolve')
+        self.assertEqual(entry['ledger']['baseline'], {'sha': 'a' * 40, 'source': 'pinned_base'})
         self.assertEqual(self.calls[-2:], ['terminal.agentStatus', 'agent.quota.launchOutcome'])
         self.assertEqual(self.run_tick('--execute')['result']['reason'], 'start_limit_reached')
         for command in ('status', 'report'):
@@ -123,6 +169,196 @@ class TickTests(LifecycleCase):
         view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
         self.assertEqual(view['items'][0]['occupancy'], entry['occupancy'])
         self.assertEqual(view['runs'][0]['startsUsed'], 1)
+
+    def remote_baseline_fixture(self, branch):
+        remote, old = self.make_repo()
+        self.git(remote, 'update-ref', f'refs/heads/{branch}', old)
+        checkout = self.root / 'checkout'
+        self.git(self.root, 'clone', '-q', str(remote), str(checkout))
+        self.repo_path = str(checkout)
+        self.config = self.launch_config(drop=('baseBranch',))
+        return remote, checkout, old
+
+    def test_remote_baseline_pins_fresh_sha_across_launch_and_settlement(self):
+        remote, checkout, old = self.remote_baseline_fixture('main')
+        self.git(remote, 'commit', '--allow-empty', '-qm', 'advance remote')
+        latest = self.head(remote)
+        self.git(remote, 'update-ref', 'refs/heads/main', latest)
+        self.assertEqual(self.git(checkout, 'rev-parse', 'origin/main').stdout.decode().strip(), old)
+
+        self.authorize(starts=1)
+        result = self.run_tick('--execute')['result']
+
+        self.assertEqual(result['state'], 'Running')
+        (params, _), = self.creates
+        self.assertEqual(params['baseBranch'], latest)
+        self.assertIn(f'\nBase {latest}\n', params['startupPrompt'])
+        attempt = self.store.attempt(result['attemptId'])
+        self.assertEqual(attempt['request']['settle']['baseBranch'], latest)
+        self.assertEqual(self.check_state('Running')['ledger']['baseline'], {
+            'sha': latest, 'source': 'remote_ref', 'ref': 'origin/main', 'resolvedAt': NOW,
+        })
+        self.assertFalse(self.git(checkout, 'for-each-ref', 'refs/auto-evolve').stdout)
+
+    def test_remote_baseline_failure_never_uses_stale_ref_or_consumes_start(self):
+        remote, checkout, old = self.remote_baseline_fixture('auto-evolve-base')
+        self.config['baseRef'] = 'origin/auto-evolve-base'
+        self.authorize(starts=1)
+        git = tick.baseline_git
+
+        def unresolved(path, code, *args):
+            if code == 'base_resolution_failed':
+                return 'invalid SHA'
+            return git(path, code, *args)
+
+        with patch.object(tick, 'baseline_git', side_effect=unresolved):
+            unresolvable = self.run_tick('--execute')['result']
+        self.assertEqual((unresolvable['action'], unresolvable['reason']),
+                         ('no_launch', 'base_resolution_failed'))
+
+        self.git(remote, 'update-ref', '-d', 'refs/heads/auto-evolve-base')
+        unfetchable = self.run_tick('--execute')['result']
+        self.assertEqual((unfetchable['action'], unfetchable['reason']),
+                         ('no_launch', 'base_fetch_failed'))
+        self.assertEqual(self.git(checkout, 'rev-parse', self.config['baseRef']).stdout.decode().strip(),
+                         old)
+        self.assertFalse(self.git(checkout, 'for-each-ref', 'refs/auto-evolve').stdout)
+        self.assertFalse(self.creates)
+        self.assertFalse(self.store.attempts())
+        self.assertEqual(self.store.authorization()['startsUsed'], 0)
+
+    def _dispatch_recommend_params(self):
+        return [params for method, params in self.fake.calls
+                if method == 'agent.quota.recommend'
+                and params.get('clientMutationId')]
+
+    def test_task_tier_label_reaches_recommend_and_ledger(self):
+        self.authorize(starts=1)
+        labeled = dict(issue(1, labels=['agent-ready', 'task-tier:heavy']),
+                       type='issue')
+        self.fake.issues[0] = labeled
+        self.fake.pr_states[1] = labeled
+        self.fake.quota['taskTier'] = 'heavy'
+        self.run_tick('--execute')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'heavy')
+        self.assertEqual(entry['ledger']['taskTier']['tier'], 'heavy')
+        self.assertEqual(entry['ledger']['taskTier']['source'], 'label')
+
+    def test_task_tier_scope_verdict_reclassifies_this_dispatch_only(self):
+        self.authorize(starts=1)
+        labeled = dict(issue(1, labels=['agent-ready', 'task-tier:light']),
+                       type='issue')
+        self.fake.issues[0] = labeled
+        self.fake.pr_states[1] = labeled
+        self.fake.quota['taskTier'] = 'heavy'
+        self.config['taskTierVerdicts'] = {'1': {'tier': 'heavy', 'reason': 'ssh+wsl',
+                                                 'scopeChanged': True}}
+        self.run_tick('--execute')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'heavy')
+        self.assertEqual(entry['ledger']['taskTier']['source'], 'reclassify')
+        # The issue's own label is untouched: re-judgment is per-dispatch.
+        self.assertIn('task-tier:light', self.fake.issues[0]['labels'])
+
+    def test_task_tier_stale_verdict_digest_falls_back_to_default(self):
+        self.authorize(starts=1)
+        self.config['taskTierVerdicts'] = {'1': {'tier': 'heavy', 'reason': 'old',
+                                                 'inputDigest': 'bogus'}}
+        self.run_tick('--execute')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'standard')
+        self.assertEqual(entry['ledger']['taskTier']['source'], 'default')
+        self.assertIn('stale_verdict', entry['ledger']['taskTier']['reason'])
+
+    def test_task_tier_heavy_plan_and_dispatch_agree_on_candidate(self):
+        # Regression for the plan/prepare split: the snapshot's quota decision
+        # must already be ranked under the dispatch tier, or prepare's tiered
+        # re-recommend picks a different candidate and dies on
+        # recommendation_changed.
+        self.authorize(starts=1)
+        labeled = dict(issue(1, labels=['agent-ready', 'task-tier:heavy']),
+                       type='issue')
+        self.fake.issues[0] = labeled
+        self.fake.pr_states[1] = labeled
+        standard = copy.deepcopy(self.fake.quota)
+        standard['taskTier'] = 'standard'
+        heavy = copy.deepcopy(self.fake.quota)
+        heavy['taskTier'] = 'heavy'
+        heavy['rankedCandidates'] = [
+            dict(heavy['rankedCandidates'][0]),
+            {'candidateId': 'b2', 'agent': 'pi', 'profile': 'default',
+             'modelId': 'model-heavy', 'poolId': 'pool', 'eligible': True,
+             'skipReasons': [], 'summary': 'heavy-fit'},
+        ]
+        heavy['selectedCandidateId'] = 'b2'
+        seen = []
+
+        def router(params):
+            seen.append(params.get('taskTier'))
+            return heavy if params.get('taskTier') == 'heavy' else standard
+
+        self.fake.quota_router = router
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.assertEqual(report['plan']['recommended']['candidateId'], 'b2')
+        self.assertEqual(report['plan']['recommended']['agent'], 'pi')
+        entry = self.check_state('Running')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'heavy')
+        self.assertEqual(entry['ledger']['recommendation']['candidateId'], 'b2')
+        self.assertEqual(entry['ledger']['taskTier']['tier'], 'heavy')
+        # Untiered collect read, then tiered collect + tiered prepare reads.
+        self.assertEqual(seen, [None, 'heavy', 'heavy'])
+
+    def test_task_tier_policy_exclusion_uses_next_issue_tier(self):
+        # A prior unreleased claim excludes the heavy issue; collection must
+        # rank quota under the next eligible issue's standard tier.
+        self.authorize(starts=1)
+        heavy_issue = dict(issue(1, labels=['agent-ready', 'task-tier:heavy']),
+                           type='issue')
+        standard_issue = dict(issue(2, labels=['agent-ready']), type='issue')
+        self.fake.issues[0] = heavy_issue
+        self.fake.pr_states[1] = heavy_issue
+        self.fake.issues[1] = standard_issue
+        self.fake.pr_states[2] = standard_issue
+        standard = copy.deepcopy(self.fake.quota)
+        standard['taskTier'] = 'standard'
+        heavy = copy.deepcopy(self.fake.quota)
+        heavy['taskTier'] = 'heavy'
+        heavy['rankedCandidates'] = [
+            dict(heavy['rankedCandidates'][0]),
+            {'candidateId': 'b2', 'agent': 'pi', 'profile': 'default',
+             'modelId': 'model-heavy', 'poolId': 'pool', 'eligible': True,
+             'skipReasons': [], 'summary': 'heavy-fit'},
+        ]
+        heavy['selectedCandidateId'] = 'b2'
+        seen = []
+
+        def router(params):
+            seen.append(params.get('taskTier'))
+            return heavy if params.get('taskTier') == 'heavy' else standard
+
+        self.fake.quota_router = router
+        repo = self.auth['repo']
+        identity = self.auth['providerIdentity']
+        task_key = tick.scheduler.task_key_for(repo, identity, 1)
+        request = dict(repo=repo, providerIdentity=identity, runtimeId='rt',
+                       issue=1, poolId='pool', attemptId='attempt-prev')
+        self.store.reserve(attempt_id='attempt-prev', request=request, issue=1,
+                           task_key=task_key, pool_id='pool')
+        self.store.abort_reservation('attempt-prev', reason='never_started',
+                                     proof='launch_not_sent:test')
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.assertEqual(report['plan']['recommended']['issue'], 2)
+        self.assertEqual(report['plan']['recommended']['candidateId'], 'a')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'standard')
+        self.assertEqual(seen, [None, 'standard'])
 
     def brief_path(self):
         (params, _), = self.creates
@@ -360,7 +596,9 @@ class TickTests(LifecycleCase):
         original, failed = self.transport, []
 
         def fail(metadata, runtime, method, params, timeout):
-            if method == 'worktree.list' and not failed:
+            # The launched attempt has a persisted worktree id, so observe()
+            # reconciles through worktree.show before any listing (#410).
+            if method == 'worktree.show' and not failed:
                 failed.append(True)
                 raise tick.RpcError('runtime_timeout: reconcile; do not resubmit')
             return original(metadata, runtime, method, params, timeout)
@@ -370,6 +608,81 @@ class TickTests(LifecycleCase):
         self.assertIn('error', report['reconciliation'][0])
         self.check_state('Running')
         self.assertEqual(len(self.creates), 1)
+
+    # ------------------------------------------------- observe() worktree reads (#410)
+
+    def bound_tree(self, wid='repo-test::/test', **overrides):
+        tree = {'id': wid, 'repoId': 'repo-test', 'createdWithAgent': 'pi',
+                'path': '/test', 'linkedIssue': 1,
+                'linkedWorkItem': {'provider': 'github', 'type': 'issue', 'number': 1,
+                                   'repoId': 'repo-test', 'title': 'Issue 1',
+                                   'url': 'https://github.com/example/project/issues/1'},
+                'linkedTaskSourceContext': {
+                    'kind': 'task-source', 'provider': 'github', 'hostId': 'local',
+                    'projectId': 'project', 'repoId': 'repo-test',
+                    'providerIdentity': self.auth['providerIdentity']}}
+        tree.update(overrides)
+        return tree
+
+    def observe_round(self):
+        args = SimpleNamespace(state_dir=str(self.state), metadata='fake',
+                               runtime_id='rt', status_timeout=30,
+                               worktree_limit=200)
+        return tick.Round(args, self.transport, lambda: self.at,
+                          lambda: self.at / 1000, self.advance)
+
+    def observe_request(self):
+        return {'runtimeId': 'rt', 'repo': self.auth['repo'], 'issue': 1,
+                'agent': 'pi', 'providerIdentity': self.auth['providerIdentity'],
+                'attemptId': 'attempt-observe', 'poolId': 'pool'}
+
+    def test_observe_known_id_never_lists_worktrees(self):
+        # 201 archived rows bound to the same issue must not matter: a persisted
+        # worktree id reconciles through worktree.show alone (#410).
+        self.tree = self.bound_tree()
+        self.fake.worktrees['worktrees'] = [
+            self.bound_tree('repo-test::/old-%d' % i, isArchived=True)
+            for i in range(201)]
+        observation = self.observe_round().observe(
+            self.observe_request(), {'id': 'repo-test::/test'})
+        self.assertEqual(observation['workspace']['id'], 'repo-test::/test')
+        self.assertEqual(self.calls, ['worktree.show', 'terminal.list',
+                                      'terminal.show', 'terminal.agentStatus'])
+
+    def test_observe_unknown_id_lists_active_worktrees_only(self):
+        active = self.bound_tree()
+        archived_same_issue = self.bound_tree('repo-test::/archived', isArchived=True)
+        flood = [{'id': 'repo-test::/old-%d' % i, 'repoId': 'repo-test',
+                  'isArchived': True} for i in range(201)]
+        self.fake.worktrees['worktrees'] = [archived_same_issue] + flood + [active]
+        self.tree = active
+        observation = self.observe_round().observe(self.observe_request(), {})
+        self.assertEqual(observation['workspace']['id'], 'repo-test::/test')
+        self.assertEqual(self.calls[0], 'worktree.list')
+        listings = [params for method, params in self.fake.calls
+                    if method == 'worktree.list']
+        self.assertEqual(listings, [{'repo': self.auth['repo'], 'limit': 200,
+                                     'includeArchived': False}])
+        # An old host ignores includeArchived: an archived row bound to the same
+        # issue is history, never the live match.
+        self.fake.worktrees['worktrees'] = [archived_same_issue]
+        self.calls.clear()
+        self.fake.calls.clear()
+        with self.assertRaisesRegex(tick.RpcError, 'worktree_not_unique'):
+            self.observe_round().observe(self.observe_request(), {})
+
+    def test_prepare_dedup_ignores_archived_binding(self):
+        self.authorize(starts=1)
+        self.fake.worktrees['worktrees'] = [
+            self.bound_tree('repo-test::/archived', isArchived=True)]
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.check_state('Running')
+        listings = [params for method, params in self.fake.calls
+                    if method == 'worktree.list']
+        self.assertTrue(listings)
+        self.assertTrue(all(params.get('includeArchived') is False
+                            and params.get('limit') == 200 for params in listings))
 
     def test_missing_delivery_is_not_success(self):
         self.authorize()
@@ -430,6 +743,60 @@ class TickTests(LifecycleCase):
         self.assertEqual(self.store.active_stops(), [])
         self.check_state('Running')
 
+    def test_execute_launch_records_single_opening_snapshot_for_detector(self):
+        import auto_evolve_detector as detector
+        import auto_evolve_trace_collect as collect
+
+        self.authorize()
+        self.fake.quota['poolSnapshots']['pool']['observationIsAttributed'] = True
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        traces = collect.collect_traces(self.state)
+        self.assertEqual(len(traces), 1)
+        snap_steps = [
+            step for attempt in traces[0]['attempts']
+            for step in attempt['steps'] if step['kind'] == 'snapshot'
+        ]
+        self.assertEqual(len(snap_steps), 1)
+        self.assertEqual(snap_steps[0]['detail']['phase'], 'opening')
+        verdict = detector.detect('quota_admission', traces[0], at=self.at)
+        self.assertEqual(verdict['status'], 'miss')
+
+    def test_devin_1440_10080_pool_launches_via_tick_under_default_scope(self):
+        self.authorize()
+        self.config['startupAgent'] = 'devin'
+        self.identity = {'status': 'verified', 'poolId': 'devin_code_plan'}
+        self.fake.quota['rankedCandidates'] = [
+            {'candidateId': 'devin:default', 'agent': 'devin', 'profile': 'default',
+             'modelId': 'swe-1.5', 'poolId': 'devin_code_plan', 'eligible': True,
+             'skipReasons': []},
+        ]
+        self.fake.quota['selectedCandidateId'] = 'devin:default'
+        self.fake.quota['poolSnapshots'] = {
+            'devin_code_plan': {
+                'poolId': 'devin_code_plan',
+                'observedAt': self.at,
+                'source': 'live_quota',
+                'isStale': False,
+                'observationIsAttributed': True,
+                'activeInFlight': 0,
+                'admission': {'status': 'admitted'},
+                'admissionWindows': [
+                    {'windowMinutes': 1440, 'userReservePercent': 30, 'taskBufferPercent': 15},
+                    {'windowMinutes': 10080, 'userReservePercent': 30, 'taskBufferPercent': 5},
+                ],
+                'primaryWindow': {'usedPercent': 20, 'windowMinutes': 1440,
+                                  'resetsAt': self.at + 3_600_000, 'observedAt': self.at},
+                'secondaryWindow': {'usedPercent': 40, 'windowMinutes': 10080,
+                                    'resetsAt': self.at + 86_400_000, 'observedAt': self.at},
+            },
+        }
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 1)
+        self.assertEqual(self.store.active_stops(), [])
+        self.check_state('Running')
+
     # ------------------------------------------------------ completion settle
 
     def git(self, cwd, *args):
@@ -451,8 +818,8 @@ class TickTests(LifecycleCase):
     def head(self, wt):
         return self.git(wt, 'rev-parse', 'HEAD').stdout.decode().strip()
 
-    def launched(self):
-        self.authorize(starts=1)
+    def launched(self, starts=1):
+        self.authorize(starts=starts)
         report = self.run_tick('--execute')
         self.assertEqual(report['result']['action'], 'launched')
         params, _ = self.creates[0]
@@ -483,11 +850,11 @@ class TickTests(LifecycleCase):
                   'scope': 'targeted'}
         (adir / 'verification.json').write_text(json.dumps([record]))
 
-    def settle_ready(self):
+    def settle_ready(self, starts=1):
         wt, base = self.make_repo()
         self.config['baseBranch'] = base
         self.wt_path = wt
-        params = self.launched()
+        params = self.launched(starts=starts)
         head = self.write_change(wt)
         self.write_verification(self.archive_dir(params), wt, head)
         self.status = 'idle'
@@ -649,7 +1016,7 @@ class TickTests(LifecycleCase):
         self.status = 'permission'
         report = self.run_tick('--execute')
         self.assertNotIn('completion', report['reconciliation'][0])
-        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        self.assertEqual(self.entry()['schedulerState'], 'NeedsDecision')
 
     def test_completion_turn_still_running_does_nothing(self):
         wt, base = self.make_repo()
@@ -663,6 +1030,771 @@ class TickTests(LifecycleCase):
         self.assertNotIn('completion', report['reconciliation'][0])
         self.assertEqual(self.entry()['schedulerState'], 'Running')
 
+    # ------------------------------------------- stale-status turn evidence (#433)
+
+    def turn_row(self, agent, state='working', turn_started=1_000, **overrides):
+        row = {'handle': 'term', 'paneKey': 'tab:leaf', 'terminalHandle': 'term',
+               'worktreeId': 'repo-test::/test', 'agentType': agent,
+               'state': state, 'stateStartedAt': turn_started + 100,
+               'turnStartedAt': turn_started, 'receivedAt': turn_started + 200,
+               'connectionId': None,
+               'providerSession': {'key': 'session_id', 'id': 'sess-1'},
+               'executionId': 'exec-1'}
+        row.update(overrides)
+        return row
+
+    def launched_agent(self):
+        return self.creates[0][0]['startupAgent']
+
+    def bind_launch(self, agent='pi', turn_started=1_000, state='working',
+                    **overrides):
+        """Advertise the capability and stage the first-turn row before launch.
+
+        The launch window is the only place a baseline can be minted: the
+        terminal is provably new, so whatever row the host already holds is
+        this attempt's first turn (#433).
+        """
+        self.turn_evidence_capability = True
+        self.turn_evidence = self.turn_row(agent, state=state,
+                                           turn_started=turn_started, **overrides)
+
+    def baseline(self):
+        entry = self.entry()
+        return (entry['scheduler'].get('worktree') or {}).get('turnBaseline')
+
+    def stale_done(self, agent, turn_started=1_000, **overrides):
+        # {isRunningAgent: true, status: null}: the live status aged out while
+        # the agent process is still up — the exact #433 shape.
+        self.status = None
+        row = self.turn_row(agent, state='done', turn_started=turn_started,
+                            stateStartedAt=turn_started + 4_000,
+                            receivedAt=turn_started + 4_100)
+        row.update(overrides)
+        self.turn_evidence = row
+
+    def test_turn_evidence_settles_stale_done_and_dispatches_next(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.unblock_issue2()
+        self.bind_launch()
+        params = self.launched(starts=2)
+        agent = self.launched_agent()
+        self.assertEqual(self.baseline()['turnStartedAt'], 1_000)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'held',
+                                              'executionSlot': 'released',
+                                              'reservation': 'settled'})
+        turn_end = report['reconciliation'][0].get('turnEnd')
+        self.assertEqual(turn_end['turnStartedAt'], 1_000)
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['ended'], True)
+        # This round still saw the held claim; the next one dispatches issue 2.
+        self.assertEqual(len(self.creates), 1)
+        again = self.run_tick('--execute')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 2)
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_turn_evidence_done_without_baseline_holds(self):
+        # The #353 shape: the attempt was launched before the evidence
+        # capability existed, so no launch-time baseline was ever recorded.
+        # It keeps its slot and the hold reason is persisted for operators.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        self.turn_evidence_capability = True
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Running')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'turn_unbound')
+        self.assertNotIn('completion', report['reconciliation'][0])
+        hold = (entry['scheduler'].get('worktree') or {}).get('turnEvidenceHold')
+        self.assertEqual(hold['reason'], 'turn_unbound')
+        # A steady-state repeat does not rewrite the hold record.
+        def hold_writes():
+            return [e for e in self.store.events() if e['kind'] == 'launch-receipt'
+                    and 'turnEvidenceHold' in json.dumps(e.get('detail') or {})]
+        writes = len(hold_writes())
+        self.run_tick('--execute')
+        self.assertEqual(len(hold_writes()), writes)
+
+    def test_fresh_live_status_blocks_stale_done(self):
+        # P1 regression: explicit live activity (`working`/`permission`) must
+        # always win over a stale `done` hook row — the historical fallback is
+        # only for the freshness-expired {isRunningAgent: true, status: null}
+        # shape, so the evidence RPC is not even read here.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        for live, expected_state in (('working', 'Running'), ('permission', 'NeedsDecision')):
+            with self.subTest(live=live):
+                self.status = live
+                self.calls.clear()
+                report = self.run_tick('--execute')
+                self.assertNotIn('terminal.agentTurnEvidence', self.calls)
+                self.assertNotIn('turnEvidence', report['reconciliation'][0])
+                self.assertNotIn('completion', report['reconciliation'][0])
+                entry = self.entry()
+                self.assertEqual(entry['schedulerState'], expected_state)
+                self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+
+    def test_launch_binds_first_turn_and_fast_finisher(self):
+        # P1 regression: the binding is taken inside the launch window, so a
+        # turn that already finished before the first reconcile still binds —
+        # and a later turn can never replace it.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch(state='done')   # fast finisher: done already at launch
+        params = self.launched()
+        agent = self.launched_agent()
+        self.assertEqual(self.baseline()['turnStartedAt'], 1_000)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+
+    def test_later_turn_cannot_rebind_or_settle(self):
+        # P1 regression: once bound at launch, reconcile must never adopt a
+        # newer turn as the baseline — it holds instead, and the persisted
+        # baseline still proves the original turn when its `done` arrives.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = None
+        # A second turn running on the same terminal is not this attempt's.
+        self.turn_evidence = self.turn_row(agent, state='working',
+                                           turn_started=2_000,
+                                           stateStartedAt=2_100,
+                                           receivedAt=2_200)
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'newer_turn')
+        self.assertEqual(self.baseline()['turnStartedAt'], 1_000)
+        # That second turn finishing is still not the bound first turn.
+        self.stale_done(agent, turn_started=2_000)
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'turn_mismatch')
+        self.assertEqual(self.baseline()['turnStartedAt'], 1_000)
+        hold = (self.entry()['scheduler'].get('worktree') or {}) \
+            .get('turnEvidenceHold')
+        self.assertEqual(hold['reason'], 'turn_mismatch')
+        # And the original first turn still settles once its own `done` lands.
+        self.stale_done(agent)
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+
+    def test_turn_evidence_newer_turn_and_session_holds(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        # A second turn's done is not this attempt's turn end.
+        self.stale_done(agent, turn_started=2_000)
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'turn_mismatch')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        # Same turn clock but a different provider session: terminal reuse.
+        self.stale_done(agent, providerSession={'key': 'session_id', 'id': 'sess-2'})
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'session_mismatch')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        self.assertEqual(self.entry()['occupancy']['executionSlot'], 'held')
+
+    def test_turn_evidence_permission_wait_and_capability_absent_hold(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        # A turn parked on a human is not ended even with a done-looking tail.
+        self.status = None
+        self.turn_evidence = self.turn_row(agent, state='blocked')
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'permission_wait')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        # An older host without the capability never even gets the read.
+        self.turn_evidence_capability = False
+        self.calls.clear()
+        self.stale_done(agent)
+        report = self.run_tick('--execute')
+        self.assertNotIn('terminal.agentTurnEvidence', self.calls)
+        self.assertEqual(report['reconciliation'][0]['turnEvidence']['reason'],
+                         'capability_absent')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_turn_evidence_failed_verification_fails(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head, exit_code=1)
+        self.stale_done(agent)
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('Failed', 'Failed'))
+        self.assertEqual(entry['occupancy']['executionSlot'], 'released')
+
+    def test_turn_evidence_dry_run_previews_without_writes(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        report = self.run_tick()
+        completion = report['reconciliation'][0]['completion']
+        self.assertEqual(completion['verdict'], 'ready')
+        self.assertNotIn('settled', completion)
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Running')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        # No hold record and no baseline mutation from a preview round.
+        worktree = entry['scheduler'].get('worktree') or {}
+        self.assertNotIn('turnEvidenceHold', worktree)
+        self.assertEqual(worktree.get('turnBaseline', {}).get('turnStartedAt'),
+                         1_000)
+
+    def test_turn_evidence_settles_after_runtime_rebind_adoption(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.unblock_issue2()
+        self.bind_launch()
+        params = self.launched(starts=2)
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.rebind()
+        self.status = None
+        self.turn_evidence = self.turn_row(
+            agent, state='done', turn_started=1_000,
+            stateStartedAt=5_000, receivedAt=5_100)
+        # The adopted round still observes read-only, adopts the orphan, and
+        # settles on the verified historical turn end in the same pass.
+        adopted = self.run_tick('--execute', runtime='rt2')
+        self.assertEqual(adopted['reconciliation'][0]['recovery']['verdict'],
+                         'adopted')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        # This round still saw the held claim; the next one dispatches issue 2.
+        self.assertEqual(len(self.creates), 1)
+        again = self.run_tick('--execute', runtime='rt2')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 2)
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_turn_evidence_repeat_reconcile_is_idempotent(self):
+        # Once the verified `done` settles the attempt, further rounds must be
+        # a no-op: no second settle, no second completion verdict, no writes.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.stale_done(agent)
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'ReadyForReview')
+        settled = [e for e in self.store.events() if e['kind'] == 'settled']
+        receipts = [e for e in self.store.events()
+                    if e['kind'] in ('settled', 'launch-receipt')]
+        for _ in range(2):
+            report = self.run_tick('--execute')
+            self.assertFalse(report['reconciliation'])
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        self.assertEqual([e for e in self.store.events() if e['kind'] == 'settled'],
+                         settled)
+        self.assertEqual([e for e in self.store.events()
+                          if e['kind'] in ('settled', 'launch-receipt')], receipts)
+        self.assertEqual(len(self.creates), 1)
+
+    def test_turn_evidence_stale_done_settles_at_any_age(self):
+        # The host's 30-minute window only gates the live status projection;
+        # the evidence read itself carries no freshness gate, so a `done` row
+        # received well past the boundary still verifies (#433).
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.bind_launch()
+        params = self.launched()
+        agent = self.launched_agent()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        # receivedAt 81 minutes before "now" — far outside the live window.
+        received = self.at - 81 * 60_000
+        self.stale_done(agent, stateStartedAt=received - 100,
+                        receivedAt=received)
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+
+    # ------------------------------------------------- runtime rebind recovery
+
+    def unblock_issue2(self):
+        self.fake.issues[1] = dict(issue(2), type='issue')
+        self.fake.pr_states[2] = issue(2, type='issue')
+
+    def test_runtime_rebind_settles_finished_task_and_dispatches_next(self):
+        self.settle_ready(starts=2)
+        self.unblock_issue2()
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'held',
+                                              'executionSlot': 'released',
+                                              'reservation': 'settled'})
+        recovery = report['reconciliation'][0]['recovery']
+        self.assertEqual((recovery['verdict'], recovery['runtimeId'],
+                          recovery['previousRuntimeId']), ('adopted', 'rt2', 'rt'))
+        completion = report['reconciliation'][0]['completion']
+        self.assertEqual(completion['settled'], 'ReadyForReview')
+        # The original request keeps the pre-restart runtimeId; adoption is
+        # recorded beside it, never by rewriting the request.
+        row = entry['scheduler']
+        self.assertEqual(row['request']['runtimeId'], 'rt')
+        self.assertEqual(row['worktree']['runtimeRecovery']['runtimeId'], 'rt2')
+        self.assertEqual(row['worktree']['runtimeRecovery']['previousRuntimeId'], 'rt')
+        # This round still saw the held claim; the next one dispatches issue 2.
+        self.assertEqual(len(self.creates), 1)
+        again = self.run_tick('--execute', runtime='rt2')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 2)
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_runtime_rebind_adopted_running_task_keeps_slot_without_relaunch(self):
+        self.authorize(starts=1)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        self.check_state('Running')
+        recovery = report['reconciliation'][0]['recovery']
+        self.assertEqual(recovery['verdict'], 'adopted')
+        self.assertEqual(len(self.creates), 1)
+        # A repeat round reuses the recorded adoption; no second recovery write.
+        events = [e for e in self.store.events() if e['kind'] == 'runtime_recovery']
+        self.assertEqual(len(events), 1)
+        again = self.run_tick('--execute', runtime='rt2')
+        self.check_state('Running')
+        self.assertNotIn('recovery', again['reconciliation'][0])
+        self.assertEqual(len(self.creates), 1)
+        self.assertEqual(
+            len([e for e in self.store.events() if e['kind'] == 'runtime_recovery']), 1)
+        # A second restart rebinds once more: the request still names the
+        # original runtime, so recovery re-runs and re-adopts under rt3.
+        self.advance(1)
+        self.rebind(runtime='rt3')
+        self.run_tick('--execute', runtime='rt3')
+        self.check_state('Running')
+        recoveries = [e for e in self.store.events() if e['kind'] == 'runtime_recovery']
+        self.assertEqual(len(recoveries), 2)
+        self.assertEqual(recoveries[-1]['detail']['runtimeId'], 'rt3')
+        self.assertEqual(recoveries[-1]['detail']['previousRuntimeId'], 'rt')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_runtime_rebind_failed_verification_settles_failed(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head, exit_code=1)
+        self.status = 'idle'
+        self.rebind()
+        self.run_tick('--execute', runtime='rt2')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']), ('Failed', 'Failed'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'released',
+                                              'executionSlot': 'released',
+                                              'reservation': 'released'})
+
+    def test_runtime_rebind_blocked_without_rebind_and_on_workspace_mismatch(self):
+        self.authorize(starts=1)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        # A tick on a runtime the authorization was never rebound to stays
+        # fail-closed: observation runs, adoption is refused, occupancy held,
+        # and launch evidence is not consumed before adoption is proven.
+        self.calls.clear()
+        report = self.run_tick('--execute', runtime='rt2')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['recovery']['verdict'], 'blocked')
+        self.assertEqual(facts['recovery']['reason'],
+                         'runtime_recovery_runtime_mismatch')
+        self.assertEqual(facts['error'], 'runtime_identity_mismatch')
+        self.assertNotIn('agent.quota.launchOutcome', self.calls)
+        self.check_state('Running')
+        self.assertEqual(len(self.creates), 1)
+        # After a real rebind a workspace that no longer matches the recorded
+        # binding is refused the same way.
+        self.advance(1)
+        self.rebind()
+        self.tree = self.bound_tree(createdWithAgent='codex')
+        self.calls.clear()
+        report = self.run_tick('--execute', runtime='rt2')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['recovery']['verdict'], 'blocked')
+        self.assertEqual(facts['recovery']['reason'], 'workspace_identity_mismatch')
+        self.assertNotIn('agent.quota.launchOutcome', self.calls)
+        self.check_state('Running')
+        self.assertEqual(len(self.creates), 1)
+        # The health snapshot names the blocked attempt and the recovery
+        # reason instead of only reporting a full slot.
+        view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
+        errors = view['health']['projects'][0]['reconcileErrors']
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]['attemptId'], facts['attemptId'])
+        self.assertEqual(errors[0]['reason'], 'workspace_identity_mismatch')
+
+    def test_runtime_rebind_dry_run_previews_without_writes(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched()
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = 'idle'
+        self.rebind()
+        report = self.run_tick(runtime='rt2')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['recovery']['verdict'], 'preview')
+        self.assertEqual(facts['completion']['verdict'], 'ready')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Running')
+        self.assertNotIn('runtimeRecovery', entry['scheduler']['worktree'] or {})
+        self.assertFalse([e for e in self.store.events()
+                          if e['kind'] == 'runtime_recovery'])
+
+    # ------------------------------------------- reconcile_blocked recovery (#445)
+
+    def authorize_wide(self, starts=2):
+        self.store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
+        self.store.authorize(repo=self.auth['repo'], runtime_id='rt', max_starts=starts,
+                             deadline_at=NOW + 3_600_000,
+                             provider_identity=self.auth['providerIdentity'])
+
+    def refresh_quota(self):
+        self.fake.quota['decidedAt'] = self.at
+        for pool in self.fake.quota['poolSnapshots'].values():
+            pool['observedAt'] = self.at
+            for key in ('primaryWindow', 'secondaryWindow'):
+                window = pool.get(key)
+                if isinstance(window, dict):
+                    window['observedAt'] = self.at
+
+    def drive_to_blocked(self, *, starts=1, runtime='rt'):
+        """Pending identity past the reconcile threshold: Blocked, still held."""
+        self.authorize_wide(starts=starts)
+        self.identity = {'status': 'pending'}
+        launched = self.run_tick('--execute', runtime=runtime)
+        self.assertEqual(launched['result']['state'], 'Unconfirmed')
+        self.run_tick('--execute', runtime=runtime)
+        self.check_state('Reconciling')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute', runtime=runtime)
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Blocked')
+        self.assertEqual(entry['scheduler']['lastReason'], 'reconcile_blocked')
+        return launched['result']['attemptId']
+
+    def test_blocked_reconcile_recovers_running_attempt_without_relaunch(self):
+        aid = self.drive_to_blocked(starts=1)
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        self.calls.clear()
+        report = self.run_tick('--execute')
+        entry = self.check_state('Running')
+        self.assertEqual(len(self.creates), 1)
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['attemptId'], aid)
+        self.assertNotIn('error', facts)
+        # Still executing: the slot stays held and no second launch is sent.
+        again = self.run_tick('--execute')
+        self.assertIn(again['result']['reason'],
+                      ('active_claim_held', 'concurrency_full', 'start_limit_reached'))
+        self.check_state('Running')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_blocked_reconcile_settles_finished_attempt_and_dispatches_next(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=2)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        params = self.creates[0][0]
+        # The turn ends and the archive lands while identity is still pending.
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.run_tick('--execute')
+        self.check_state('Reconciling')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        self.status = 'idle'
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        self.unblock_issue2()
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'held',
+                                              'executionSlot': 'released',
+                                              'reservation': 'settled'})
+        completion = report['reconciliation'][0]['completion']
+        self.assertEqual(completion['verdict'], 'ready')
+        self.assertEqual(completion['settled'], 'ReadyForReview')
+        # The next normal tick dispatches the following issue.
+        again = self.run_tick('--execute')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 2)
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_blocked_reconcile_failed_verification_releases_slot(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=2)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        params = self.creates[0][0]
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head, exit_code=1)
+        self.run_tick('--execute')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        self.status = 'idle'
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        self.unblock_issue2()
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']), ('Failed', 'Failed'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'released',
+                                              'executionSlot': 'released',
+                                              'reservation': 'released'})
+        self.assertEqual(entry['scheduler']['lastReason'], 'verification_failed')
+        completion = report['reconciliation'][0]['completion']
+        # 'ready' is the evidence verdict; the failing exit code settles Failed.
+        self.assertEqual(completion['verdict'], 'ready')
+        self.assertEqual(completion['settled'], 'Failed')
+        again = self.run_tick('--execute')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_blocked_reconcile_missing_archive_fails_without_head_sha(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=1)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        self.write_change(wt)
+        self.run_tick('--execute')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        self.status = 'idle'
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        # archive_missing carries no headSha in the verdict; the observed
+        # worktree head still lets the scheduler reach Validating -> Failed.
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']), ('Failed', 'Failed'))
+        self.assertEqual(entry['scheduler']['lastReason'], 'archive_missing')
+        self.assertEqual(report['reconciliation'][0]['completion']['verdict'], 'failed')
+
+    def test_blocked_reconcile_stays_held_while_pending(self):
+        self.drive_to_blocked(starts=1)
+        self.calls.clear()
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        # The attempt is re-observed every round but never released.
+        self.assertIn('agent.quota.launchOutcome', self.calls)
+        self.assertEqual(len(self.creates), 1)
+
+    def test_blocked_reconcile_identity_mismatch_stays_blocked(self):
+        self.drive_to_blocked(starts=1)
+        self.identity = {'status': 'mismatch', 'expectedPoolId': 'pool',
+                         'observedPoolId': 'other'}
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        self.assertIn('config_mismatch',
+                      [stop['code'] for stop in self.store.active_stops()])
+        self.assertEqual(len(self.creates), 1)
+
+    def test_blocked_other_reasons_are_not_reobserved(self):
+        self.authorize_wide(starts=1)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        self.run_tick('--execute')
+        self.check_state('Reconciling')
+        self.store.settle(self.entry()['scheduler']['attemptId'], 'Blocked',
+                          reason='decision_expired')
+        self.calls.clear()
+        report = self.run_tick('--execute')
+        self.assertEqual(report['reconciliation'], [])
+        self.assertNotIn('agent.quota.launchOutcome', self.calls)
+        self.assertEqual(self.entry()['schedulerState'], 'Blocked')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_blocked_reconcile_dry_run_previews_without_writes(self):
+        self.drive_to_blocked(starts=1)
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        self.calls.clear()
+        report = self.run_tick()
+        self.assertEqual(report['mode'], 'dry-run')
+        facts = report['reconciliation'][0]
+        self.assertNotIn('agent.quota.launchOutcome', self.calls)
+        self.check_state('Blocked')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_blocked_reconcile_runtime_rebind_adopts_and_resumes(self):
+        self.drive_to_blocked(starts=1)
+        self.rebind()
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.check_state('Running')
+        recovery = report['reconciliation'][0]['recovery']
+        self.assertEqual((recovery['verdict'], recovery['runtimeId'],
+                          recovery['previousRuntimeId']), ('adopted', 'rt2', 'rt'))
+        self.assertEqual(entry['scheduler']['worktree']['runtimeRecovery']['runtimeId'], 'rt2')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_reconcile_only_recovers_blocked_attempt(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=1)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        params = self.creates[0][0]
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.run_tick('--execute')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        self.status = 'idle'
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        report = self.run_reconcile_only()
+        self.assertEqual(report['mode'], 'reconcile-only')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(report['reconciliation'][0]['completion']['settled'],
+                         'ReadyForReview')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_reconcile_only_standalone_unverified_never_settles_on_turn_end(self):
+        # Review finding (#445): a standalone rpc.py attempt has no scheduler
+        # row, so nothing ever verifies its launch identity. A finished turn
+        # must not settle it past the identity gate just because evidence is
+        # present.
+        wt, base = self.make_repo()
+        adir = self.root / 'archive' / 'issue-1-standalone-pending'
+        ref = self.make_standalone_running(wt, base, archive_dir=adir, state='Reconciling')
+        head = self.write_change(wt)
+        self.write_verification(adir, wt, head)
+        self.status = 'idle'
+        self.identity = {'status': 'pending'}
+
+        report = self.run_reconcile_only()
+        self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Reconciling')
+        self.assertNotIn('completion', report['reconciliation'][0])
+
+    def test_partial_settlement_recovers_ledger_from_unconfirmed(self):
+        # Review finding (#445): the scheduler can commit Validating before the
+        # ledger mirror advances from Unconfirmed. The next round must finish
+        # the settlement along the ledger's legal edges instead of stranding
+        # the slot.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=1)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        params = self.creates[0][0]
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = 'idle'
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        aid = self.entry()['scheduler']['attemptId']
+        ref = {'taskKey': self.entry()['taskKey'], 'attemptId': aid}
+        original = tick.ledger.transition
+
+        def crash_on_reconcile(root, target, to, **kwargs):
+            if to == 'Reconciling':
+                raise OSError('simulated crash between store writes')
+            return original(root, target, to, **kwargs)
+
+        with patch.object(tick.ledger, 'transition', side_effect=crash_on_reconcile):
+            with self.assertRaises(OSError):
+                self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('Validating', 'Unconfirmed'))
+
+        report = self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(report['reconciliation'][0]['completion']['settled'],
+                         'ReadyForReview')
+
     # ------------------------------------------------------ reconcile-only & standalone
 
     def run_reconcile_only(self, *extra_flags):
@@ -671,7 +1803,8 @@ class TickTests(LifecycleCase):
                         transport=self.transport, clock=lambda: self.at,
                         monotonic=lambda: self.at / 1000, sleep=self.advance)
 
-    def make_standalone_running(self, wt, base, *, archive_dir=None, attempt_id='standalone-1'):
+    def make_standalone_running(self, wt, base, *, archive_dir=None, attempt_id='standalone-1',
+                                state='Running'):
         params = {
             'repo': self.auth['repo'], 'name': 'issue-1-standalone',
             'baseBranch': base, 'linkedIssue': 1,
@@ -702,6 +1835,11 @@ class TickTests(LifecycleCase):
         tick.ledger.starting(self.state, ref)
         tick.ledger.record_worktree(self.state, ref, {
             'ok': True, 'result': {'worktree': self.tree, 'agentTerminalHandle': 'term'}})
+        if state == 'Reconciling':
+            tick.ledger.mark_unconfirmed(self.state, ref, 'launch_outcome_unknown')
+            tick.ledger.transition(self.state, ref, 'Reconciling', reason='reconcile_started')
+            self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Reconciling')
+            return ref
         tick.ledger.record_delivery(self.state, ref, {
             'verdict': 'development_started', 'evidence': {'reason': 'turn-observed'}})
         self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Running')
@@ -817,3 +1955,207 @@ class TickTests(LifecycleCase):
                                     'reason': 'settle_context_missing'})
             self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Running')
             self.assertFalse((self.state / tick.scheduler.STORE_RELATIVE).exists())
+
+    # ------------------------------------------------------ permission decision
+
+    def test_permission_status_escalates_running_attempt_to_needs_decision(self):
+        self.authorize(starts=1)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        deadline = self.store.authorization()['deadlineAt']
+
+        self.status = 'permission'
+        report = self.run_tick('--execute')
+        facts, = report['reconciliation']
+        self.assertEqual(facts['decisionRequest'],
+                         {'ok': True, 'state': 'NeedsDecision', 'duplicate': False})
+        entry = self.check_state('NeedsDecision')
+        detail = entry['ledger']['transitions'][-1]['detail']
+        self.assertEqual(detail['validUntil'], deadline)
+        self.assertEqual(detail['options'], ['continue', 'keep_waiting'])
+        self.assertEqual(detail['card']['type'], 'permission')
+        self.assertEqual(detail['card']['recommended'], 'continue')
+        self.assertEqual(detail['card']['context'],
+                         {'worktreeId': 'repo-test::/test', 'terminalHandle': 'term'})
+
+        view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
+        item, = view['items']
+        self.assertEqual((item['state'], item['kind']), ('NeedsDecision', 'decision'))
+        self.assertEqual(item['decision']['type'], 'permission')
+        self.assertEqual(item['decision']['options'], ['continue', 'keep_waiting'])
+        self.assertEqual(item['decision']['recommended'], 'continue')
+        self.assertEqual(item['decision']['validUntil'], deadline)
+        self.assertEqual(item['decision']['context'],
+                         {'worktreeId': 'repo-test::/test', 'terminalHandle': 'term'})
+
+        # NeedsDecision is outside ACTIVE; the next tick neither re-reconciles nor refills.
+        again = self.run_tick('--execute')
+        self.assertEqual(again['reconciliation'], [])
+        self.assertEqual(len(self.creates), 1)
+
+    def test_permission_escalation_triggers_under_reconcile_only_with_store(self):
+        self.authorize(starts=1)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        self.status = 'permission'
+        report = self.run_reconcile_only()
+        self.assertEqual(report['reconciliation'][0]['decisionRequest']['state'], 'NeedsDecision')
+        self.check_state('NeedsDecision')
+
+    def test_permission_escalation_skips_without_an_unexpired_authorization(self):
+        self.authorize(starts=1)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        self.status = 'permission'
+        # Past the authorization deadline: escalating would record a decision
+        # whose validUntil is already past. Center drops it as expired and tick
+        # no longer reconciles NeedsDecision, so the attempt would be stranded.
+        self.advance(61)
+        report = self.run_reconcile_only()
+        self.assertEqual(report['reconciliation'][0]['agentStatus']['status'], 'permission')
+        self.assertNotIn('decisionRequest', report['reconciliation'][0])
+        self.check_state('Running')
+
+    def test_permission_escalation_skips_non_permission_and_non_running_agent(self):
+        self.authorize(starts=1)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        for status, is_running in (
+                ('working', True),
+                ('idle', True),
+                ('done', True),
+                ('permission', False),
+        ):
+            with self.subTest(status=status, is_running=is_running):
+                self.status = status
+                self.is_running_agent = is_running
+                with patch.object(tick.ops, 'request_decision',
+                                  wraps=tick.ops.request_decision) as req:
+                    report = self.run_tick('--execute')
+                self.assertEqual(req.call_count, 0)
+                self.assertNotIn('decisionRequest', report['reconciliation'][0])
+                self.check_state('Running')
+
+    def test_permission_escalation_skips_when_settle_changes_state_in_same_tick(self):
+        self.authorize(starts=1)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        self.status = 'permission'
+        self.identity = {'status': 'mismatch', 'poolId': 'pool'}
+        with patch.object(tick.ops, 'request_decision',
+                          wraps=tick.ops.request_decision) as req:
+            report = self.run_tick('--execute')
+        self.assertEqual(req.call_count, 0)
+        self.assertNotIn('decisionRequest', report['reconciliation'][0])
+        self.check_state('Reconciling')
+
+    def test_permission_escalation_skips_when_store_is_absent(self):
+        self.authorize(starts=1)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        self.status = 'permission'
+        # Dry-run leaves self.store=None and never escalates.
+        dry = self.run_tick()
+        self.assertEqual(dry['mode'], 'dry-run')
+        self.assertEqual(dry['reconciliation'][0]['agentStatus']['status'], 'permission')
+        self.assertNotIn('decisionRequest', dry['reconciliation'][0])
+        self.check_state('Running')
+
+    def test_permission_escalation_skips_reconcile_only_without_scheduler_store(self):
+        wt, base = self.make_repo()
+        ref = self.make_standalone_running(wt, base)
+        self.status = 'permission'
+        report = self.run_reconcile_only()
+        self.assertEqual(report['reconciliation'][0]['agentStatus']['status'], 'permission')
+        self.assertNotIn('decisionRequest', report['reconciliation'][0])
+        self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Running')
+        self.assertFalse((self.state / tick.scheduler.STORE_RELATIVE).exists())
+
+    def test_permission_escalation_on_ledger_only_attempt_when_store_exists(self):
+        self.authorize(starts=1)
+        wt, base = self.make_repo()
+        ref = self.make_standalone_running(wt, base)
+        self.status = 'permission'
+        report = self.run_reconcile_only()
+        self.assertEqual(report['reconciliation'][0]['decisionRequest'],
+                         {'ok': True, 'state': 'NeedsDecision', 'duplicate': False})
+        self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'NeedsDecision')
+        view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
+        item, = view['items']
+        self.assertEqual((item['state'], item['kind']), ('NeedsDecision', 'notification'))
+
+    def test_permission_escalation_ops_error_records_code_and_continues_reconcile(self):
+        self.authorize(starts=2)
+        self.run_tick('--execute')
+        self.check_state('Running')
+        # Add a second standalone Running attempt on issue 2 so reconcile loops over two tasks.
+        wt2, base2 = self.make_repo()
+        params2 = {
+            'repo': self.auth['repo'], 'name': 'issue-2-standalone',
+            'baseBranch': base2, 'linkedIssue': 2,
+            'linkedWorkItem': {'provider': 'github', 'type': 'issue', 'number': 2,
+                               'title': 'Issue 2',
+                               'url': 'https://github.com/example/project/issues/2',
+                               'repoId': 'repo-test'},
+            'linkedTaskSourceContext': {'kind': 'task-source', 'provider': 'github',
+                                        'hostId': 'local', 'projectId': 'project',
+                                        'repoId': 'repo-test',
+                                        'providerIdentity': self.auth['providerIdentity']},
+            'startupAgent': 'pi', 'startupPrompt': 'Implement and test',
+            'noParent': True, 'setupDecision': 'skip', 'activate': False,
+            'clientMutationId': 'standalone-2',
+        }
+        tree2 = dict(id='repo-test::/test-2', repoId='repo-test',
+                     createdWithAgent='pi', path=str(wt2),
+                     linkedWorkItem=params2['linkedWorkItem'],
+                     linkedTaskSourceContext=params2['linkedTaskSourceContext'])
+        ref2 = tick.ledger.attempt_ref(params2)
+        task2 = tick.ledger.task_record(params2, baseline={'sha': base2, 'source': 'pinned_base'})
+        tick.ledger.reserve(self.state, ref2, task2,
+                            {'origin': 'manual', 'runtimeId': 'rt'})
+        tick.ledger.starting(self.state, ref2)
+        tick.ledger.record_worktree(self.state, ref2, {
+            'ok': True, 'result': {'worktree': tree2, 'agentTerminalHandle': 'term-2'}})
+        tick.ledger.record_delivery(self.state, ref2, {
+            'verdict': 'development_started', 'evidence': {'reason': 'turn-observed'}})
+
+        tree1 = self.tree
+        orig_transport = self.transport
+
+        def multi_transport(metadata, runtime, method, params, timeout):
+            if method == 'worktree.show' and params.get('worktree') == 'id:repo-test::/test-2':
+                return {'ok': True, 'result': {'worktree': tree2}}
+            if method == 'terminal.list' and params.get('worktree') == 'id:repo-test::/test-2':
+                return {'ok': True, 'result': {
+                    'terminals': [{'worktreeId': 'repo-test::/test-2', 'handle': 'term-2'}],
+                    'truncated': False, 'hostScope': self.fake.worktrees['hostScope']}}
+            if method == 'terminal.show' and params.get('terminal') == 'term-2':
+                return {'ok': True, 'result': {
+                    'terminal': {'worktreeId': 'repo-test::/test-2', 'handle': 'term-2'}}}
+            if method == 'terminal.agentStatus' and params.get('terminal') == 'term-2':
+                return {'ok': True, 'result': {'agentStatus': {
+                    'handle': 'term-2', 'isRunningAgent': True, 'status': 'permission'}}}
+            self.tree = tree1
+            return orig_transport(metadata, runtime, method, params, timeout)
+
+        self.status = 'permission'
+        real_request = tick.ops.request_decision
+        calls = []
+
+        def flaky_request(*args, **kwargs):
+            calls.append(args[1])
+            if len(calls) == 1:
+                raise tick.ops.OpsError('decision_pending', 'injected')
+            return real_request(*args, **kwargs)
+
+        with patch.object(tick.ops, 'request_decision', side_effect=flaky_request):
+            report = tick.run(
+                ['--state-dir', str(self.state), '--metadata', 'fake',
+                 '--runtime-id', 'rt', '--reconcile-only'],
+                transport=multi_transport, clock=lambda: self.at,
+                monotonic=lambda: self.at / 1000, sleep=self.advance)
+        self.assertEqual(len(report['reconciliation']), 2)
+        self.assertEqual(report['reconciliation'][0]['decisionRequest'],
+                         {'code': 'decision_pending'})
+        self.assertEqual(report['reconciliation'][1]['decisionRequest'],
+                         {'ok': True, 'state': 'NeedsDecision', 'duplicate': False})

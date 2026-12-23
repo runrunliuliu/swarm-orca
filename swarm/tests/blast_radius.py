@@ -101,6 +101,9 @@ DOC_ONLY_TESTS: dict[str, str] = {
         "pins the repository's .gitleaks.toml scanner config by path; its reviewed rules and "
         "allowlist are asserted without the opt-in GITLEAKS scanner, so the module has no "
         "importable subject",
+    "core.test_task_tier":
+        "path-loads skills/auto-evolve/scripts/task_tier.py and rpc.py via importlib, so no "
+        "static import reaches the subject; PATH_MAP names both scripts explicitly",
 }
 
 # Modules under `tests/` that are code rather than fixtures. They are sources for the same reason
@@ -143,17 +146,30 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/docs/design/peer-swarm-board.md": ("core.test_peer_swarm_m0_docs",
                                               "core.test_peer_worker_board_block"),
     "swarm/docs/design/peer-swarm-m0-decisions.md": ("core.test_peer_swarm_m0_docs",),
+    # Explicit row for the #233 pilot entry point: the same-basename rule would already select
+    # its test, the row pins that intent so a rename cannot silently drop the mapping.
+    "swarm/delivery_closeout.py": ("core.test_delivery_closeout",),
     "swarm/skills/swarm-orchestration/": ("core.test_search_discipline_docs",
                                            "core.test_worker_brief_docs"),
     "swarm/skills/software-development/": ("core.test_search_discipline_docs",),
     "swarm/skills/test-discipline/": ("core.test_search_discipline_docs",),
     "swarm/skills/worktree-delivery/": ("core.test_search_discipline_docs",
-                                        "core.test_delivery_archive_docs"),
+                                        "core.test_delivery_archive_docs",
+                                        "core.test_delivery_closeout"),
     "swarm/skills/incident-triage/": ("core.test_incident_triage_skill", "core.test_search_discipline_docs"),
+    "swarm/skills/mentor-mode/": ("core.test_search_discipline_docs",),
     "swarm/skills/orca-local-redeploy/": ("core.test_search_discipline_docs",),
     "swarm/skills/auto-evolve/": ("core.test_auto_evolve", "core.test_auto_evolve_plan",
                                 "core.test_launch_delivery",
                                 "core.test_search_discipline_docs"),
+    # Longest-prefix wins, so these two file rows extend the shared auto-evolve radius with the
+    # module that path-loads them (`core.test_task_tier` via importlib, a DOC_ONLY_TESTS entry).
+    "swarm/skills/auto-evolve/scripts/task_tier.py": (
+        "core.test_auto_evolve", "core.test_auto_evolve_plan", "core.test_launch_delivery",
+        "core.test_search_discipline_docs", "core.test_task_tier"),
+    "swarm/skills/auto-evolve/scripts/rpc.py": (
+        "core.test_auto_evolve", "core.test_auto_evolve_plan", "core.test_launch_delivery",
+        "core.test_search_discipline_docs", "core.test_task_tier"),
     "swarm/tests/fixtures/launch-command/": ("core.test_launch_delivery",),
     # The launch-pin integration test loads these two by path in a Node subprocess, so no AST
     # import reaches them; a fixture-only diff must still run the module that reads them.

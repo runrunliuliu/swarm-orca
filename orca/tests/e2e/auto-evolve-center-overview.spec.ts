@@ -178,8 +178,18 @@ def delivery(iid, title, wtid, whead, **kw):
     return base
 
 def snapshot(mode):
+    runs, stops = RUNS, STOPS
     if mode == 'empty':
         items = []
+    elif mode == 'renew':
+        items = []
+        runs = [
+            {'repo': 'swarm-orca', 'project': 'swarm-orca', 'startsUsed': 5,
+             'maxStarts': 5, 'deadlineAt': now + 1 * DAY, 'paused': False},
+            {'repo': 'swarm-expired', 'project': 'swarm-expired', 'startsUsed': 2,
+             'maxStarts': 5, 'deadlineAt': now - 1000, 'paused': False},
+        ]
+        stops = []
     elif mode == 'reviews':
         items = [REVIEW]
     elif mode == 'decisions':
@@ -199,7 +209,7 @@ def snapshot(mode):
         ]
     else:
         items = [REVIEW, DECISION_A, DECISION_B] + NOTIFICATIONS
-    return {'runs': RUNS, 'stops': STOPS, 'items': items,
+    return {'runs': runs, 'stops': stops, 'items': items,
             'policies': POLICIES, 'report': REPORT}
 
 mode = 'mixed'
@@ -302,6 +312,58 @@ test('auto evolve center overview colors', async ({ orcaPage }, testInfo) => {
   await expect(
     orcaPage.getByText('Auto Evolve Center overview redesign', { exact: true })
   ).toBeVisible()
+})
+
+test('auto evolve renew authorization banner', async ({ orcaPage }, testInfo) => {
+  await orcaPage.evaluate(() =>
+    window.__store?.getState().updateSettings({ uiLanguage: 'en' })
+  )
+  setMode('renew')
+  await orcaPage.reload()
+  await orcaPage.waitForFunction(
+    () => window.__store?.getState().workspaceSessionReady === true,
+    null,
+    { timeout: 30_000 }
+  )
+  await openCenter(orcaPage)
+
+  // One banner per renewable run: exhausted and expired hints, and the strip
+  // copy stays suppressed while the overview owns the action.
+  await expect(
+    orcaPage.getByText(
+      'Start limit reached — confirm renewal to continue automatic processing.'
+    )
+  ).toBeVisible()
+  await expect(
+    orcaPage.getByText(
+      'Authorization expired — confirm renewal to resume automatic processing.'
+    )
+  ).toBeVisible()
+  await expect(
+    orcaPage.getByRole('button', { name: 'Renew authorization' })
+  ).toHaveCount(2)
+  await screenshot(orcaPage, testInfo, 'overview-renew-banners.png')
+
+  await orcaPage
+    .getByRole('button', { name: 'Renew authorization' })
+    .first()
+    .click()
+  await expect(
+    orcaPage.getByRole('button', { name: 'Confirm renewal' })
+  ).toBeVisible()
+  await expect(orcaPage.getByText(/maxStarts 5/)).toBeVisible()
+  await screenshot(orcaPage, testInfo, 'overview-renew-confirm.png')
+
+  // Back on the tasks tab the entry-bar strip keeps its own banners (not suppressed).
+  await orcaPage
+    .getByTestId('auto-evolve-entry-bar')
+    .getByRole('button', { name: 'All tasks' })
+    .click()
+  await expect(orcaPage.getByTestId('auto-evolve-entry-bar')).toBeVisible()
+  await expect(
+    orcaPage.getByRole('button', { name: 'Renew authorization' })
+  ).toHaveCount(2)
+  await screenshot(orcaPage, testInfo, 'entry-bar-renew-banners.png')
 })
 
 type StubAgentReport = {

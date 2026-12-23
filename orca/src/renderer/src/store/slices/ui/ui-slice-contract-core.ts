@@ -51,6 +51,24 @@ export type OpenAgentSendPopoverTargetModeArgs = {
   onPromptDelivered?: () => void
 }
 
+export type AutoEvolveReturnLocation = {
+  view: Exclude<UiViewHistory, 'tasks'>
+  worktreeId: string | null
+  tabType: AppState['activeTabType']
+  terminalTabId: string | null
+  terminalLeafId: string | null
+  label: string | null
+}
+
+export type AutoEvolveTaskPageNavigation = {
+  view: 'overview' | 'decisions' | 'reviews' | 'goals'
+  decisionKey?: string
+  decisionSignature?: string
+  decisionQuestion?: string
+  openEvidence?: boolean
+  returnLocation?: AutoEvolveReturnLocation
+}
+
 export type TaskPageData = {
   preselectedRepoId?: string
   prefilledName?: string
@@ -69,6 +87,8 @@ export type TaskPageData = {
   autoEvolveGoalsRepoId?: string
   /** Deep-link directly to an Auto Evolve Center subview (e.g. from attention overlay or sidebar). */
   autoEvolveView?: 'overview' | 'goals' | 'decisions' | 'reviews' | 'notifications' | 'activity' | 'discovery'
+  /** Issue #393: deep-link into Tasks → Auto Evolve with target decision key and return location. */
+  autoEvolveNavigation?: AutoEvolveTaskPageNavigation
 }
 
 export type NewWorkspaceDraft = {

@@ -11,12 +11,16 @@ import {
   activePolicies,
   centerRunState,
   decisionGroupActionable,
+  decisionGroupSignature,
   deniedChoices,
   eligibleRuns,
+  evaluateRequestedDecision,
   formatCenterAge,
   formatCenterDuration,
   formatCenterRemaining,
   groupDecisionItems,
+  isDecisionOptionSubmittable,
+  isDecisionScopeLockedToOnce,
   itemReady,
   partitionCenterItems,
   policyPreview,
@@ -147,6 +151,109 @@ describe('partitionCenterItems / groupDecisionItems', () => {
     const groups = groupDecisionItems([makeItem({ decision: undefined })])
     expect(groups).toHaveLength(0)
   })
+
+  it('passes decision.context through grouping and reflects context changes in signature', () => {
+    const context = {
+      worktreeId: 'repo-a::/tmp/wt-419',
+      terminalHandle: 'term_419',
+      agentStatus: { status: 'permission' }
+    }
+    const streams = partitionCenterItems(
+      makeSnapshot({
+        items: [
+          makeItem({
+            id: 'perm-1',
+            decision: makeDecision({
+              key: 'perm-key',
+              type: 'permission',
+              options: ['continue', 'keep_waiting'],
+              recommended: 'continue',
+              context
+            })
+          })
+        ]
+      })
+    )
+    expect(streams.decisionGroups).toHaveLength(1)
+    expect(streams.decisionGroups[0]?.decision.context).toEqual(context)
+
+    const changed = groupDecisionItems([
+      makeItem({
+        id: 'perm-1',
+        decision: makeDecision({
+          key: 'perm-key',
+          type: 'permission',
+          options: ['continue', 'keep_waiting'],
+          recommended: 'continue',
+          context: { ...context, terminalHandle: 'term_other' }
+        })
+      })
+    ])[0]
+    expect(decisionGroupSignature(changed)).not.toBe(
+      decisionGroupSignature(streams.decisionGroups[0])
+    )
+  })
+
+  it('locks permission decisions to once scope and marks keep_waiting non-submittable', () => {
+    const permissionGroup = groupDecisionItems([
+      makeItem({
+        repo: 'repo-a',
+        decision: makeDecision({
+          key: 'perm-1',
+          type: 'permission',
+          options: ['continue', 'keep_waiting'],
+          recommended: 'continue'
+        })
+      })
+    ])[0]
+    expect(isDecisionScopeLockedToOnce(permissionGroup.decision)).toBe(true)
+    expect(isDecisionOptionSubmittable(permissionGroup.decision, 'continue')).toBe(true)
+    expect(isDecisionOptionSubmittable(permissionGroup.decision, 'keep_waiting')).toBe(false)
+    expect(isDecisionOptionSubmittable(makeDecision({ type: 'technical' }), 'keep_waiting')).toBe(
+      true
+    )
+
+    const avail = scopeAvailability(permissionGroup, [makeRun({ repo: 'repo-a' })], NOW)
+    expect(avail).toEqual({
+      once: { available: true, projects: [] },
+      project: { available: false, projects: [] },
+      all: { available: false, projects: [] },
+      deny: { available: false, projects: [] }
+    })
+  })
+})
+
+describe('evaluateRequestedDecision', () => {
+  const groups = groupDecisionItems([
+    makeItem({ id: 'a', decision: makeDecision({ key: 'k1' }) }),
+    makeItem({ id: 'b', decision: makeDecision({ key: 'k2', question: 'Other?' }) })
+  ])
+
+  it('matches a live unexpired group and never falls back to another', () => {
+    const evaluation = evaluateRequestedDecision(groups, { key: 'k1' }, NOW)
+    expect(evaluation.status).toBe('matched')
+    expect(evaluateRequestedDecision(groups, { key: 'gone' }, NOW).status).toBe('missing')
+  })
+
+  it('reports expired and signature drift instead of matching', () => {
+    const expired = groupDecisionItems([
+      makeItem({ decision: makeDecision({ key: 'k3', validUntil: NOW - 1 }) })
+    ])
+    expect(
+      evaluateRequestedDecision(expired, { key: 'k3' }, NOW).status
+    ).toBe('expired')
+    const group = groups[0]
+    const signature = decisionGroupSignature(group)
+    expect(evaluateRequestedDecision(groups, { key: 'k1', signature }, NOW).status).toBe(
+      'matched'
+    )
+    const drifted = groupDecisionItems([
+      makeItem({ id: 'a2', decision: makeDecision({ key: 'k1' }) })
+    ])[0]
+    expect(
+      evaluateRequestedDecision([drifted], { key: 'k1', signature }, NOW).status
+    ).toBe('changed')
+  })
 })
 
 describe('fail-closed readiness', () => {
@@ -177,11 +284,12 @@ describe('scopeAvailability / policyPreview', () => {
     makeItem({ id: 'i2', repo: 'repo-b', decision: makeDecision() })
   ])[0]
 
-  it('excludes paused and expired runs from eligibility', () => {
+  it('excludes paused, expired and policy-blocked runs from eligibility', () => {
     const runs = [
       makeRun({ repo: 'repo-a' }),
       makeRun({ repo: 'repo-b', paused: true }),
-      makeRun({ repo: 'repo-c', deadlineAt: NOW - 1 })
+      makeRun({ repo: 'repo-c', deadlineAt: NOW - 1 }),
+      makeRun({ repo: 'repo-d', paused: false, policyBlocked: true })
     ]
     expect(eligibleRuns(runs, NOW).map((r) => r.repo)).toEqual(['repo-a'])
   })
@@ -429,3 +537,4 @@ describe('formatCenterAge / formatCenterDuration', () => {
     expect(formatCenterDuration(3_840_000)).toBe('1h 4m')
   })
 })
+

@@ -13,7 +13,14 @@ import {
   type TaskWorkbenchDeliverAgentField
 } from './task-workbench-deliver-agent-row'
 import { useTaskWorkbenchDeliverModelValue } from './task-workbench-deliver-model-value'
+import {
+  TaskWorkbenchDeliverHeadDriftSection,
+  useTaskWorkbenchDeliverHeadDriftIds,
+  type TaskWorkbenchDeliverHeadDrift
+} from './task-workbench-deliver-head-drift'
 import { useTaskWorkbenchDeliverConfirmFit } from '@/hooks/use-task-workbench-deliver-confirm-fit'
+
+export type { TaskWorkbenchDeliverHeadDrift }
 
 /**
  * The delivery confirmation every entry opens (README §7.11.3 rules 2, 3, 6,
@@ -72,6 +79,9 @@ export type TaskWorkbenchDeliverConfirmValue = {
   /** The agent the picker submitted (issue #250). Absent means the launcher
    *  keeps its own resolution — the same path as before the picker existed. */
   agent?: TuiAgent
+  /** Present only when `headDrift` was shown and explicitly confirmed by the
+   *  operator (issue #381); carries the live HEAD that was acknowledged. */
+  confirmedLiveHead?: string
 }
 
 export type TaskWorkbenchDeliverConfirmProps = {
@@ -88,6 +98,10 @@ export type TaskWorkbenchDeliverConfirmProps = {
   /** Rows of the `注意` line. Empty today (§7.11.6): the panel then renders
    *  nothing for it — not an empty box and not a "no warnings" claim. */
   attention?: readonly TaskWorkbenchDeliverConfirmNotice[]
+  /** When set, the workspace HEAD moved after an accepted review (issue #381):
+   *  the panel displays both short SHAs and requires explicit acknowledgement
+   *  before submit is enabled. */
+  headDrift?: TaskWorkbenchDeliverHeadDrift
   /** The agent picker and its per-agent model rows (issues #244, #250).
    *  `agents` are the executing host's detected-and-enabled agents; the picker
    *  opens on `resolvedAgent` — the launcher's own resolution — and each
@@ -154,6 +168,7 @@ export function TaskWorkbenchDeliverConfirm({
   defaultTargetBranch,
   issueNumber,
   attention = NO_NOTICES,
+  headDrift,
   agentField,
   submitting = false,
   onModelRetry,
@@ -173,6 +188,8 @@ export function TaskWorkbenchDeliverConfirm({
   const [mergePullRequest, setMergePullRequest] = React.useState(true)
   const [closeIssue, setCloseIssue] = React.useState(issueNumber !== undefined)
   const [archiveAfter, setArchiveAfter] = React.useState(false)
+  const [confirmedDriftKey, setConfirmedDriftKey] = React.useState<string | null>(null)
+  const headDriftIds = useTaskWorkbenchDeliverHeadDriftIds()
   // The pick opens on the launcher's own resolution (issue #250); `undefined`
   // means "not chosen" — possible only when the default agent is `blank`, and
   // submit then omits `agent` so the launcher reports its usual `no-agent`.
@@ -183,7 +200,7 @@ export function TaskWorkbenchDeliverConfirm({
     useTaskWorkbenchDeliverModelValue(agentField, agent)
   const branchInputRef = React.useRef<HTMLInputElement | null>(null)
   const panelRef = React.useRef<HTMLDivElement | null>(null)
-  const fittedTop = useTaskWorkbenchDeliverConfirmFit(panelRef, style?.top)
+  const fittedStyle = useTaskWorkbenchDeliverConfirmFit(panelRef, style)
 
   // Escape closes like Cancel (README §7.11.3 rule 2 — a popover the reader can
   // dismiss without hunting for the mouse). Listening on the window keeps that
@@ -210,8 +227,11 @@ export function TaskWorkbenchDeliverConfirm({
     defaultTargetBranch.trim() !== '' &&
     targetBranch === defaultTargetBranch
 
+  const driftKey = headDrift ? `${headDrift.reviewedHead}:${headDrift.liveHead}` : null
+  const headDriftConfirmed = driftKey !== null && confirmedDriftKey === driftKey
   const branchMissing = targetBranch.trim() === ''
-  const submitBlocked = branchMissing || submitting
+  const headDriftUnconfirmed = headDrift !== undefined && !headDriftConfirmed
+  const submitBlocked = branchMissing || headDriftUnconfirmed || submitting
 
   // The model row belongs to the picked agent (issue #250): switching agents
   // swaps the candidate list and re-prefills that agent's persisted default —
@@ -251,6 +271,9 @@ export function TaskWorkbenchDeliverConfirm({
       selectedModelField.state !== 'loading' &&
       agent !== undefined
         ? { model: model.trim(), modelAgent: agent }
+        : {}),
+      ...(headDrift !== undefined && headDriftConfirmed
+        ? { confirmedLiveHead: headDrift.liveHead }
         : {})
     })
   }
@@ -259,7 +282,7 @@ export function TaskWorkbenchDeliverConfirm({
     <div
       ref={panelRef}
       data-testid="task-workbench-deliver-confirm"
-      style={fittedTop === undefined ? style : { ...style, top: fittedTop }}
+      style={fittedStyle === undefined ? style : { ...style, ...fittedStyle }}
       className={cn(
         'z-[60] flex max-h-[calc(100vh-1rem)] w-[440px] max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg border border-black/14 bg-[rgba(255,255,255,0.94)] text-popover-foreground shadow-[0_16px_36px_rgba(0,0,0,0.24),inset_0_1px_0_rgba(255,255,255,0.14)] backdrop-blur-2xl dark:border-white/14 dark:bg-[rgba(0,0,0,0.86)] dark:shadow-[0_20px_44px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.04)]',
         className
@@ -467,6 +490,17 @@ export function TaskWorkbenchDeliverConfirm({
             ) : null}
           </div>
 
+          {/* Issue #381: explicit acknowledgement when an Accepted workspace's
+              HEAD moved after review. */}
+          {headDrift ? (
+            <TaskWorkbenchDeliverHeadDriftSection
+              headDrift={headDrift}
+              confirmed={headDriftConfirmed}
+              ids={headDriftIds}
+              onConfirmedChange={(next) => setConfirmedDriftKey(next ? driftKey : null)}
+            />
+          ) : null}
+
           {/* Rule 6: stated, never intercepted. Today the projection has no
               source for it, so this block does not render at all. */}
           {attention.length > 0 ? (
@@ -514,7 +548,13 @@ export function TaskWorkbenchDeliverConfirm({
             size="xs"
             data-testid="task-workbench-deliver-submit"
             disabled={submitBlocked}
-            aria-describedby={branchMissing ? REQUIRED_ID : undefined}
+            aria-describedby={
+              branchMissing
+                ? REQUIRED_ID
+                : headDriftUnconfirmed
+                  ? headDriftIds.labelId
+                  : undefined
+            }
           >
             {translate(confirmKeys('start'), 'Start delivery')}
           </Button>

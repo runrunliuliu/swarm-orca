@@ -70,8 +70,6 @@ class GoalsStoreTests(LifecycleCase):
 
     def test_normalization_refusals(self):
         bad_goal_lists = (
-            [{'id': 'g', 'title': 't', 'priority': 'P2',
-              'match': {'labels': [], 'keywords': []}}],
             [{'id': 'g', 'title': 't', 'priority': 'P9',
               'match': {'keywords': ['x']}}],
             [{'id': 'g', 'title': 't', 'priority': 'P2',
@@ -89,6 +87,34 @@ class GoalsStoreTests(LifecycleCase):
             with self.subTest(payload=payload):
                 with self.assertRaises(goals.GoalsError):
                     goals.normalize_goals(payload)
+
+    def test_keywords_only_and_empty_match_remain_compatible_but_marked_deprecated(self):
+        entries = [
+            {'id': 'g-old', 'title': 'Old keyword goal', 'priority': 'P2',
+             'match': {'keywords': ['hot path']}},
+            {'id': 'g-semantic', 'title': 'Semantic goal', 'priority': 'P1',
+             'match': {}},
+        ]
+        normalized = goals.normalize_goals(entries)
+        self.assertEqual(normalized[0]['match']['labels'], [])
+        self.assertEqual(normalized[0]['match']['keywords'], ['hot path'])
+        self.assertEqual(normalized[0]['match']['deprecated'], ['keywords'])
+        self.assertEqual(normalized[1]['match']['labels'], [])
+        self.assertEqual(normalized[1]['match']['keywords'], [])
+        # A keywords-only stored document still loads normally.
+        goals.save(self.root, entries, at=NOW)
+        document, error = goals.load_for_plan(self.root)
+        self.assertIsNone(error)
+        self.assertEqual([g['id'] for g in document['goals']], ['g-old', 'g-semantic'])
+
+    def test_load_for_plan_reads_the_store_once(self):
+        goals.save(self.root, [goal('g1', keywords=['x'])], at=NOW)
+        from unittest import mock
+        with mock.patch.object(goals, '_read_store', wraps=goals._read_store) as reader:
+            document, error = goals.load_for_plan(self.root)
+        self.assertIsNone(error)
+        self.assertEqual(document['version'], 1)
+        self.assertEqual(reader.call_count, 1)
 
     def test_corrupt_store_is_a_goals_error_not_a_silent_empty(self):
         (self.root / 'goals.json').write_text('{not json')
@@ -192,21 +218,77 @@ class GoalsPlanTests(unittest.TestCase):
         self.assertEqual(section['counts']['matchedAdmitted'], 1)
         self.assertEqual(section['counts']['headChanged'], 3)
 
-    def test_keyword_match_uses_title_and_body(self):
-        snap = snapshot(issues=[issue(1),
-                                issue(2, title='Refactor the scheduler hot path',
-                                      body='Acceptance:\n- faster ticks')])
-        document = goals_doc(goal('g-speed', keywords=['hot path']))
-        plan = planner.build_plan(snap, goals=document)
-        self.assertEqual(ranking_row(plan, 2)['goalRank'], 1)
+    def test_keywords_no_longer_match_and_agent_annotation_does(self):
+        snap = snapshot(issues=[
+            issue(1),
+            issue(2, title='Refactor the scheduler hot path',
+                  body='Acceptance:\n- faster ticks',
+                  goalJudgement={'goalId': 'g-agent', 'reason': 'serves speed',
+                                 'judgedAt': NOW, 'goalsVersion': 7}),
+        ])
+        keyword_only = goals_doc(goal('g-speed', keywords=['hot path']))
+        plan = planner.build_plan(snap, goals=keyword_only)
+        self.assertEqual([row['issue'] for row in plan['goals']['ranking']], [1, 2])
+        self.assertEqual(ranking_row(plan, 2)['matchedGoals'], [])
+        self.assertEqual(plan['goals']['counts']['matchedAdmitted'], 0)
+
+        annotated = goals_doc(goal('g-agent', title='Speed'))
+        plan = planner.build_plan(snap, goals=annotated)
+        self.assertEqual([row['issue'] for row in plan['goals']['ranking']], [2, 1])
+        self.assertEqual(ranking_row(plan, 2)['primaryGoal']['id'], 'g-agent')
         self.assertEqual(ranking_row(plan, 2)['matchedGoals'][0]['via'],
-                         ['keyword:hot path'])
+                         ['agent:serves speed'])
+        # A pure semantic goal (match: {}) participates only via annotation.
+        pure = goals_doc(goal('g-agent', title='Speed', labels=[]))
+        plan = planner.build_plan(snap, goals=pure)
+        self.assertEqual(ranking_row(plan, 2)['primaryGoal']['id'], 'g-agent')
+
+    def test_annotation_for_a_different_goals_version_is_ignored(self):
+        snap = snapshot(issues=[
+            issue(1),
+            issue(2, goalJudgement={'goalId': 'g-real', 'reason': 'old verdict',
+                                    'judgedAt': NOW, 'goalsVersion': 6}),
+        ])
+        plan = planner.build_plan(snap, goals=goals_doc(
+            goal('g-real', title='Real', labels=[])))
+        self.assertEqual(ranking_row(plan, 2)['matchedGoals'], [])
+        self.assertEqual(plan['goals']['counts']['matchedAdmitted'], 0)
+        # A matching version (or a legacy annotation without goalsVersion)
+        # still matches.
+        current = snapshot(issues=[
+            issue(1),
+            issue(2, goalJudgement={'goalId': 'g-real', 'reason': 'current',
+                                    'judgedAt': NOW, 'goalsVersion': 7}),
+        ])
+        plan = planner.build_plan(current, goals=goals_doc(
+            goal('g-real', title='Real', labels=[])))
+        self.assertEqual(ranking_row(plan, 2)['primaryGoal']['id'], 'g-real')
+        legacy = snapshot(issues=[
+            issue(1),
+            issue(2, goalJudgement={'goalId': 'g-real', 'reason': 'legacy',
+                                    'judgedAt': NOW}),
+        ])
+        plan = planner.build_plan(legacy, goals=goals_doc(
+            goal('g-real', title='Real', labels=[])))
+        self.assertEqual(ranking_row(plan, 2)['primaryGoal']['id'], 'g-real')
+
+    def test_agent_annotation_for_unknown_goal_id_is_ignored(self):
+        snap = snapshot(issues=[
+            issue(1),
+            issue(2, goalJudgement={'goalId': 'g-missing', 'reason': 'invented',
+                                    'judgedAt': NOW, 'goalsVersion': 7}),
+        ])
+        plan = planner.build_plan(snap, goals=goals_doc(
+            goal('g-real', title='Real', labels=[])))
+        self.assertEqual(ranking_row(plan, 2)['matchedGoals'], [])
+        self.assertEqual(plan['goals']['counts']['matchedAdmitted'], 0)
 
     def test_deferred_hit_sinks_below_unmatched(self):
         snap = snapshot(issues=[issue(1, labels=['agent-ready', 'frozen']),
-                                issue(2), issue(3)])
+                                issue(2),
+                                issue(3, labels=['agent-ready', 'gamma'])])
         document = goals_doc(
-            goal('g-active', priority='P0', keywords=['issue 3']),
+            goal('g-active', priority='P0', labels=['gamma']),
             goal('g-frozen', labels=['frozen'], deferred=True,
                  reason='wait for upstream'))
         plan = planner.build_plan(snap, goals=document)
@@ -219,11 +301,10 @@ class GoalsPlanTests(unittest.TestCase):
 
     def test_goals_never_admit_excluded_or_waiting_items(self):
         snap = snapshot(issues=[
-            issue(1, labels=['agent-ready', 'blocked']),
-            issue(2, labels=['agent-ready'], assignees=['alice']),
-            issue(3, labels=['agent-ready', 'backend'])])
-        document = goals_doc(goal('g-all', priority='P0',
-                                  keywords=['issue 1', 'issue 2', 'issue 3']))
+            issue(1, labels=['agent-ready', 'blocked', 'common']),
+            issue(2, labels=['agent-ready', 'common'], assignees=['alice']),
+            issue(3, labels=['agent-ready', 'backend', 'common'])])
+        document = goals_doc(goal('g-all', priority='P0', labels=['common']))
         plan = planner.build_plan(snap, goals=document)
         for number in (1, 2):
             row = ranking_row(plan, number)
@@ -254,14 +335,90 @@ class GoalsPlanTests(unittest.TestCase):
         self.assertEqual(ranking_row(plan, 2)['primaryGoal']['id'], 'g-mid')
         self.assertEqual(ranking_row(plan, 1)['primaryGoal']['id'], 'g-low')
 
+    def test_agent_ranking_annotation_drives_goal_rank_in_observe_mode(self):
+        snap = snapshot(issues=[issue(1), issue(2), issue(3)])
+        snap['goalRanking'] = [
+            {'issue': 3, 'reason': 'unblocks the batch'},
+            {'issue': 1, 'reason': 'baseline'},
+            {'issue': 2, 'reason': 'baseline'}]
+        snap['goalRank'] = {'status': 'ok', 'source': 'agent',
+                            'goalsVersion': 7, 'reason': None,
+                            'calls': 1, 'cached': 0}
+        document = goals_doc(goal('g-all', priority='P0', labels=['agent-ready']))
+        plan = planner.build_plan(snap, goals=document)
+        section = plan['goals']
+        self.assertEqual(section['rankingSource'], 'agent')
+        self.assertEqual([row['issue'] for row in section['ranking']], [3, 1, 2])
+        self.assertEqual(ranking_row(plan, 3)['goalRank'], 1)
+        self.assertEqual(ranking_row(plan, 3)['baselineRank'], 3)
+        self.assertEqual(ranking_row(plan, 3)['headChange'], 'promoted')
+        self.assertEqual(ranking_row(plan, 3)['rankReason'], 'unblocks the batch')
+        # The rule baseline still decides the launch in observe mode.
+        self.assertEqual(plan['recommended']['issue'], 1)
+
+    def test_agent_ranking_missing_tail_and_stale_version_fall_back(self):
+        document = goals_doc(goal('g-all', labels=['agent-ready']))
+        # An annotation that names only part of the eligible set appends the
+        # rest in baseline order at replay time.
+        partial = snapshot(issues=[issue(1), issue(2), issue(3)])
+        partial['goalRanking'] = [{'issue': 3, 'reason': 'agent pick'}]
+        partial['goalRank'] = {'status': 'ok', 'source': 'agent',
+                               'goalsVersion': 7}
+        plan = planner.build_plan(partial, goals=document)
+        self.assertEqual(plan['goals']['rankingSource'], 'agent')
+        self.assertEqual([row['issue'] for row in plan['goals']['ranking']],
+                         [3, 1, 2])
+        self.assertIsNone(ranking_row(plan, 1)['rankReason'])
+        # A goalsVersion mismatch makes the stored order stale: it is ignored
+        # and the failed/stale attempt reports baseline_fallback.
+        stale = snapshot(issues=[issue(1), issue(2), issue(3)])
+        stale['goalRanking'] = [{'issue': 3, 'reason': 'old version'}]
+        stale['goalRank'] = {'status': 'ok', 'source': 'agent',
+                             'goalsVersion': 6}
+        plan = planner.build_plan(stale, goals=document)
+        self.assertEqual(plan['goals']['rankingSource'], 'baseline_fallback')
+        # No goal hits at all here, so the deterministic order is baseline.
+        self.assertEqual([row['issue'] for row in plan['goals']['ranking']],
+                         [1, 2, 3])
+
+    def test_baseline_fallback_marker_without_annotation_keeps_class_order(self):
+        snap = snapshot(issues=[issue(1), issue(2, labels=['agent-ready', 'p0']),
+                                issue(3, labels=['agent-ready', 'backend'])])
+        snap['goalRank'] = {'status': 'failed', 'source': 'baseline_fallback',
+                            'goalsVersion': 7, 'reason': 'UNKNOWN: timeout',
+                            'calls': 1, 'cached': 0}
+        document = goals_doc(goal('g-backend', priority='P0',
+                                  labels=['backend']))
+        plan = planner.build_plan(snap, goals=document)
+        section = plan['goals']
+        self.assertEqual(section['rankingSource'], 'baseline_fallback')
+        # The deterministic class ordering still applies; only the source
+        # label records that the agent order was unavailable.
+        self.assertEqual([row['issue'] for row in section['ranking']], [3, 2, 1])
+        self.assertIsNone(ranking_row(plan, 3)['rankReason'])
+
+    def test_snapshot_without_rank_fields_reports_baseline(self):
+        snap = snapshot(issues=[issue(1), issue(2, labels=['agent-ready', 'backend'])])
+        plan = planner.build_plan(snap, goals=goals_doc(
+            goal('g-backend', priority='P0', labels=['backend'])))
+        self.assertEqual(plan['goals']['rankingSource'], 'baseline')
+        self.assertEqual(ranking_row(plan, 2)['goalRank'], 1)
+        # Malformed annotations are refused at normalization, not ignored.
+        with self.assertRaises(planner.PlanError):
+            planner.build_plan(snapshot(
+                issues=[issue(1)],
+                goalRanking=[{'issue': 1, 'reason': 'x'},
+                             {'issue': 1, 'reason': 'dup'}]))
+
     def test_snapshot_cli_replays_goals_file(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             snap_path = root / 'snapshot.json'
-            snap_path.write_text(json.dumps(snapshot(issues=[issue(1), issue(2)])))
+            snap_path.write_text(json.dumps(snapshot(issues=[
+                issue(1), issue(2, labels=['agent-ready', 'priority'])])))
             goals_path = root / 'goals.json'
             goals_path.write_text(json.dumps({'goals': [
-                goal('g2', priority='P0', keywords=['issue 2'])]}))
+                goal('g2', priority='P0', labels=['priority'])]}))
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(planner.main([
@@ -296,13 +453,14 @@ class GoalsPlanTests(unittest.TestCase):
 
 class GoalsComparisonReadTests(LifecycleCase):
     def test_read_latest_comparison_uses_newest_snapshot(self):
-        goals.save(self.root, [goal('g1', keywords=['issue 2'])],
+        goals.save(self.root, [goal('g1', labels=['priority'])],
                    at=NOW, repo='id:repo-test')
         old = self.root / 'snapshot-aaa.json'
         new = self.root / 'snapshot-bbb.json'
         old.write_text(json.dumps({'snapshot': snapshot(issues=[issue(1)])}))
-        new.write_text(json.dumps({'snapshot': snapshot(issues=[issue(1), issue(2)]),
-                                   'plan': {'status': 'ready'}}))
+        new.write_text(json.dumps({'snapshot': snapshot(issues=[
+            issue(1), issue(2, labels=['agent-ready', 'priority'])]),
+            'plan': {'status': 'ready'}}))
         comparison = goals.read_latest_comparison(self.root)
         self.assertEqual(comparison['snapshotPath'], 'snapshot-bbb.json')
         self.assertEqual(comparison['status'], 'active')

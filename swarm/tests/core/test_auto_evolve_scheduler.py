@@ -851,3 +851,341 @@ class SchedulerTests(LifecycleCase):
                 expected_provider_identity=self.grant['provider_identity'],
                 at=self.at + 12 * 3_600_000)
         self.assertEqual([s['code'] for s in store.active_stops()], ['user_pause'])
+
+    def _ledger_snapshots(self, root, issue_number):
+        import auto_evolve_lifecycle as lifecycle
+        key = lifecycle.task_key(self.grant['repo'], self.grant['provider_identity'], issue_number)
+        task_dir = root / 'ledger' / 'tasks' / key
+        if not task_dir.is_dir():
+            return []
+        return [e for e in lifecycle._events(task_dir) if e['kind'] == 'snapshot']
+
+    def test_launch_and_quota_blocked_paths_record_ledger_snapshots_idempotently(self):
+        # 1. Launch path records opening snapshot in the ledger.
+        self.data['quotaDecision']['poolSnapshots']['pool']['observationIsAttributed'] = True
+        launched = self.tick()
+        self.assertEqual(launched['action'], 'launched')
+        opening_events = self._ledger_snapshots(self.root, 1)
+        self.assertEqual(len(opening_events), 1)
+        self.assertEqual(opening_events[0]['phase'], 'opening')
+        snap = opening_events[0]['snapshot']
+        self.assertIs(snap['isStale'], False)
+        self.assertEqual(snap['observedAt'], self.at)
+        self.assertIs(snap['observationIsAttributed'], True)
+        self.assertEqual(snap['activeInFlight'], 0)
+        self.assertEqual(len(snap['windows']), 2)
+
+        # Settling the launched attempt with a fresh snapshot records a closing snapshot.
+        self.at += 10_000
+        self.data = queue(1, 2, at=self.at)
+        self.data['quotaDecision']['poolSnapshots']['pool']['observationIsAttributed'] = True
+        self.tick(facts={'settlements': [{
+            'attemptId': launched['attemptId'], 'to': 'Failed', 'reason': 'boom'}]})
+        all_events = self._ledger_snapshots(self.root, 1)
+        self.assertEqual([e['phase'] for e in all_events], ['opening', 'closing'])
+
+        # 2. Quota-blocked path (window_below_reserve) records closing snapshot without
+        #    acquiring claim.json, and replaying the same blocked tick is idempotent.
+        blocked_root = self.root / 'blocked-reserve'
+        blocked_data = queue(1, 2, at=self.at)
+        pool = blocked_data['quotaDecision']['poolSnapshots']['pool']
+        pool['observationIsAttributed'] = True
+        pool['primaryWindow'] = window(75, 300, self.at + 3_600_000, self.at)
+        store = scheduler.open_store(blocked_root, clock=lambda: self.at)
+        store.authorize(**self.grant)
+        first = store.tick(lambda: blocked_data, runtime_id='runtime-test', launch=self.launch)
+        second = store.tick(lambda: blocked_data, runtime_id='runtime-test', launch=self.launch)
+        self.assertEqual((first['action'], first['reason']), ('paused', 'window_below_reserve'))
+        self.assertEqual((second['action'], second['reason']), ('paused', 'window_below_reserve'))
+        blocked_events = self._ledger_snapshots(blocked_root, 1)
+        self.assertEqual(len(blocked_events), 1)
+        self.assertEqual(blocked_events[0]['phase'], 'closing')
+        import auto_evolve_lifecycle as lifecycle
+        key = lifecycle.task_key(self.grant['repo'], self.grant['provider_identity'], 1)
+        self.assertFalse((blocked_root / 'ledger' / 'tasks' / key / 'claim.json').exists())
+
+        # 3. Plan-level stale snapshot also records closing snapshot and stays idempotent.
+        stale_root = self.root / 'blocked-stale'
+        stale_data = queue(1, 2, at=self.at)
+        stale_data['quotaDecision']['poolSnapshots']['pool']['isStale'] = True
+        stale_store = scheduler.open_store(stale_root, clock=lambda: self.at)
+        stale_store.authorize(**self.grant)
+        stale_first = stale_store.tick(lambda: stale_data, runtime_id='runtime-test', launch=self.launch)
+        stale_second = stale_store.tick(lambda: stale_data, runtime_id='runtime-test', launch=self.launch)
+        self.assertEqual(stale_first['action'], 'no_launch')
+        self.assertEqual(stale_second['action'], 'no_launch')
+        stale_events = self._ledger_snapshots(stale_root, 1)
+        self.assertEqual(len(stale_events), 1)
+        self.assertEqual(stale_events[0]['phase'], 'closing')
+        self.assertIs(stale_events[0]['snapshot']['isStale'], True)
+
+        # 4. Missing poolSnapshot never fabricates a snapshot event.
+        missing_root = self.root / 'missing-snapshot'
+        missing_data = queue(1, 2, at=self.at)
+        missing_data['quotaDecision']['poolSnapshots'].pop('pool')
+        missing_store = scheduler.open_store(missing_root, clock=lambda: self.at)
+        missing_store.authorize(**self.grant)
+        missing_store.tick(lambda: missing_data, runtime_id='runtime-test', launch=self.launch)
+        self.assertEqual(self._ledger_snapshots(missing_root, 1), [])
+
+    def test_record_launch_keeps_runtime_recovery_on_receipt_update(self):
+        store = self.store()
+        launched = store.tick(
+            self.data, runtime_id='runtime-test',
+            launch=lambda request: {
+                'status': 'started',
+                'identity': {'status': 'verified', 'poolId': 'pool'},
+                'worktree': {'id': 'wt-1', 'agentTerminalHandle': 'term-1'},
+                'delivery': {'verdict': 'development_started'},
+            })
+        aid = launched['attemptId']
+        store.rebind_runtime(
+            runtime_id='runtime-next', actor='operator', reason='restart',
+            expected_repo=self.grant['repo'],
+            expected_provider_identity=self.grant['provider_identity'],
+            at=self.at + 100)
+        store.record_runtime_recovery(
+            aid, runtime_id='runtime-next', previous_runtime_id='runtime-test',
+            evidence={'workspace': 'wt-1'}, at=self.at + 200)
+        store.record_launch(
+            aid, {'status': 'unconfirmed', 'identity': {'status': 'unconfirmed'},
+                  'worktree': {'id': 'wt-1', 'agentTerminalHandle': 'term-1'}},
+            at=self.at + 300)
+        row = store.attempt(aid)
+        self.assertEqual(row['identityStatus'], 'unconfirmed')
+        self.assertEqual(row['worktree']['runtimeRecovery']['runtimeId'], 'runtime-next')
+        self.assertEqual(
+            row['worktree']['runtimeRecovery']['previousRuntimeId'], 'runtime-test')
+
+    @staticmethod
+    def _devin_pool(at=NOW, *, primary_used=20, secondary_used=40,
+                    admission_windows=True, **overrides):
+        pool = {
+            'poolId': 'devin_code_plan',
+            'observedAt': at,
+            'source': 'live_quota',
+            'isStale': False,
+            'observationIsAttributed': True,
+            'activeInFlight': 0,
+            'admission': {'status': 'admitted'},
+            'primaryWindow': window(primary_used, 1440, at + 3_600_000, at),
+            'secondaryWindow': window(secondary_used, 10080, at + 86_400_000, at),
+        }
+        if admission_windows is True:
+            pool['admissionWindows'] = [
+                {'windowMinutes': 1440, 'userReservePercent': 30, 'taskBufferPercent': 15},
+                {'windowMinutes': 10080, 'userReservePercent': 30, 'taskBufferPercent': 5},
+            ]
+        elif admission_windows is not None:
+            pool['admissionWindows'] = admission_windows
+        pool.update(overrides)
+        return pool
+
+    def _multi_pool_snapshot(self, *numbers, selected='devin', at=NOW,
+                             devin_pool=None, codex_pool=None):
+        data = queue(*numbers, at=at)
+        routing = data['quotaDecision']
+        codex_snapshot = codex_pool if codex_pool is not None else {
+            **routing['poolSnapshots']['pool'],
+            'poolId': 'codex_primary',
+            'admissionWindows': [
+                {'windowMinutes': 300, 'userReservePercent': 30, 'taskBufferPercent': 15},
+                {'windowMinutes': 10080, 'userReservePercent': 30, 'taskBufferPercent': 5},
+            ],
+        }
+        devin_snapshot = devin_pool if devin_pool is not None else self._devin_pool(at=at)
+        routing['poolSnapshots'] = {
+            'codex_primary': codex_snapshot,
+            'devin_code_plan': devin_snapshot,
+        }
+        routing['rankedCandidates'] = [
+            {'candidateId': 'devin:default', 'agent': 'devin', 'profile': 'default',
+             'modelId': 'swe-1.5', 'poolId': 'devin_code_plan', 'eligible': True,
+             'skipReasons': []},
+            {'candidateId': 'codex:default', 'agent': 'codex', 'profile': 'default',
+             'modelId': 'gpt-5.4', 'poolId': 'codex_primary', 'eligible': True,
+             'skipReasons': []},
+        ]
+        routing['selectedCandidateId'] = ('devin:default' if selected == 'devin'
+                                          else 'codex:default')
+        return data
+
+    def test_devin_1440_10080_and_codex_300_10080_coexist_via_declared_admission_windows(self):
+        root = self.root / 'multi-pool-declared'
+        store = scheduler.open_store(root, clock=lambda: self.at)
+        store.authorize(**self.grant)
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': request['poolId']},
+                    'delivery': {'verdict': 'development_started'}}
+
+        # First round selects devin_code_plan (1440/10080) under default scope.
+        devin_snap = self._multi_pool_snapshot(1, 2, selected='devin', at=self.at)
+        first = store.tick(lambda: devin_snap, runtime_id='runtime-test', launch=launch)
+        self.assertEqual(first['action'], 'launched')
+        self.assertEqual(calls[0]['poolId'], 'devin_code_plan')
+        self.assertEqual(calls[0]['reservation'], {'1440': 15.0, '10080': 5.0})
+        self.assertEqual(self._active_stop_keys(store), set())
+
+        # Settle attempt 1 so the slot is free, then second round selects codex_primary (300/10080)
+        # under the exact same authorization.
+        store.settle(first['attemptId'], 'Validating',
+                     evidence={'changeSha': 'c' * 40, 'developmentCompleted': True},
+                     at=self.at + 100)
+        store.settle(first['attemptId'], 'ReadyForReview',
+                     evidence={'verificationPassed': True, 'changeSha': 'c' * 40,
+                               'verificationSha': 'c' * 40},
+                     at=self.at + 200)
+        store.settle(first['attemptId'], 'Accepted', reason='done',
+                     evidence={'verdict': 'accepted', 'reviewedHeadSha': 'c' * 40,
+                               'changeSha': 'c' * 40, 'verificationPassed': True},
+                     at=self.at + 300)
+
+        self.at += 1000
+        codex_snap = self._multi_pool_snapshot(2, selected='codex', at=self.at)
+        second = store.tick(lambda: codex_snap, runtime_id='runtime-test', launch=launch)
+        self.assertEqual(second['action'], 'launched')
+        self.assertEqual(calls[1]['poolId'], 'codex_primary')
+        self.assertEqual(calls[1]['reservation'], {'300': 15.0, '10080': 5.0})
+        self.assertEqual(self._active_stop_keys(store), set())
+
+    def test_multi_pool_coexists_via_per_pool_scope_override_without_snapshot_rules(self):
+        root = self.root / 'multi-pool-scope-override'
+        store = scheduler.open_store(root, clock=lambda: self.at)
+        store.authorize(
+            **self.grant,
+            scope={
+                'pools': {
+                    'devin_code_plan': {
+                        'requiredWindows': [1440, 10080],
+                        'buffers': {'1440': 15, '10080': 5},
+                    }
+                }
+            },
+        )
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': request['poolId']},
+                    'delivery': {'verdict': 'development_started'}}
+
+        # Neither pool carries admissionWindows; devin uses scope.pools override,
+        # codex falls back to the default 300/10080 scope.
+        devin_pool = self._devin_pool(at=self.at, admission_windows=None)
+        codex_pool = {
+            **queue(1, at=self.at)['quotaDecision']['poolSnapshots']['pool'],
+            'poolId': 'codex_primary',
+        }
+        snap_devin = self._multi_pool_snapshot(
+            1, 2, selected='devin', at=self.at, devin_pool=devin_pool, codex_pool=codex_pool)
+        first = store.tick(lambda: snap_devin, runtime_id='runtime-test', launch=launch)
+        self.assertEqual(first['action'], 'launched')
+        self.assertEqual(calls[0]['poolId'], 'devin_code_plan')
+        self.assertEqual(calls[0]['reservation'], {'1440': 15.0, '10080': 5.0})
+
+        store.settle(first['attemptId'], 'Validating',
+                     evidence={'changeSha': 'c' * 40, 'developmentCompleted': True},
+                     at=self.at + 100)
+        store.settle(first['attemptId'], 'ReadyForReview',
+                     evidence={'verificationPassed': True, 'changeSha': 'c' * 40,
+                               'verificationSha': 'c' * 40},
+                     at=self.at + 200)
+        store.settle(first['attemptId'], 'Accepted', reason='done',
+                     evidence={'verdict': 'accepted', 'reviewedHeadSha': 'c' * 40,
+                               'changeSha': 'c' * 40, 'verificationPassed': True},
+                     at=self.at + 300)
+
+        self.at += 1000
+        devin_pool2 = self._devin_pool(at=self.at, admission_windows=None)
+        codex_pool2 = {
+            **queue(2, at=self.at)['quotaDecision']['poolSnapshots']['pool'],
+            'poolId': 'codex_primary',
+        }
+        snap_codex = self._multi_pool_snapshot(
+            2, selected='codex', at=self.at, devin_pool=devin_pool2, codex_pool=codex_pool2)
+        second = store.tick(lambda: snap_codex, runtime_id='runtime-test', launch=launch)
+        self.assertEqual(second['action'], 'launched')
+        self.assertEqual(calls[1]['poolId'], 'codex_primary')
+        self.assertEqual(calls[1]['reservation'], {'300': 15.0, '10080': 5.0})
+
+    def test_devin_1440_10080_fail_closed_cases_and_auto_recovery(self):
+        cases = (
+            ('missing-daily',
+             lambda p: p.update(primaryWindow=None), 'window_missing'),
+            ('missing-weekly',
+             lambda p: p.update(secondaryWindow=None), 'window_missing'),
+            ('no-windows',
+             lambda p: p.update(primaryWindow=None, secondaryWindow=None), 'window_missing'),
+            ('stale-daily-window',
+             lambda p: p.update(primaryWindow=window(20, 1440, NOW + 3_600_000, NOW - 400_000)),
+             'window_unknown'),
+            ('expired-reset',
+             lambda p: p.update(primaryWindow=window(20, 1440, NOW - 1, NOW)),
+             'window_unknown'),
+            ('daily-below-reserve-plus-buffer',
+             lambda p: p.update(primaryWindow=window(56, 1440, NOW + 3_600_000, NOW)),
+             'window_below_reserve'),
+            ('weekly-below-reserve-plus-buffer',
+             lambda p: p.update(secondaryWindow=window(66, 10080, NOW + 86_400_000, NOW)),
+             'window_below_reserve'),
+            ('empty-admission-windows',
+             lambda p: p.update(admissionWindows=[]), 'window_unknown'),
+            ('malformed-admission-windows',
+             lambda p: p.update(admissionWindows=[{'windowMinutes': 0}]), 'window_unknown'),
+            ('missing-admission-window-fields',
+             lambda p: p.update(admissionWindows=[{'windowMinutes': 1440}]), 'window_unknown'),
+            ('duplicate-admission-windows',
+             lambda p: p.update(admissionWindows=[
+                 {'windowMinutes': 1440, 'userReservePercent': 30, 'taskBufferPercent': 15},
+                 {'windowMinutes': 1440, 'userReservePercent': 30, 'taskBufferPercent': 5},
+             ]), 'window_unknown'),
+            ('no-declared-rules-falls-back-to-300',
+             lambda p: p.pop('admissionWindows', None), 'window_missing'),
+        )
+        for name, mutate, expected_code in cases:
+            with self.subTest(case=name):
+                root = self.root / ('devin-fail-' + name)
+                store = scheduler.open_store(root, clock=lambda: self.at)
+                store.authorize(**self.grant)
+                devin = self._devin_pool(at=self.at)
+                mutate(devin)
+                snap = self._multi_pool_snapshot(1, selected='devin', at=self.at, devin_pool=devin)
+                calls = []
+                result = store.tick(lambda: snap, runtime_id='runtime-test',
+                                    launch=lambda r: calls.append(r))
+                self.assertEqual((result['action'], result['reason']), ('paused', expected_code))
+                self.assertEqual(calls, [])
+                self.assertIn(('pool', 'devin_code_plan', expected_code),
+                              self._active_stop_keys(store))
+
+        # Verify transient window_missing on devin_code_plan auto-recovers once
+        # a fresh snapshot restores the declared 1440/10080 windows.
+        root = self.root / 'devin-recover'
+        store = scheduler.open_store(root, clock=lambda: self.at)
+        store.authorize(**self.grant)
+        missing_daily = self._devin_pool(at=self.at, primaryWindow=None)
+        snap_missing = self._multi_pool_snapshot(1, selected='devin', at=self.at,
+                                                 devin_pool=missing_daily)
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': request['poolId']},
+                    'delivery': {'verdict': 'development_started'}}
+
+        paused = store.tick(lambda: snap_missing, runtime_id='runtime-test', launch=launch)
+        self.assertEqual((paused['action'], paused['reason']), ('paused', 'window_missing'))
+        self.assertEqual(calls, [])
+
+        self.at += 60_000
+        snap_healthy = self._multi_pool_snapshot(1, selected='devin', at=self.at)
+        recovered = store.tick(lambda: snap_healthy, runtime_id='runtime-test', launch=launch)
+        self.assertEqual(recovered['action'], 'launched')
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(store.active_stops(), [])

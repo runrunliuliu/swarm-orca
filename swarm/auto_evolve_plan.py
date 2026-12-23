@@ -40,9 +40,15 @@ DEPENDENCY = re.compile(
 PR_REFERENCE = re.compile(
     r'(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|ref(?:erence)?s?|part\s+of)'
     r'\s*:?\s*#(\d+)', re.IGNORECASE)
-ACCEPTANCE = re.compile(
-    r'(?im)^\s*(?:#{1,6}\s*)?(?:acceptance(?:\s+criteria)?|done\s+when|'
-    r'实施范围与验收标准|验收(?:标准|条件)?)\s*:?')
+ACCEPTANCE_HEADING = re.compile(
+    r'(?im)^\s{0,3}#{1,6}\s+[^\n]*'
+    r'(?:\bacceptance\b|\bdone\s+when\b|\bverification\b|验收|'
+    r'验证(?=\s|命令|标准|方式|步骤|要求|[：:]|$))[^\n]*$')
+ACCEPTANCE_LINE = re.compile(
+    r'(?im)^\s*(?:acceptance(?:\s+criteria)?|done\s+when|verification)\s*'
+    r'(?::[^\n]*)?$|'
+    r'^\s*(?:实施范围与验收标准|验收标准|验收条件|验收要求|'
+    r'建议的验收|共用验收要求|验收)\s*(?::[^\n]*)?$')
 
 
 class PlanError(ValueError):
@@ -147,8 +153,12 @@ def has_acceptance(value):
     explicit = value.get('acceptance')
     if explicit is True or (isinstance(explicit, (list, str)) and explicit):
         return True
+    title = value.get('title')
+    if isinstance(title, str) and title.lstrip().casefold().startswith('[epic]'):
+        return False
     body = value.get('body')
-    return isinstance(body, str) and bool(ACCEPTANCE.search(body))
+    return isinstance(body, str) and bool(
+        ACCEPTANCE_HEADING.search(body) or ACCEPTANCE_LINE.search(body))
 
 
 def explicit_candidate(value):
@@ -212,6 +222,72 @@ def _normalize_authorization(value):
     return normalized
 
 
+def _normalize_goal_judgement(value):
+    require(isinstance(value, dict), 'issue_goal_judgement_invalid')
+    goal_id = value.get('goalId')
+    require(goal_id is None or (isinstance(goal_id, str) and bool(goal_id.strip())),
+            'issue_goal_judgement_invalid', goal_id)
+    reason = _text(value.get('reason'), 'issue_goal_judgement_invalid')
+    result = {'goalId': goal_id, 'reason': reason}
+    if value.get('judgedAt') is not None:
+        result['judgedAt'] = _integer(value.get('judgedAt'),
+                                      'issue_goal_judgement_invalid', minimum=0)
+    if value.get('goalsVersion') is not None:
+        result['goalsVersion'] = _integer(value.get('goalsVersion'),
+                                          'issue_goal_judgement_invalid', minimum=0)
+    return result
+
+
+def _normalize_goal_ranking(value):
+    """The AE-G2 agent ordering annotation: ``[{issue, reason}, ...]``.
+
+    Entries must be unique positive issue numbers; collect writes the list
+    only after the eligible-set permutation check, so a duplicate here is a
+    corrupt snapshot, not a recoverable input.
+    """
+    require(isinstance(value, list), 'snapshot_goal_ranking_invalid')
+    result = []
+    seen = set()
+    for item in value:
+        require(isinstance(item, dict), 'snapshot_goal_ranking_invalid')
+        require(set(item) <= {'issue', 'reason'}, 'snapshot_goal_ranking_invalid')
+        number = _integer(item.get('issue'), 'snapshot_goal_ranking_invalid',
+                          minimum=1)
+        require(number not in seen, 'snapshot_goal_ranking_invalid', number)
+        seen.add(number)
+        result.append({'issue': number,
+                       'reason': _text(item.get('reason'),
+                                       'snapshot_goal_ranking_invalid')})
+    return result
+
+
+def _normalize_goal_rank(value):
+    """The rank-stage summary marker; ``source`` is agent or baseline_fallback."""
+    require(isinstance(value, dict), 'snapshot_goal_rank_invalid')
+    require(set(value) <= {'status', 'source', 'goalsVersion', 'reason',
+                           'calls', 'cached', 'cacheWriteError'},
+            'snapshot_goal_rank_invalid')
+    status = _text(value.get('status'), 'snapshot_goal_rank_invalid')
+    source = value.get('source')
+    require(source is None or source in ('agent', 'baseline_fallback'),
+            'snapshot_goal_rank_invalid', source)
+    result = {'status': status, 'source': source}
+    if value.get('cacheWriteError') is not None:
+        result['cacheWriteError'] = _text(value.get('cacheWriteError'),
+                                          'snapshot_goal_rank_invalid')
+    if value.get('goalsVersion') is not None:
+        result['goalsVersion'] = _integer(value.get('goalsVersion'),
+                                          'snapshot_goal_rank_invalid',
+                                          minimum=0)
+    if value.get('reason') is not None:
+        result['reason'] = _text(value.get('reason'), 'snapshot_goal_rank_invalid')
+    for key in ('calls', 'cached'):
+        if value.get(key) is not None:
+            result[key] = _integer(value.get(key), 'snapshot_goal_rank_invalid',
+                                   minimum=0)
+    return result
+
+
 def _normalize_issue(value, index):
     require(isinstance(value, dict), 'issue_object_required')
     number = _integer(value.get('number'), 'issue_number_required', minimum=1)
@@ -223,7 +299,7 @@ def _normalize_issue(value, index):
     explicit = value.get('dependencies')
     dependencies = (_integer_list(explicit, 'issue_dependencies_invalid')
                     if explicit is not None else parse_dependencies(body))
-    return {
+    issue = {
         'index': index,
         'number': number,
         'title': title,
@@ -237,6 +313,11 @@ def _normalize_issue(value, index):
         'detailUnavailable': bool(value.get('detailUnavailable', False)),
         'acceptance': has_acceptance(value),
     }
+    # AE-G1: the snapshot annotation is optional so pre-judge snapshots keep
+    # their previous normalized shape and inputDigest.
+    if value.get('goalJudgement') is not None:
+        issue['goalJudgement'] = _normalize_goal_judgement(value['goalJudgement'])
+    return issue
 
 
 def _normalize_pull_request(value):
@@ -382,6 +463,12 @@ def _normalize_quota(value):
     # so its digest stays identical to the pre-AE-15 baseline.
     if value.get('autoEvolveCandidate') is not None:
         normalized['autoEvolveCandidate'] = value.get('autoEvolveCandidate')
+    # Issue #260: the tier the host ranked under. Kept raw like the explicit
+    # candidate echo so a replayed or tiered decision stays inspectable; the
+    # key is omitted when the host did not report one.
+    if value.get('taskTier') is not None:
+        normalized['taskTier'] = _optional_text(value.get('taskTier'),
+                                              'quota_task_tier_invalid')
     return normalized
 
 
@@ -396,7 +483,7 @@ def normalize_snapshot(value):
     require(isinstance(pull_requests, list), 'snapshot_pull_requests_invalid')
     worktrees = value.get('worktrees', [])
     require(isinstance(worktrees, list), 'snapshot_worktrees_invalid')
-    return {
+    snapshot = {
         'schemaVersion': SCHEMA_VERSION,
         'at': at,
         'authorization': _normalize_authorization(value.get('authorization')),
@@ -407,6 +494,13 @@ def normalize_snapshot(value):
         'quotaDecision': _normalize_quota(value.get('quotaDecision')),
         'coverage': _normalize_coverage(value.get('coverage')),
     }
+    # AE-G2: optional rank annotations; absent on pre-judge snapshots, which
+    # keep their previous normalized shape and inputDigest.
+    if value.get('goalRanking') is not None:
+        snapshot['goalRanking'] = _normalize_goal_ranking(value['goalRanking'])
+    if value.get('goalRank') is not None:
+        snapshot['goalRank'] = _normalize_goal_rank(value['goalRank'])
+    return snapshot
 
 
 def _reason(code, detail=None):
@@ -583,6 +677,39 @@ def _evaluate_issue(issue, authorization, indexes):
         waiting.append(_reason('detail_unavailable'))
     waiting.extend(_dependency_reasons(issue, issues_by_number, dependency_states))
     return excluded, waiting
+
+
+def candidate_supply(plan):
+    """Summarize issue-level admission reasons from a built or stored plan."""
+    if not isinstance(plan, dict):
+        return None
+    counts, items, at = plan.get('counts'), plan.get('items'), plan.get('at')
+    keys = ('authorized', 'launchable', 'waiting', 'excluded')
+    if (type(at) is not int or at < 0 or not isinstance(counts, dict)
+            or not isinstance(items, list)
+            or any(type(counts.get(key)) is not int or counts[key] < 0 for key in keys)):
+        return None
+
+    groups = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get('state') not in ('excluded', 'waiting'):
+            continue
+        reasons = item.get('reasons')
+        if not isinstance(reasons, list):
+            continue
+        codes = {reason['code'] for reason in reasons if isinstance(reason, dict)
+                 and isinstance(reason.get('code'), str) and reason['code']}
+        for code in codes:
+            group = groups.setdefault(code, {'code': code, 'count': 0, 'issues': []})
+            group['count'] += 1
+            if (len(group['issues']) < 3 and type(item.get('issue')) is int
+                    and isinstance(item.get('title'), str) and isinstance(item.get('url'), str)):
+                group['issues'].append({key: item[key] for key in ('issue', 'title', 'url')})
+    return {
+        'planAt': at,
+        **{key: counts[key] for key in keys},
+        'reasons': sorted(groups.values(), key=lambda group: (-group['count'], group['code'])),
+    }
 
 
 def build_plan(value, goals=None, goals_error=None):
@@ -787,7 +914,9 @@ def build_plan(value, goals=None, goals_error=None):
     # display, and falls back to the rule baseline on missing/bad config.
     import auto_evolve_goals as goals_module
     goals_section = goals_module.compare_items(
-        items, issues_by_number, goals, error=goals_error)
+        items, issues_by_number, goals, error=goals_error,
+        ranking=snapshot.get('goalRanking'),
+        ranking_meta=snapshot.get('goalRank'))
     output['goals'] = goals_section
     if goals_section['status'] == 'active' and recommended is not None:
         association = goals_module.recommended_goal(

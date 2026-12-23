@@ -97,13 +97,21 @@
   `mismatch` 带 expected/observed pool，`pending` 表示 model/status 证据未就绪（可重试，
   不消费待核验记录、不暂停池），其余为未知；不伪造观测到的 agent/model。
 - 人工干预 `count`/`durationSeconds` 未记录时为 `null`；显式 `--none` 才是 0。
+- `record_snapshot` 调用点与幂等性：
+  - **Opening**：`skills/auto-evolve/scripts/rpc.py` 的 `_send_create` 在 `ledger.reserve` 成功后，
+    若 `admission.snapshot` 为有效字典则写入 `phase='opening'`；`auto_evolve_scheduler.SchedulerStore._round`
+    在开单完成后若该 attempt 尚无 `opening` 快照则补记（`if_absent=True`）。
+  - **Closing / Blocked**：`SchedulerStore._round` 在配额窗口/归因校验拒绝、池暂停阻断候选、
+    预留中止或已入账尝试结算到终态/`ReadyForReview`/`Blocked` 且存在有效 `poolSnapshot` 时写入
+    `phase='closing'`；`auto_evolve_tick.Round.prepare` 在二次配额窗口校验拒绝时同步写入
+    `phase='closing'`。无有效快照时不伪造；同一 `(attemptId, phase)` 写入相同规范化快照时幂等去重。
 
 ## 6. 证据 schema（AE-09）
 
 | 证据 | 必填 | 规则 |
 | --- | --- | --- |
 | change | `worktree`（绝对）、`baseSha`/`headSha`（40 hex）、`changedPaths`、`producedAt`、`producer.attemptId` | producer 必须等于当前 attempt；`worktreeCheck` 默认 `not_checked` |
-| verification | `command`、`cwd`（绝对）、`startedAt`/`finishedAt`、`exitCode`、`passed`、`headSha` | `passed == (exitCode == 0)`；可选日志路径 + SHA256，记录时读回校验 |
+| verification | `command`、`cwd`（绝对）、`startedAt`/`finishedAt`、`exitCode`、`passed`、`headSha` | `passed == (exitCode == 0)`；可选 `scope`（`targeted`/`full`/`unknown`/`not-applicable`）、日志路径 + SHA256，记录时读回校验 |
 | review | `verdict`、`reviewer`、`reviewedHeadSha`、`at` | head 必须等于当前 change head |
 | merge | `merged`；为 true 时 `commit` | 只有显式记录才有 true/false，否则未知 |
 
@@ -111,6 +119,10 @@
 
 - `Validating → ReadyForReview`：存在 change，且**当前 head 的最新 verification 为 passed**。
   缺失 → `verification_missing`；失败 → `verification_failed`；旧 head → `verification_stale`。
+  docs-only change（`changedPaths` 全部落在显式 allowlist：`swarm/docs/**`、`docs/**`、顶层 `*.md`）
+  另接受 `scope: "not-applicable"`，或 `tests/run_blast.sh` 空选择探测（exit 2）——空选择本身不是
+  通过，只在没有可运行测试的 docs-only 变更上视为不适用；含任一非 allowlist 路径仍按失败处理。
+  `tests/run_blast.sh --dry-run` 只是选区预览，不作为 verification 证据提交。
 - `ReadyForReview → Accepted`：review `accepted`、head 匹配、该 head 的 verification 仍 passed。
 - `record-merge` 仅允许在 `Accepted` 之后调用；`Rejected` 不能记录合并。
 - `Accepted` 只表示审查接受；`merged` 独立记录，缺省为 `null`。
@@ -191,7 +203,8 @@ python3 -B auto_evolve_tick.py --state-dir "$STATE_DIR" \
 
 | 字段 | 内容 |
 | --- | --- |
-| `baseBranch`、`projectId` | 已确认的完整 40 位 SHA 和项目 ID，仓库有 `projectHostSetupId` 时一并给出 |
+| `baseRef` 或 `baseBranch` | 跟踪 `<remote>/<branch>`（都省略时用 `origin/main`），或用已确认的 40 位 SHA 固定基线。跟踪模式在每次开单前 fetch，失败即拒绝，成功后把 SHA、来源、ref 及解析时间记入账本 `baseline` |
+| `projectId` | 项目 ID，仓库有 `projectHostSetupId` 时一并给出 |
 | `startupAgent` 或 `allowedAgents` | 获准的 Agent：单 Agent 用非空 `startupAgent`；Quota Routing 跨 Agent 切换用非空字符串列表 `allowedAgents`（元素去重，禁止空串与 `*`）。两者同配时 `startupAgent` 必须包含在 `allowedAgents` 中；皆缺失、为空或类型非法一律拒绝，不回退默认 Agent |
 | `startupPrompt` | 交接正文，含政策入口、任务范围、测试、停止与回报要求 |
 | `workDir`、`archiveDir` | 已批准且互异的绝对根目录，入口追加同一任务专属子目录名 |

@@ -92,7 +92,10 @@ describe('worktree.create launch source', () => {
       result: { launchReceipt: named }
     })
     expect(runtime.createManagedWorktree).toHaveBeenCalledWith(
-      expect.objectContaining({ startupAgentArgs: '--profile fast --model example-fast' })
+      expect.objectContaining({
+        startupAgentArgs:
+          '--dangerously-bypass-approvals-and-sandbox --profile fast --model example-fast'
+      })
     )
     const missing = await setup().dispatcher.dispatch(request)
     expect(missing).toMatchObject({ ok: true })

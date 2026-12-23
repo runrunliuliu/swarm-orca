@@ -17,6 +17,7 @@ import { getInstalledPiUsageStore } from '../pi-usage/store'
 import { getInstalledAntigravityUsageStore } from '../antigravity-usage/store'
 import { getInstalledDevinUsageStore } from '../devin-usage/store'
 import { getInstalledCodebuddyUsageStore } from '../codebuddy-usage/store'
+import { getInstalledTraeUsageStore } from '../trae-usage/store'
 import {
   USAGE_PROVIDER_REGISTRY,
   detectUsageProviders,
@@ -321,6 +322,10 @@ export function registerUsageProviderHandlers(stores: UsageProviderStores): void
       attributeStoreModelRows('codebuddy', codebuddyUsage)
     )
   }
+  const traeUsage = getInstalledTraeUsageStore()
+  if (traeUsage) {
+    registerProviderHandlers('traeUsage', attributeStoreModelRows('trae', traeUsage))
+  }
   // One inventory, keyed the way the register names its channels; the catalog reads scan state
   // through it, so this is the only place that has to know which stores exist.
   const inventory: UsageProviderScanStateInventory = {
@@ -331,7 +336,8 @@ export function registerUsageProviderHandlers(stores: UsageProviderStores): void
     ...(piUsage ? { piUsage } : {}),
     ...(antigravityUsage ? { antigravityUsage } : {}),
     ...(devinUsage ? { devinUsage } : {}),
-    ...(codebuddyUsage ? { codebuddyUsage } : {})
+    ...(codebuddyUsage ? { codebuddyUsage } : {}),
+    ...(traeUsage ? { traeUsage } : {})
   }
   registerUsageProviderCatalogHandler(scanStateSources(inventory))
 }

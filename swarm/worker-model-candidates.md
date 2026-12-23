@@ -2,8 +2,8 @@
 
 This public copy does not ship private provider/model policy. When `SWARM_WORKER_PROFILES`
 is unset, worker planning defaults to the bundled `worker-model-profiles.json` in this
-repository (currently pinned to `pi` + `deepseek/deepseek-flash` and `codebuddy` +
-`deepseek-v4.1-flash`); deployments with private
+repository (currently pinned to `pi` + `deepseek/deepseek-flash`, `codebuddy` +
+`deepseek-v4.1-flash` and `trae` + `DeepSeek-V4.1-Flash`); deployments with private
 policy override it via `SWARM_WORKER_PROFILES`.
 
 Default bundled entries & other supported shapes:
@@ -12,6 +12,7 @@ Default bundled entries & other supported shapes:
 | --- | --- | --- | --- | --- |
 | `pi` | `deepseek/deepseek-flash` | `null` | `null` | default bundled entry; Pi takes one provider-qualified selector and rejects effort/backend |
 | `codebuddy` | `deepseek-v4.1-flash` | `null` | `null` | second default bundled entry; CodeBuddy takes one opaque model id; the Swarm profile rejects effort/backend (the CodeBuddy catalog itself supports `--effort`) |
+| `trae` | `DeepSeek-V4.1-Flash` | `null` | `max` | third default bundled entry; Trae takes `--model` plus `--backend-variant max`, and its catalog offers no effort override for this model so the profile leaves effort `null` |
 | `example-agent` | `example-model` | `high` | `standard` | placeholder only; not deployable |
 | `codex-ark` | `codex-ark/example-ark-model` | `null` | `null` | placeholder only; the wrapper config owns the model, so the plan passes `--agent codex-ark` only |
 
@@ -27,7 +28,7 @@ and check `codex-ark --ark-status` before dispatch. Details:
 [Worker 参数计划](coordinator-worker-plan.md#codex-ark-worker-固定参数).
 
 When a task does not pin a specific Worker model and the active profile file has multiple
-eligible entries (such as the two bundled defaults above), use the read-only picker before
+eligible entries (such as the three bundled defaults above), use the read-only picker before
 writing the `worker-plan` request so selection is unbiased while `worker-plan` itself stays
 deterministic:
 

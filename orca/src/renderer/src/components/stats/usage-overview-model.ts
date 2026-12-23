@@ -18,6 +18,7 @@ import {
   createMuseProvider,
   createOpenCodeProvider,
   createPiProvider,
+  createTraeProvider,
   dailySamplesOf
 } from './usage-provider-normalization'
 
@@ -44,7 +45,8 @@ function buildProviders(input: UsageOverviewInput): UsageProviderOverview[] {
     createPiProvider(input.pi),
     createAntigravityProvider(input.antigravity),
     createDevinProvider(input.devin),
-    createCodebuddyProvider(input.codebuddy)
+    createCodebuddyProvider(input.codebuddy),
+    createTraeProvider(input.trae)
   ].map((provider) => ({
     ...provider,
     activeDays: provider.activeDays === null ? null : activeDaysOf(samples[provider.id])

@@ -76,7 +76,6 @@ export function getPiAgentStatusHandlerSourceLines(kind: PiAgentKind): string[] 
       : [
           `  pi.on('model_select', (event${ctxParam}) => {`,
           ...captureSessionMetadata,
-          '    if (!isOmpRuntime()) return',
           '    updateModelMetadata(event)',
           "    post('model_select')",
           '  })',

@@ -1,6 +1,7 @@
 import type {
   AutoEvolveAttentionState,
   AutoEvolveAttentionTarget,
+  AutoEvolveCenterFeedMessage,
   AutoEvolveCenterRequest,
   AutoEvolveCenterResult,
   AutoEvolveLiveRequest,
@@ -12,6 +13,13 @@ export type AutoEvolveCenterApi = {
   request: (request: AutoEvolveCenterRequest) => Promise<AutoEvolveCenterResult>
   /** Host-private live discovery & issue-filing configuration (#341). */
   live: (request: AutoEvolveLiveRequest) => Promise<AutoEvolveLiveResult>
+  /** App-resident snapshot feed (#392): pushes shared state to every window;
+   *  returns the unsubscribe function. */
+  subscribeFeed: (
+    listener: (message: AutoEvolveCenterFeedMessage) => void
+  ) => () => void
+  /** Ask the resident feed for a coalesced read; resolves when it settles. */
+  refreshFeed: () => Promise<void>
   /** Main-process deduplicated cross-window attention state (#395). */
   getAttentionState?: () => Promise<AutoEvolveAttentionState>
   /** Local reminder snooze only — never alters request deadline or authorization. */

@@ -61,9 +61,10 @@ export type TaskRecordsUsageStoreSet = {
   pi: TaskRecordsUsageRead<TotalTokensProjectRow>
   /** Antigravity publishes both counters and a price (usually absent — unpaid), same shape. */
   antigravity: TaskRecordsUsageRead<TotalTokensProjectRow>
-  /** Devin and CodeBuddy publish tokens only, like Muse: no cost field at all. */
+  /** Devin, CodeBuddy and Trae publish tokens only, like Muse: no cost field at all. */
   devin: TaskRecordsUsageRead<{ key: string; totalTokens: number }>
   codebuddy: TaskRecordsUsageRead<{ key: string; totalTokens: number }>
+  trae: TaskRecordsUsageRead<{ key: string; totalTokens: number }>
 }
 
 /** The snapshot facts a hook status row can state about one pane's agent (issue
@@ -385,7 +386,8 @@ function readProviderRows(
   }
   for (const [provider, store] of [
     ['devin', stores.devin],
-    ['codebuddy', stores.codebuddy]
+    ['codebuddy', stores.codebuddy],
+    ['trae', stores.trae]
   ] as const) {
     const row = store.getSnapshot('orca', 'all').projectBreakdown.find((r) => r.key === key)
     if (row) {
@@ -405,7 +407,8 @@ function anyProviderEnabled(stores: TaskRecordsUsageStoreSet): boolean {
     stores.pi.getScanState().enabled ||
     stores.antigravity.getScanState().enabled ||
     stores.devin.getScanState().enabled ||
-    stores.codebuddy.getScanState().enabled
+    stores.codebuddy.getScanState().enabled ||
+    stores.trae.getScanState().enabled
   )
 }
 

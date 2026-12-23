@@ -40,6 +40,11 @@ import type {
   CodebuddyUsageScanState,
   CodebuddyUsageSummary
 } from '../../../../shared/codebuddy-usage-types'
+import type {
+  TraeUsageDailyPoint,
+  TraeUsageScanState,
+  TraeUsageSummary
+} from '../../../../shared/trae-usage-types'
 
 /**
  * The sources this renderer has a pane, a bridge and a store slice for. Membership and
@@ -57,7 +62,8 @@ export const USAGE_PROVIDER_IDS = [
   'pi',
   'antigravity',
   'devin',
-  'codebuddy'
+  'codebuddy',
+  'trae'
 ] as const
 
 export type UsageProviderId = (typeof USAGE_PROVIDER_IDS)[number]
@@ -199,6 +205,7 @@ export type UsageOverviewInput = {
     CodebuddyUsageScanState,
     CodebuddyUsageDailyPoint
   >
+  trae: OverviewSourceInput<TraeUsageSummary, TraeUsageScanState, TraeUsageDailyPoint>
 }
 
 /**
@@ -216,7 +223,8 @@ export function perProviderRecord<TValue>(
     pi: valueFor('pi'),
     antigravity: valueFor('antigravity'),
     devin: valueFor('devin'),
-    codebuddy: valueFor('codebuddy')
+    codebuddy: valueFor('codebuddy'),
+    trae: valueFor('trae')
   }
 }
 

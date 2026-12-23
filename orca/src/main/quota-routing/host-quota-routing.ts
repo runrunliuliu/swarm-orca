@@ -3,7 +3,7 @@ import type { NetworkProxySettings } from '../../shared/network-proxy'
 import {
   collectActiveAgentTerminals,
   collectModelResolverTerminals,
-  DevinAgentModelResolver
+  HostAgentModelResolver
 } from './agent-model-resolver'
 import { AntigravityModelCatalogResolver } from './antigravity-model-catalog'
 import { collectPoolActivityEvidence } from './pool-activity-evidence'
@@ -36,7 +36,7 @@ export function createHostQuotaRoutingService({
   getNetworkProxySettings,
   ...deps
 }: HostQuotaRoutingServiceOptions): AgentQuotaRoutingService {
-  const agentModelResolver = new DevinAgentModelResolver()
+  const agentModelResolver = new HostAgentModelResolver()
   const antigravityCatalog = new AntigravityModelCatalogResolver()
   const service: AgentQuotaRoutingService = new AgentQuotaRoutingService({
     ...deps,

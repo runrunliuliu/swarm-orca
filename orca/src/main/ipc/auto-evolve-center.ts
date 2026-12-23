@@ -3,12 +3,18 @@ import { app, BrowserWindow, ipcMain, Notification } from 'electron'
 import {
   executeAutoEvolveCenterRequest,
   parseAutoEvolveCenterRequest,
+  resolveAutoEvolveCenterConfig,
   type AutoEvolveCenterRuntimeContext
 } from '../auto-evolve-center/service'
+import { AutoEvolveCenterSnapshotFeed } from '../auto-evolve-center/snapshot-feed'
 import {
   executeAutoEvolveLiveRequest,
   parseAutoEvolveLiveRequest
 } from '../auto-evolve-center/live-config'
+import {
+  AUTO_EVOLVE_CENTER_FEED_CHANNEL,
+  type AutoEvolveCenterFeedMessage
+} from '../../shared/auto-evolve-center-types'
 import {
   AUTO_EVOLVE_ATTENTION_FILENAME,
   AutoEvolveAttentionCoordinator,
@@ -21,6 +27,8 @@ import { retainNotificationUntilRelease } from './native-notification-lifecycle'
 import { safelyRevealWindow } from '../window/focus-existing-window'
 import { isBackgroundLaunch } from '../window/foreground-activation-policy'
 import { getTrustedUIRendererWindow } from './ui'
+
+export { AUTO_EVOLVE_CENTER_FEED_CHANNEL }
 
 async function deliverAutoEvolveSystemNotification(
   payload: SystemNotificationPayload
@@ -71,6 +79,65 @@ export function registerAutoEvolveCenterHandlers(
   store?: Store
 ): void {
   const userDataDir = app.getPath('userData')
+  const feed = new AutoEvolveCenterSnapshotFeed({
+    fetchSnapshot: async () => {
+      const configVersion = feedConfigVersion()
+      const result = await executeAutoEvolveCenterRequest(
+        { action: 'snapshot' },
+        process.env,
+        userDataDir,
+        runtime
+      )
+      return { result, configVersion }
+    },
+    configVersion: feedConfigVersion
+  })
+  const subscriptions = new Map<
+    number,
+    { refs: number; release: () => void; onDestroyed: () => void }
+  >()
+
+  ipcMain.on('autoEvolveCenter:feed-subscribe', (event) => {
+    const sender = event.sender
+    const existing = subscriptions.get(sender.id)
+    if (existing) {
+      // A renderer reload creates a fresh preload context without sending
+      // feed-unsubscribe. Replace the stale subscription so the new context
+      // gets the current state and the old refcount cannot leak.
+      sender.removeListener('destroyed', existing.onDestroyed)
+      existing.release()
+      subscriptions.delete(sender.id)
+    }
+    const release = feed.subscribe((message: AutoEvolveCenterFeedMessage) => {
+      if (!sender.isDestroyed()) {
+        sender.send(AUTO_EVOLVE_CENTER_FEED_CHANNEL, message)
+      }
+    })
+    const onDestroyed = (): void => {
+      subscriptions.delete(sender.id)
+      release()
+    }
+    sender.once('destroyed', onDestroyed)
+    subscriptions.set(sender.id, {
+      refs: 1,
+      release,
+      onDestroyed
+    })
+  })
+  ipcMain.on('autoEvolveCenter:feed-unsubscribe', (event) => {
+    const subscription = subscriptions.get(event.sender.id)
+    if (!subscription) {
+      return
+    }
+    subscription.refs -= 1
+    if (subscription.refs <= 0) {
+      subscriptions.delete(event.sender.id)
+      event.sender.removeListener('destroyed', subscription.onDestroyed)
+      subscription.release()
+    }
+  })
+  ipcMain.handle('autoEvolveCenter:feed-refresh', () => feed.refresh())
+
   const attention = new AutoEvolveAttentionCoordinator({
     storagePath: path.join(userDataDir, AUTO_EVOLVE_ATTENTION_FILENAME),
     isNotificationsEnabled: () => store?.getSettings().notifications.enabled ?? true,
@@ -86,12 +153,19 @@ export function registerAutoEvolveCenterHandlers(
 
   ipcMain.removeHandler('autoEvolveCenter:request')
   ipcMain.handle('autoEvolveCenter:request', async (_event, request: unknown) => {
+    // The operation binds the config it was issued under: if the runtime is
+    // replaced mid-flight its returned snapshot is foreign state, and the
+    // feed drops it instead of rolling windows back.
+    const issuedConfigVersion = feedConfigVersion()
     const result = await executeAutoEvolveCenterRequest(
       parseAutoEvolveCenterRequest(request),
       process.env,
       userDataDir,
       runtime
     )
+    // Every snapshot-bearing result is the post-operation truth: fold it
+    // into the shared feed so all windows re-base without their own re-read.
+    feed.applyResult(result, issuedConfigVersion)
     if (result.status === 'ok' && 'snapshot' in result) {
       attention.ingestSnapshot(result.snapshot)
     }
@@ -125,4 +199,20 @@ export function registerAutoEvolveCenterHandlers(
     }
     return attention.dismiss(key)
   })
+}
+
+function feedConfigVersion(): string {
+  try {
+    const config = resolveAutoEvolveCenterConfig(process.env, app.getPath('userData'))
+    return config
+      ? JSON.stringify([
+          config.scriptPath,
+          config.stateDirs,
+          config.tickLogPath ?? null,
+          config.launchFile ?? null
+        ])
+      : ''
+  } catch {
+    return 'invalid'
+  }
 }
