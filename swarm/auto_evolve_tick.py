@@ -1082,6 +1082,10 @@ class Round:
             # apply a store tagged for a different repo than the snapshot.
             if goals_module.stored_repo(self.root) != authorization.get('repo'):
                 goals_doc, goals_error = None, 'goals_repo_mismatch'
+                # Keep the frozen snapshot's embedded copy in step so the
+                # scheduler's launch plan binds the same corrected document.
+                self.snapshot['goalsDocument'] = None
+                self.snapshot['goalsError'] = 'goals_repo_mismatch'
         preview = plan.planner.build_plan({**self.snapshot, 'authorization': policy},
                                           goals=goals_doc, goals_error=goals_error)
         path = self.root / ('snapshot-%s.json' % uuid.uuid4().hex)

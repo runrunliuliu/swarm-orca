@@ -717,8 +717,9 @@ def build_plan(value, goals=None, goals_error=None):
 
     ``goals`` is the normalized current goals document (or None for
     unconfigured); ``goals_error`` carries the stable code when the stored
-    config failed to parse. The comparison only annotates the output — the
-    rule baseline stays authoritative for ``recommended``/``launchable``.
+    config failed to parse. The comparison annotates the output; only a
+    goals version marked ``authoritative`` lets the validated agent ranking
+    pick ``recommended`` — every other state keeps the rule baseline.
     """
     snapshot = normalize_snapshot(value)
     at = snapshot['at']
@@ -812,9 +813,37 @@ def build_plan(value, goals=None, goals_error=None):
     if not blocking and not waiting and eligible and selected_agent is not None:
         launchable = min(capacity, authorization['maxLaunchable'], 1)
 
+    # AE-G3: only an authoritative goals version lets the validated agent
+    # ranking pick the recommended issue. Observe mode, a missing/invalid
+    # annotation and every fallback keep the rule baseline.
+    import auto_evolve_goals as goals_module
+    selection_source = 'baseline'
+    agent_positions = None
+    if (goals_error is None and isinstance(goals, dict)
+            and goals.get('authoritative') is True and eligible):
+        agent = goals_module._agent_ranking(
+            snapshot.get('goalRanking'), snapshot.get('goalRank'),
+            goals.get('version'), {item['issue'] for item in eligible})
+        if agent is not None:
+            selection_source = 'agent'
+            agent_positions = agent[0]
+        elif (isinstance(snapshot.get('goalRank'), dict)
+              and snapshot['goalRank'].get('source')
+              in ('agent', 'baseline_fallback')):
+            selection_source = 'baseline_fallback'
+
     recommended = None
     if launchable > 0:
-        chosen = eligible[0]
+        if agent_positions is not None:
+            baseline_index = {item['issue']: index
+                              for index, item in enumerate(eligible)}
+            chosen = min(eligible, key=lambda item: (
+                agent_positions.get(item['issue'],
+                                    len(agent_positions)
+                                    + baseline_index[item['issue']]),
+                baseline_index[item['issue']]))
+        else:
+            chosen = eligible[0]
         recommended = {
             'issue': chosen['issue'],
             'title': chosen['title'],
@@ -825,7 +854,10 @@ def build_plan(value, goals=None, goals_error=None):
             'profile': selected_agent['profile'],
             'modelId': selected_agent['modelId'],
             'poolId': selected_agent['poolId'],
-            'reason': 'highest_priority_fifo_with_admitted_agent',
+            'reason': {'agent': 'goal_ranking_agent',
+                       'baseline_fallback': 'goal_ranking_baseline_fallback',
+                       'baseline': 'highest_priority_fifo_with_admitted_agent'
+                       }[selection_source],
             **({'selection': 'explicit'} if explicit else {}),
         }
 
@@ -838,6 +870,8 @@ def build_plan(value, goals=None, goals_error=None):
         elif plan_reasons:
             item['reasons'] = [_reason('launch_hold', [reason['code']
                                                        for reason in plan_reasons])]
+        elif selection_source == 'agent':
+            item['reasons'] = [_reason('not_selected', 'lower_agent_goal_rank')]
         else:
             item['reasons'] = [_reason('not_selected', 'higher_priority_or_earlier_fifo')]
 
@@ -909,20 +943,27 @@ def build_plan(value, goals=None, goals_error=None):
             'worktrees': coverage['worktrees'],
         },
     }
-    # AE-14: the goals comparison is a read-only side channel. It runs after
-    # every admission decision is final, re-orders only eligible items for
-    # display, and falls back to the rule baseline on missing/bad config.
-    import auto_evolve_goals as goals_module
+    # AE-14/AE-G3: the goals comparison is a read-only side channel. It runs
+    # after every admission decision is final; the agent ranking only picks
+    # ``recommended`` when the goals version is authoritative, and a broken
+    # config stamps an explicit fallback marker instead of a guessed version.
     goals_section = goals_module.compare_items(
         items, issues_by_number, goals, error=goals_error,
         ranking=snapshot.get('goalRanking'),
         ranking_meta=snapshot.get('goalRank'))
     output['goals'] = goals_section
-    if goals_section['status'] == 'active' and recommended is not None:
-        association = goals_module.recommended_goal(
-            goals_section['ranking'], recommended['issue'])
-        if association is not None:
-            recommended['goal'] = association
+    if recommended is not None:
+        if goals_section['status'] == 'active':
+            association = goals_module.recommended_goal(
+                goals_section['ranking'], recommended['issue'],
+                authoritative=isinstance(goals, dict)
+                and goals.get('authoritative') is True,
+                ranking_source=selection_source)
+            if association is not None:
+                recommended['goal'] = association
+        elif goals_error is not None:
+            recommended['goal'] = {'version': None, 'fallback': goals_error,
+                                   'authoritative': False}
 
     output['planDigest'] = digest(canonical(output))
     return output

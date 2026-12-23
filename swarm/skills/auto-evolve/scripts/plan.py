@@ -828,8 +828,15 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
             judge_config=resolved_judge,
             recommend_params=recommend_params, authorization=plan_authorization,
             round_start=round_start)
-    return _with_dispatch_tier(args, transport, clock, snapshot,
-                               authorization=plan_authorization)
+    result = _with_dispatch_tier(args, transport, clock, snapshot,
+                               authorization=plan_authorization,
+                               goals=goals, goals_error=goals_error)
+    # AE-G3: the goals document this round actually used travels inside the
+    # frozen snapshot, so the scheduler's launch plan binds the same version
+    # without a second goals.json read.
+    result['goalsDocument'] = goals
+    result['goalsError'] = goals_error
+    return result
 
 
 def _launch_config(args):
@@ -868,7 +875,8 @@ def _dispatch_target_issue(snapshot, plan):
                  if issue.get('number') == number), None)
 
 
-def _with_dispatch_tier(args, transport, clock, snapshot, authorization=None):
+def _with_dispatch_tier(args, transport, clock, snapshot, authorization=None,
+                        goals=None, goals_error=None):
     """Re-rank quota under the dispatch tier of the plan's target issue (#260).
 
     ``prepare`` re-asks ``agent.quota.recommend`` with the resolved
@@ -877,10 +885,13 @@ def _with_dispatch_tier(args, transport, clock, snapshot, authorization=None):
     same tier up front keeps both reads identical; ``standard`` is the host
     default, so only a non-default tier costs a second read. The snapshot's
     ``at`` is refreshed after that read so a later ``decidedAt`` cannot look
-    like a future snapshot.
+    like a future snapshot. ``goals``/``goals_error`` are the same document
+    collect used, so an authoritative agent ranking picks the same target
+    issue here as in the launch plan (AE-G3).
     """
     plan = planner.build_plan({**snapshot,
-                               'authorization': authorization or snapshot['authorization']})
+                               'authorization': authorization or snapshot['authorization']},
+                              goals=goals, goals_error=goals_error)
     target = _dispatch_target_issue(snapshot, plan)
     if target is None:
         return snapshot
@@ -945,8 +956,17 @@ def main(argv=None):
             if args.at is not None:
                 snapshot['at'] = args.at
             goals_file = getattr(args, 'goals_file', None)
-            goals = _goals_document(goals_file) if goals_file else None
-            result = planner.build_plan(snapshot, goals=goals)
+            if goals_file:
+                goals = _goals_document(goals_file)
+                goals_error = None
+            else:
+                # AE-G3: a frozen collect snapshot carries the goals document
+                # it used; replay binds the same version unless --goals-file
+                # overrides it.
+                goals = snapshot.get('goalsDocument')
+                goals_error = snapshot.get('goalsError')
+            result = planner.build_plan(snapshot, goals=goals,
+                                        goals_error=goals_error)
         else:
             if args.at is not None:
                 raise RpcError('offline_at_only: --at requires --snapshot')

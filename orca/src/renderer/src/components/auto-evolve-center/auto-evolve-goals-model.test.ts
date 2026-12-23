@@ -50,6 +50,7 @@ function comparisonWith(ranking: AutoEvolveGoalRankRow[]): AutoEvolveGoalsCompar
     version: 3,
     at: null,
     updatedBy: null,
+    authoritative: false,
     error: null,
     goals: [],
     counts: {

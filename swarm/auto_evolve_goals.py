@@ -96,6 +96,13 @@ def _priority_rank(priority):
     return PRIORITIES.index(priority) if priority in PRIORITIES else len(PRIORITIES)
 
 
+def _authoritative(value):
+    """The per-version switch: absent means observe-only, never a guess."""
+    require(value is None or type(value) is bool,
+            'goal_authoritative_invalid', value)
+    return value is True
+
+
 def normalize_match(value):
     require(isinstance(value, dict), 'goal_match_invalid')
     require(set(value) <= {'labels', 'keywords', 'deprecated'},
@@ -149,6 +156,7 @@ def normalize_version(value):
     return {'version': version, 'at': at,
             'updatedBy': _optional_text(value.get('updatedBy'),
                                         'goal_updated_by_invalid', maximum=200),
+            'authoritative': _authoritative(value.get('authoritative')),
             'goals': normalize_goals(value.get('goals'))}
 
 
@@ -161,7 +169,8 @@ def normalize_document(value):
     require(isinstance(value, dict), 'goals_document_invalid')
     require('goals' in value, 'goals_document_invalid', sorted(value))
     require(set(value) <= {'schemaVersion', 'version', 'at', 'updatedBy',
-                           'goals'}, 'goals_document_invalid', sorted(value))
+                           'authoritative', 'goals'},
+            'goals_document_invalid', sorted(value))
     if value.get('schemaVersion') is not None:
         require(value['schemaVersion'] == SCHEMA_VERSION,
                 'goals_schema_unsupported', value.get('schemaVersion'))
@@ -174,6 +183,7 @@ def normalize_document(value):
     return {'version': version, 'at': at,
             'updatedBy': _optional_text(value.get('updatedBy'),
                                         'goal_updated_by_invalid', maximum=200),
+            'authoritative': _authoritative(value.get('authoritative')),
             'goals': normalize_goals(value['goals'])}
 
 
@@ -225,13 +235,16 @@ def current(root):
     return history[-1] if history else None
 
 
-def save(root, goals, *, at=None, actor=None, repo=None):
+def save(root, goals, *, at=None, actor=None, repo=None, authoritative=None):
     """Append one new goals version; returns the stored document.
 
     ``repo`` tags the store with its project id once; a later different tag is
-    refused rather than silently re-homing the history.
+    refused rather than silently re-homing the history. ``authoritative`` is
+    the per-version switch (AE-G3): only an explicit ``True`` lets the agent
+    ranking drive the launch recommendation.
     """
     normalized = normalize_goals(goals)
+    authoritative = _authoritative(authoritative)
     at = lifecycle.now_ms() if at is None else int(at)
     require(at >= 0, 'goal_version_time_invalid', at)
     if repo is not None:
@@ -246,7 +259,8 @@ def save(root, goals, *, at=None, actor=None, repo=None):
                          {'stored': stored_repo, 'given': repo})
     repo = stored_repo or repo
     record = normalize_version({'version': len(history) + 1, 'at': at,
-                                'updatedBy': actor, 'goals': normalized})
+                                'updatedBy': actor, 'goals': normalized,
+                                'authoritative': authoritative})
     payload = {'schemaVersion': SCHEMA_VERSION,
                **({'repo': repo} if repo else {}),
                'versions': history + [record]}
@@ -401,7 +415,8 @@ def compare_items(items, snapshot_issues, document, *, error=None,
     else:
         status = 'active'
     section = {'status': status, 'version': None, 'at': None, 'updatedBy': None,
-               'error': error, 'goals': [], 'rankingSource': None,
+               'authoritative': False, 'error': error, 'goals': [],
+               'rankingSource': None,
                'counts': {'goals': 0, 'deferred': 0, 'admitted': 0,
                           'matchedAdmitted': 0, 'deferredHits': 0,
                           'headChanged': 0, 'notAdmitted': 0},
@@ -410,6 +425,7 @@ def compare_items(items, snapshot_issues, document, *, error=None,
         return section
     section.update(version=document['version'], at=document['at'],
                    updatedBy=document['updatedBy'],
+                   authoritative=document.get('authoritative') is True,
                    goals=[{key: goal[key] for key in
                            ('id', 'title', 'priority', 'match', 'metrics',
                             'deferred', 'reason')} for goal in document['goals']])
@@ -533,14 +549,21 @@ def compare_items(items, snapshot_issues, document, *, error=None,
     return section
 
 
-def recommended_goal(ranking, issue):
+def recommended_goal(ranking, issue, *, authoritative=False, ranking_source=None):
     """The goal association recorded on a launch for later statistics."""
     for row in ranking or []:
         if row['issue'] == issue and row['admitted']:
             primary = row.get('primaryGoal')
-            return {'version': row['goalVersion'], 'matched': primary is not None,
-                    **({'goalId': primary['id'], 'priority': primary['priority'],
-                        'deferred': primary['deferred']} if primary else {})}
+            result = {'version': row['goalVersion'],
+                      'matched': primary is not None,
+                      'authoritative': authoritative is True,
+                      'rankingSource': ranking_source}
+            if primary is not None:
+                result.update(goalId=primary['id'], priority=primary['priority'],
+                              deferred=primary['deferred'])
+            if row.get('rankReason'):
+                result['rankReason'] = row['rankReason']
+            return result
     return None
 
 
@@ -554,8 +577,10 @@ def attach_comparison(plan, snapshot, document, *, error=None):
         ranking=normalized.get('goalRanking'),
         ranking_meta=normalized.get('goalRank'))
     if plan['goals']['status'] == 'active' and plan.get('recommended'):
-        association = recommended_goal(plan['goals']['ranking'],
-                                       plan['recommended']['issue'])
+        association = recommended_goal(
+            plan['goals']['ranking'], plan['recommended']['issue'],
+            authoritative=(document or {}).get('authoritative') is True,
+            ranking_source=plan['goals'].get('rankingSource'))
         if association is not None:
             plan['recommended']['goal'] = association
     return plan
@@ -671,10 +696,15 @@ def version_stats(root):
     for task, attempt, request_goal in _executed_attempts(root):
         started = attempt['timeline'].get('startedAt')
         record = None
-        if isinstance(request_goal, dict) and type(request_goal.get('version')) is int:
-            record = next((item for item in history
-                           if item['version'] == request_goal['version']), None)
-        if record is None:
+        if isinstance(request_goal, dict):
+            # A recorded goal is the launch's own attribution. An explicit
+            # fallback marker (goals_error) or an unknown version must not be
+            # re-guessed through version_at, or a config failure would be
+            # misattributed to whatever version happened to be active.
+            if type(request_goal.get('version')) is int:
+                record = next((item for item in history
+                               if item['version'] == request_goal['version']), None)
+        else:
             record = version_at(history, started)
         state = attempt.get('state')
         duration = (attempt.get('timeline') or {}).get('durationSeconds')
@@ -750,6 +780,7 @@ def version_stats(root):
         'configured': bool(history),
         'versions': [{'version': item['version'], 'at': item['at'],
                       'updatedBy': item['updatedBy'],
+                      'authoritative': item.get('authoritative') is True,
                       'goals': len(item['goals']),
                       'deferred': sum(goal['deferred'] for goal in item['goals'])}
                      for item in history],
@@ -768,6 +799,7 @@ def public_goals(document):
         return None
     return {'version': document['version'], 'at': document['at'],
             'updatedBy': document['updatedBy'],
+            'authoritative': document.get('authoritative') is True,
             'goals': document['goals']}
 
 

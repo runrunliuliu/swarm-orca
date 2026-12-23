@@ -53,7 +53,7 @@ export type AutoEvolveCenterModel = {
   review: (id: string, verdict: 'accepted' | 'rejected') => Promise<boolean>
   revoke: (id: string) => Promise<boolean>
   /** AE-14: append a new goals version; goals never widen admission. */
-  saveGoals: (repo: string, goals: AutoEvolveGoal[]) => Promise<boolean>
+  saveGoals: (repo: string, goals: AutoEvolveGoal[], authoritative?: boolean) => Promise<boolean>
   /** Controlled pool-level resume (#365); backend still enforces collect_facts + ops.resume. */
   resumePool: (repo: string, poolId: string, reason: string) => Promise<boolean>
   /** Controlled runtime rebind (#373); main process supplies trusted runtimeId + providerIdentity. */
@@ -232,12 +232,13 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
   const saveGoals = useCallback(
-    async (repo: string, goals: AutoEvolveGoal[]) => {
+    async (repo: string, goals: AutoEvolveGoal[], authoritative?: boolean) => {
       const ok =
         (await runAction(`goals-save:${repo}`, {
           action: 'goals-save',
           repo,
-          goals
+          goals,
+          ...(authoritative === undefined ? {} : { authoritative })
         })) !== null
       if (ok) {
         refreshAutoEvolveGoalsIndex()

@@ -99,15 +99,19 @@ def _run(args):
                 'current': goals.public_goals(history[-1] if history else None),
                 'versions': [{'version': item['version'], 'at': item['at'],
                               'updatedBy': item['updatedBy'],
+                              'authoritative': item.get('authoritative') is True,
                               'goals': len(item['goals']),
                               'deferred': sum(g['deferred'] for g in item['goals'])}
                              for item in history]}
     if command == 'goals-save':
         root = ops.state_root(args.state_dir)
         document = json.loads(Path(args.file).read_text())
-        record = goals.save(root, document.get('goals')
-                            if isinstance(document, dict) else document,
-                            at=args.at, actor=args.actor)
+        record = goals.save(
+            root, document.get('goals')
+            if isinstance(document, dict) else document,
+            at=args.at, actor=args.actor,
+            authoritative=(document.get('authoritative')
+                           if isinstance(document, dict) else None))
         return {'ok': True, 'version': record['version'], 'at': record['at'],
                 'goals': len(record['goals'])}
     if command == 'goals-compare':

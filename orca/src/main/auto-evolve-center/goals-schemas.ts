@@ -52,6 +52,7 @@ export const AutoEvolveGoalsComparisonSchema = z.object({
   version: z.number().nullable(),
   at: z.number().nullable(),
   updatedBy: z.string().nullable(),
+  authoritative: z.boolean(),
   error: z.string().nullable(),
   goals: z.array(AutoEvolveGoalSchema),
   counts: z.object({
@@ -77,6 +78,7 @@ export const AutoEvolveGoalsStatsSchema = z.object({
       version: z.number(),
       at: z.number(),
       updatedBy: z.string().nullable(),
+      authoritative: z.boolean(),
       goals: z.number(),
       deferred: z.number()
     })
@@ -110,6 +112,7 @@ export const AutoEvolveGoalsProjectSchema = z.object({
       version: z.number().nullable(),
       at: z.number().nullable(),
       updatedBy: z.string().nullable(),
+      authoritative: z.boolean(),
       goals: z.array(AutoEvolveGoalSchema)
     })
     .nullable(),

@@ -62,6 +62,27 @@ class GoalsStoreTests(LifecycleCase):
         self.assertEqual(stored['schemaVersion'], goals.SCHEMA_VERSION)
         self.assertEqual(len(stored['versions']), 2)
 
+    def test_authoritative_flag_is_per_version_and_defaults_off(self):
+        goals.save(self.root, [goal('g1', keywords=['x'])],
+                   at=NOW, repo='id:repo-test')
+        goals.save(self.root, [goal('g2', keywords=['y'])],
+                   at=NOW + 1000, authoritative=True)
+        history = goals.versions(self.root)
+        self.assertEqual([item['authoritative'] for item in history], [False, True])
+        self.assertIs(goals.current(self.root)['authoritative'], True)
+        summary = goals.project_summary(self.root, repo='id:repo-test')
+        self.assertEqual([item['authoritative']
+                          for item in summary['stats']['versions']],
+                         [False, True])
+        self.assertIs(goals.public_goals(history[1])['authoritative'], True)
+        # A non-boolean switch is refused, never coerced.
+        for bad in ('yes', 1, 0):
+            with self.subTest(bad=bad), self.assertRaises(goals.GoalsError):
+                goals.save(self.root, [goal('g3', keywords=['z'])],
+                           authoritative=bad)
+        with self.assertRaises(goals.GoalsError):
+            goals.normalize_document({'goals': [], 'authoritative': 'on'})
+
     def test_repo_tag_is_sticky(self):
         goals.save(self.root, [goal('g1', keywords=['x'])], repo='id:a')
         goals.save(self.root, [goal('g2', keywords=['y'])], repo='id:a')
@@ -190,6 +211,11 @@ class GoalsPlanTests(unittest.TestCase):
             'goals', 'deferred', 'admitted', 'matchedAdmitted', 'deferredHits',
             'headChanged', 'notAdmitted'})
         self.assertTrue(all(value == 0 for value in plan['goals']['counts'].values()))
+        # AE-G3: a broken goals config stamps an explicit fallback marker on
+        # the launch record instead of a guessed version.
+        self.assertEqual(plan['recommended']['goal'],
+                         {'version': None, 'fallback': 'goals_file_unreadable',
+                          'authoritative': False})
 
     def test_active_goal_promotes_match_without_touching_recommendation(self):
         snap = snapshot(issues=[issue(1), issue(2),
@@ -214,7 +240,8 @@ class GoalsPlanTests(unittest.TestCase):
                           if key != 'goal'},
                          baseline['recommended'])
         self.assertEqual(plan['recommended']['goal'],
-                         {'version': 7, 'matched': False})
+                         {'version': 7, 'matched': False,
+                          'authoritative': False, 'rankingSource': 'baseline'})
         self.assertEqual(section['counts']['matchedAdmitted'], 1)
         self.assertEqual(section['counts']['headChanged'], 3)
 
@@ -396,6 +423,79 @@ class GoalsPlanTests(unittest.TestCase):
         # label records that the agent order was unavailable.
         self.assertEqual([row['issue'] for row in section['ranking']], [3, 2, 1])
         self.assertIsNone(ranking_row(plan, 3)['rankReason'])
+
+    def authoritative_doc(self, entries):
+        return goals.normalize_document({
+            'version': 7, 'at': NOW, 'updatedBy': 'test',
+            'authoritative': True, 'goals': entries})
+
+    def ranked_snapshot(self, order=(3, 1, 2), source='agent', goals_version=7):
+        snap = snapshot(issues=[issue(1), issue(2), issue(3)])
+        snap['goalRanking'] = [{'issue': number, 'reason': 'agent pick %d' % number}
+                               for number in order]
+        snap['goalRank'] = {'status': 'ok', 'source': source,
+                            'goalsVersion': goals_version}
+        return snap
+
+    def test_authoritative_agent_ranking_selects_the_recommended_issue(self):
+        document = self.authoritative_doc(
+            [goal('g-all', priority='P0', labels=['agent-ready'])])
+        plan = planner.build_plan(self.ranked_snapshot(), goals=document)
+        recommended = plan['recommended']
+        self.assertEqual(recommended['issue'], 3)
+        self.assertEqual(recommended['reason'], 'goal_ranking_agent')
+        self.assertEqual(recommended['goal']['authoritative'], True)
+        self.assertEqual(recommended['goal']['rankingSource'], 'agent')
+        self.assertEqual(recommended['goal']['rankReason'], 'agent pick 3')
+        # The un-picked eligible rows report the agent-rank reason.
+        by_issue = {row['issue']: row for row in plan['items']}
+        for number in (1, 2):
+            self.assertEqual(by_issue[number]['reasons'],
+                             [{'code': 'not_selected',
+                               'detail': 'lower_agent_goal_rank'}])
+        # Observe mode on the same inputs keeps the rule baseline.
+        observe = dict(document, authoritative=False)
+        baseline = planner.build_plan(self.ranked_snapshot(), goals=observe)
+        self.assertEqual(baseline['recommended']['issue'], 1)
+        self.assertEqual(baseline['recommended']['reason'],
+                         'highest_priority_fifo_with_admitted_agent')
+        self.assertEqual(baseline['recommended']['goal']['authoritative'], False)
+
+    def test_authoritative_fallbacks_keep_the_rule_baseline(self):
+        document = self.authoritative_doc(
+            [goal('g-all', labels=['agent-ready'])])
+        # A failed rank attempt reports baseline_fallback and keeps FIFO.
+        failed = snapshot(issues=[issue(1), issue(2), issue(3)])
+        failed['goalRank'] = {'status': 'failed', 'source': 'baseline_fallback',
+                              'goalsVersion': 7, 'reason': 'UNKNOWN: timeout'}
+        plan = planner.build_plan(failed, goals=document)
+        self.assertEqual(plan['recommended']['issue'], 1)
+        self.assertEqual(plan['recommended']['reason'],
+                         'goal_ranking_baseline_fallback')
+        self.assertEqual(plan['goals']['rankingSource'], 'baseline_fallback')
+        self.assertEqual(plan['recommended']['goal']['rankingSource'],
+                         'baseline_fallback')
+        # A goalsVersion mismatch makes the stored order stale: same fallback.
+        stale = self.ranked_snapshot(goals_version=6)
+        plan = planner.build_plan(stale, goals=document)
+        self.assertEqual(plan['recommended']['issue'], 1)
+        self.assertEqual(plan['recommended']['reason'],
+                         'goal_ranking_baseline_fallback')
+        # No annotation at all is the plain baseline reason.
+        plain = snapshot(issues=[issue(1), issue(2), issue(3)])
+        plan = planner.build_plan(plain, goals=document)
+        self.assertEqual(plan['recommended']['issue'], 1)
+        self.assertEqual(plan['recommended']['reason'],
+                         'highest_priority_fifo_with_admitted_agent')
+        self.assertEqual(plan['recommended']['goal']['rankingSource'], 'baseline')
+
+    def test_authoritative_partial_agent_order_ranks_eligible_tail(self):
+        document = self.authoritative_doc(
+            [goal('g-all', labels=['agent-ready'])])
+        snap = self.ranked_snapshot(order=(3,))
+        plan = planner.build_plan(snap, goals=document)
+        self.assertEqual(plan['recommended']['issue'], 3)
+        self.assertEqual(plan['goals']['rankingSource'], 'agent')
 
     def test_snapshot_without_rank_fields_reports_baseline(self):
         snap = snapshot(issues=[issue(1), issue(2, labels=['agent-ready', 'backend'])])
@@ -600,6 +700,56 @@ class GoalsVersionStatsTests(LifecycleCase):
         self.assertEqual(pre['sampleSize'], 1)
         self.assertEqual(pre['completed'], 1)
         self.assertEqual(pre['label'], 'pre-goals')
+
+    def _scheduler_goal_rows(self, rows):
+        """Scheduler-store request rows carrying each attempt's recorded goal."""
+        import auto_evolve_scheduler as scheduler
+        identity = {'provider': 'github', 'host': 'github.com',
+                    'owner': 'example', 'repo': 'project'}
+        store = scheduler.open_store(self.root, clock=lambda: self.T0)
+        store.authorize(repo='id:repo-test', runtime_id='rt', max_starts=5,
+                        deadline_at=self.T0 + 3_600_000,
+                        provider_identity=identity)
+        for attempt, issue_number, goal in rows:
+            request = {'repo': 'id:repo-test', 'providerIdentity': identity,
+                       'runtimeId': 'rt', 'issue': issue_number, 'poolId': 'pool',
+                       'attemptId': attempt, 'goal': goal}
+            store.reserve(attempt_id=attempt, request=request, issue=issue_number,
+                          task_key=scheduler.task_key_for('id:repo-test', identity,
+                                                          issue_number),
+                          pool_id='pool', at=self.T0 + 200_000)
+            store.abort_reservation(attempt, reason='never_started',
+                                    proof='launch_not_sent:test',
+                                    at=self.T0 + 200_000)
+
+    def test_recorded_goal_wins_and_fallback_marker_is_not_re_attributed(self):
+        goals.save(self.root, [goal('g1', keywords=['x'])],
+                   at=self.T0 - 1000, repo='id:repo-test')
+        goals.save(self.root, [goal('g2', keywords=['y'])],
+                   at=self.T0 + 120_000)
+        self._scheduler_goal_rows([
+            # Launched inside the v2 window but the config had failed: the
+            # explicit fallback marker must stay unattributed, never be
+            # re-guessed to v2 through version_at.
+            ('attempt-fallback', 900,
+             {'version': None, 'fallback': 'goals_invalid',
+              'authoritative': False}),
+            # The recorded version wins over the version active at start.
+            ('attempt-v1', 901,
+             {'version': 1, 'matched': False, 'authoritative': False,
+              'rankingSource': 'baseline'}),
+        ])
+        self._accepted('attempt-fallback', start=self.T0 + 210_000)
+        self._accepted('attempt-v1', start=self.T0 + 220_000)
+
+        stats = goals.version_stats(self.root)
+        by_version = {row['version']: row for row in stats['stats']}
+        self.assertEqual(by_version[None]['sampleSize'], 1)
+        self.assertEqual(by_version[None]['tasks'][0]['attemptId'],
+                         'attempt-fallback')
+        self.assertEqual(by_version[1]['sampleSize'], 1)
+        self.assertEqual(by_version[1]['tasks'][0]['attemptId'], 'attempt-v1')
+        self.assertNotIn(2, by_version)
 
 
 if __name__ == '__main__':

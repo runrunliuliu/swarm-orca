@@ -59,12 +59,13 @@ function makeProject(overrides: Partial<AutoEvolveGoalsProject> = {}): AutoEvolv
     project: 'example/swarm-orca',
     status: 'active',
     error: null,
-    current: { version: 3, at: NOW, updatedBy: 'operator', goals },
+    current: { version: 3, at: NOW, updatedBy: 'operator', authoritative: true, goals },
     comparison: {
       status: 'active',
       version: 3,
       at: NOW,
       updatedBy: 'operator',
+      authoritative: true,
       error: null,
       goals,
       counts: {
@@ -171,6 +172,7 @@ describe('GoalsView', () => {
         version: null,
         at: null,
         updatedBy: null,
+        authoritative: false,
         error: null,
         goals: [],
         counts: {
@@ -211,8 +213,9 @@ describe('GoalsView', () => {
     expect(save).toBeEnabled()
     fireEvent.click(save)
 
+    // AE-G3: the current version's authoritative switch is preserved.
     expect(model.saveGoals).toHaveBeenCalledWith('id:repo-1', [
       expect.objectContaining({ id: 'g1', title: 'Improve launch reliability' })
-    ])
+    ], true)
   })
 })

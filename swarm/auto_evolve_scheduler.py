@@ -1987,10 +1987,18 @@ class SchedulerStore:
         policy = authorization_policy(
             snapshot_auth, self.attempts(), repo=auth['repo'],
             retry_authorized=retry_authorized)
-        # AE-14: goals annotate the plan for display and stamp the launch
-        # request; they never widen admission or change the recommendation.
-        goals_doc, goals_error = goals_module.load_for_plan(self.state_dir,
-                                                            repo=auth['repo'])
+        # AE-14/AE-G3: goals annotate the plan and stamp the launch request;
+        # they never widen admission. The collect round already read
+        # goals.json once and froze that document into the snapshot, so the
+        # tier selection, ranking and this launch all bind one version.
+        # Snapshots without the annotation (older captures, test doubles)
+        # fall back to a fresh single read.
+        if 'goalsDocument' in fresh or 'goalsError' in fresh:
+            goals_doc = fresh.get('goalsDocument')
+            goals_error = fresh.get('goalsError')
+        else:
+            goals_doc, goals_error = goals_module.load_for_plan(
+                self.state_dir, repo=auth['repo'])
         plan = planner.build_plan({**fresh, 'at': now, 'authorization': policy},
                                   goals=goals_doc, goals_error=goals_error)
         self._evaluate_plan_stops(plan, at=at)

@@ -360,6 +360,69 @@ class TickTests(LifecycleCase):
         self.assertEqual(params['taskTier'], 'standard')
         self.assertEqual(seen, [None, 'standard'])
 
+    def test_authoritative_goals_pick_agent_issue_and_bind_dispatch_tier(self):
+        # AE-G3 closed loop: an authoritative goals version lets the agent
+        # ranking pick the launch issue; the dispatch-tier re-rank, the plan
+        # and prepare must all bind that same pick and goals version, or
+        # prepare dies on recommendation_changed.
+        self.authorize(starts=1)
+        plain = issue(1, type='issue')
+        heavy_issue = issue(2, labels=['agent-ready', 'task-tier:heavy'],
+                            type='issue')
+        self.fake.issues = [plain, heavy_issue]
+        self.fake.pr_states[1] = plain
+        self.fake.pr_states[2] = heavy_issue
+        tick.goals_module.save(
+            self.state,
+            [{'id': 'g1', 'title': 'Speed', 'priority': 'P0', 'match': {}}],
+            at=self.at, repo=self.auth['repo'], authoritative=True)
+
+        def judge(payload):
+            if 'candidates' in payload:
+                return {'order': [{'issue': row['issue'], 'reason': 'ranked %d' % row['issue']}
+                                  for row in reversed(payload['candidates'])]}
+            return {'goalId': 'g1', 'reason': 'serves speed'}
+
+        standard = copy.deepcopy(self.fake.quota)
+        standard['taskTier'] = 'standard'
+        heavy = copy.deepcopy(self.fake.quota)
+        heavy['taskTier'] = 'heavy'
+        heavy['rankedCandidates'] = [
+            dict(heavy['rankedCandidates'][0]),
+            {'candidateId': 'b2', 'agent': 'pi', 'profile': 'default',
+             'modelId': 'model-heavy', 'poolId': 'pool', 'eligible': True,
+             'skipReasons': [], 'summary': 'heavy-fit'},
+        ]
+        heavy['selectedCandidateId'] = 'b2'
+        seen = []
+
+        def router(params):
+            seen.append(params.get('taskTier'))
+            return heavy if params.get('taskTier') == 'heavy' else standard
+
+        self.fake.quota_router = router
+        with patch.object(tick, 'goal_judge_config', return_value=judge):
+            report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        recommended = report['plan']['recommended']
+        self.assertEqual(recommended['issue'], 2)
+        self.assertEqual(recommended['reason'], 'goal_ranking_agent')
+        self.assertEqual(recommended['candidateId'], 'b2')
+        self.assertEqual(recommended['goal']['authoritative'], True)
+        self.assertEqual(recommended['goal']['rankingSource'], 'agent')
+        entry = self.check_state('Running')
+        self.assertEqual(entry['ledger']['recommendation']['candidateId'], 'b2')
+        self.assertEqual(entry['ledger']['taskTier']['tier'], 'heavy')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'heavy')
+        # Untiered collect, tiered collect re-rank, tiered prepare re-ask.
+        self.assertEqual(seen, [None, 'heavy', 'heavy'])
+        # The launch request recorded the goals attribution for stats.
+        (attempt,) = self.store.attempts()
+        self.assertEqual(attempt['request']['goal']['authoritative'], True)
+        self.assertEqual(attempt['request']['goal']['rankingSource'], 'agent')
+        self.assertEqual(attempt['request']['goal']['version'], 1)
+
     def brief_path(self):
         (params, _), = self.creates
         return Path(self.config['workDir']) / params['name'] / 'issue-brief.md', params
