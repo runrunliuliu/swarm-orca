@@ -193,15 +193,19 @@ def _detect_duplicate_read(document):
                 verified.append(step)
             if len(verified) < 2:
                 continue
-            # Group by observed content digest: divergent reads are not a
-            # duplicate pair (content changed), while unknown digests stay
-            # pending. None collects every read whose content is unverified.
-            by_digest = {}
+            # Split the seq-ordered reads into consecutive equal-digest runs.
+            # Only adjacent unchanged reads are a duplicate pair: a divergent
+            # (or unverified) read in the middle proves the content changed, so
+            # the same digest recurring on both sides is two episodes, not one
+            # unchanged group. A run of None digests stays pending.
+            runs = []
             for step in verified:
-                by_digest.setdefault(step.get('contentDigest'), []).append(step)
-            for digest, group in sorted(
-                    by_digest.items(), key=lambda item: (item[0] is None,
-                                                         str(item[0]))):
+                digest = step.get('contentDigest')
+                if runs and runs[-1][0] == digest:
+                    runs[-1][1].append(step)
+                else:
+                    runs.append((digest, [step]))
+            for digest, group in runs:
                 if len(group) < 2:
                     continue
                 gaps = []
@@ -298,6 +302,9 @@ def _detect_no_progress_poll(document, policy):
                 # Non-query steps (turns, reads, transitions) do not
                 # themselves constitute a different poll: the series is over
                 # the sequence of status queries, not adjacent trace rows.
+                # A state-changing write between polls is an episode boundary.
+                if _is_write(step):
+                    flush()
                 continue
             key = (step.get('kind'), step.get('tool'), step.get('object'))
             continues = bool(run) and key == (

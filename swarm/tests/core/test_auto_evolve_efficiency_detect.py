@@ -301,6 +301,15 @@ class RealShapeBoundaryTests(unittest.TestCase):
         result = detect.detect('duplicate_read', document)
         self.assertEqual(result['status'], 'miss')
 
+    def test_recurring_digest_across_intervening_read_is_not_a_pair(self):
+        # d1, d2, d1: the middle read proves the content changed; the first
+        # and last reads are separate episodes, not one unchanged duplicate.
+        document = observer_doc([
+            _read_step('a' * 64), _read_step('b' * 64), _read_step('a' * 64)])
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'miss')
+        self.assertEqual(result['counts']['verifiedGroups'], 0)
+
     def test_interleaved_non_query_steps_do_not_break_poll_series(self):
         document = observer_doc([
             _poll_step(), _read_step(), _poll_step(), _poll_step()])
@@ -323,6 +332,16 @@ class RealShapeBoundaryTests(unittest.TestCase):
         result = detect.detect('no_progress_poll', document, policy={'k': 3})
         self.assertEqual(result['status'], 'hit')
         self.assertEqual(result['counts']['series'], 1)
+
+    def test_write_between_polls_flushes_the_series(self):
+        # Non-query reads/turns may interleave, but a state-changing write is
+        # an episode boundary: poll, poll, edit, poll must not form one run.
+        document = observer_doc([
+            _poll_step(), _poll_step(), _edit_step(), _poll_step()])
+        result = detect.detect('no_progress_poll', document,
+                               policy={'k': 3, 'proof': True})
+        self.assertNotEqual(result['status'], 'hit')
+        self.assertEqual(result['counts']['maxRun'], 2)
 
 
 class ObserverDetectorTests(unittest.TestCase):
