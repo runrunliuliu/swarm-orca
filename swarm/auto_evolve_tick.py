@@ -1111,6 +1111,14 @@ class Round:
                         'repo_identity_mismatch')
             item = self.read('github.workItem', {'repo': request['repo'], 'type': 'issue',
                                                  'number': request['issue']})
+            observed_state = item.get('state') if isinstance(item, dict) else None
+            if (self.store is not None and isinstance(observed_state, str)
+                    and observed_state.strip().casefold() in ('open', 'closed')):
+                self.store.record_dependency_states(
+                    request['repo'],
+                    [{'issue': request['issue'], 'state': observed_state.strip().casefold(),
+                      'source': 'prepare_issue', 'observedAt': self.clock()}],
+                    at=self.clock())
             frozen = next(i for i in self.snapshot['issues'] if i['number'] == request['issue'])
             rpc.require(item.get('state') == 'open' and item.get('type') == 'issue'
                         and all(item.get(k) == frozen[k] for k in ('number', 'url', 'title', 'labels'))

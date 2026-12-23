@@ -45,6 +45,17 @@ SCHEMA_VERSION = 1
 
 STORE_RELATIVE = Path('scheduler') / 'state.sqlite3'
 
+DEPENDENCY_STATES_CACHE_NAME = 'dependency-states.json'
+DEPENDENCY_STATES_SCHEMA_VERSION = 1
+DEPENDENCY_STATE_VALUES = frozenset({'open', 'closed', 'merged', 'unknown'})
+TRUSTED_DEPENDENCY_SOURCES = frozenset({
+    'scheduler_reconcile',
+    'snapshot_issue',
+    'snapshot_timeline_pr',
+    'prepare_issue',
+})
+DEPENDENCY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
 # Pilot limits from development-plan.md M2: at most 12 hours and 5 starts per
 # explicitly enabled night, whichever comes first. A smaller limit is allowed;
 # a larger one is a refused authorization, not a silently clamped one.
@@ -1463,7 +1474,18 @@ class SchedulerStore:
                                              at - row['updated_at'] >= RECONCILE_BLOCK_AFTER_MS):
                 go('Blocked', 'reconcile_blocked')
             result = _attempt_row(self._attempt_locked(connection, attempt_id))
-            return {**result, 'actions': actions}
+            outcome = {**result, 'actions': actions}
+        observed = facts.get('issueState')
+        if observed is None and isinstance(facts.get('issue'), dict):
+            observed = facts['issue'].get('state')
+        if isinstance(observed, str) and observed.strip().casefold() in DEPENDENCY_STATE_VALUES:
+            self.record_dependency_states(
+                outcome['repo'],
+                [{'issue': outcome['issue'], 'state': observed.strip().casefold(),
+                  'source': 'scheduler_reconcile', 'observedAt': at,
+                  'detail': attempt_id}],
+                at=at)
+        return outcome
 
     def _verify_identity(self, connection, row, identity, at, receipt):
         request = _load(row['request']) or {}
@@ -1944,6 +1966,8 @@ class SchedulerStore:
                               reason=RUNTIME_MISMATCH_STOP_REASON)
             return {'action': 'paused', 'reason': 'runtime_identity_mismatch', 'stop': stop}
         settled = self._settle_phase(facts, at=self.clock())
+        self._record_facts_dependency_states(
+            facts, repo=auth['repo'] if auth else facts.get('repo'), at=self.clock())
         self._evaluate_stops(facts, at=self.clock(), repo=auth['repo'] if auth else None)
 
         fresh = snapshot() if callable(snapshot) else snapshot
@@ -1978,6 +2002,9 @@ class SchedulerStore:
                     'stop': stop, 'settled': settled, 'at': at}
         self._recover_transient_stops(fresh, auth, at=at, max_age=max_age)
         self._record_settled_snapshots(fresh, settled, at=at)
+        snapshot_observations = extract_snapshot_dependency_observations(fresh, at=snapshot_at)
+        if snapshot_observations:
+            self.record_dependency_states(auth['repo'], snapshot_observations, at=snapshot_at)
         if auth['startsUsed'] >= auth['maxStarts']:
             return {'action': 'no_launch', 'reason': 'start_limit_reached',
                     'settled': settled, 'at': at}
@@ -1999,7 +2026,18 @@ class SchedulerStore:
         else:
             goals_doc, goals_error = goals_module.load_for_plan(
                 self.state_dir, repo=auth['repo'])
-        plan = planner.build_plan({**fresh, 'at': now, 'authorization': policy},
+        cached_states = self.dependency_states(auth['repo'], now=now)
+        if cached_states:
+            for item in fresh.get('issues') or []:
+                if (isinstance(item, dict) and type(item.get('number')) is int
+                        and isinstance(item.get('state'), str)
+                        and item['state'].casefold() == 'open'):
+                    cached_states.pop(str(item['number']), None)
+        plan_snapshot = {**fresh, 'at': now, 'authorization': policy}
+        if cached_states:
+            plan_snapshot['dependencyStates'] = merge_dependency_states(
+                fresh.get('dependencyStates'), cached_states)
+        plan = planner.build_plan(plan_snapshot,
                                   goals=goals_doc, goals_error=goals_error)
         self._evaluate_plan_stops(plan, at=at)
         recommended = plan.get('recommended')
@@ -2101,6 +2139,53 @@ class SchedulerStore:
                 'plan': _plan_summary(plan), 'settled': settled,
                 'authorization': self.authorization(), 'at': at}
 
+    # ------------------------------------------------- dependency state cache
+
+    def record_dependency_states(self, repo, observations, *, at=None):
+        """Persist observed issue dependency states under this store's state_dir."""
+        return record_dependency_states(
+            self.state_dir, repo, observations, at=_at(at, self.clock))
+
+    def dependency_states(self, repo, *, now=None, max_age_ms=DEPENDENCY_CACHE_TTL_MS):
+        """Read unexpired, trusted dependency states for ``repo``."""
+        return read_dependency_states(
+            self.state_dir, repo, now=_at(now, self.clock), max_age_ms=max_age_ms)
+
+    def _record_facts_dependency_states(self, facts, *, repo, at):
+        raw = facts.get('issueStates')
+        if not raw or not (isinstance(repo, str) and repo.strip()):
+            return
+        observations = []
+        if isinstance(raw, dict):
+            for key, value in raw.items():
+                try:
+                    number = int(key)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(value, str):
+                    observations.append({
+                        'issue': number, 'state': value,
+                        'source': 'scheduler_reconcile', 'observedAt': at,
+                    })
+                elif isinstance(value, dict):
+                    observations.append({
+                        'issue': number,
+                        'state': value.get('state'),
+                        'source': value.get('source', 'scheduler_reconcile'),
+                        'observedAt': value.get('observedAt', at),
+                        **({'detail': value['detail']} if value.get('detail') else {}),
+                    })
+        elif isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict):
+                    observations.append({
+                        **item,
+                        'source': item.get('source', 'scheduler_reconcile'),
+                        'observedAt': item.get('observedAt', at),
+                    })
+        if observations:
+            self.record_dependency_states(repo, observations, at=at)
+
     # ------------------------------------------------------------- reads
 
     def attempts(self):
@@ -2152,6 +2237,211 @@ class SchedulerStore:
                                     for row in attempts),
                 },
             }
+
+
+def dependency_states_path(state_dir):
+    return Path(state_dir) / DEPENDENCY_STATES_CACHE_NAME
+
+
+def _empty_dependency_cache():
+    return {'schemaVersion': DEPENDENCY_STATES_SCHEMA_VERSION, 'repos': {}}
+
+
+def load_dependency_states_cache(state_dir):
+    """Load the persisted dependency-states cache; corrupt or missing degrades to empty."""
+    if not state_dir:
+        return _empty_dependency_cache()
+    root = Path(state_dir)
+    if root.is_symlink() or not root.is_dir():
+        return _empty_dependency_cache()
+    path = dependency_states_path(root)
+    if path.is_symlink() or not path.is_file():
+        return _empty_dependency_cache()
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError, TypeError, RecursionError):
+        return _empty_dependency_cache()
+    if (not isinstance(value, dict)
+            or value.get('schemaVersion') != DEPENDENCY_STATES_SCHEMA_VERSION
+            or not isinstance(value.get('repos'), dict)):
+        return _empty_dependency_cache()
+    return value
+
+
+def save_dependency_states_cache(state_dir, document):
+    """Atomically persist the dependency-states cache inside the private state dir."""
+    root = Path(state_dir)
+    require(not root.is_symlink() and root.is_dir(), 'state_dir_missing', str(root))
+    path = dependency_states_path(root)
+    require(not path.is_symlink(), 'scheduler_symlink_refused', str(path))
+    temporary = root / ('.%s.%s.%s.tmp' % (path.name, os.getpid(), os.urandom(8).hex()))
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(json.dumps(document, ensure_ascii=False, indent=2,
+                                    sort_keys=True) + '\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
+    _fsync_dir(root)
+
+
+def record_dependency_states(state_dir, repo, observations, *, at=None):
+    """Append/merge provable dependency-state observations for ``repo``."""
+    if not state_dir or not (isinstance(repo, str) and repo.strip()):
+        return {}
+    document = load_dependency_states_cache(state_dir)
+    repos = document.setdefault('repos', {})
+    existing_repo = repos.get(repo)
+    entries = dict(existing_repo) if isinstance(existing_repo, dict) else {}
+    changed = False
+    for item in observations or ():
+        if not isinstance(item, dict):
+            continue
+        issue = item.get('issue')
+        state = item.get('state')
+        source = item.get('source')
+        observed_at = item.get('observedAt', at)
+        if (type(issue) is not int or issue < 1
+                or not isinstance(state, str) or not state.strip()
+                or not isinstance(source, str) or source not in TRUSTED_DEPENDENCY_SOURCES
+                or type(observed_at) is not int or observed_at < 0):
+            continue
+        lowered = state.strip().casefold()
+        if lowered not in DEPENDENCY_STATE_VALUES:
+            continue
+        key = str(issue)
+        previous = entries.get(key)
+        if isinstance(previous, dict):
+            prev_at = previous.get('observedAt')
+            prev_state = previous.get('state')
+            if type(prev_at) is int and prev_at > observed_at:
+                continue
+            if (lowered == 'unknown' and isinstance(prev_state, str)
+                    and prev_state in DEPENDENCY_STATE_VALUES and prev_state != 'unknown'):
+                continue
+        record = {'state': lowered, 'source': source, 'observedAt': observed_at}
+        detail = item.get('detail')
+        if isinstance(detail, str) and detail.strip():
+            record['detail'] = detail.strip()
+        if entries.get(key) != record:
+            entries[key] = record
+            changed = True
+    if changed:
+        repos[repo] = entries
+        save_dependency_states_cache(state_dir, document)
+    return entries
+
+
+def read_dependency_states(state_dir, repo, *, now, max_age_ms=DEPENDENCY_CACHE_TTL_MS):
+    """Return unexpired, trusted ``{issue_str: state}`` observations for ``repo``."""
+    if not (isinstance(repo, str) and repo.strip()) or type(now) is not int or now < 0:
+        return {}
+    document = load_dependency_states_cache(state_dir)
+    entries = document.get('repos', {}).get(repo)
+    if not isinstance(entries, dict):
+        return {}
+    result = {}
+    for key, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            number = int(key)
+        except (TypeError, ValueError):
+            continue
+        if number < 1:
+            continue
+        state = entry.get('state')
+        source = entry.get('source')
+        observed_at = entry.get('observedAt')
+        if (not isinstance(state, str) or not state.strip()
+                or not isinstance(source, str) or source not in TRUSTED_DEPENDENCY_SOURCES
+                or type(observed_at) is not int or observed_at < 0):
+            continue
+        lowered = state.strip().casefold()
+        if lowered not in DEPENDENCY_STATE_VALUES or lowered == 'unknown':
+            continue
+        if observed_at > now + CLOCK_SKEW_MS:
+            continue
+        if max_age_ms is not None and now - observed_at > max_age_ms:
+            continue
+        result[str(number)] = lowered
+    return result
+
+
+def merge_dependency_states(auth_states, cached_states):
+    """Merge dependency states: authorization explicit > scheduler cache > unknown."""
+    if auth_states is not None and not isinstance(auth_states, dict):
+        return auth_states
+    merged = {}
+    if isinstance(cached_states, dict):
+        for key, state in cached_states.items():
+            try:
+                number = int(key)
+            except (TypeError, ValueError):
+                continue
+            if number > 0 and isinstance(state, str) and state.strip():
+                lowered = state.strip().casefold()
+                if lowered in DEPENDENCY_STATE_VALUES and lowered != 'unknown':
+                    merged[str(number)] = lowered
+    if isinstance(auth_states, dict):
+        for key, state in auth_states.items():
+            try:
+                canonical_key = str(int(key))
+            except (TypeError, ValueError):
+                canonical_key = key
+            merged[canonical_key] = state
+    return merged
+
+
+def extract_snapshot_dependency_observations(snapshot, *, at=None):
+    """Extract provable issue-state observations from a frozen plan snapshot."""
+    if not isinstance(snapshot, dict):
+        return []
+    observed_at = at if type(at) is int and at >= 0 else snapshot.get('at')
+    if type(observed_at) is not int or observed_at < 0:
+        return []
+    observations = []
+    open_issues = set()
+    for issue in snapshot.get('issues') or []:
+        if not isinstance(issue, dict):
+            continue
+        number = issue.get('number')
+        state = issue.get('state')
+        if type(number) is not int or number < 1 or not isinstance(state, str):
+            continue
+        lowered = state.strip().casefold()
+        if lowered not in ('open', 'closed'):
+            continue
+        if lowered == 'open':
+            open_issues.add(number)
+        observations.append({
+            'issue': number, 'state': lowered,
+            'source': 'snapshot_issue', 'observedAt': observed_at,
+        })
+    for pr in snapshot.get('pullRequests') or []:
+        if not isinstance(pr, dict):
+            continue
+        state = pr.get('state')
+        if not isinstance(state, str) or state.strip().casefold() != 'merged':
+            continue
+        pr_number = pr.get('number')
+        detail = 'pr#%d' % pr_number if type(pr_number) is int and pr_number > 0 else None
+        for issue_number in pr.get('linkedIssues') or []:
+            if type(issue_number) is not int or issue_number < 1 or issue_number in open_issues:
+                continue
+            observations.append({
+                'issue': issue_number, 'state': 'merged',
+                'source': 'snapshot_timeline_pr', 'observedAt': observed_at,
+                **({'detail': detail} if detail else {}),
+            })
+    return observations
 
 
 def authorization_policy(snapshot_auth, attempt_rows, *, repo,
