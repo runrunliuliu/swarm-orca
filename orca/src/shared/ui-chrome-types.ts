@@ -100,6 +100,7 @@ export type RightSidebarTab =
   // Declaring the tab here is what keeps the selection a real tab instead of a second kind of button
   // the routing, persistence and visibility rules would all have to learn about separately.
   | 'incidents'
+  | 'auto-evolve'
   // Plugin-contributed panels are keyed `plugin:<pluginId>/<panelId>` so the
   // static union stays closed while plugin tabs remain type-representable.
   | `plugin:${string}`

@@ -8,6 +8,7 @@ const SourceControl = lazy(() => import('./SourceControl'))
 const ChecksPanel = lazy(() => import('./ChecksPanel'))
 const PortsPanel = lazy(() => import('./PortsPanel'))
 const IncidentPanel = lazy(() => import('./incidents/IncidentPanel'))
+const AutoEvolveActivityPanel = lazy(() => import('./AutoEvolveActivityPanel'))
 const AiVaultPanel = lazy(() => import('./AiVaultPanel'))
 const FolderWorkspaceWorktreesPanel = lazy(() => import('./FolderWorkspaceWorktreesPanel'))
 const FolderWorkspacePrChecksPanel = lazy(() => import('./FolderWorkspacePrChecksPanel'))
@@ -38,6 +39,11 @@ export function RightSidebarPanelContent({
             flag it keeps reading the 200-row snapshot on every coalesced store push. */}
         {effectiveTab === 'incidents' && (
           <IncidentPanel isVisible={rightSidebarOpen && effectiveTab === 'incidents'} />
+        )}
+        {effectiveTab === 'auto-evolve' && (
+          <AutoEvolveActivityPanel
+            isVisible={rightSidebarOpen && effectiveTab === 'auto-evolve'}
+          />
         )}
         {effectiveTab === 'vault' && <AiVaultPanel />}
         {effectiveTab === 'workspaces' && <FolderWorkspaceWorktreesPanel />}

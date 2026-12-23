@@ -47,7 +47,8 @@ export function normalizeRightSidebarRoute(
     tab === 'source-control' ||
     tab === 'checks' ||
     tab === 'ports' ||
-    tab === 'incidents'
+    tab === 'incidents' ||
+    tab === 'auto-evolve'
   ) {
     return {
       rightSidebarTab: tab,

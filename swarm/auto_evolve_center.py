@@ -18,6 +18,9 @@ from auto_evolve_ops import require
 
 DEFAULT_TICK_EVENTS_LIMIT = 50
 MAX_TICK_EVENTS_LIMIT = 200
+DEFAULT_DECISION_RECORDS_LIMIT = 100
+MAX_DECISION_RECORDS_LIMIT = 200
+MAX_PLAN_SNAPSHOTS_PER_ROOT = 5
 DEFAULT_TICK_LOG_LINES = 200
 MAX_TICK_LOG_LINES = 500
 MAX_TICK_LOG_BYTES = 256 * 1024
@@ -391,6 +394,265 @@ def _read_tick_events(roots, sources, repo_by_root=None, limit=DEFAULT_TICK_EVEN
             events.append(_normalize_tick_event(root, repo, project, row))
     events.sort(key=lambda item: (item['at'], item['id']), reverse=True)
     return events[:cap]
+
+
+def _clip_summary(text, limit=200):
+    """Sanitize a short UI summary string; strip control chars and cap length."""
+    if not isinstance(text, str):
+        return ''
+    cleaned = ' '.join(text.split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[:limit - 1] + '…'
+
+
+def _first_reason_code(reasons):
+    if not isinstance(reasons, list):
+        return ''
+    for entry in reasons:
+        if isinstance(entry, dict) and isinstance(entry.get('code'), str) and entry['code'].strip():
+            return entry['code'].strip()
+        if isinstance(entry, str) and entry.strip():
+            return entry.strip()
+    return ''
+
+
+def _recent_plan_snapshot_paths(root, limit=MAX_PLAN_SNAPSHOTS_PER_ROOT):
+    """Newest non-symlink snapshot-*.json files under root, newest first."""
+    candidates = []
+    for path in Path(root).glob('snapshot-*.json'):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        candidates.append((mtime, path.name, path))
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [item[2] for item in candidates[:limit]]
+
+
+def _plan_decision_records_for_file(root, repo, project, path):
+    """Extract sanitized per-item facts from one frozen plan snapshot.
+
+    Never infers per-issue skip reasons when only summary counts exist: legacy
+    or summary-only snapshots emit a single `summary_only_unknown` record.
+    """
+    try:
+        document = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(document, dict):
+        return []
+    plan = document.get('plan')
+    if not isinstance(plan, dict):
+        return []
+    snapshot = document.get('snapshot') if isinstance(document.get('snapshot'), dict) else {}
+    raw_at = plan.get('at')
+    if not isinstance(raw_at, (int, float)):
+        raw_at = snapshot.get('at')
+    at = int(raw_at) if isinstance(raw_at, (int, float)) else 0
+    plan_digest = plan.get('planDigest') if isinstance(plan.get('planDigest'), str) else ''
+    plan_status = plan.get('status') if isinstance(plan.get('status'), str) else ''
+    evidence_id = plan_digest or path.name
+    evidence_ref = {
+        'kind': 'plan',
+        'id': evidence_id,
+        'at': at,
+        'snapshotName': path.name,
+        **({'planDigest': plan_digest} if plan_digest else {}),
+        **({'planStatus': plan_status} if plan_status else {}),
+    }
+
+    records = []
+    recommended = plan.get('recommended')
+    recommended_issue = None
+    if isinstance(recommended, dict) and isinstance(recommended.get('issue'), int):
+        recommended_issue = recommended['issue']
+        rec_reason = (recommended.get('reason')
+                      if isinstance(recommended.get('reason'), str) and recommended['reason'].strip()
+                      else 'plan_recommended')
+        agent = recommended.get('agent') if isinstance(recommended.get('agent'), str) else ''
+        pool_id = recommended.get('poolId') if isinstance(recommended.get('poolId'), str) else ''
+        via_parts = [part for part in (agent, pool_id) if part]
+        summary = ('Plan recommended #%d (%s)' % (recommended_issue, ' / '.join(via_parts))
+                   if via_parts else 'Plan recommended #%d' % recommended_issue)
+        records.append({
+            'id': _digest(str(root), 'plan', evidence_id, recommended_issue, 'plan_recommended', rec_reason, at),
+            'source': 'plan',
+            'at': at,
+            'repo': repo,
+            'project': project,
+            'issue': recommended_issue,
+            'title': _clip_summary(recommended.get('title')),
+            'attemptId': '',
+            'action': 'plan_recommended',
+            'reasonCode': rec_reason,
+            'summary': _clip_summary(summary),
+            'evidenceRef': evidence_ref,
+        })
+
+    items = plan.get('items')
+    has_item_facts = isinstance(items, list)
+    if has_item_facts:
+        for entry in items:
+            if not isinstance(entry, dict) or not isinstance(entry.get('issue'), int):
+                continue
+            issue_num = entry['issue']
+            state = entry.get('state') if isinstance(entry.get('state'), str) else ''
+            reasons = entry.get('reasons') if isinstance(entry.get('reasons'), list) else []
+            if issue_num == recommended_issue and state == 'eligible' and not reasons:
+                continue
+            reason_code = _first_reason_code(reasons) or 'unknown'
+            if state == 'excluded':
+                action = 'skipped'
+            elif state == 'waiting':
+                action = 'waiting'
+            elif state == 'eligible':
+                action = 'waiting' if reason_code == 'launch_hold' else 'skipped'
+            else:
+                action = 'unknown'
+            extra = len(reasons) - 1 if len(reasons) > 1 else 0
+            summary = reason_code if extra <= 0 else '%s (+%d more)' % (reason_code, extra)
+            records.append({
+                'id': _digest(str(root), 'plan', evidence_id, issue_num, action, reason_code, at),
+                'source': 'plan',
+                'at': at,
+                'repo': repo,
+                'project': project,
+                'issue': issue_num,
+                'title': _clip_summary(entry.get('title')),
+                'attemptId': '',
+                'action': action,
+                'reasonCode': reason_code,
+                'summary': _clip_summary(summary),
+                'evidenceRef': evidence_ref,
+            })
+
+    duplicates = plan.get('duplicates')
+    if isinstance(duplicates, list):
+        for dup in duplicates:
+            if not isinstance(dup, dict) or not isinstance(dup.get('issue'), int):
+                continue
+            issue_num = dup['issue']
+            reason_code = (dup.get('reason')
+                           if isinstance(dup.get('reason'), str) and dup['reason'].strip()
+                           else 'duplicate_candidate')
+            records.append({
+                'id': _digest(str(root), 'plan', evidence_id, issue_num, 'skipped', reason_code, at),
+                'source': 'plan',
+                'at': at,
+                'repo': repo,
+                'project': project,
+                'issue': issue_num,
+                'title': _clip_summary(dup.get('title')),
+                'attemptId': '',
+                'action': 'skipped',
+                'reasonCode': reason_code,
+                'summary': _clip_summary(reason_code),
+                'evidenceRef': evidence_ref,
+            })
+
+    if not has_item_facts:
+        counts = plan.get('counts') if isinstance(plan.get('counts'), dict) else {}
+        excluded_count = counts.get('excluded') if isinstance(counts.get('excluded'), int) else 0
+        waiting_count = counts.get('waiting') if isinstance(counts.get('waiting'), int) else 0
+        dup_count = counts.get('duplicates') if isinstance(counts.get('duplicates'), int) else 0
+        if excluded_count > 0 or waiting_count > 0 or dup_count > 0:
+            records.append({
+                'id': _digest(str(root), 'plan', evidence_id, None, 'unknown', 'summary_only_unknown', at),
+                'source': 'plan',
+                'at': at,
+                'repo': repo,
+                'project': project,
+                'issue': None,
+                'title': '',
+                'attemptId': '',
+                'action': 'unknown',
+                'reasonCode': 'summary_only_unknown',
+                'summary': _clip_summary(
+                    'Summary counts only (excluded=%d, waiting=%d, duplicates=%d); per-issue reasons unknown'
+                    % (excluded_count, waiting_count, dup_count)
+                ),
+                'evidenceRef': evidence_ref,
+            })
+
+    plan_reasons = plan.get('reasons') if isinstance(plan.get('reasons'), list) else []
+    if plan_reasons and recommended_issue is None:
+        reason_code = _first_reason_code(plan_reasons) or 'unknown'
+        action = 'paused' if plan_status == 'blocked' else 'waiting'
+        records.append({
+            'id': _digest(str(root), 'plan', evidence_id, None, action, reason_code, at),
+            'source': 'plan',
+            'at': at,
+            'repo': repo,
+            'project': project,
+            'issue': None,
+            'title': '',
+            'attemptId': '',
+            'action': action,
+            'reasonCode': reason_code,
+            'summary': _clip_summary(reason_code),
+            'evidenceRef': evidence_ref,
+        })
+
+    return records
+
+
+def _scheduler_decision_records(ticks):
+    """Project normalized scheduler tick events into unified decision records."""
+    records = []
+    for tick in ticks:
+        raw_action = tick.get('action')
+        action = raw_action if raw_action in (
+            'launched', 'paused', 'resumed', 'no_launch', 'failed', 'reconciled'
+        ) else 'unknown'
+        reason_code = tick.get('reason') or tick.get('kind') or 'unknown'
+        parts = []
+        if tick.get('reconcileSummary'):
+            parts.append(str(tick['reconcileSummary']))
+        if tick.get('poolId'):
+            parts.append('pool %s' % tick['poolId'])
+        summary = ' · '.join(parts) if parts else reason_code
+        tick_id = tick.get('id') or ''
+        records.append({
+            'id': _digest('scheduler', tick_id, action, reason_code),
+            'source': 'scheduler',
+            'at': tick.get('at') or 0,
+            'repo': tick.get('repo') or '',
+            'project': tick.get('project') or '',
+            'issue': tick.get('issue') if isinstance(tick.get('issue'), int) else None,
+            'title': '',
+            'attemptId': tick.get('attemptId') or '',
+            'action': action,
+            'reasonCode': reason_code,
+            'summary': _clip_summary(summary),
+            'evidenceRef': {
+                'kind': 'tick',
+                'id': tick_id,
+                'at': tick.get('at') or 0,
+                'tickEventId': tick_id,
+            },
+        })
+    return records
+
+
+def _read_decision_records(roots, sources, ticks, limit=DEFAULT_DECISION_RECORDS_LIMIT):
+    """Combine sanitized per-item plan facts and scheduler tick facts, bounded."""
+    cap = max(1, min(int(limit), MAX_DECISION_RECORDS_LIMIT))
+    records = _scheduler_decision_records(ticks)
+    for root, source in sources:
+        status = source['scheduler']['status'] or {}
+        auth = status.get('authorization') or {}
+        repo = auth.get('repo') or ''
+        project = _project_label(repo, auth.get('providerIdentity'))
+        for path in _recent_plan_snapshot_paths(root):
+            records.extend(_plan_decision_records_for_file(root, repo, project, path))
+    records.sort(
+        key=lambda item: (item['at'], 1 if item['source'] == 'scheduler' else 0, item['id']),
+        reverse=True,
+    )
+    return records[:cap]
 
 
 def _read_tick_log(tick_log_path, lines=DEFAULT_TICK_LOG_LINES):
@@ -780,8 +1042,9 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None):
                       'project': _project_label(
                           repo or summary.get('repo') or '',
                           auth.get('providerIdentity'))})
+    decision_records = _read_decision_records(roots, sources, ticks)
     return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops,
-            'goals': goals, 'ticks': ticks,
+            'goals': goals, 'ticks': ticks, 'decisionRecords': decision_records,
             'health': {'generatedAt': at, 'projects': health_projects,
                        'launch': launch},
             'report': {'generatedAt': at, 'reports': reports}}, targets, grants

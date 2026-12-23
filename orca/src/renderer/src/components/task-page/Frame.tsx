@@ -47,11 +47,13 @@ export function TaskPageFrame({
   // is the sanctioned alternative to an effect for prop-change requests.
   const [goalsFocusRepoId, setGoalsFocusRepoId] = useState<string | undefined>()
   const [consumedGoalsPageData, setConsumedGoalsPageData] = useState<unknown>(null)
+  const [consumedViewPageData, setConsumedViewPageData] = useState<unknown>(null)
   const [consumedNavigationPageData, setConsumedNavigationPageData] = useState<unknown>(null)
   const [requestedDecision, setRequestedDecision] = useState<RequestedDecisionTarget | null>(null)
   const [returnLocation, setReturnLocation] = useState<AutoEvolveReturnLocation | null>(null)
   const [navigationRefreshNonce, setNavigationRefreshNonce] = useState(0)
   const goalsRepoRequest = model.pageData?.autoEvolveGoalsRepoId
+  const viewRequest = model.pageData?.autoEvolveView
   const autoEvolveNavigation = model.pageData?.autoEvolveNavigation
   const onAutoEvolveTabChange = (tab: AutoEvolveCenterTab, view?: AutoEvolveCenterView): void => {
     setAutoEvolveTab(tab)
@@ -66,6 +68,15 @@ export function TaskPageFrame({
     setAutoEvolveTab('evolve')
     setEvolveView('goals')
     setGoalsFocusRepoId(goalsRepoRequest)
+  }
+  if (
+    viewRequest &&
+    autoEvolve.available &&
+    model.pageData !== consumedViewPageData
+  ) {
+    setConsumedViewPageData(model.pageData)
+    setAutoEvolveTab('evolve')
+    setEvolveView(viewRequest)
   }
   if (
     autoEvolveNavigation &&

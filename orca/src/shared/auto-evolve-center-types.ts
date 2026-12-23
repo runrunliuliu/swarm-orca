@@ -162,6 +162,90 @@ export type AutoEvolveTickEvent = {
   detail?: Record<string, unknown>
 }
 
+export type AutoEvolveDecisionRecordAction =
+  | 'plan_recommended'
+  | 'skipped'
+  | 'waiting'
+  | 'launched'
+  | 'paused'
+  | 'resumed'
+  | 'no_launch'
+  | 'failed'
+  | 'reconciled'
+  | 'unknown'
+
+export type AutoEvolveDecisionRecordEvidenceRef = {
+  kind: 'plan' | 'tick'
+  id: string
+  at: number
+  /** Basename only for plan snapshots; never a host filesystem path. */
+  snapshotName?: string
+  planDigest?: string
+  planStatus?: string
+  tickEventId?: string
+}
+
+export type AutoEvolveDecisionRecord = {
+  id: string
+  source: 'plan' | 'scheduler'
+  /** Epoch ms. */
+  at: number
+  repo: string
+  project?: string
+  issue?: number | null
+  title?: string
+  attemptId?: string
+  action: AutoEvolveDecisionRecordAction
+  reasonCode: string
+  summary?: string
+  evidenceRef: AutoEvolveDecisionRecordEvidenceRef
+}
+
+export type AutoEvolveAttentionKind =
+  | 'decision_blocked'
+  | 'decision_expiring'
+  | 'circuit_break'
+  | 'review_batch'
+
+export type AutoEvolveAttentionPhase = 'initial' | 'expiring' | 'snooze_due'
+
+export type AutoEvolveAttentionTarget = {
+  view: 'decisions' | 'reviews' | 'activity' | 'overview'
+  repo?: string
+  issue?: number
+  itemId?: string
+  decisionKey?: string
+}
+
+export type AutoEvolveAttentionAlert = {
+  /** Stable cross-window identity: `${source}:${entityId}`. */
+  key: string
+  source: 'decision' | 'stop' | 'review'
+  entityId: string
+  version: string
+  phase: AutoEvolveAttentionPhase
+  kind: AutoEvolveAttentionKind
+  title: string
+  summary: string
+  repo?: string
+  project?: string
+  issue?: number
+  /** Underlying request deadline (epoch ms); snooze never modifies this. */
+  deadlineAt?: number | null
+  /** Local reminder time (epoch ms) when snoozed; null when active. */
+  snoozedUntil?: number | null
+  count?: number
+  target: AutoEvolveAttentionTarget
+  firstSeenAt: number
+}
+
+export type AutoEvolveAttentionState = {
+  alerts: AutoEvolveAttentionAlert[]
+  snoozed: AutoEvolveAttentionAlert[]
+  permissionBlocked: boolean
+  updatedAt: number
+}
+
 export type AutoEvolveTickLogEntry = {
   lineNumber: number
   raw: string
@@ -437,6 +521,7 @@ export type AutoEvolveCenterSnapshot = {
   report?: AutoEvolveCenterReport
   goals?: AutoEvolveGoalsProject[]
   ticks?: AutoEvolveTickEvent[]
+  decisionRecords?: AutoEvolveDecisionRecord[]
   health?: AutoEvolveCenterHealth
   decisionResult?: AutoEvolveDecisionResult
 }

@@ -98,9 +98,8 @@ async function openLaunchTermsPane(page: Page): Promise<void> {
   await page.evaluate(() => {
     const state = window.__store!.getState()
     state.openSettingsTarget({
-      pane: 'orchestration',
-      repoId: null,
-      sectionId: 'swarm-launch-terms'
+      pane: 'swarm-coordinator',
+      repoId: null
     })
     state.openSettingsPage()
   })
@@ -176,6 +175,11 @@ test('the settings form previews and saves what the Coordinator brief will carry
     await sizeWindowForEvidence(electronApp)
     await waitForSessionReady(orcaPage)
     await waitForActiveWorktree(orcaPage)
+    // Pin English: the form and composer chrome are asserted in English; the brief's zh lines
+    // come from the serializer, not the UI locale.
+    await orcaPage.evaluate(() =>
+      window.__store!.getState().updateSettings({ uiLanguage: 'en' })
+    )
 
     // Why seed a legacy value first: the form must carry it into the supplement verbatim and must
     // not read a budget out of it — an inferred authorization is one the user never confirmed.
@@ -204,6 +208,8 @@ test('the settings form previews and saves what the Coordinator brief will carry
     await orcaPage.getByLabel('Merge', { exact: true }).selectOption('allow')
     await orcaPage.getByLabel('Merge target branch').fill('main')
 
+    // The preview collapsible is collapsed by default; open it before asserting its text.
+    await orcaPage.getByRole('button', { name: 'Text the brief will carry' }).click()
     const preview = orcaPage.locator('[data-swarm-launch-terms-preview]')
     await expect(preview).toContainText('预算：USD 40.00 上限')
     await expect(preview).toContainText('每 Task 尝试上限：3 次（含首次尝试）')
@@ -287,6 +293,9 @@ test('the composer shows the same authorization before create, and only for a sw
     await sizeWindowForEvidence(electronApp)
     await waitForSessionReady(orcaPage)
     await waitForActiveWorktree(orcaPage)
+    await orcaPage.evaluate(() =>
+      window.__store!.getState().updateSettings({ uiLanguage: 'en' })
+    )
     await seedStructuredTerms(orcaPage)
 
     await openSidebarWorkspaceComposer(orcaPage)

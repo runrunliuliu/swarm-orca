@@ -1,6 +1,8 @@
 import { ipcRenderer } from 'electron'
 import {
   AUTO_EVOLVE_CENTER_FEED_CHANNEL,
+  type AutoEvolveAttentionState,
+  type AutoEvolveAttentionTarget,
   type AutoEvolveCenterFeedMessage,
   type AutoEvolveCenterRequest,
   type AutoEvolveCenterResult,
@@ -44,5 +46,21 @@ export const autoEvolveCenterApi = {
       }
     }
   },
-  refreshFeed: (): Promise<void> => ipcRenderer.invoke('autoEvolveCenter:feed-refresh')
+  refreshFeed: (): Promise<void> => ipcRenderer.invoke('autoEvolveCenter:feed-refresh'),
+  getAttentionState: (): Promise<AutoEvolveAttentionState> =>
+    ipcRenderer.invoke('autoEvolveCenter:attentionState'),
+  snoozeAttention: (key: string, delayMs: number): Promise<AutoEvolveAttentionState> =>
+    ipcRenderer.invoke('autoEvolveCenter:attentionSnooze', key, delayMs),
+  dismissAttention: (key: string): Promise<AutoEvolveAttentionState> =>
+    ipcRenderer.invoke('autoEvolveCenter:attentionDismiss', key),
+  onAttentionUpdated: (listener: (state: AutoEvolveAttentionState) => void): (() => void) => {
+    const handler = (_event: unknown, state: AutoEvolveAttentionState): void => listener(state)
+    ipcRenderer.on('autoEvolveCenter:attentionUpdated', handler)
+    return () => ipcRenderer.removeListener('autoEvolveCenter:attentionUpdated', handler)
+  },
+  onNavigate: (listener: (target: AutoEvolveAttentionTarget) => void): (() => void) => {
+    const handler = (_event: unknown, target: AutoEvolveAttentionTarget): void => listener(target)
+    ipcRenderer.on('autoEvolveCenter:navigate', handler)
+    return () => ipcRenderer.removeListener('autoEvolveCenter:navigate', handler)
+  }
 } satisfies PreloadApi['autoEvolveCenter']

@@ -237,7 +237,11 @@ function CenterBody({
               <DeliveryStream items={streams.deliveries} />
             </div>
           ) : view === 'activity' ? (
-            <TickActivityView model={model} snapshot={snapshot} />
+            <TickActivityView
+              model={model}
+              snapshot={snapshot}
+              onOpenPlan={() => onViewChange('goals')}
+            />
           ) : (
             <NotificationStream items={streams.notifications} />
           )}

@@ -26,9 +26,11 @@ vi.mock('electron', () => ({
   ipcMain: {
     on: (channel: string, listener: (event: unknown) => void) => ipc.on.set(channel, listener),
     handle: (channel: string, listener: (event: unknown, request: unknown) => unknown) =>
-      ipc.handle.set(channel, listener)
+      ipc.handle.set(channel, listener),
+    removeHandler: (channel: string) => ipc.handle.delete(channel)
   },
-  app: { getPath: () => '/tmp/auto-evolve-userdata' }
+  app: { getPath: () => '/tmp/auto-evolve-userdata' },
+  BrowserWindow: { getAllWindows: () => [] }
 }))
 
 vi.mock('../auto-evolve-center/service', () => ({

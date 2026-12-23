@@ -1,4 +1,6 @@
 import type {
+  AutoEvolveAttentionState,
+  AutoEvolveAttentionTarget,
   AutoEvolveCenterFeedMessage,
   AutoEvolveCenterRequest,
   AutoEvolveCenterResult,
@@ -18,4 +20,11 @@ export type AutoEvolveCenterApi = {
   ) => () => void
   /** Ask the resident feed for a coalesced read; resolves when it settles. */
   refreshFeed: () => Promise<void>
+  /** Main-process deduplicated cross-window attention state (#395). */
+  getAttentionState?: () => Promise<AutoEvolveAttentionState>
+  /** Local reminder snooze only — never alters request deadline or authorization. */
+  snoozeAttention?: (key: string, delayMs: number) => Promise<AutoEvolveAttentionState>
+  dismissAttention?: (key: string) => Promise<AutoEvolveAttentionState>
+  onAttentionUpdated?: (listener: (state: AutoEvolveAttentionState) => void) => () => void
+  onNavigate?: (listener: (target: AutoEvolveAttentionTarget) => void) => () => void
 }

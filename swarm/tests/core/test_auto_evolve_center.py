@@ -547,6 +547,115 @@ class CenterTests(OpsCase):
         mismatch = next(s for s in view['stops'] if s['code'] == 'config_mismatch')
         self.assertNotIn('rebindable', mismatch)
 
+    def test_decision_records_distinguish_plan_recommendation_skip_and_actual_launch(self):
+        plan_snapshot = {
+            'snapshot': {'at': self.at - 20},
+            'plan': {
+                'status': 'ready',
+                'at': self.at - 20,
+                'planDigest': 'digest-plan-1',
+                'recommended': {
+                    'issue': 101,
+                    'title': 'Fix quota routing',
+                    'agent': 'codex',
+                    'poolId': 'pool-a',
+                    'reason': 'highest_priority_fifo_with_admitted_agent',
+                },
+                'items': [
+                    {'issue': 101, 'title': 'Fix quota routing', 'state': 'eligible', 'reasons': []},
+                    {
+                        'issue': 102,
+                        'title': 'Blocked by label',
+                        'state': 'excluded',
+                        'reasons': [{'code': 'excluded_label', 'detail': 'wontfix'}],
+                    },
+                    {
+                        'issue': 103,
+                        'title': 'Assigned human task',
+                        'state': 'waiting',
+                        'reasons': [{'code': 'assigned_to_human', 'detail': ['alice']}],
+                    },
+                ],
+                'duplicates': [
+                    {'issue': 104, 'title': 'Dup issue', 'duplicateOf': 101, 'reason': 'duplicate_candidate'},
+                ],
+            },
+        }
+        (self.root / 'snapshot-plan1.json').write_text(json.dumps(plan_snapshot))
+        self.store.record_tick_event(
+            {
+                'action': 'launched',
+                'reason': 'launched',
+                'plan': {'status': 'ready', 'recommended': {'issue': 101, 'poolId': 'pool-a'}},
+                'at': self.at,
+            },
+            mode='execute',
+        )
+
+        view = self.call()
+        records = view['decisionRecords']
+        plan_rec = next(r for r in records if r['source'] == 'plan' and r['issue'] == 101)
+        self.assertEqual(plan_rec['action'], 'plan_recommended')
+        self.assertEqual(plan_rec['reasonCode'], 'highest_priority_fifo_with_admitted_agent')
+        self.assertEqual(plan_rec['evidenceRef']['kind'], 'plan')
+        self.assertEqual(plan_rec['evidenceRef']['snapshotName'], 'snapshot-plan1.json')
+        self.assertNotIn(str(self.root), json.dumps(plan_rec))
+
+        skipped = next(r for r in records if r['source'] == 'plan' and r['issue'] == 102)
+        self.assertEqual(skipped['action'], 'skipped')
+        self.assertEqual(skipped['reasonCode'], 'excluded_label')
+
+        waiting = next(r for r in records if r['source'] == 'plan' and r['issue'] == 103)
+        self.assertEqual(waiting['action'], 'waiting')
+        self.assertEqual(waiting['reasonCode'], 'assigned_to_human')
+
+        dup = next(r for r in records if r['source'] == 'plan' and r['issue'] == 104)
+        self.assertEqual(dup['action'], 'skipped')
+        self.assertEqual(dup['reasonCode'], 'duplicate_candidate')
+
+        launched = next(r for r in records if r['source'] == 'scheduler' and r['issue'] == 101)
+        self.assertEqual(launched['action'], 'launched')
+        self.assertEqual(launched['evidenceRef']['kind'], 'tick')
+
+    def test_decision_records_summary_only_legacy_snapshot_reports_unknown_without_guessing(self):
+        legacy_snapshot = {
+            'snapshot': {'at': self.at - 10},
+            'plan': {
+                'status': 'empty',
+                'at': self.at - 10,
+                'counts': {'authorized': 3, 'excluded': 2, 'waiting': 1, 'eligible': 0, 'launchable': 0},
+            },
+        }
+        (self.root / 'snapshot-legacy.json').write_text(json.dumps(legacy_snapshot))
+        view = self.call()
+        plan_records = [r for r in view['decisionRecords'] if r['source'] == 'plan']
+        self.assertEqual(len(plan_records), 1)
+        self.assertEqual(plan_records[0]['action'], 'unknown')
+        self.assertEqual(plan_records[0]['reasonCode'], 'summary_only_unknown')
+        self.assertIsNone(plan_records[0]['issue'])
+
+    def test_decision_records_are_bounded_and_ignore_symlink_snapshots(self):
+        target = self.root / 'outside.json'
+        target.write_text(json.dumps({
+            'plan': {
+                'status': 'ready',
+                'at': self.at,
+                'items': [{'issue': 999, 'title': 'Symlinked', 'state': 'excluded',
+                           'reasons': [{'code': 'excluded_label'}]}],
+            }
+        }))
+        (self.root / 'snapshot-symlink.json').symlink_to(target)
+        many_items = [
+            {'issue': i, 'title': 'Issue %d' % i, 'state': 'excluded',
+             'reasons': [{'code': 'excluded_label'}]}
+            for i in range(1, 160)
+        ]
+        (self.root / 'snapshot-many.json').write_text(json.dumps({
+            'plan': {'status': 'empty', 'at': self.at - 5, 'items': many_items},
+        }))
+        view = self.call()
+        self.assertLessEqual(len(view['decisionRecords']), center.DEFAULT_DECISION_RECORDS_LIMIT)
+        self.assertFalse(any(r['issue'] == 999 for r in view['decisionRecords']))
     def renew(self, roots=None, _runtime_id='runtime-new', **request):
         return center.execute(
             roots if roots is not None else [self.root],
