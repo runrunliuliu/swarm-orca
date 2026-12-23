@@ -29,8 +29,9 @@ import {
  *   0. BLOCKED — the tail shows a prompt waiting on the user.
  *   1. STRONG READY — the agent states it is ready: an explicit idle marker in its own
  *      title, or a known ready-prompt body.
- *   1b. QUIET READY SCREEN — Muse and an idle Codex title no rest signal, so their
- *      ready-screen body stands in for the strong evidence, believed only once quiet.
+ *   1b. QUIET READY SCREEN — Muse, an idle Codex title and Devin's composer with no rest
+ *      signal, so their ready-screen body stands in for the strong evidence, believed only
+ *      once quiet.
  *   2. WORKING — a fresh first-party agent status (OSC 9999) saying working/blocked/
  *      waiting, or a working title. The agent's own account of itself outranks anything
  *      inferred.
@@ -204,14 +205,20 @@ const READY_STRONG: TuiIdleVerdict = { kind: 'ready-strong' }
 const READY_WEAK: TuiIdleVerdict = { kind: 'ready-weak' }
 const WORKING: TuiIdleVerdict = { kind: 'working' }
 
-const QUIET_READY_SCREEN_AGENTS: ReadonlySet<TuiAgent> = new Set(['muse', 'codex', 'codex-ark'])
+const QUIET_READY_SCREEN_AGENTS: ReadonlySet<TuiAgent> = new Set([
+  'muse',
+  'codex',
+  'codex-ark',
+  'devin'
+])
 
 /**
  * Tier 1b: a ready screen in the body, believed only once the stream has gone quiet.
  *
- * Muse's OSC title is the bare cwd and never changes, and an idle Codex (or its Ark wrapper)
- * titles its pane with the cwd (plus a thread name) and no agent name, so neither the
- * explicit-idle nor the sustained-title lane can fire. The ready screen proves the TUI is up; the quiescence
+ * Muse's OSC title is the bare cwd and never changes, an idle Codex (or its Ark wrapper)
+ * titles its pane with the cwd (plus a thread name) and no agent name, and Devin's title
+ * goes idle before its composer mounts, so none of the explicit-idle, done or
+ * sustained-title lanes is startup-safe for them. The ready screen proves the TUI is up; the quiescence
  * demand keeps a mid-turn streaming pane from satisfying, mirroring the tier-3 lane's
  * positive-evidence-plus-quiet shape. Scoped to those agents and agent-unknown panes (which
  * read only Muse's screen): another agent's scrollback quoting them must not settle its wait.
@@ -272,7 +279,16 @@ export function evaluateTuiIdle(input: TuiIdleEvaluationInput): TuiIdleVerdict {
   // Why after the veto: a first-party working account outranks inferred body evidence.
   // Why before the working title: Codex can leave a stale spinner title after a turn, and a
   // live spinner emits output every ~100 ms, so a spinning pane is never quiet here.
+  // Why devin is gated here: its composer stays on screen all through a turn and behind a
+  // permission prompt, so the screen alone is not rest proof while the title says working or
+  // the agent is asking for approval. Only the startup `devin: <cwd>` idle title needed the
+  // composer to stand in.
+  const devinScreenVetoed =
+    input.agent === 'devin' &&
+    (input.record.lastAgentStatus === 'working' ||
+      input.record.lastAgentStatus === 'permission')
   if (
+    !devinScreenVetoed &&
     hasQuietReadyScreen(
       input.record,
       input.agent,
@@ -285,7 +301,15 @@ export function evaluateTuiIdle(input: TuiIdleEvaluationInput): TuiIdleVerdict {
   if (input.record.lastAgentStatus === 'working') {
     return WORKING
   }
-  if (hasSustainedTitleIdle(input.record, input.agent, input.quiescenceMs)) {
+  // Why devin never takes this lane: its `devin: <cwd>` title classifies idle from exec,
+  // before the composer mounts, and a cold start (`devin acp`, quota check) can stay quiet
+  // past the quiescence window — settling here wrote the startup prompt into a TUI that
+  // discarded it (#465). The composer screen (tier 1b, checked above) is its only
+  // startup-safe rest proof; `Devin ready` and first-party done still settle at tier 1/2.
+  if (
+    input.agent !== 'devin' &&
+    hasSustainedTitleIdle(input.record, input.agent, input.quiescenceMs)
+  ) {
     return READY_WEAK
   }
   return {

@@ -14,6 +14,7 @@ export type DraftPasteReadySignal =
   | 'dsh-composer-prompt'
   | 'zcode-composer-prompt'
   | 'codebuddy-composer-prompt'
+  | 'devin-composer-prompt'
 
 export type TuiAgentDetectionRuntime = NodeJS.Platform | 'wsl'
 
