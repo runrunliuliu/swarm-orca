@@ -890,6 +890,21 @@ def _devin_result(call, line, result):
 # same roles the ATIF export renders; assistant tool_calls are stored as a
 # Python-repr string and tool_call_state keeps the ACP ToolCall/update JSON pair.
 DEVIN_DB_CONTRACT = "devin-sessions-db-v1"
+# Devin CLI's shell tool is `exec`, and `get_output` polls the same shell stream, so
+# only their results may carry an exit verdict: a `read` whose file contents happen
+# to contain "Exit code: 1" is not a failed call.
+DEVIN_DB_SHELL_TOOLS = SHELL_TOOLS | frozenset({"exec", "get_output"})
+
+
+def _devin_node_id(value):
+    """Node ids are INTEGER in the CLI's schema; older/fixture schemas declare TEXT."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]+", value.strip()):
+        return int(value.strip())
+    return None
 
 
 def _devin_db_calls(value):
@@ -902,7 +917,7 @@ def _devin_db_calls(value):
         except (ValueError, SyntaxError, MemoryError, RecursionError):
             try:
                 value = json.loads(value)
-            except ValueError:
+            except (ValueError, RecursionError):
                 return ()
     if not isinstance(value, list):
         return ()
@@ -920,9 +935,12 @@ def parse_devin_db(path, session_id):
     ``tool_call_id`` values, so results pair through the role=tool mirror only.
     """
     db_file = str(path).partition("#")[0]
-    calls, times, user_text = [], [], []
+    calls, times, user_text, gaps = [], [], [], []
     results = defaultdict(list)
     digest = hashlib.sha256()
+    # The digest is the session's identity, not just its message bytes: two sessions
+    # with identical content must not collapse onto one evidence ref downstream.
+    digest.update(b"devin-sessions-db-v1\0" + str(session_id).encode() + b"\0")
     source_bytes = 0
     try:
         with closing(sqlite3.connect(Path(db_file).as_uri() + "?mode=ro",
@@ -940,16 +958,21 @@ def parse_devin_db(path, session_id):
                    if 'main_chain_id' in session_cols else None)
             parent = 'parent_node_id' if 'parent_node_id' in node_cols else 'NULL'
             created = 'created_at' if 'created_at' in node_cols else 'NULL'
-            nodes = {node_id: (parent_id, created_at, blob)
-                     for node_id, parent_id, created_at, blob in conn.execute(
-                         f'SELECT node_id, {parent}, {created}, chat_message'
-                         ' FROM message_nodes WHERE session_id = ?', (session_id,))}
+            nodes = {}
+            for node_id, parent_id, created_at, blob in conn.execute(
+                    f'SELECT node_id, {parent}, {created}, chat_message'
+                    ' FROM message_nodes WHERE session_id = ?', (session_id,)):
+                key = _devin_node_id(node_id)
+                if key is not None:
+                    nodes[key] = (_devin_node_id(parent_id), created_at, blob)
     except sqlite3.Error:
         raise ValueError("devin_contract") from None
     if not nodes:
         raise ValueError("devin_contract")
-    chain, cursor = [], tip[0] if tip else None
-    while isinstance(cursor, int) and cursor in nodes:
+    chain, cursor = [], _devin_node_id(tip[0]) if tip else None
+    visited = set()
+    while cursor is not None and cursor in nodes and cursor not in visited:
+        visited.add(cursor)
         chain.append(cursor)
         cursor = nodes[cursor][0]
     if not chain:
@@ -960,15 +983,21 @@ def parse_devin_db(path, session_id):
             raw = blob.encode()
         else:
             raw = bytes(blob)
+        digest.update(f"{node_id}\0{created_at}\0".encode())
         digest.update(raw)
+        digest.update(b"\0")
         source_bytes += len(raw)
         timestamp = _iso(created_at)
         if timestamp is not None:
             times.append(timestamp)
         try:
-            doc = _as_dict(json.loads(blob))
-        except (TypeError, ValueError):
+            parsed = json.loads(blob)
+        except (TypeError, ValueError, RecursionError):
+            parsed = None
+        if not isinstance(parsed, dict):
+            gaps.append({"kind": "malformed_record", "line": line, "node_id": node_id})
             continue
+        doc = parsed
         role = doc.get("role")
         if role == "user":
             content = doc.get("content")
@@ -989,10 +1018,8 @@ def parse_devin_db(path, session_id):
             call_id = _devin_id(doc.get("tool_call_id"))
             if call_id:
                 content = doc.get("content")
-                text = content if isinstance(content, str) else "\n".join(
-                    _content_texts(content))
                 results[call_id].append((line, {
-                    "content": content, "exit_code": _exit_code(text),
+                    "content": content, "exit_code": None,
                     "outcome": None, "ok": None}))
     call_counts = Counter(call["call_id"] for call in calls)
     paired = verdicts = 0
@@ -1006,13 +1033,15 @@ def parse_devin_db(path, session_id):
         call["shared_output"] = result.get("shared_output") is True
         if line < call["line"] or call["shared_output"]:
             continue
+        if call["name"].strip().lower() in DEVIN_DB_SHELL_TOOLS:
+            result["exit_code"] = _exit_code("\n".join(_content_texts(result.get("content"))))
         _devin_result(call, line, result)
         paired += 1
         verdicts += call["exit_code"] is not None
 
     result_count = sum(len(group) for group in results.values())
-    gaps = ([{"kind": "tool_results_unverified"}]
-            if paired != len(calls) or paired != result_count else [])
+    if paired != len(calls) or paired != result_count:
+        gaps.append({"kind": "tool_results_unverified"})
     return _finish({
         "agent": "devin", "session_id": session_id, "contract": DEVIN_DB_CONTRACT,
         "path": db_file, "bytes": source_bytes, "sha256": digest.hexdigest(),

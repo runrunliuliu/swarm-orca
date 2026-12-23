@@ -152,6 +152,73 @@ class DevinDbAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "devin_contract"):
                 adapters.parse_devin_db(path, session_id="absent")
 
+    def test_main_chain_walk_tolerates_text_ids_and_cycles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # TEXT node ids (older/fixture schemas) still walk the main chain only.
+            path = self.db(tmp, [
+                ("0", None, 1700000000, json.dumps({"role": "user",
+                                                    "content": "Fix issue #89"})),
+                ("1", "0", 1700000001, json.dumps({
+                    "role": "assistant", "content": "", "tool_calls": repr([
+                        {"id": "call-1", "name": "exec",
+                         "arguments": {"command": "ls"}}])})),
+                ("2", "0", 1700000002, json.dumps({
+                    "role": "assistant", "content": "", "tool_calls": repr([
+                        {"id": "call-2", "name": "exec",
+                         "arguments": {"command": "abandoned"}}])})),
+            ], tip="1")
+            session = adapters.parse_devin_db(f"{path}#example", session_id="example")
+            self.assertEqual([call["command"] for call in session["tool_calls"]], ["ls"])
+        with tempfile.TemporaryDirectory() as tmp:
+            # A self-referencing parent must not loop forever.
+            path = self.db(tmp, [
+                self.node(1, 1, "assistant", "", tool_calls=[
+                    {"id": "call-1", "name": "exec",
+                     "arguments": {"command": "ls"}}]),
+            ], tip=1)
+            session = adapters.parse_devin_db(f"{path}#example", session_id="example")
+            self.assertEqual(len(session["tool_calls"]), 1)
+
+    def test_verdicts_only_for_shell_results_and_gaps_for_malformed_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.db(tmp, [
+                self.node(0, None, "user", "Fix issue #89"),
+                self.node(1, 0, "assistant", "", tool_calls=[
+                    {"id": "call-1", "name": "read",
+                     "arguments": {"path": "lib.py"}}]),
+                self.node(2, 1, "tool", "Exit code: 7", tool_call_id="call-1"),
+                self.node(3, 2, "assistant", "", tool_calls=[
+                    {"id": "call-2", "name": "exec",
+                     "arguments": {"command": "ls"}}]),
+                self.node(4, 3, "tool", "ok\nExit code: 0", tool_call_id="call-2"),
+            ], tip=4)
+            session = adapters.parse_devin_db(f"{path}#example", session_id="example")
+            read, shell = session["tool_calls"]
+            self.assertEqual((read["exit_code"], read["outcome"]), (None, "unknown"))
+            self.assertEqual((shell["exit_code"], shell["outcome"]), (0, "ok"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.db(tmp, [
+                self.node(0, None, "user", "Fix issue #89"),
+                (1, 0, 1700000001, "not-json{"),
+                self.node(2, 1, "assistant", "", tool_calls=[
+                    {"id": "call-1", "name": "exec",
+                     "arguments": {"command": "ls"}}]),
+            ], tip=2)
+            session = adapters.parse_devin_db(f"{path}#example", session_id="example")
+            self.assertIn("malformed_record", [gap["kind"] for gap in session["gaps"]])
+
+    def test_identical_content_in_two_sessions_keeps_distinct_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.db(tmp, [self.node(0, None, "user", "Fix issue #89")], tip=0)
+            with sqlite3.connect(path) as db:
+                db.execute("INSERT INTO sessions VALUES ('other', '/w', 0)")
+                db.execute("INSERT INTO message_nodes VALUES (0, 'other', NULL, ?, ?)",
+                           (1700000000, json.dumps({"role": "user",
+                                                    "content": "Fix issue #89"})))
+            one = adapters.parse_devin_db(f"{path}#example", session_id="example")
+            two = adapters.parse_devin_db(f"{path}#other", session_id="other")
+        self.assertNotEqual(one["sha256"], two["sha256"])
+
 
 class TokenSemanticsTests(unittest.TestCase):
     """trae/codex-ark write a running total next to the delta; summing the total inflates it."""
