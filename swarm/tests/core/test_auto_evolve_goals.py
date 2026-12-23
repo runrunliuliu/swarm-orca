@@ -529,6 +529,27 @@ class GoalsPlanTests(unittest.TestCase):
             self.assertEqual(ranking_row(plan, 2)['goalRank'], 1)
             self.assertEqual(plan['recommended']['issue'], 1)
 
+    def test_snapshot_cli_replays_embedded_goals_document(self):
+        snap = snapshot(
+            issues=[issue(1), issue(2)],
+            goalRanking=[{'issue': 2, 'reason': 'pick 2'},
+                         {'issue': 1, 'reason': 'pick 1'}],
+            goalRank={'status': 'ok', 'source': 'agent', 'goalsVersion': 7})
+        snap['goalsDocument'] = goals.normalize_document({
+            'version': 7, 'at': NOW, 'updatedBy': 'test',
+            'authoritative': True,
+            'goals': [goal('g1', priority='P0', labels=['agent-ready'])]})
+        snap['goalsError'] = None
+        with tempfile.TemporaryDirectory() as folder:
+            snap_path = Path(folder) / 'snapshot.json'
+            snap_path.write_text(json.dumps(snap))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(planner.main(['--snapshot', str(snap_path)]), 0)
+        plan = json.loads(out.getvalue())
+        self.assertEqual(plan['recommended']['issue'], 2)
+        self.assertEqual(plan['recommended']['reason'], 'goal_ranking_agent')
+
     def test_skill_entry_rejects_a_bad_goals_file(self):
         sys.path.insert(0, str(SCRIPTS))
         try:

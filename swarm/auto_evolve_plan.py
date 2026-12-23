@@ -982,11 +982,18 @@ def main(argv=None):
     if args.at is not None:
         snapshot['at'] = args.at
     goals = None
+    goals_error = None
     if args.goals_file:
         import auto_evolve_goals as goals_module
         goals = goals_module.normalize_document(
             json.loads(Path(args.goals_file).read_text()))
-    print(json.dumps(build_plan(snapshot, goals=goals), ensure_ascii=False, indent=2))
+    else:
+        # AE-G3: a frozen snapshot carries the goals document collect used,
+        # so replay binds the same version unless --goals-file overrides it.
+        goals = snapshot.get('goalsDocument')
+        goals_error = snapshot.get('goalsError')
+    print(json.dumps(build_plan(snapshot, goals=goals, goals_error=goals_error),
+                     ensure_ascii=False, indent=2))
     return 0
 
 
