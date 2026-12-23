@@ -5,6 +5,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
+import auto_evolve_lifecycle as lifecycle
 import auto_evolve_scheduler as scheduler
 from auto_evolve_fixture import LifecycleCase, delivered_attempt, window
 from auto_evolve_plan_fixture import NOW, issue, snapshot
@@ -1357,6 +1358,19 @@ class DependencyBackfillTests(LifecycleCase):
         result = store.tick(lambda: data, runtime_id='runtime-test', launch=launch)
         self.assertEqual(result['action'], 'launched')
         self.assertEqual(calls[0]['issue'], 440)
+
+    def test_semantically_corrupt_ledger_task_is_skipped_not_fatal(self):
+        # A decodable task whose folded events violate the expected shape
+        # (a list quota window) must not abort the whole cold-start scan.
+        delivered_attempt(self.root, issue=439, attempt='a-439', at=self.at)
+        ref = self.reserve('a-corrupt')
+        task_dir = self.root / 'ledger' / 'tasks' / ref['taskKey']
+        lifecycle._append_event(task_dir, 'snapshot', {
+            'attemptId': ref['attemptId'], 'phase': 'closing',
+            'snapshot': ['not', 'a', 'window']})
+
+        states = self.store().dependency_states(self.repo, now=self.at)
+        self.assertEqual(states, {'439': 'merged'})
 
 
 class PoolConcurrencyTests(LifecycleCase):

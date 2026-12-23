@@ -1224,7 +1224,9 @@ class LiveEntryTests(unittest.TestCase):
         document = json.loads((self.root / 'dependency-states.json').read_text())
         self.assertEqual(document['repos']['id:repo-test']['439']['source'],
                          'ledger_merge')
-        self.assertNotIn('github.workItem', transport.methods())
+        details_numbers = [params.get('number') for method, params in transport.calls
+                           if method == 'github.workItemDetails']
+        self.assertNotIn(439, details_numbers)
         self.assertEqual(transport.methods().count('github.listWorkItems'), 1)
 
         plan = planner.build_plan(snap)

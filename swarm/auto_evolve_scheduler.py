@@ -2568,7 +2568,11 @@ def dependency_terminal_observations(state_dir, repo):
             continue
         try:
             attempts = lifecycle.read_attempts(root, task_dir.name)
-        except (lifecycle.LifecycleError, OSError, ValueError, RecursionError):
+        except Exception:
+            # Ledger bytes are untrusted: folding a semantically malformed
+            # event can raise shape errors (e.g. AttributeError on a list
+            # quota window) beyond the parse/validation tuple. One bad task
+            # must never abort the whole cold-start scan.
             continue
         latest = None
         for attempt in attempts:
