@@ -36,6 +36,7 @@ class TickTests(LifecycleCase):
         self.turn_evidence = None
         self.turn_evidence_capability = False
         self.terminal_missing = False
+        self.extra_terminals = []
         self.terminals_truncated = False
         self.parallel_terminals = None
         self.pool_constraint_capability = False
@@ -95,7 +96,8 @@ class TickTests(LifecycleCase):
                     if self.parallel_terminals is not None else self.tree)
             result = {'worktree': tree}
         elif method == 'terminal.list':
-            result = {'terminals': [] if self.terminal_missing else [terminal],
+            result = {'terminals': ([] if self.terminal_missing else [terminal])
+                      + list(self.extra_terminals),
                       'truncated': self.terminals_truncated,
                       'hostScope': self.fake.worktrees['hostScope']}
         elif method == 'terminal.show':
@@ -2065,6 +2067,34 @@ class TickTests(LifecycleCase):
         self.assertEqual(facts['error'], 'terminal_scope_incomplete')
         self.assertEqual(facts['recovery']['verdict'], 'blocked')
         self.assertEqual(facts['recovery']['reason'], 'terminal_scope_incomplete')
+        self.assertEqual(len(self.creates), 1)
+
+    def test_cross_restart_gone_terminal_with_fresh_identity_mismatch_stays_blocked(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = 'idle'
+        self.is_running_agent = False
+        self.identity = {'status': 'mismatch', 'expectedPoolId': 'pool',
+                         'observedPoolId': 'other'}
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.check_state('Blocked')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        facts = report['reconciliation'][0]
+        self.assertNotIn('settled', facts.get('completion') or {})
+        self.assertEqual(len(self.creates), 1)
+
+    def test_cross_restart_other_terminal_in_workspace_stays_blocked(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.terminal_missing = True
+        self.extra_terminals = [{'worktreeId': 'repo-test::/test', 'handle': 'term-new'}]
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.check_state('Blocked')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['error'], 'terminal_not_unique')
         self.assertEqual(len(self.creates), 1)
 
     def test_cross_restart_gone_terminal_without_worktree_stays_blocked(self):

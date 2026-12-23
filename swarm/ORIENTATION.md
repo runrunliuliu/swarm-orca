@@ -70,8 +70,8 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
 | `Evidence` | `provider_capability.py:48-54` | `def Evidence` / `class Evidence` |
-| `Round` | `auto_evolve_tick.py:349-1333` | `def Round` / `class Round` |
-| `SchedulerStore` | `auto_evolve_scheduler.py:577-2392` | `def SchedulerStore` / `class SchedulerStore` |
+| `Round` | `auto_evolve_tick.py:349-1351` | `def Round` / `class Round` |
+| `SchedulerStore` | `auto_evolve_scheduler.py:577-2399` | `def SchedulerStore` / `class SchedulerStore` |
 | `_baseline_check` | `native_preflight.py:436-482` | `def _baseline_check` / `class _baseline_check` |
 | `anomaly_pointers` | `session_retrospective.py:555-659` | `def anomaly_pointers` / `class anomaly_pointers` |
 | `build_plan` | `auto_evolve_plan.py:729-1009` | `def build_plan` / `class build_plan` |

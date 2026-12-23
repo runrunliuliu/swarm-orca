@@ -1398,6 +1398,8 @@ class SchedulerStore:
             raise SchedulerError('started_cannot_be_never_started', attempt_id)
         identity = (evidence or {}).get('identity')
         identity_status = (identity or {}).get('status') if isinstance(identity, dict) else None
+        if row['identity_status'] == 'mismatch' and identity_status != 'verified':
+            identity_status = 'mismatch'
         connection.execute(
             '''UPDATE attempts SET state = ?, claim = ?, slot = ?, reservation = ?,
                    allow_auto_retry = ?, ever_started = ?, termination = ?,
@@ -1458,6 +1460,11 @@ class SchedulerStore:
             identity = normalized.get('identity')
             identity_status = (identity or {}).get('status') \
                 if isinstance(identity, dict) else row['identity_status']
+            if row['identity_status'] == 'mismatch' and identity_status != 'verified':
+                # A recorded identity conflict is sticky: a later absent or
+                # unknown observation must never erase it into a settleable
+                # state (cross-restart recovery, #474).
+                identity_status = 'mismatch'
             worktree = normalized.get('worktree')
             known = _load(row['worktree']) or {}
             if known and worktree and any(
@@ -1561,7 +1568,7 @@ class SchedulerStore:
                 for key in ('agent', 'profile', 'modelId', 'poolId'))
             terminal_gone_settle = (
                 (terminal.get('gone') is True or terminal.get('exited') is True)
-                and completed and not identity_conflict
+                and completed and not running and not identity_conflict
                 and row['identity_status'] != 'mismatch'
                 and not request.get('autoEvolveCandidate'))
             started = (row['ever_started'] or running or delivered or completed

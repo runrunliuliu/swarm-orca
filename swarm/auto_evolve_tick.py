@@ -425,12 +425,20 @@ class Round:
         terminals = self.read('terminal.list', selector)
         rpc.require(complete(terminals), 'terminal_scope_incomplete')
         expected = known.get('agentTerminalHandle')
-        entries = [t for t in terminals['terminals'] if isinstance(t, dict)]
+        entries = terminals['terminals']
+        rpc.require(isinstance(entries, list)
+                    and all(isinstance(t, dict) for t in entries),
+                    'terminal_scope_incomplete')
         if isinstance(expected, str) and expected:
             matches = [t for t in entries if t.get('handle') == expected]
             if matches and all(t.get('worktreeId') != wid for t in matches):
                 rpc.require(False, 'terminal_identity_mismatch')
             if not matches:
+                # Another terminal in the same workspace may be a surviving
+                # agent under a fresh handle: absence is only provable when
+                # the workspace has no terminal left at all.
+                rpc.require(not any(t.get('worktreeId') == wid for t in entries),
+                            'terminal_not_unique')
                 # A complete binding-scoped listing no longer contains the
                 # recorded terminal: the original process handle is gone
                 # (e.g. after an Orca/runtime restart). Workspace binding was
@@ -739,11 +747,21 @@ class Round:
             terminal.get('gone') is True or terminal.get('exited') is True)
         if not lost:
             return False
+        agent_status = facts.get('agentStatus')
+        if (isinstance(agent_status, dict) and agent_status.get('isRunningAgent') is True) \
+                or terminal.get('agentRunning') is True:
+            return False
         if row.get('identityStatus') == 'mismatch':
             return False
         request = row.get('request') or {}
-        if request.get('autoEvolveCandidate') and row.get('identityStatus') != 'verified':
+        if request.get('autoEvolveCandidate'):
             return False
+        identity = facts.get('identity')
+        if isinstance(identity, dict):
+            if identity.get('status') == 'mismatch' or any(
+                    key in identity and identity[key] != request.get(key)
+                    for key in ('agent', 'profile', 'modelId', 'poolId')):
+                return False
         completion = facts.get('completion')
         return isinstance(completion, dict) and completion.get('verdict') in (
             'ready', 'failed')
