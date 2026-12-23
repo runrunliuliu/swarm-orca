@@ -1,0 +1,9 @@
+{
+  "capturedAt": "2026-12-23T03:44:40.254Z",
+  "platform": "darwin",
+  "command": ["devin"],
+  "cols": 120,
+  "rows": 40,
+  "note": "Devin CLI 3000.16.16, existing login, unattended startup. The OSC title `devin: <cwd>` lands before the TUI paints; DECSET 2004 follows, then the banner and the `❭ Ask Devin to build features…` composer between two rules. No alternate screen; output goes quiet once the composer and status row are up.",
+  "exitCode": 0
+}

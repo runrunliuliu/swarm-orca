@@ -1143,6 +1143,61 @@ class LiveEntryTests(unittest.TestCase):
         self.assertIsNone(bare['goalRank']['source'])
         self.assertNotIn('goalRanking', bare)
 
+    def test_dependency_states_merge_precedence_and_rpc_boundary(self):
+        import auto_evolve_scheduler as scheduler
+
+        repo = authorization()['repo']
+        # Scheduler cache records #439 (closed), #438 (closed), #437 (closed), #436 (closed).
+        scheduler.record_dependency_states(self.root, repo, [
+            {'issue': 439, 'state': 'closed', 'source': 'scheduler_reconcile', 'observedAt': NOW},
+            {'issue': 438, 'state': 'closed', 'source': 'scheduler_reconcile', 'observedAt': NOW},
+            {'issue': 437, 'state': 'closed', 'source': 'scheduler_reconcile', 'observedAt': NOW},
+            {'issue': 436, 'state': 'closed', 'source': 'scheduler_reconcile', 'observedAt': NOW},
+        ])
+        # Authorization explicitly overrides #438 -> open and #437 -> unknown,
+        # omits #439 (filled by cache) and omits #999 (absent everywhere -> unverified).
+        args = self.live_args(state_dir=str(self.root))
+        Path(args.authorization_file).write_text(json.dumps(authorization(
+            dependencyStates={'438': 'open', '437': 'unknown'})))
+
+        transport = FakeTransport(
+            issues=[
+                {'type': 'issue', 'number': n, 'title': f'Issue {n}',
+                 'url': f'https://github.com/example/project/issues/{n}',
+                 'state': 'open', 'labels': ['agent-ready'], 'assignees': []}
+                for n in (436, 440, 441, 442, 443, 444)
+            ],
+            details={
+                436: {'body': 'Acceptance:\n- reopened', 'assignees': [], 'timelineItems': []},
+                440: {'body': 'Depends on: #439\n\nAcceptance:\n- done', 'assignees': [], 'timelineItems': []},
+                441: {'body': 'Depends on: #438\n\nAcceptance:\n- done', 'assignees': [], 'timelineItems': []},
+                442: {'body': 'Depends on: #437\n\nAcceptance:\n- done', 'assignees': [], 'timelineItems': []},
+                443: {'body': 'Depends on: #999\n\nAcceptance:\n- done', 'assignees': [], 'timelineItems': []},
+                444: {'body': 'Depends on: #436\n\nAcceptance:\n- done', 'assignees': [], 'timelineItems': []},
+            },
+        )
+        snap = self.entry.collect_snapshot(args, transport, clock=lambda: 1_700_000_001.0,
+                                           state_dir=self.root)
+        # Body dependency declarations must never expand github.workItem / listWorkItems RPCs.
+        self.assertNotIn('github.workItem', transport.methods())
+        self.assertEqual(transport.methods().count('github.listWorkItems'), 1)
+
+        plan = planner.build_plan(snap)
+        # #440: absent in auth, closed in scheduler cache -> eligible (no longer waiting).
+        self.assertEqual(item(plan, 440)['state'], 'eligible')
+        # #441: auth 'open' overrides cache 'closed' -> dependency_open.
+        self.assertEqual(item(plan, 441)['state'], 'waiting')
+        self.assertIn('dependency_open', [r['code'] for r in item(plan, 441)['reasons']])
+        # #442: auth 'unknown' overrides cache 'closed' -> dependency_unverified.
+        self.assertEqual(item(plan, 442)['state'], 'waiting')
+        self.assertIn('dependency_unverified', [r['code'] for r in item(plan, 442)['reasons']])
+        # #443: absent in auth and absent in cache -> dependency_unverified.
+        self.assertEqual(item(plan, 443)['state'], 'waiting')
+        self.assertIn('dependency_unverified', [r['code'] for r in item(plan, 443)['reasons']])
+        # #444: #436 is live 'open' in listWorkItems, overriding stale cached 'closed'.
+        self.assertEqual(item(plan, 444)['state'], 'waiting')
+        self.assertIn('dependency_open', [r['code'] for r in item(plan, 444)['reasons']])
+
     def test_live_refusal_is_json_and_creates_nothing(self):
         err = io.StringIO()
         with redirect_stderr(err):

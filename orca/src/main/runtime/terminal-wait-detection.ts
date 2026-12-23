@@ -1,4 +1,5 @@
 import { isQoderComposerReady } from './qoder-terminal-readiness'
+import { isDevinComposerReady } from './devin-terminal-readiness'
 import { memoizeTitleClassification } from '../../shared/terminal-title-classification-memo'
 import {
   detectAgentStatusFromTitle,
@@ -109,7 +110,8 @@ export function isKnownReadyPromptBody(
  * Tier 1b body evidence: a ready screen from an agent with no title rest signal. Unlike tier 1
  * it only proves the TUI is up, so the ranking holds it to quiescence.
  * Why codex panes only: a `cat`ed transcript or pager in an unknown pane can show the composer.
- * Codex Ark shares Codex's screen, so both launchers qualify.
+ * Codex Ark shares Codex's screen, so both launchers qualify. Devin joins them: its name-only
+ * title reads idle from exec, so its composer screen — not the title — is the rest proof.
  */
 export function isQuietReadyScreenBody(
   waitText: string,
@@ -127,6 +129,11 @@ export function isQuietReadyScreenBody(
     // Why the provisional veto here too: a daemon start can stay quiet past the quiescence window.
     const normalized = waitText.toLowerCase()
     return isReadyPromptSettled(normalized, findCodexReadyPromptIndex(normalized))
+  }
+  // Why screen-only like Qoder: Devin's `devin: <cwd>` title goes idle at exec, and its
+  // composer is the only proof the TUI can take the paste a startup follow-up sends.
+  if (agent === 'devin') {
+    return isDevinComposerReady(readScreenLines())
   }
   return (agent === null || agent === 'muse') && isMuseReadyPromptPreview(waitText)
 }

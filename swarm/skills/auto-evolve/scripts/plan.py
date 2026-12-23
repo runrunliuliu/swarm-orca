@@ -26,6 +26,7 @@ import auto_evolve_goal_judge as goal_judge
 import auto_evolve_goals as goals_module
 import auto_evolve_live_config as live_config
 import auto_evolve_plan as planner
+import auto_evolve_scheduler as scheduler
 
 _UNSET = object()
 POOL_CONSTRAINT_CAPABILITY = 'agent.quota.auto-evolve-pool-constraint.v1'
@@ -791,12 +792,25 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     ordered_prs = [pr for _, pr in sorted(pull_request_index.items())]
     pr_records = [_pr_record(pr, repo, transport, args) if index < args.pr_limit else pr
                   for index, pr in enumerate(ordered_prs)]
-    # Dependencies parsed from an issue body are not an authorization to query
-    # those numbers. Only an explicit authorization-provided state map is used.
-    dependency_states = authorization.get('dependencyStates') or {}
     recommend_params = quota_params(plan_authorization, status.get('capabilities') or [])
     quota = _read(transport, args, 'agent.quota.recommend', recommend_params)
     at = int(clock() * 1000)
+
+    # Dependencies parsed from an issue body are not an authorization to query
+    # those numbers. Explicit authorization entries take precedence over the
+    # scheduler's persisted dependency-state cache; anything still absent stays
+    # unverified.
+    raw_auth_states = authorization.get('dependencyStates')
+    cached_states = {}
+    if cache_root is not None:
+        cached_states = scheduler.read_dependency_states(cache_root, repo, now=at)
+        for item in issue_records:
+            if (type(item.get('number')) is int
+                    and isinstance(item.get('state'), str)
+                    and item['state'].casefold() == 'open'):
+                cached_states.pop(str(item['number']), None)
+    dependency_states = scheduler.merge_dependency_states(
+        raw_auth_states if raw_auth_states is not None else {}, cached_states)
 
     coverage = {
         'issues': {'truncated': len(issues) >= args.limit, 'page': args.page,
@@ -937,7 +951,6 @@ def _preview_snapshot(args, transport=call, clock=time.time):
     resolver = None
     if root is not None:
         import auto_evolve_ops as ops
-        import auto_evolve_scheduler as scheduler
 
         root = Path(root).resolve()
         state = ops.collect_status(root)

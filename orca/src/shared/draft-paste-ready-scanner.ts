@@ -31,6 +31,14 @@ const ZCODE_COMPOSER_BOX_CORNER = '╭'
 // codebuddy-composer-ready.txt capture shows it first at byte 4586, after DECSET 2004 (byte 37)
 // and the banner.
 const CODEBUDDY_COMPOSER_CURSOR = '\x1b[7m \x1b[27m'
+// Why: Devin's composer placeholder, painted between two rules once the input row mounts
+// (devin-composer-ready.txt). Devin renders inline — no alternate-screen anchor exists —
+// and a cold start (`devin acp` spawn, quota check) can stay silent past the quiet window,
+// so like CodeBuddy this signal has no quiet fallback: the caller's hard timeout is the
+// backstop. The sentence is long enough that scrollback quoting it is not a realistic
+// false positive, and narrow panes truncate it with `…` only after "build features".
+// The stable prefix, not the full sentence: narrow panes truncate after "build features".
+const DEVIN_COMPOSER_PLACEHOLDER = 'Ask Devin to build features'
 const DECSET_ALT_SCREEN = '\x1b[?1049h'
 const DECRST_ALT_SCREEN = '\x1b[?1049l'
 
@@ -104,6 +112,12 @@ const DRAFT_PASTE_READY_SIGNALS: Record<DraftPasteReadySignal, DraftPasteReadySi
     marker: CODEBUDDY_COMPOSER_CURSOR,
     quietAnchor: null
   },
+  'devin-composer-prompt': {
+    markerAnchor: DECSET_BRACKETED_PASTE,
+    markerAnchorEnd: null,
+    marker: DEVIN_COMPOSER_PLACEHOLDER,
+    quietAnchor: null
+  },
   'render-quiet-after-bracketed-paste': {
     markerAnchor: null,
     markerAnchorEnd: null,
@@ -169,6 +183,10 @@ export type DraftPasteReadyScanResult = {
  *     show-cursor, and its banner arrives before the composer, so neither 2004 nor the banner
  *     may stand in for readiness. No quiet window: the shell's own 2004 would arm it before
  *     the composer mounts, which is the early-write bug this signal fixes (#220).
+ *   - `devin-composer-prompt`: ready when Devin's composer placeholder sentence renders
+ *     after DECSET 2004. Devin enables bracketed paste before its composer mounts and a
+ *     cold start can hold silence past the quiet window, so — like CodeBuddy — there is
+ *     no quiet fallback; the hard timeout is the backstop.
  *   - `render-quiet-after-bracketed-paste` (default): no signal marker; arms the
  *     quiet window once DECSET 2004 is seen.
  *

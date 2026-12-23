@@ -1190,6 +1190,87 @@ class SchedulerTests(LifecycleCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(store.active_stops(), [])
 
+    def test_dependency_state_cache_persists_across_restart_and_enforces_bounds(self):
+        root = self.root / 'dep-cache'
+        store = scheduler.open_store(root, clock=lambda: self.at)
+        store.authorize(**self.grant)
+        repo = self.grant['repo']
+
+        # Persist via scheduler reconciliation facts and snapshot observations.
+        store.record_dependency_states(repo, [
+            {'issue': 439, 'state': 'closed', 'source': 'scheduler_reconcile',
+             'observedAt': self.at, 'detail': 'attempt-439'},
+            {'issue': 438, 'state': 'merged', 'source': 'snapshot_timeline_pr',
+             'observedAt': self.at, 'detail': 'pr#463'},
+            # Untrusted source and unknown state must never be trusted.
+            {'issue': 500, 'state': 'closed', 'source': 'issue_body',
+             'observedAt': self.at},
+            {'issue': 501, 'state': 'unknown', 'source': 'scheduler_reconcile',
+             'observedAt': self.at},
+        ])
+        # Simulate restart with a fresh SchedulerStore instance.
+        restarted = scheduler.open_store(root, clock=lambda: self.at)
+        self.assertEqual(restarted.dependency_states(repo, now=self.at),
+                         {'439': 'closed', '438': 'merged'})
+        self.assertEqual(restarted.dependency_states('id:other-repo', now=self.at), {})
+
+        # Fail-closed on expiry and future timestamps.
+        expired_now = self.at + scheduler.DEPENDENCY_CACHE_TTL_MS + 1
+        self.assertEqual(restarted.dependency_states(repo, now=expired_now), {})
+        past_now = self.at - scheduler.CLOCK_SKEW_MS - 1
+        self.assertEqual(restarted.dependency_states(repo, now=past_now), {})
+
+        # Snapshot extraction skips open issues even if a merged PR mentions them.
+        obs = scheduler.extract_snapshot_dependency_observations({
+            'at': self.at,
+            'issues': [issue(10, state='open'), issue(11, state='closed')],
+            'pullRequests': [
+                {'number': 70, 'state': 'merged', 'linkedIssues': [10, 12]},
+                {'number': 71, 'state': 'open', 'linkedIssues': [13]},
+            ],
+        })
+        by_issue = {row['issue']: row for row in obs}
+        self.assertEqual(by_issue[10]['state'], 'open')
+        self.assertEqual(by_issue[11]['state'], 'closed')
+        self.assertEqual(by_issue[12]['state'], 'merged')
+        self.assertNotIn(13, by_issue)
+
+    def test_dependency_state_cache_unblocks_downstream_issue_in_tick(self):
+        root = self.root / 'dep-unblock'
+        store = scheduler.open_store(root, clock=lambda: self.at)
+        store.authorize(**self.grant)
+        downstream = issue(440, body='Depends on: #439\n\nAcceptance:\n- done')
+
+        def make_snap():
+            data = queue(440, at=self.at)
+            data['issues'] = [downstream]
+            return data
+
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': request['poolId']},
+                    'delivery': {'verdict': 'development_started'}}
+
+        # Without cache or authorization entry, #440 stays waiting/dependency_unverified.
+        first = store.tick(make_snap, runtime_id='runtime-test', launch=launch)
+        self.assertEqual(first['action'], 'no_launch')
+        self.assertEqual(first['plan']['status'], 'waiting')
+        self.assertEqual(calls, [])
+
+        # Reconciliation observes #439 closed; persist and reopen store (restart).
+        store.tick(make_snap, runtime_id='runtime-test', launch=launch,
+                   facts={'issueStates': {'439': 'closed'}})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]['issue'], 440)
+
+        # Verify the persisted cache survives restart on disk.
+        restarted = scheduler.open_store(root, clock=lambda: self.at)
+        self.assertEqual(restarted.dependency_states(self.grant['repo'], now=self.at),
+                         {'439': 'closed', '440': 'open'})
+
 
 class PoolConcurrencyTests(LifecycleCase):
     def setUp(self):
