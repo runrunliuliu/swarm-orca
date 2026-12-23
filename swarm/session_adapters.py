@@ -774,8 +774,11 @@ def parse_devin(path):
     doc = _as_dict(json.loads(raw))
     version = doc.get("schema_version")
     steps = doc.get("steps")
+    # The file name is not the session identity: agent_logs exports are named
+    # by export, not by session, so discovery keys on this field instead.
     if (not isinstance(version, str) or not re.fullmatch(r"ATIF-v1(?:\.[0-9]+)+", version)
-            or doc.get("session_id") != file.stem or not isinstance(steps, list)):
+            or not isinstance(doc.get("session_id"), str)
+            or not doc["session_id"].strip() or not isinstance(steps, list)):
         raise ValueError("devin_contract")
 
     calls, times, user_text = [], [], []

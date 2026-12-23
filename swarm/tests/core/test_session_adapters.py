@@ -76,9 +76,19 @@ class DevinAdapterTests(unittest.TestCase):
 
     def test_rejects_incompatible_version_or_session_identity(self):
         for fields in ({"schema_version": "ATIF-v2.0"}, {"schema_version": "ATIF-v1.invalid"},
-                       {"session_id": "another"}):
+                       {"session_id": None}, {"session_id": ""}, {"session_id": 7}):
             with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "devin_contract"):
                 self.parse([], **fields)
+
+    def test_accepts_export_filenames_that_differ_from_session_id(self):
+        # agent_logs exports are named by export, not by session; the document's
+        # own session_id is the identity discovery keys on.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "devin-example-20261223.json"
+            path.write_text(json.dumps({
+                "session_id": "example", "schema_version": "ATIF-v1.7", "steps": []}))
+            session = adapters.parse_devin(path)
+        self.assertEqual(session["session_id"], "example")
 
 
 class TokenSemanticsTests(unittest.TestCase):

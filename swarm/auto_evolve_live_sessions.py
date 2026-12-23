@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 from collections import Counter, defaultdict
@@ -64,31 +65,117 @@ def session_roots(*overrides):
     return roots
 
 
+def _devin_doc_field(path, field):
+    """A top-level string field of one ATIF document, without a full decode.
+
+    Transcript files run to ~1 MB and the fields discovery needs sit in the
+    header, so a bounded read answers almost every file; a document whose
+    header does not carry the field falls back to one full parse.
+    """
+    try:
+        with open(path, 'rb') as handle:
+            head = handle.read(524288)
+    except OSError:
+        return None
+    match = re.search(rb'"%s"\s*:\s*("(?:[^"\\]|\\.)*")' % field.encode('ascii'), head)
+    if match:
+        try:
+            value = json.loads(match.group(1))
+        except ValueError:
+            return None
+        return value if isinstance(value, str) else None
+    if len(head) < 524288:
+        return None
+    try:
+        doc = json.loads(Path(path).read_bytes())
+    except (OSError, ValueError):
+        return None
+    value = doc.get(field) if isinstance(doc, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def _devin_transcript_index(directories, wanted):
+    """session id -> transcript path across Devin's flat export dirs.
+
+    `transcripts/<sid>.json` is the fast path; `agent_logs` exports are not
+    named by session, so the remaining files are keyed by the document's own
+    `session_id`. Directories win in the order given (transcripts first),
+    matching the probe order this replaces.
+    """
+    if not wanted:
+        return {}
+    transcripts = {}
+    deferred = []
+    for directory in directories:
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        for name in names:
+            if not name.endswith('.json'):
+                continue
+            path = Path(directory) / name
+            if not path.is_file() or path.is_symlink():
+                continue
+            if name[:-5] in wanted:
+                transcripts.setdefault(name[:-5], str(path))
+            else:
+                deferred.append(path)
+    remaining = wanted - transcripts.keys()
+    for path in deferred:
+        if not remaining:
+            break
+        sid = _devin_doc_field(path, 'session_id')
+        if sid in remaining:
+            transcripts[sid] = str(path)
+            remaining.discard(sid)
+    return transcripts
+
+
+def _session_cwd(value):
+    return (value if isinstance(value, str) and os.path.isabs(value)
+            and '..' not in Path(value).parts else None)
+
+
 def _devin_files(paths, report, root):
-    # Same index and data roots as Orca's devin-usage/devin-usage-paths.ts.
+    # Same index and data roots as Orca's devin-usage/devin-usage-paths.ts:
+    # sessions.db at the CLI root, whole-document ATIF exports in the flat
+    # transcripts/ and agent_logs/ dirs. The configured root may be the CLI
+    # root or one of those dirs; both resolve to the same layout.
     root = Path(root)
-    folders = ('transcripts', 'agent_logs')
-    if root.name in folders:
-        folders = (root.name,)
+    if root.name in ('transcripts', 'agent_logs'):
         root = root.parent
     db = root / 'sessions.db'
     if not root.is_absolute() or not db.is_file():
         return
     with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as conn:
-        for sid, cwd in conn.execute('SELECT id, working_directory FROM sessions ORDER BY id'):
-            if (not isinstance(cwd, str) or not os.path.isabs(cwd) or '..' in Path(cwd).parts
-                    or not isinstance(sid, str) or not sid or Path(sid).name != sid):
-                continue
-            path = next((str(p) for p in (Path(cwd), *Path(cwd).parents) if str(p) in paths), None)
-            if not path:
-                continue
-            for folder in folders:
-                file = root / folder / (sid + '.json')
-                if file.is_file() and not file.is_symlink():
-                    yield path, ('devin', str(file), {})
-                    break
-            else:
-                report['devinMissingTranscript'] += 1
+        columns = {row[1] for row in conn.execute('PRAGMA table_info(sessions)')}
+        if 'id' not in columns:
+            raise sqlite3.OperationalError('no such table: sessions')
+        select = ('SELECT id, working_directory FROM sessions ORDER BY id'
+                  if 'working_directory' in columns
+                  else 'SELECT id, NULL AS working_directory FROM sessions ORDER BY id')
+        rows = conn.execute(select).fetchall()
+    sessions = [(sid, cwd) for sid, cwd in rows
+                if isinstance(sid, str) and sid and Path(sid).name == sid]
+    transcripts = _devin_transcript_index(
+        [root / 'transcripts', root / 'agent_logs'], {sid for sid, _ in sessions})
+    for sid, cwd in sessions:
+        file = transcripts.get(sid)
+        cwd = _session_cwd(cwd)
+        if cwd is None and file:
+            # The transcript's own working_directory is the documented
+            # fallback when the index row cannot attribute the session.
+            cwd = _session_cwd(_devin_doc_field(file, 'working_directory'))
+        if cwd is None:
+            continue
+        path = next((str(p) for p in (Path(cwd), *Path(cwd).parents) if str(p) in paths), None)
+        if not path:
+            continue
+        if file:
+            yield path, ('devin', file, {})
+        else:
+            report['devinMissingTranscript'] += 1
 
 
 def _parse(agent, file, meta, issue):
