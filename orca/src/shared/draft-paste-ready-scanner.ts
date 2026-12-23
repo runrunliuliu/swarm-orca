@@ -37,7 +37,8 @@ const CODEBUDDY_COMPOSER_CURSOR = '\x1b[7m \x1b[27m'
 // so like CodeBuddy this signal has no quiet fallback: the caller's hard timeout is the
 // backstop. The sentence is long enough that scrollback quoting it is not a realistic
 // false positive, and narrow panes truncate it with `…` only after "build features".
-const DEVIN_COMPOSER_PLACEHOLDER = 'Ask Devin to build features, fix bugs, or work on your code'
+// The stable prefix, not the full sentence: narrow panes truncate after "build features".
+const DEVIN_COMPOSER_PLACEHOLDER = 'Ask Devin to build features'
 const DECSET_ALT_SCREEN = '\x1b[?1049h'
 const DECRST_ALT_SCREEN = '\x1b[?1049l'
 

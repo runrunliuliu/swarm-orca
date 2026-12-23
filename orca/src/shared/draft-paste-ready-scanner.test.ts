@@ -355,6 +355,15 @@ describe('createDraftPasteReadyScanner', () => {
       })
     })
 
+    it('is ready on a narrow pane that truncates the placeholder with an ellipsis', () => {
+      const scanner = createDraftPasteReadyScanner('devin-composer-prompt')
+      scanner.observe(DEVIN_STARTUP)
+      expect(scanner.observe('❭ Ask Devin to build features…')).toEqual({
+        ready: true,
+        armQuietTimer: false
+      })
+    })
+
     it('detects the placeholder split across a chunk boundary', () => {
       const scanner = createDraftPasteReadyScanner('devin-composer-prompt')
       scanner.observe(DEVIN_STARTUP)

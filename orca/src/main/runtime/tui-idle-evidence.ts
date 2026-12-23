@@ -279,7 +279,16 @@ export function evaluateTuiIdle(input: TuiIdleEvaluationInput): TuiIdleVerdict {
   // Why after the veto: a first-party working account outranks inferred body evidence.
   // Why before the working title: Codex can leave a stale spinner title after a turn, and a
   // live spinner emits output every ~100 ms, so a spinning pane is never quiet here.
+  // Why devin is gated here: its composer stays on screen all through a turn and behind a
+  // permission prompt, so the screen alone is not rest proof while the title says working or
+  // the agent is asking for approval. Only the startup `devin: <cwd>` idle title needed the
+  // composer to stand in.
+  const devinScreenVetoed =
+    input.agent === 'devin' &&
+    (input.record.lastAgentStatus === 'working' ||
+      input.record.lastAgentStatus === 'permission')
   if (
+    !devinScreenVetoed &&
     hasQuietReadyScreen(
       input.record,
       input.agent,

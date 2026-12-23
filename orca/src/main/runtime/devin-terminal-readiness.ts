@@ -2,8 +2,9 @@
 // between two rules, its placeholder "Ask Devin to build features, fix bugs, or work on
 // your code". Devin paints that OSC title `devin: <cwd>` before the TUI mounts, so the
 // title alone never proves input is live; the placeholder does. The glyph alone is too
-// generic, and the placeholder is truncated with `…` on narrow panes, so the match stops
-// at "build features" — still far longer than any incidental screen text.
+// generic, and the placeholder is truncated with `…` on narrow panes, so the match uses
+// the stable prefix through "build features" — still far longer than any incidental screen
+// text.
 export function isDevinComposerReady(screenLines: readonly string[] | null): boolean {
   if (!screenLines) {
     return false

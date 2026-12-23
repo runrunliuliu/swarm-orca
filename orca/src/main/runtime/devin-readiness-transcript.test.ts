@@ -82,6 +82,7 @@ describe('captured Devin 3000.16.16 startup', () => {
     expect(isDevinComposerReady(STARTUP_SCREEN)).toBe(false)
     expect(isDevinComposerReady(null)).toBe(false)
     expect(isDevinComposerReady(COMPOSER_SCREEN)).toBe(true)
+    expect(isDevinComposerReady([' ❭ Ask Devin to build features…'])).toBe(true)
   })
 })
 
@@ -129,7 +130,10 @@ describe('evaluateTuiIdle devin lane', () => {
     ).toEqual({ kind: 'ready-strong' })
   })
 
-  it('keeps the working and permission semantics', () => {
+  it('keeps the working and permission semantics even with the composer on screen', () => {
+    // Why the composer is present: it stays painted through a turn and behind an approval
+    // prompt, so the screen must not outrank a working or permission title.
+    const readyScreen = { readQuietReadyBodyEvidence: () => true }
     expect(
       evaluateTuiIdle(
         idleInput({
@@ -137,7 +141,8 @@ describe('evaluateTuiIdle devin lane', () => {
             lastAgentStatus: 'working',
             lastOutputAt: Date.now() - QUIESCENCE_MS * 2,
             lastOscTitle: 'Devin'
-          }
+          },
+          ...readyScreen
         })
       )
     ).toEqual({ kind: 'working' })
@@ -148,7 +153,8 @@ describe('evaluateTuiIdle devin lane', () => {
             lastAgentStatus: 'permission',
             lastOutputAt: Date.now() - QUIESCENCE_MS * 2,
             lastOscTitle: 'Devin - action required'
-          }
+          },
+          ...readyScreen
         })
       )
     ).toEqual({ kind: 'pending', quietForeground: 'closed' })
