@@ -22,6 +22,8 @@ python3 -B auto_evolve_live.py summary
 
 下方 JSON 可放在宿主文件的 `live` 字段，也可通过 `--config` 单独指定，后者优先。宿主模式可省略 `github.repo` 和 `sources.allowedRepos`，默认只允许宿主仓库。未指定 `sources.baselines` 时，仅在本地源码的 origin 与宿主仓库一致时使用本地默认分支 SHA，不自动拉取。自动开发使用的 `authorizationFile` 不授予提单权限。
 
+基线复现判定：观测基线 SHA 与当前基线相等即复现；观测 SHA 是当前基线祖先时，仅当该机制受控路径集合（`auto_evolve_live.MECHANISM_PATHS`）在两点间无变更才判复现，相关路径有变更判未复现；观测 SHA 缺失、非祖先、机制无受控路径或 git 不可用一律按未核实处理。判定使用的检出依次取 `sources.baselines[repo].repoPath`、任务 meta 的 `repoPath`、宿主自身检出。
+
 单独传 `--state-dir` 时不会加载环境中的宿主文件，适合隔离回放。默认读取 `$STATE/ledger/tasks`，可用 `--ledger-state-dir` 指定其他获准账本。可重复传入 `--trace`（标准 Trace 或列表）、`--session`（含任务字段和已解析 `sessions` 列表的 JSON）和 `--facts`（复盘材料）。使用 `--at` 固定演练时间，单位为毫秒。未配置当前基线的命中仅供观察。
 
 默认 `--dry-run` 不写文件。执行时按真实时间核验授权，目标仓库必须列入 `sources.allowedRepos` 且与 `authorization.repo` 一致。授权或效率策略无效、过期或顶层 `paused` 为真时只出报告。有效执行会在私有目录保存 `live/runs/`、`live/latest.json`、分析缓存、证据、审核记录与注册表。对账失败时停止新发布。未知回执只按标记查询，禁止盲重发。

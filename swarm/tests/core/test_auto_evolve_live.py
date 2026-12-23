@@ -1,8 +1,10 @@
 """Local subprocess contract for the M4 discovery CLI. No external services."""
 
+import copy
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -259,3 +261,102 @@ class LiveRunnerCase(unittest.TestCase):
         report = self.run_batch('--execute', reviewer="print('invalid')")
         self.assertEqual(report['summary']['manualPending'], 1)
         self.assertFalse(self.db.exists())
+
+
+class BaselineReproductionCase(unittest.TestCase):
+    """Ancestor-baseline reproduction verdicts against a real temp repo."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.repo = self.root / 'repo'
+        (self.repo / 'swarm/skills/auto-evolve/scripts').mkdir(parents=True)
+        self._git('init', '-q')
+        self._git('config', 'user.email', 'test@example.com')
+        self._git('config', 'user.name', 'test')
+        launch = self.repo / 'swarm/skills/auto-evolve/scripts/launch_delivery.py'
+        launch.write_text('v1\n')
+        (self.repo / 'other.txt').write_text('a\n')
+        self._commit('base')
+        self.sha1 = self._git('rev-parse', 'HEAD')
+        (self.repo / 'other.txt').write_text('b\n')
+        self._commit('second')
+        self.sha2 = self._git('rev-parse', 'HEAD')
+        (self.repo / 'other.txt').write_text('c\n')
+        self._commit('head')
+        self.head = self._git('rev-parse', 'HEAD')
+        launch.write_text('v2\n')
+        self._commit('fix')
+        self.fix = self._git('rev-parse', 'HEAD')
+
+    def _git(self, *args):
+        completed = subprocess.run(
+            ['git', '-C', str(self.repo)] + list(args),
+            capture_output=True, text=True, check=True)
+        return completed.stdout.strip()
+
+    def _commit(self, message):
+        self._git('add', '-A')
+        self._git('commit', '-qm', message)
+
+    def _verdict(self, observed, current, mechanism='launch_command_ineffective',
+                 repo_path=None, include_repo_path=True):
+        config = {'baselines': {'example/project': {'baselineSha': current}},
+                  'host': None}
+        meta = {'repo': 'example/project'}
+        if include_repo_path:
+            meta['repoPath'] = str(repo_path or self.repo)
+        candidate = {'repo': 'example/project', 'mechanism': mechanism,
+                     'observedBaselineSha': observed}
+        return live._with_reproduction(
+            candidate, {'meta': meta}, config)['reproducibleOnBaseline']
+
+    def test_equal_sha_still_true(self):
+        self.assertIs(self._verdict(self.head, self.head), True)
+
+    def test_ancestor_without_relevant_change_is_true(self):
+        self.assertIs(self._verdict(self.sha1, self.head), True)
+        self.assertIs(self._verdict(self.sha2, self.head), True)
+
+    def test_ancestor_with_relevant_change_is_false(self):
+        self.assertIs(self._verdict(self.sha1, self.fix), False)
+        self.assertIs(self._verdict(self.sha2, self.fix), False)
+        self.assertIs(self._verdict(self.head, self.fix), False)
+
+    def test_fail_closed_cases(self):
+        self.assertIsNone(self._verdict(None, self.head))
+        self.assertIsNone(self._verdict(self.sha1, None))
+        self.assertIsNone(self._verdict('f' * 40, self.head))
+        self.assertIsNone(self._verdict(self.fix, self.head))
+        self.assertIsNone(self._verdict(self.sha1, self.head,
+                                        mechanism='unmapped_mechanism'))
+        self.assertIsNone(self._verdict(self.sha1, self.head,
+                                        include_repo_path=False))
+        self.assertIsNone(self._verdict(self.sha1, self.head,
+                                        repo_path=self.root / 'missing'))
+
+    def test_two_historical_baselines_admit_draft_worthy(self):
+        rows = [row for row in failures.fixture_dataset()
+                if row['case'] in ('startup-lost-task', 'startup-lost-task-2')]
+        docs = []
+        for row, sha in zip(rows, (self.sha1, self.sha2)):
+            doc = copy.deepcopy(row['trace'])
+            doc['task']['baselineSha'] = sha
+            docs.append({'trace': doc, 'meta': {'repoPath': str(self.repo)}})
+        traces = self.root / 'traces.json'
+        traces.write_text(json.dumps(docs))
+        cfg = self.root / 'config.json'
+        cfg.write_text(json.dumps({
+            'github': {'repo': 'example/project'},
+            'sources': {'allowedRepos': ['example/project'],
+                        'baselines': {'example/project':
+                                      {'baselineSha': self.head}}}}))
+        args = live.build_parser().parse_args([
+            'run', '--state-dir', str(self.root / 'state'),
+            '--config', str(cfg), '--trace', str(traces)])
+        report = live.run_once(args)
+        self.assertEqual(report['draftWorthy'], 1)
+        group = report['groupsDetail'][0]
+        self.assertTrue(group['admission']['admitted'])
+        self.assertEqual(group['admission']['independentTasks'], 2)
