@@ -201,7 +201,9 @@ export function GoalsView({
     if (!project || !draftValid || saving || draftRepo !== project.repo) {
       return
     }
-    const ok = await saveGoals(project.repo, draft)
+    // AE-G3: a goals edit must not silently drop the version's authoritative
+    // switch; the dedicated control lands with the Goals UI states (AE-G4).
+    const ok = await saveGoals(project.repo, draft, project.current?.authoritative === true)
     if (ok) {
       setEditing(false)
       setDraftRepo(null)

@@ -727,7 +727,9 @@ class LiveEntryTests(unittest.TestCase):
         # Label matching still works and the rule baseline still decides launch.
         self.assertEqual([row['issue'] for row in plan['goals']['ranking']], [2, 1])
         self.assertEqual(plan['recommended']['issue'], 1)
-        self.assertEqual(plan['recommended']['goal'], {'version': 7, 'matched': False})
+        self.assertEqual(plan['recommended']['goal'],
+                         {'version': 7, 'matched': False,
+                          'authoritative': False, 'rankingSource': 'baseline'})
 
     def test_configured_judge_annotates_snapshot_and_skips_excluded_waiting(self):
         transport = FakeTransport(

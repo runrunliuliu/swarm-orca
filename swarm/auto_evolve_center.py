@@ -1172,7 +1172,8 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         require(root is not None, 'project_not_found', repo)
         try:
             goals_module.save(root, request.get('goals'), at=at,
-                              actor='operator', repo=repo)
+                              actor='operator', repo=repo,
+                              authoritative=request.get('authoritative'))
         except goals_module.GoalsError as error:
             raise ops.OpsError(error.code, error.detail) from error
         return None

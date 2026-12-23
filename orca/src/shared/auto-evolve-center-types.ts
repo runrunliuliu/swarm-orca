@@ -432,6 +432,9 @@ export type AutoEvolveGoalsComparison = {
   version: number | null
   at: number | null
   updatedBy: string | null
+  /** AE-G3: true only when this goals version lets the agent ranking pick
+   *  the launch recommendation; false/absent keeps the rule baseline. */
+  authoritative: boolean
   error: string | null
   goals: {
     id: string
@@ -471,6 +474,7 @@ export type AutoEvolveGoalsStats = {
     version: number
     at: number
     updatedBy: string | null
+    authoritative: boolean
     goals: number
     deferred: number
   }[]
@@ -487,6 +491,7 @@ export type AutoEvolveGoalsProject = {
     version: number | null
     at: number | null
     updatedBy: string | null
+    authoritative: boolean
     goals: AutoEvolveGoal[]
   } | null
   comparison: AutoEvolveGoalsComparison | null
@@ -539,7 +544,13 @@ export type AutoEvolveCenterRequest =
   | { action: 'review'; id: string; verdict: 'accepted' | 'rejected' }
   | { action: 'revoke'; id: string }
   | { action: 'goals-index' }
-  | { action: 'goals-save'; repo: string; goals: Record<string, unknown>[] }
+  | {
+      action: 'goals-save'
+      repo: string
+      goals: Record<string, unknown>[]
+      /** AE-G3 per-version switch; absent keeps the stored default (false). */
+      authoritative?: boolean
+    }
   | { action: 'tick-log'; lines?: number }
   | {
       action: 'resume-pool'

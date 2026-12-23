@@ -61,7 +61,8 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('goals-save'),
     repo: z.string().min(1).max(MAX_TEXT_CHARS),
-    goals: z.array(z.record(z.string(), z.unknown())).max(50)
+    goals: z.array(z.record(z.string(), z.unknown())).max(50),
+    authoritative: z.boolean().optional()
   }),
   z
     .object({

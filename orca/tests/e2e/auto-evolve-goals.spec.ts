@@ -119,10 +119,11 @@ def project_summary():
         'repo': REPO_TAG, 'project': 'swarm-orca', 'status': 'active',
         'error': None,
         'current': {'version': 3, 'at': now - 2 * DAY, 'updatedBy': 'ui',
-                    'goals': GOALS},
+                    'authoritative': True, 'goals': GOALS},
         'comparison': {
             'status': 'active', 'version': 3, 'at': now - 2 * DAY,
-            'updatedBy': 'ui', 'error': None, 'goals': GOALS,
+            'updatedBy': 'ui', 'authoritative': True, 'error': None,
+            'goals': GOALS,
             'counts': {'goals': 3, 'deferred': 1, 'admitted': 4,
                        'matchedAdmitted': 3, 'deferredHits': 1,
                        'headChanged': 2, 'notAdmitted': 1},
@@ -134,11 +135,11 @@ def project_summary():
             'schemaVersion': 1, 'configured': True,
             'versions': [
                 {'version': 1, 'at': now - 9 * DAY, 'updatedBy': 'cli',
-                 'goals': 2, 'deferred': 0},
+                 'authoritative': False, 'goals': 2, 'deferred': 0},
                 {'version': 2, 'at': now - 5 * DAY, 'updatedBy': 'cli',
-                 'goals': 3, 'deferred': 1},
+                 'authoritative': False, 'goals': 3, 'deferred': 1},
                 {'version': 3, 'at': now - 2 * DAY, 'updatedBy': 'ui',
-                 'goals': 3, 'deferred': 1},
+                 'authoritative': True, 'goals': 3, 'deferred': 1},
             ],
             'stats': [
                 {'version': 3, 'label': 'v3', 'at': now - 2 * DAY,
