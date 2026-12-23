@@ -104,6 +104,12 @@ swarm/deploy/install.sh --source-root /path/to/workspace
 swarm/deploy/install.sh --source-root /path/to/workspace --apply
 ```
 
+#### Auto Evolve Configuration & Project Onboarding
+To onboard a new repository (single-project or multi-project) into Auto Evolve—including an agent-executable checklist, config templates, `goals.judge` setup, and `--dry-run` verification:
+
+- **Project Onboarding Guide (Agent-ready)**: [swarm/docs/deploy/auto-evolve-project-onboarding.md](swarm/docs/deploy/auto-evolve-project-onboarding.md)
+- **Unattended Scheduling, Templates & Troubleshooting**: [swarm/docs/deploy/auto-evolve-unattended.md](swarm/docs/deploy/auto-evolve-unattended.md)
+
 #### Offline Regression Testing (Blast Radius)
 Run targeted regression tests mapped directly to changed files without requiring live LLM calls:
 
@@ -223,6 +229,12 @@ swarm/deploy/install.sh --source-root /path/to/workspace
 # 确认部署（发布控制平面产物，链接技能与环境指针）
 swarm/deploy/install.sh --source-root /path/to/workspace --apply
 ```
+
+#### Auto Evolve 配置与新项目接入
+将一个新项目（单项目或多项目并行）接入 Auto Evolve——包含面向 Agent 可直接按步执行的配置清单、私有模板、`goals.judge` 配置要点与 `--dry-run` 验收：
+
+- **新项目接入与多项目配置指引（Agent 可直接执行）**：[swarm/docs/deploy/auto-evolve-project-onboarding.md](swarm/docs/deploy/auto-evolve-project-onboarding.md)
+- **无人值守定时运行、完整模板与排障**：[swarm/docs/deploy/auto-evolve-unattended.md](swarm/docs/deploy/auto-evolve-unattended.md)
 
 #### 离线回归测试（Blast Radius 影响面判定）
 针对代码改动进行确定性回归，无需依赖外部大模型或真实网络调用：
