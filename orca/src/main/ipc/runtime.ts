@@ -10,10 +10,18 @@ import type {
 import type { RuntimeRpcResponse } from '../../shared/runtime-rpc-envelope'
 import type { ClientHostedBrowserRowsEvent } from '../../shared/client-hosted-browser-rows'
 import { TERMINAL_FIT_RESTORE_DEADLINE_MS } from '../../shared/terminal-fit-restore-deadline'
+import { ORCHESTRATION_CONTRACT_VERSION } from '../../shared/protocol-version'
 import { DESKTOP_RENDERER_RUNTIME_CLIENT_CAPABILITIES } from './desktop-renderer-runtime-capabilities'
 import { RpcDispatcher } from '../runtime/rpc/dispatcher'
 import { ALL_RPC_METHODS } from '../runtime/rpc/methods'
 import { DesktopRuntimeSenderLifecycle } from './desktop-runtime-sender-lifecycle'
+
+// Why: the renderer cannot declare the orchestration contract version, so main
+// stamps it for orchestration.* exactly like the CLI client does; without it the
+// migration fence refuses every orchestration mutation as client_contract_missing.
+function desktopOrchestrationContractVersion(method: string): number | undefined {
+  return method.startsWith('orchestration.') ? ORCHESTRATION_CONTRACT_VERSION : undefined
+}
 
 function boundTerminalFitRestore(pending: Promise<boolean>): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -74,7 +82,8 @@ export function registerRuntimeHandlers(runtime: OrcaRuntimeService): void {
           id: 'desktop-ipc',
           authToken: 'desktop-ipc',
           method: args.method,
-          params: args.params
+          params: args.params,
+          orchestrationContractVersion: desktopOrchestrationContractVersion(args.method)
         },
         {
           clientId: 'desktop-renderer',
@@ -110,7 +119,8 @@ export function registerRuntimeHandlers(runtime: OrcaRuntimeService): void {
           id: args.subscriptionId,
           authToken: 'desktop-ipc',
           method: args.method,
-          params: args.params
+          params: args.params,
+          orchestrationContractVersion: desktopOrchestrationContractVersion(args.method)
         },
         (response) => {
           if (!controller.signal.aborted && !event.sender.isDestroyed()) {

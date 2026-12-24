@@ -219,6 +219,90 @@ describe('registerRuntimeHandlers', () => {
     })
   })
 
+  it('stamps the orchestration contract version on runtime:call orchestration mutations', async () => {
+    const runtime = {
+      syncWindowGraph: vi.fn(),
+      getRuntimeId: vi.fn().mockReturnValue('runtime-1')
+    }
+
+    registerRuntimeHandlers(runtime as never)
+
+    const callRegistration = handleMock.mock.calls.find(([channel]) => channel === 'runtime:call')
+    const handler = callRegistration![1]
+
+    // The migration fence runs before params validation: reaching invalid_argument
+    // proves the contract version was attached (previously this returned
+    // orchestration_migration_required / client_contract_missing).
+    const event = runtimeCallEvent()
+    const result = await handler(event, {
+      method: 'orchestration.runCreate',
+      params: {}
+    })
+    expect(result).toMatchObject({ ok: false, error: { code: 'invalid_argument' } })
+
+    const unbind = await handler(event, {
+      method: 'orchestration.runUnbind',
+      params: {}
+    })
+    expect(unbind).toMatchObject({ ok: false, error: { code: 'invalid_argument' } })
+  })
+
+  it('still fences retired orchestration methods through runtime:call', async () => {
+    const runtime = {
+      syncWindowGraph: vi.fn(),
+      getRuntimeId: vi.fn().mockReturnValue('runtime-1')
+    }
+
+    registerRuntimeHandlers(runtime as never)
+
+    const callRegistration = handleMock.mock.calls.find(([channel]) => channel === 'runtime:call')
+    const handler = callRegistration![1]
+    const result = await handler(runtimeCallEvent(), { method: 'orchestration.run' })
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: 'orchestration_migration_required',
+        data: { reason: 'command_retired' }
+      }
+    })
+  })
+
+  it('stamps the orchestration contract version on runtime:subscribe orchestration methods', async () => {
+    const runtime = {
+      syncWindowGraph: vi.fn(),
+      getRuntimeId: vi.fn().mockReturnValue('runtime-1')
+    }
+
+    registerRuntimeHandlers(runtime as never)
+
+    const subscribeRegistration = handleMock.mock.calls.find(
+      ([channel]) => channel === 'runtime:subscribe'
+    )
+    const handler = subscribeRegistration![1]
+    const send = vi.fn()
+    const mainFrame = {}
+    const sender = {
+      id: 2,
+      mainFrame,
+      send,
+      isDestroyed: () => false,
+      on: vi.fn(),
+      once: vi.fn()
+    }
+
+    const result = handler(
+      { sender, senderFrame: mainFrame },
+      { subscriptionId: 'sub-1', method: 'orchestration.runCreate', params: {} }
+    )
+    expect(result).toEqual({ subscribed: true })
+
+    await vi.waitFor(() => expect(send).toHaveBeenCalled())
+    const [channel, payload] = send.mock.calls[0]
+    expect(channel).toBe('runtime:subscription:sub-1')
+    expect(payload).toMatchObject({ ok: false, error: { code: 'invalid_argument' } })
+  })
+
   it('registers local runtime streaming subscription lifecycle handlers', () => {
     registerRuntimeHandlers({ syncWindowGraph: vi.fn(), getStatus: vi.fn() } as never)
 
