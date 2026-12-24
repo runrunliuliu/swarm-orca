@@ -1,7 +1,7 @@
 # Mentored 模式 M3 同题对照度量记录（Tech Report 草案）
 
-状态：**实验设计与基线已锁定（待执行实验组）**。  
-关联：[#386](https://github.com/runrunliuliu/swarm-orca/issues/386)（Mentored 模式 Epic M3）、[#517](https://github.com/runrunliuliu/swarm-orca/issues/517)（检查点发送校验前置阻塞项）、[mentor-mode 开发计划](../design/mentor-mode/development-plan.md)。
+状态：**样本 1（#503）已实测回填，样本 2（#485）待测**。  
+关联：[#386](https://github.com/runrunliuliu/swarm-orca/issues/386)（Mentored 模式 Epic M3）、[#517](https://github.com/runrunliuliu/swarm-orca/issues/517)（已合入并通过本地重装）、[mentor-mode 开发计划](../design/mentor-mode/development-plan.md)。
 
 > [!NOTE]
 > 本文遵循公开仓库边界：仅记录公开 Issue 编号、公开 Git commit SHA、聚合耗时/规模指标与脱敏结论，不包含任何私有主机路径、真实 Run / Terminal / Attempt ID、账号配置或原始会话 transcript（原始证据与 transcript 保存在本地私有归档目录）。
@@ -60,14 +60,20 @@
 
 ### 5.1 样本 1（#503 @ `4da20563`）：强模型单兵 vs. Mentored
 
-| 指标 | 强模型单兵（历史基线） | Mentored 实验组（待测） | Delta / 观察 |
+| 指标 | 强模型单兵（历史基线） | Mentored 实验组（已实测） | Delta / 观察 |
 | --- | --- | --- | --- |
-| 首次验收是否通过 | `pass` | _pending_ | — |
-| 总墙钟时长 | `20.6 min` | _pending_ | — |
-| 强模型消耗（token / 回合） | _待从私有 transcript 回填_ | _pending_（仅 Mentor 侧） | — |
-| 弱模型消耗（token / 回合） | `N/A` | _pending_（仅 Worker 侧） | — |
-| Mentor 介入轮次（`go` / `revise`） | `N/A` | _pending_ | — |
-| 等待与搜索税（`poll_series` / `search_costs`） | _待从 `#481`/`#496` 回填_ | _pending_ | — |
+| 首次验收是否通过 | `pass` | **`pass`**（10 Vitest files / 114 tests + `tsc` 0 errors + `oxlint` 0 errors） | 质量持平，一次通过 |
+| 总墙钟时长 | `20.6 min` | **`20.9 min`** | 基本持平（`+1.5%`），无通信拖慢 |
+| 强模型非缓存输入（uncached input） | `187,323` | **`51,371`**（仅 Mentor 侧） | **`-72.6%`**（远超 `≥ 50%` 门槛） |
+| 强模型输出（output） | `40,788`（含 reasoning `12,545`） | **`10,825`**（仅 Mentor 侧） | **`-73.5%`**（远超 `≥ 50%` 门槛） |
+| 强模型缓存读取（cache read） | `10,516,261` | `7,020,727` \* | `-33.2%` \* |
+| 弱模型消耗（Worker 侧） | `N/A` | `prompt 1,492,606`（`cached 1,240,448` / `uncached 252,158`）、`completion 6,687`、`28 steps` | 主力执行全部落在高配额轻量模型池 |
+| 精确美元成本 | `unknown`（订阅制） | `unknown`（订阅制） | 未知不折算为 0 |
+| Mentor 介入轮次（`go` / `revise`） | `N/A` | `3 轮`（`plan-gate go` / `milestone go` / `pre-delivery go`，`0 revise`） | Plan Gate 提前给出 3 条防坑提示，零返工 |
+| 等待与搜索税（`poll_series` / `search_costs`） | `unknown` | `poll_series: 0`（零 `sleep` 轮询）；`search_costs: unknown`（未运行离线计数器） | 仅发生边界 `check --wait` 超时重连，无消息丢失 |
+
+> \* 本次实验组为 CLI 驱动并复用了已有长历史的 Mentor 会话（单步携带 ~400k 无关历史上下文），导致 Mentor 侧 `cache read` 偏高；在全新空白 Mentor 会话下 `cache read` 预计还会显著更低。
+> 注：样本 1 采用 CLI 驱动验证协议与模型协作效率，GUI 新建弹窗与顶部协作条渲染不在本次 CLI 回放覆盖范围内。
 
 ### 5.2 样本 2（#485 @ `b32cec5b`）：弱模型单兵 vs. Mentored
 
