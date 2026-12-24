@@ -7,6 +7,7 @@ import math
 
 from supervisor.config import digest, exact_id, require
 from supervisor.store import Store
+from trae_turn_error import error_fields
 from . import raw_usage
 
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens",
@@ -96,7 +97,7 @@ def turn_measurements(sample, begin, end):
         if sample["turn_timing_complete"]:
             require(start and finish and duration is not None and raw["status"] != "inProgress", "incomplete turn timing")
         turns.append({"thread_id": thread, "id": tid, "started_at": start, "ended_at": finish,
-                      "duration_ms": duration, "status": raw["status"]})
+                      "duration_ms": duration, "status": raw["status"], **error_fields(raw.get("error"))})
     warnings = sample.get("turn_timing_warnings", [])
     require(isinstance(warnings, list) and all(exact_id(w) for w in warnings), "invalid turn warning codes")
     require(not sample["turn_timing_complete"] or bool(turns) and not warnings, "incomplete turn timing")

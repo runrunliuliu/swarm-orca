@@ -13,6 +13,7 @@ from pathlib import Path
 import stat
 
 from supervisor.config import SafetyError, digest, require
+from trae_turn_error import error_fields
 from .ledger import elapsed, seconds, text_id, timestamp
 from . import raw_usage, trae
 
@@ -83,7 +84,7 @@ def turn_timing(payload, thread, observed_at):
     duration = payload.get("duration_ms")
     require(duration is None or type(duration) is int and duration >= 0, "invalid Trae turn duration")
     return {"id": tid, "thread_id": thread, "started_at": begin, "ended_at": finish,
-            "duration_ms": duration, "status": "completed"}
+            "duration_ms": duration, "status": "completed", **error_fields(payload.get("error"))}
 
 
 def scan(path, bound, since, until, *, previous=None, content=None):

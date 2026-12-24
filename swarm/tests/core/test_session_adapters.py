@@ -879,6 +879,28 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(session["turns"][0]["duration_s"], 200.0)
         self.assertIsNotNone(session["turns"][0]["started_at"])
 
+    def test_only_trae_gateway_model_failures_produce_the_gateway_gap(self):
+        for message, code in (
+            ("Model response timeout, please try again later. (993)", 993),
+            ("(992) Model response failed, please try again later.", 992),
+            ("Unrelated error (993)", None),
+            ("Model response failed (993)", None),
+            ("Model response timeout (991)", None),
+            (None, None),
+        ):
+            with self.subTest(message=message):
+                records = rollout()[:2] + [{
+                    "timestamp": iso(1200), "type": "event_msg", "payload": {
+                        "type": "task_complete", "turn_id": "T0",
+                        "error": {"message": message} if message else None,
+                    },
+                }]
+                path = write_jsonl(self.root / "rollout-gateway.jsonl", records)
+                session = adapters.parse_codex_rollout(str(path), "trae")
+                self.assertEqual(session["turns"][0].get("error_code"), code)
+                gaps = [gap for gap in session["gaps"] if gap["kind"] == "turn_gateway_error"]
+                self.assertEqual([gap["error_code"] for gap in gaps], [code] if code else [])
+
     def test_aborted_turn_closes_the_turn_and_is_reported(self):
         records = rollout()
         records.insert(3, {"timestamp": iso(1300), "ordinal": 70, "type": "event_msg",

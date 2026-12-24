@@ -20,6 +20,7 @@ from log_io import prefix_digest, prefix_lines
 from swarm_ledger import runtime_binding
 from supervisor.config import SafetyError
 from trae_coordinator import TUI_ADAPTER, TUI_EXECUTION, UUID, native, read_trae_runtime, verify_log
+from trae_turn_error import error_fields
 
 
 class Queries:
@@ -65,7 +66,7 @@ def completed_log_turn(log):
                 require(timestamp(context["timestamp"]) <= timestamp(row["timestamp"])
                         <= datetime.now(timezone.utc), "tui_turn_completion_time_invalid")
                 complete = {"turn_id": active, "context_at": context["timestamp"],
-                            "completed_at": row["timestamp"]}
+                            "completed_at": row["timestamp"], **error_fields(payload.get("error"))}
         require(prefix_digest(source, info.st_size) == sha, "tui_log_history_changed")
         require(log.resolve() == log and (log.stat().st_dev, log.stat().st_ino) ==
                 (info.st_dev, info.st_ino), "tui_log_replaced")

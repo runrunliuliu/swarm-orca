@@ -49,6 +49,16 @@ class CompletedTurnTests(unittest.TestCase):
         with self.assertRaises(tui.ContextFreshnessError):
             self.f.observe(expected_thread=tui.legacy.SID, startup_anchor=self.anchor)
 
+    def test_gateway_error_is_visible_in_the_completion_envelope(self):
+        rows = self.events()
+        error = {"message": "Model response timeout, please try again later. (993)",
+                 "trae_error_info": "other"}
+        rows[-1]["payload"]["error"] = error
+        self.append(*rows)
+        turn = self.observe()["completed_turn"]
+        self.assertEqual(turn["error"], error)
+        self.assertEqual(turn["error_code"], 993)
+
     def test_new_start_before_context_and_partial_append_block_old_completion(self):
         self.append(*self.events())
         self.assertIsNotNone(self.observe())
