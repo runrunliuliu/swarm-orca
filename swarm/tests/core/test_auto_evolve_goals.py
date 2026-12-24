@@ -423,6 +423,35 @@ class GoalsPlanTests(unittest.TestCase):
         # label records that the agent order was unavailable.
         self.assertEqual([row['issue'] for row in section['ranking']], [3, 2, 1])
         self.assertIsNone(ranking_row(plan, 3)['rankReason'])
+        # AE-G4: the degradation reason travels with the section so the UI can
+        # name why the agent order was unavailable.
+        self.assertEqual(section['rankingReason'], 'UNKNOWN: timeout')
+
+    def test_agent_match_carries_judgement_version_attribution(self):
+        snap = snapshot(issues=[
+            issue(1),
+            issue(2, goalJudgement={'goalId': 'g-real', 'reason': 'serves it',
+                                    'judgedAt': NOW, 'goalsVersion': 7}),
+            issue(3, goalJudgement={'goalId': 'g-legacy', 'reason': 'old verdict',
+                                    'judgedAt': NOW}),
+        ])
+        document = goals_doc(goal('g-real', title='Real', labels=[]),
+                             goal('g-legacy', title='Legacy', labels=[]))
+        plan = planner.build_plan(snap, goals=document)
+        stamped = ranking_row(plan, 2)['matchedGoals'][0]
+        self.assertEqual(stamped['via'], ['agent:serves it'])
+        self.assertEqual(stamped['judgementVersion'], 7)
+        # A legacy annotation without goalsVersion still matches but is
+        # attributed as unversioned, never implied current.
+        legacy = ranking_row(plan, 3)['matchedGoals'][0]
+        self.assertEqual(legacy['judgementVersion'], None)
+        # Label-only matches carry no judgement attribution key at all.
+        labelled = snapshot(issues=[issue(1, labels=['agent-ready', 'backend']),
+                                    issue(2)])
+        plan = planner.build_plan(labelled, goals=goals_doc(
+            goal('g-backend', priority='P0', labels=['backend'])))
+        self.assertNotIn('judgementVersion',
+                         ranking_row(plan, 1)['matchedGoals'][0])
 
     def authoritative_doc(self, entries):
         return goals.normalize_document({

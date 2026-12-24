@@ -1,6 +1,7 @@
 import type {
   AutoEvolveGoal,
   AutoEvolveGoalPriority,
+  AutoEvolveGoalRankRow,
   AutoEvolveGoalsComparison,
   AutoEvolveGoalsProject,
   AutoEvolveGoalsStats
@@ -67,6 +68,120 @@ export function statsForCurrentVersion(
     return null
   }
   return stats.stats.find((row) => row.version === version) ?? null
+}
+
+/** AE-G4 goals lifecycle mode for one project. `authoritative-fallback` is
+ *  the authoritative version whose latest round did not use the agent order:
+ *  `rankingSource: 'baseline_fallback'`, or a pre-invocation skip to the
+ *  baseline (`rankingSource: 'baseline'` with a named reason such as
+ *  `too_many_active_goals`). A missing comparison or ranking fields on an
+ *  older snapshot never crashes the derivation. */
+export type AutoEvolveGoalsMode =
+  | 'unconfigured'
+  | 'invalid'
+  | 'observe'
+  | 'authoritative'
+  | 'authoritative-fallback'
+
+/** Whether an authoritative round fell back to the rule baseline. A plain
+ *  `baseline` source without a reason is the normal deterministic order (old
+ *  snapshots, judge unconfigured) and stays the plain authoritative mode. */
+export function authoritativeFallback(
+  comparison: AutoEvolveGoalsComparison | null | undefined
+): boolean {
+  if (!comparison) {
+    return false
+  }
+  if (comparison.rankingSource === 'baseline_fallback') {
+    return true
+  }
+  return comparison.rankingSource === 'baseline' && Boolean(comparison.rankingReason)
+}
+
+export function goalsMode(project: AutoEvolveGoalsProject): AutoEvolveGoalsMode {
+  const status = project.comparison?.status ?? project.status
+  if (status === 'invalid') {
+    return 'invalid'
+  }
+  if (status === 'unconfigured' || status === 'empty' || !project.current) {
+    return 'unconfigured'
+  }
+  if (project.current.authoritative !== true) {
+    return 'observe'
+  }
+  if (authoritativeFallback(project.comparison)) {
+    return 'authoritative-fallback'
+  }
+  return 'authoritative'
+}
+
+export function goalsModePillClass(mode: AutoEvolveGoalsMode): string {
+  switch (mode) {
+    case 'invalid':
+      return 'ae-pill--danger'
+    case 'authoritative-fallback':
+      return 'ae-pill--warning'
+    case 'authoritative':
+      return 'ae-pill--success'
+    case 'observe':
+      return 'ae-pill--info'
+    default:
+      return 'ae-pill--neutral'
+  }
+}
+
+/** Human-readable degradation reason for a non-agent ranking source; the raw
+ *  rank-stage code is kept as the fallback so nothing is silently dropped. */
+export function rankingFallbackReason(reason: string | null | undefined): string {
+  const code = (reason ?? '').toLowerCase()
+  if (!code) {
+    return 'no ranking annotation'
+  }
+  if (code.includes('timeout')) {
+    return 'judge timed out'
+  }
+  if (code.includes('snapshot_invalid')) {
+    return 'snapshot invalid for ranking'
+  }
+  if (code.includes('goals_version_invalid')) {
+    return 'goals version invalid'
+  }
+  if (code.includes('invalid_output') || code.includes('invalid')) {
+    return 'judge returned invalid output'
+  }
+  if (code.includes('unconfigured')) {
+    return 'judge/goals not configured'
+  }
+  if (code.includes('budget_exhausted')) {
+    return 'judge round budget exhausted'
+  }
+  if (code.includes('too_many_active_goals')) {
+    return 'too many active goals'
+  }
+  if (code.includes('no_eligible')) {
+    return 'no eligible candidates'
+  }
+  if (
+    code.includes('unavailable') ||
+    code.includes('exit_failed') ||
+    code.includes('command_invalid') ||
+    code.includes('judge_failed')
+  ) {
+    return 'judge unavailable'
+  }
+  return reason ?? ''
+}
+
+/** Goals versions stamped on the agent relevance judgements behind a row's
+ *  `agent:*` matches; null entries are legacy annotations with no version. */
+export function agentJudgementVersions(row: AutoEvolveGoalRankRow): (number | null)[] {
+  const versions: (number | null)[] = []
+  for (const goal of row.matchedGoals) {
+    if (goal.via.some((term) => term.startsWith('agent:'))) {
+      versions.push(goal.judgementVersion ?? null)
+    }
+  }
+  return versions
 }
 
 /** Editor seed: a fresh goal id unique within the draft. */

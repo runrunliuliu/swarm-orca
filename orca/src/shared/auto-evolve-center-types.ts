@@ -398,6 +398,10 @@ export type AutoEvolveGoalSummary = {
   deferred: boolean
   reason?: string | null
   via: AutoEvolveGoalMatchVia[]
+  /** AE-G4: goals version the agent relevance judgement was stamped with;
+   *  present only on `agent:*` matches, null marks a legacy unversioned
+   *  annotation. Absent on label-only matches and older backends. */
+  judgementVersion?: number | null
 }
 
 export type AutoEvolveGoalPrimary = {
@@ -423,6 +427,9 @@ export type AutoEvolveGoalRankRow = {
   primaryGoal: AutoEvolveGoalPrimary | null
   deferred: boolean
   deferredReason: string | null
+  /** AE-G4: the rank judge's one-line reason for this row's position; null
+   *  for baseline-ordered rows and older backends. */
+  rankReason?: string | null
   reasons: string[]
 }
 
@@ -456,6 +463,14 @@ export type AutoEvolveGoalsComparison = {
   }[]
   counts: AutoEvolveGoalsComparisonCounts
   ranking: AutoEvolveGoalRankRow[] | null
+  /** AE-G4: which ordering produced `ranking` — the agent judge ('agent'),
+   *  the deterministic class baseline ('baseline'), or the baseline taken
+   *  because the rank attempt failed or went stale ('baseline_fallback').
+   *  Absent on pre-AE-G2 snapshots. */
+  rankingSource?: 'agent' | 'baseline' | 'baseline_fallback' | null
+  /** AE-G4: the rank-stage degradation reason (judge timeout/invalid/
+   *  unconfigured, stale version, ...); null on a clean agent order. */
+  rankingReason?: string | null
   snapshotPath?: string
   snapshotAt?: number | null
   planStatus?: string | null

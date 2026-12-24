@@ -93,7 +93,8 @@ function makeProject(overrides: Partial<AutoEvolveGoalsProject> = {}): AutoEvolv
               title: 'Improve launch reliability',
               priority: 'P0',
               deferred: false,
-              via: ['keyword:reliability']
+              via: ['agent:serves the launch goal'],
+              judgementVersion: 3
             }
           ],
           primaryGoal: {
@@ -104,6 +105,7 @@ function makeProject(overrides: Partial<AutoEvolveGoalsProject> = {}): AutoEvolv
           },
           deferred: false,
           deferredReason: null,
+          rankReason: 'unblocks the epic batch',
           reasons: []
         },
         {
@@ -122,6 +124,8 @@ function makeProject(overrides: Partial<AutoEvolveGoalsProject> = {}): AutoEvolv
           reasons: ['unauthorized']
         }
       ],
+      rankingSource: 'agent',
+      rankingReason: null,
       snapshotPath: 'snapshot-2026-01-01.json',
       snapshotAt: NOW,
       planStatus: 'ok'
@@ -214,9 +218,195 @@ describe('GoalsView', () => {
     expect(save).toBeEnabled()
     fireEvent.click(save)
 
-    // AE-G3: the current version's authoritative switch is preserved.
+    // AE-G3/G4: the draft's authoritative switch is preserved by default and
+    // is an explicit save input.
     expect(model.saveGoals).toHaveBeenCalledWith('id:repo-1', [
       expect.objectContaining({ id: 'g1', title: 'Improve launch reliability' })
     ], true)
+  })
+
+  it('marks the observe state and states the ranking does not drive launch', () => {
+    const project = makeProject({
+      current: {
+        version: 3,
+        at: NOW,
+        updatedBy: 'operator',
+        authoritative: false,
+        goals: [makeGoal()]
+      },
+      comparison: {
+        ...makeProject().comparison!,
+        authoritative: false,
+        rankingSource: 'agent'
+      }
+    })
+    render(<GoalsView model={makeModel()} snapshot={makeSnapshot([project])} />)
+    expect(screen.getByTestId('ae-goals-mode')).toHaveTextContent('Observe')
+    expect(
+      screen.getByText(/this ranking does not drive launch/i)
+    ).toBeInTheDocument()
+  })
+
+  it('marks the authoritative state and shows the agent rank reason', () => {
+    render(<GoalsView model={makeModel()} snapshot={makeSnapshot([makeProject()])} />)
+    expect(screen.getByTestId('ae-goals-mode')).toHaveTextContent('Authoritative')
+    expect(screen.getByText(/unblocks the epic batch/)).toBeInTheDocument()
+    expect(screen.getByText(/agent:serves the launch goal/)).toBeInTheDocument()
+    expect(screen.getByText(/判定 goals\.v3/)).toBeInTheDocument()
+    expect(screen.getByText(/Agent ranking drives the launch pick/)).toBeInTheDocument()
+  })
+
+  it('surfaces the baseline_fallback degradation reason under authoritative', () => {
+    const base = makeProject()
+    const project = makeProject({
+      comparison: {
+        ...base.comparison!,
+        rankingSource: 'baseline_fallback',
+        rankingReason: 'UNKNOWN: timeout'
+      }
+    })
+    render(<GoalsView model={makeModel()} snapshot={makeSnapshot([project])} />)
+    expect(screen.getByTestId('ae-goals-mode')).toHaveTextContent(
+      'Authoritative · fallback'
+    )
+    expect(
+      screen.getByText(/Ranking degraded to the rule baseline this round \(judge timed out\)/)
+    ).toBeInTheDocument()
+    expect(screen.getByText(/fell back to the rule baseline: judge timed out/)).toBeInTheDocument()
+  })
+
+  it('treats a named pre-invocation baseline skip as degraded, not driving launch', () => {
+    const base = makeProject()
+    const project = makeProject({
+      comparison: {
+        ...base.comparison!,
+        rankingSource: 'baseline',
+        rankingReason: 'too_many_active_goals'
+      }
+    })
+    render(<GoalsView model={makeModel()} snapshot={makeSnapshot([project])} />)
+    expect(screen.getByTestId('ae-goals-mode')).toHaveTextContent(
+      'Authoritative · fallback'
+    )
+    expect(
+      screen.getByText(/Ranking degraded to the rule baseline this round \(too many active goals\)/)
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/fell back to the rule baseline: too many active goals/)
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Agent ranking drives the launch pick/)
+    ).not.toBeInTheDocument()
+  })
+
+  it('does not flag a plain baseline source without a reason as degraded', () => {
+    const base = makeProject()
+    const project = makeProject({
+      comparison: {
+        ...base.comparison!,
+        rankingSource: 'baseline',
+        rankingReason: null
+      }
+    })
+    render(<GoalsView model={makeModel()} snapshot={makeSnapshot([project])} />)
+    expect(screen.getByTestId('ae-goals-mode')).toHaveTextContent('Authoritative')
+    expect(
+      screen.queryByText(/Ranking degraded to the rule baseline/)
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/Agent ranking drives the launch pick/)
+    ).not.toBeInTheDocument()
+  })
+
+  it('distinguishes invalid and unconfigured states', () => {
+    const invalid = makeProject({
+      status: 'invalid',
+      error: 'goals_file_unreadable',
+      current: null,
+      comparison: {
+        status: 'invalid',
+        version: null,
+        at: null,
+        updatedBy: null,
+        authoritative: false,
+        error: 'goals_file_unreadable',
+        goals: [],
+        counts: {
+          goals: 0,
+          deferred: 0,
+          admitted: 0,
+          matchedAdmitted: 0,
+          deferredHits: 0,
+          headChanged: 0,
+          notAdmitted: 0
+        },
+        ranking: null
+      }
+    })
+    const { unmount } = render(
+      <GoalsView model={makeModel()} snapshot={makeSnapshot([invalid])} />
+    )
+    expect(screen.getByTestId('ae-goals-mode')).toHaveTextContent('Invalid')
+    expect(screen.getByText(/failed to parse/)).toBeInTheDocument()
+    unmount()
+
+    const unconfigured = makeProject({
+      status: 'unconfigured',
+      current: null,
+      comparison: {
+        ...makeProject().comparison!,
+        status: 'unconfigured',
+        version: null,
+        goals: [],
+        ranking: null
+      }
+    })
+    render(<GoalsView model={makeModel()} snapshot={makeSnapshot([unconfigured])} />)
+    expect(screen.getByTestId('ae-goals-mode')).toHaveTextContent('Not configured')
+    expect(screen.getByText(/baseline ranking applies/i)).toBeInTheDocument()
+  })
+
+  it('lets the operator flip the authoritative switch before saving', async () => {
+    const project = makeProject({
+      current: {
+        version: 3,
+        at: NOW,
+        updatedBy: 'operator',
+        authoritative: false,
+        goals: [makeGoal()]
+      },
+      comparison: { ...makeProject().comparison!, authoritative: false }
+    })
+    const model = makeModel()
+    render(<GoalsView model={model} snapshot={makeSnapshot([project])} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /edit goals/i }))
+    const toggle = screen.getByRole('checkbox', { name: /authoritative/i })
+    expect(toggle).not.toBeChecked()
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole('button', { name: /save as goals\.v4/i }))
+
+    expect(model.saveGoals).toHaveBeenCalledWith(
+      'id:repo-1',
+      [expect.objectContaining({ id: 'g1' })],
+      true
+    )
+  })
+
+  it('renders an old snapshot without ranking fields', () => {
+    const base = makeProject()
+    const legacyRow = { ...base.comparison!.ranking![0] }
+    delete (legacyRow as Record<string, unknown>).rankReason
+    const project = makeProject({
+      comparison: {
+        ...base.comparison!,
+        rankingSource: undefined,
+        rankingReason: undefined,
+        ranking: [legacyRow]
+      }
+    })
+    render(<GoalsView model={makeModel()} snapshot={makeSnapshot([project])} />)
+    expect(screen.getByText('#338')).toBeInTheDocument()
+    expect(screen.getByTestId('ae-goals-mode')).toHaveTextContent('Authoritative')
   })
 })
