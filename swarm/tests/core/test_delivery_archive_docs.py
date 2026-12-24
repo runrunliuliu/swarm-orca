@@ -80,7 +80,7 @@ SESSION_MARKERS = (
     "released sessions: N",
     "retained sessions: N (<why>)",
     "terminal close --worktree id:<repoId>::<path> --all --json",
-    "`totalCount: 0`",
+    "`data.sessions.total_count`",
     "`ptyStopVerdict`",
     "never evidence that its sessions were",
 )

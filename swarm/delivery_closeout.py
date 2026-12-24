@@ -8,7 +8,9 @@ whether the change is correct, whether the archive root is the right one, what
 the report says — stays with the caller and the skill; everything below is a
 check or a write with a fixed shape.
 
-Two subcommands write or archive; a third only reads (issue #510):
+Two subcommands write or archive; three only read (issue #510 added `check`,
+issue #489 added `preflight`/`receipt` — the deterministic halves of
+worktree-delivery §1 and §5):
 
   * `record` — turn a finished test run into a `verification.json` record. The
     log's SHA256 is computed here, never typed by hand, and the record is
@@ -29,6 +31,20 @@ Two subcommands write or archive; a third only reads (issue #510):
     cited log must still hash to its recorded digest. `data.reusable` is the
     answer; `data.reasons` lists every failed check, so any drift, dirty tree,
     failed record or tampered log fails closed instead of being argued away.
+  * `preflight` — the delivery pre-checks of worktree-delivery §1: worktree
+    identity (HEAD, branch/detached, optional `--worktree` selector
+    cross-check), clean status of the delivery worktree *and* the primary
+    checkout, the primary-checkout read-only boundary (the repo itself must be
+    a linked worktree), and optional `--base` / `--remote` baseline facts.
+    `data.ready` is the answer; `data.reasons` lists every failed check.
+  * `receipt` — the closeout verification of worktree-delivery §5: the archive
+    index lookup state, a full revalidation of every registered archive
+    (manifest digest, sealed file digests, record schemas, in-archive log
+    paths, optional `--head` binding), and — when `--terminals-json` or
+    `--orca ... --terminal-worktree` supplies the `orca terminal list --json`
+    fact — the `totalCount` proof. `data.verified` is the answer;
+    `--retain-sessions "<why>"` declares the retained-sessions case instead of
+    tripping `sessions_remaining`.
 
 Exit codes: 0 completed (including `already_archived` and a passing dry-run),
 1 a business check blocked the step (missing/tampered log, stale HEAD, failed
@@ -223,23 +239,26 @@ def _archived_verification(directory):
     return [item for item in items if isinstance(item, dict)]
 
 
-def _archived_entry_valid(entry, head):
-    """An earlier archive counts as this delivery's only if the whole archive still verifies.
+def _archived_entry_intact(entry):
+    """An archive entry's sealed bytes still verify on their own.
 
-    `passed`/`headSha` alone are not enough: the manifest must still hash to the digest the
-    index registered (a record edited inside the archive leaves manifest.json unchanged), a
-    record whose `log.path` escapes the archive directory — lexically or through a symlink —
-    or whose sealed log bytes no longer hash to the recorded digest is a corrupt archive.
-    None of those may satisfy the repeat check and be reported as `already_archived`.
+    Returns `(intact, passed_heads)`: `intact` is False when the manifest no longer
+    hashes to the digest the index registered (a record edited inside the archive
+    leaves manifest.json unchanged), when any sealed file's bytes no longer hash to
+    its row, when a record fails `validate_verification`, or when a record's
+    `log.path` escapes the archive directory — lexically or through a symlink.
+    `passed_heads` collects the `headSha` of every passed record so the caller can
+    bind the archive to a specific HEAD.
     """
     base = Path(entry["path"])
     manifest_path = base / delivery_archive.MANIFEST
+    passed_heads = set()
     try:
         if not manifest_path.is_file():
-            return False
+            return False, passed_heads
         raw = manifest_path.read_bytes()
         if digest(raw) != entry["manifest_sha256"]:
-            return False
+            return False, passed_heads
         manifest = json.loads(raw.decode("utf-8"))
         for row in manifest.get("files", []):
             # manifest rows include report.md and manifest.json itself, which `relative_target`
@@ -247,36 +266,44 @@ def _archived_entry_valid(entry, head):
             name = row["path"]
             if (not isinstance(name, str) or not name or name.startswith("/")
                     or any(part in (".", "..", "") for part in name.split("/"))):
-                return False
+                return False, passed_heads
             target = base / name
             if not target.is_file() or digest(target.read_bytes()) != row["sha256"]:
-                return False
+                return False, passed_heads
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        return False, passed_heads
     records = _archived_verification(entry["path"])
     if not records:
-        return False
+        return False, passed_heads
     resolved_base = base.resolve()
-    matched = False
     for record in records:
         try:
             normalized = evidence.validate_verification(record)
         except LifecycleError:
-            return False
+            return False, passed_heads
         log = normalized.get("log")
         if not isinstance(log, dict):
-            return False
+            return False, passed_heads
         log_path = Path(log["path"])
         if not log_path.is_absolute() or not log_path.is_relative_to(base):
-            return False
+            return False, passed_heads
         try:
             if not log_path.resolve().is_relative_to(resolved_base):
-                return False
+                return False, passed_heads
         except OSError:
-            return False
-        if normalized["headSha"] == head and normalized["passed"] is True:
-            matched = True
-    return matched
+            return False, passed_heads
+        if normalized["passed"] is True:
+            passed_heads.add(normalized["headSha"])
+    return True, passed_heads
+
+
+def _archived_entry_valid(entry, head):
+    """An earlier archive counts as this delivery's only if the whole archive still verifies
+    and a passed record is bound to `head`. None of the corrupt states `_archived_entry_intact`
+    names may satisfy the repeat check and be reported as `already_archived`.
+    """
+    intact, passed_heads = _archived_entry_intact(entry)
+    return intact and head in passed_heads
 
 
 def _already_archived(root, issue, worktree, head):
@@ -585,12 +612,7 @@ def closeout(args):
 
 def _porcelain_status(repo):
     """`git status --porcelain` output; any line means the tree is not clean."""
-    completed = subprocess.run(
-        ["git", "-C", str(repo), "status", "--porcelain"],
-        capture_output=True, text=True, timeout=30)
-    if completed.returncode != 0:
-        _blocked("worktree_status_unreadable", completed.stderr.strip() or str(repo))
-    return completed.stdout
+    return _git(repo, ["status", "--porcelain"], "worktree_status_unreadable")
 
 
 def _reason(code, detail=None):
@@ -664,6 +686,353 @@ def check(args):
                        "read data.reasons for every failed check"])))
 
 
+def _git(repo, args, code):
+    """One read-only git invocation; a non-zero exit is a Blocked carrying `code`."""
+    completed = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True, timeout=30)
+    if completed.returncode != 0:
+        _blocked(code, completed.stderr.strip() or str(repo))
+    return completed.stdout
+
+
+def _resolve_git_path(repo, value):
+    target = Path(value)
+    return target if target.is_absolute() else Path(repo) / target
+
+
+def _porcelain_dirty(repo, code):
+    """(clean, dirty_lines) for one checkout; unreadable status is a Blocked."""
+    porcelain = _git(repo, ["status", "--porcelain"], code)
+    dirty = [line for line in porcelain.splitlines() if line.strip()]
+    return not dirty, dirty
+
+
+def _primary_checkout(repo):
+    """The main worktree's path from `git worktree list --porcelain` (first entry)."""
+    listing = _git(repo, ["worktree", "list", "--porcelain"], "worktree_list_unreadable")
+    for line in listing.splitlines():
+        if line.startswith("worktree "):
+            return Path(line[len("worktree "):].strip())
+    _blocked("worktree_list_unreadable", str(repo))
+
+
+def preflight(args):
+    """The read-only delivery pre-check worktree-delivery §1 used to assemble by hand.
+
+    Every fact is collected before the verdict: a missing repo short-circuits to one
+    reason, anything else contributes its own. `ready` is true only when `reasons` is
+    empty — dirty tree, a primary checkout selected as the delivery repo, a dirty
+    primary checkout, an unresolvable base or an unreachable remote all fail closed.
+    """
+    if args.worktree is not None and "::" not in args.worktree:
+        raise ValueError("worktree_selector_invalid")
+    repo = Path(args.repo)
+    reasons, notes = [], []
+    facts = {"repo": str(repo), "head": None, "branch": None, "detached": None,
+             "worktree": {"clean": None}, "primary": None, "base": None,
+             "remote": None, "reasons": reasons, "notes": notes}
+    if not repo.is_dir():
+        reasons.append(_reason("repo_missing", str(repo)))
+        return _emit(_envelope(True, "not_ready", "preflight cannot run: repo missing",
+                               {"ready": False, **facts},
+                               next_actions=["pass the delivery worktree's canonical path"]))
+
+    try:
+        facts["head"] = _head_sha(repo)
+    except Blocked as blocked:
+        reasons.append(_reason(blocked.code, blocked.detail))
+    try:
+        git_dir = _resolve_git_path(repo, _git(
+            repo, ["rev-parse", "--git-dir"], "git_dir_unreadable").strip())
+        common_dir = _resolve_git_path(repo, _git(
+            repo, ["rev-parse", "--git-common-dir"], "git_common_dir_unreadable").strip())
+        if git_dir.resolve() == common_dir.resolve():
+            reasons.append(_reason(
+                "primary_checkout_selected",
+                "modification work belongs in a linked worktree, not the primary checkout"))
+    except Blocked as blocked:
+        reasons.append(_reason(blocked.code, blocked.detail))
+    try:
+        abbrev = _git(repo, ["rev-parse", "--abbrev-ref", "HEAD"],
+                      "head_unreadable").strip()
+        if abbrev == "HEAD":
+            facts["detached"] = True
+            notes.append(_reason("detached_head", facts["head"]))
+        else:
+            facts["detached"] = False
+            facts["branch"] = abbrev
+    except Blocked as blocked:
+        reasons.append(_reason(blocked.code, blocked.detail))
+    try:
+        clean, dirty = _porcelain_dirty(repo, "worktree_status_unreadable")
+        facts["worktree"]["clean"] = clean
+        facts["worktree"]["dirty"] = dirty[:50]
+        facts["worktree"]["dirty_count"] = len(dirty)
+        if not clean:
+            reasons.append(_reason("worktree_dirty",
+                                   {"files": dirty[:50], "count": len(dirty)}))
+    except Blocked as blocked:
+        reasons.append(_reason(blocked.code, blocked.detail))
+    try:
+        primary = _primary_checkout(repo)
+        primary_clean, primary_dirty = _porcelain_dirty(
+            primary, "primary_status_unreadable")
+        facts["primary"] = {"path": str(primary), "clean": primary_clean,
+                            "dirty_count": len(primary_dirty)}
+        if not primary_clean:
+            reasons.append(_reason(
+                "primary_checkout_dirty",
+                {"path": str(primary), "count": len(primary_dirty)}))
+    except Blocked as blocked:
+        reasons.append(_reason(blocked.code, blocked.detail))
+    if args.worktree is not None:
+        recorded = Path(args.worktree.split("::", 1)[1])
+        try:
+            same = recorded.resolve() == repo.resolve()
+        except OSError:
+            same = False
+        if not same:
+            reasons.append(_reason(
+                "worktree_repo_mismatch",
+                {"worktree": args.worktree, "repo": str(repo)}))
+
+    if args.base is not None:
+        base = {"ref": args.base}
+        try:
+            completed = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet",
+                 f"{args.base}^{{commit}}"],
+                capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as error:
+            reasons.append(_reason("base_unreadable", str(error)))
+            completed = None
+        if completed is None:
+            pass
+        elif completed.returncode != 0 or not completed.stdout.strip():
+            reasons.append(_reason("base_unresolved", args.base))
+        else:
+            base["sha"] = completed.stdout.strip()
+            try:
+                counts = _git(repo, ["rev-list", "--left-right", "--count",
+                                     f"{args.base}...HEAD"],
+                              "base_unreadable").split()
+                behind, ahead = int(counts[0]), int(counts[1])
+            except (Blocked, ValueError, IndexError) as error:
+                reasons.append(_reason(
+                    "base_unreadable",
+                    getattr(error, "detail", None) or str(error)))
+            else:
+                base.update({"behind": behind, "ahead": ahead})
+                if behind:
+                    notes.append(_reason("behind_base",
+                                         {"base": args.base, "behind": behind}))
+        facts["base"] = base
+
+    if args.remote is not None:
+        remote = {"name": args.remote}
+        pattern = (f"refs/heads/{facts['branch']}" if facts["branch"]
+                   else "HEAD")
+        try:
+            completed = subprocess.run(
+                ["git", "-C", str(repo), "ls-remote", args.remote, pattern],
+                capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as error:
+            reasons.append(_reason("remote_unreachable",
+                                   {"remote": args.remote, "detail": str(error)}))
+        else:
+            if completed.returncode != 0:
+                reasons.append(_reason(
+                    "remote_unreachable",
+                    {"remote": args.remote,
+                     "detail": completed.stderr.strip() or "ls-remote failed"}))
+            else:
+                matched = [line.split()[0] for line in completed.stdout.splitlines()
+                           if line.strip()]
+                remote["ref"] = pattern
+                remote["reachable"] = True
+                remote["matched"] = bool(matched)
+                remote["sha"] = matched[0] if matched else None
+                if not matched:
+                    reasons.append(_reason(
+                        "remote_ref_missing",
+                        {"remote": args.remote, "ref": pattern}))
+        facts["remote"] = remote
+
+    ready = not reasons
+    return _emit(_envelope(
+        True, "ready" if ready else "not_ready",
+        (f"preflight ready for {str(repo)} at "
+         f"{(facts['head'] or '?')[:12]}" if ready else
+         f"preflight found {len(reasons)} blocker(s) for {repo}"),
+        {"ready": ready, **facts},
+        next_actions=([] if ready else
+                      ["resolve every data.reasons entry before integrating",
+                       "primary_checkout_dirty / worktree_dirty name the checkout and count"])))
+
+
+def _terminal_summary(payload):
+    """`(total_count, truncated, listed)` from `orca terminal list --json` output.
+
+    Accepts the CLI envelope (`{ok, result: {terminals, totalCount, truncated}}`)
+    or the bare result object; anything else is `terminals_invalid`, an `ok: false`
+    envelope is `terminals_unavailable`.
+    """
+    if not isinstance(payload, dict):
+        _blocked("terminals_invalid", "output is not a JSON object")
+    if payload.get("ok") is False:
+        error = payload.get("error")
+        detail = error.get("code") if isinstance(error, dict) else error
+        _blocked("terminals_unavailable", detail or "orca reported ok=false")
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        result = payload
+    total = result.get("totalCount")
+    if not isinstance(total, int) or isinstance(total, bool):
+        _blocked("terminals_invalid", "totalCount missing or not an integer")
+    terminals = result.get("terminals")
+    return {"total_count": total,
+            "truncated": result.get("truncated") is True,
+            "listed": len(terminals) if isinstance(terminals, list) else None}
+
+
+def _terminal_inventory(args):
+    """The sessions fact for `receipt`: a saved `--json` file or a live `orca` call."""
+    if args.terminals_json is not None and args.orca is not None:
+        raise ValueError("terminal_input_conflict")
+    if args.terminals_json is not None:
+        target = Path(args.terminals_json)
+        try:
+            payload = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            _blocked("terminals_invalid", f"{target}: {error}")
+        summary = _terminal_summary(payload)
+        summary["source"] = "file"
+        return summary
+    if args.orca is not None:
+        if args.terminal_worktree is None:
+            raise ValueError("terminal_worktree_required")
+        try:
+            completed = subprocess.run(
+                [args.orca, "terminal", "list", "--worktree",
+                 args.terminal_worktree, "--json"],
+                capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as error:
+            _blocked("terminals_unavailable", str(error))
+        if completed.returncode != 0:
+            _blocked("terminals_unavailable",
+                     completed.stderr.strip() or "orca terminal list failed")
+        try:
+            payload = json.loads(completed.stdout)
+        except json.JSONDecodeError as error:
+            _blocked("terminals_invalid", str(error))
+        summary = _terminal_summary(payload)
+        summary["source"] = "orca"
+        summary["worktree"] = args.terminal_worktree
+        return summary
+    if args.terminal_worktree is not None:
+        raise ValueError("terminal_worktree_requires_orca")
+    return None
+
+
+def receipt(args):
+    """The read-only closeout verification worktree-delivery §5 used to assemble.
+
+    One judgement, three facts: the archive-root lookup state, a full revalidation
+    of every registered archive (manifest digest, sealed file digests, record
+    schemas, in-archive log paths), and — when terminal input is supplied — the
+    `totalCount` proof that no session survived. `verified` is true only when
+    `reasons` is empty; retained sessions are a declared value
+    (`--retain-sessions "<why>"`), never a silent pass.
+    """
+    root = delivery_archive.root_directory(args.root)
+    lookup_args = {"issue": args.issue, "worktree": args.worktree,
+                   "trial": args.trial}
+    lookup_args = {key: value for key, value in lookup_args.items()
+                   if value is not None}
+    if not lookup_args:
+        raise ValueError("archive_lookup_key_required")
+    if args.head is not None and not (
+            len(args.head) == HEAD_SHA_LENGTH
+            and all(c in "0123456789abcdef" for c in args.head)):
+        raise ValueError("head_sha_invalid")
+
+    reasons = []
+    sessions = None
+    try:
+        sessions = _terminal_inventory(args)
+    except Blocked as blocked:
+        reasons.append(_reason(blocked.code, blocked.detail))
+    if args.retain_sessions is not None:
+        reason = args.retain_sessions
+        if (not isinstance(reason, str) or not reason.strip()
+                or len(reason) > 200 or re.search(r"[()\n]", reason)):
+            raise ValueError("retain_sessions_reason_invalid")
+        if args.terminals_json is None and args.orca is None:
+            raise ValueError("retain_sessions_requires_terminal_input")
+
+    found = delivery_archive.lookup(str(root), **lookup_args)
+    state = found["state"]
+    archive = {"state": state, "lookup_ok": found["ok"],
+               "tail_incomplete": found["tail_incomplete"]}
+    if found["tail_incomplete"]:
+        reasons.append(_reason("archive_index_tail_incomplete"))
+    if state == delivery_archive.UNKNOWN:
+        reasons.append(_reason("archive_unknown",
+                               "no archive or `none` declaration exists for this key"))
+    elif state == delivery_archive.UNVERIFIED:
+        reasons.append(_reason("archive_unverified",
+                               found["unverified"] or found["archived"]))
+    elif state == delivery_archive.ARCHIVED:
+        entries = []
+        all_intact = True
+        head_bound = False
+        for entry in found["archived"]:
+            intact, passed_heads = _archived_entry_intact(entry)
+            row = {"name": entry["name"], "path": entry["path"],
+                   "intact": intact}
+            if args.head is not None:
+                row["verified_for_head"] = args.head in passed_heads
+                head_bound = head_bound or row["verified_for_head"]
+            entries.append(row)
+            all_intact = all_intact and intact
+        archive["entries"] = entries
+        if not all_intact:
+            reasons.append(_reason("archive_corrupt",
+                                   [row["name"] for row in entries
+                                    if not row["intact"]]))
+        if args.head is not None and all_intact and not head_bound:
+            reasons.append(_reason("archive_head_unverified",
+                                   {"head": args.head}))
+    elif state == delivery_archive.NONE:
+        archive["none"] = found["none"]
+
+    if sessions is not None:
+        sessions["clear"] = sessions["total_count"] == 0
+        if args.retain_sessions is not None:
+            sessions["retained"] = args.retain_sessions
+        elif not sessions["clear"]:
+            reasons.append(_reason(
+                "sessions_remaining",
+                {"total_count": sessions["total_count"],
+                 "truncated": sessions["truncated"]}))
+
+    verified = not reasons
+    data = {"verified": verified, "reasons": reasons, "archive": archive}
+    if sessions is not None:
+        data["sessions"] = sessions
+    return _emit(_envelope(
+        True, "verified" if verified else "unverified",
+        (f"delivery receipt verified: archive {state}"
+         + (f", {sessions['total_count']} session(s)"
+            if sessions is not None else "") if verified else
+         f"delivery receipt failed: {len(reasons)} reason(s)"),
+        data,
+        next_actions=([] if verified else
+                      ["read data.archive.state and data.reasons before reporting delivery",
+                       "sessions_remaining is resolved by release or --retain-sessions \"<why>\""])))
+
+
 class _Parser(argparse.ArgumentParser):
     """Usage errors keep the fixed envelope on stderr instead of argparse's text."""
 
@@ -676,7 +1045,8 @@ class _Parser(argparse.ArgumentParser):
 
 def build_parser():
     parser = _Parser(
-        description="Record a delivery verification, archive its evidence, prove the read-back.")
+        description="Record a delivery verification, archive its evidence, prove the "
+                    "read-back; read-only preflight and receipt judgements.")
     parser.add_argument("--json", action="store_true",
                         help="accepted for contract symmetry; output is always the fixed JSON envelope")
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
@@ -727,6 +1097,38 @@ def build_parser():
     chk.add_argument("--verification", action="append", required=True,
                      help="verification.json file; repeatable, records are merged")
     chk.set_defaults(func=check)
+
+    pre = sub.add_parser(
+        "preflight",
+        help="read-only: delivery pre-checks (worktree identity, cleanliness, "
+             "primary-checkout boundary, base/remote) as one JSON verdict")
+    pre.add_argument("--json", action="store_true",
+                     help="accepted for contract symmetry; output is always the fixed JSON envelope")
+    pre.add_argument("--repo", required=True, help="delivery worktree path")
+    pre.add_argument("--worktree", help="optional <repoId>::<path> selector to cross-check")
+    pre.add_argument("--base", help="expected integration base ref; must resolve locally")
+    pre.add_argument("--remote", help="remote name; probes `git ls-remote` reachability")
+    pre.set_defaults(func=preflight)
+
+    rcp = sub.add_parser(
+        "receipt",
+        help="read-only: archive lookup + revalidation and terminal totalCount "
+             "as one delivery receipt")
+    rcp.add_argument("--json", action="store_true",
+                     help="accepted for contract symmetry; output is always the fixed JSON envelope")
+    rcp.add_argument("--root", required=True, help="archive root (deployment input)")
+    rcp.add_argument("--issue", type=int, help="archive lookup by issue number")
+    rcp.add_argument("--worktree", help="archive lookup by <repoId>::<path> selector")
+    rcp.add_argument("--trial", help="archive lookup by trial id")
+    rcp.add_argument("--head", help="optional 40-hex HEAD an archived record must verify")
+    rcp.add_argument("--terminals-json",
+                     help="saved `orca terminal list --json` output to verify totalCount")
+    rcp.add_argument("--orca", help="orca CLI path; runs `terminal list --json` itself")
+    rcp.add_argument("--terminal-worktree",
+                     help="<repoId>::<path> selector for --orca terminal list")
+    rcp.add_argument("--retain-sessions",
+                     help="declare retained sessions with a reason (requires terminal input)")
+    rcp.set_defaults(func=receipt)
     return parser
 
 

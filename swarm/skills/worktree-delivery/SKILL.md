@@ -19,9 +19,18 @@ switch runtimes or restart despite upstream discovery suggestions.
 
 ## 1. Establish the target and scope
 
-Verify repository, execution host, full native worktree ID, canonical path, branch, HEAD, status,
-submodule pointers and untracked files. Confirm the intended integration branch and method from
-the repository/task policy; “main branch” does not necessarily mean a branch named `main`.
+Run the read-only preflight once before planning the merge; `data.ready == false` is fail-closed —
+resolve every `data.reasons` entry (`data.notes` is non-blocking). It covers worktree identity,
+cleanliness of the delivery worktree and primary checkout, the primary-checkout boundary and
+optional base/remote facts:
+
+```bash
+python3 -B <swarm>/delivery_closeout.py preflight --repo <worktree> [--worktree <sel>] [--base <ref>] [--remote <name>]
+```
+
+Execution host, submodule-pointer review and the intended integration branch/method remain policy
+judgements — the script reports facts, it does not choose them; “main branch” does not necessarily
+mean a branch named `main`.
 
 - Detached HEAD is normal for pinned submodules. Before creating new commits, establish an approved
   branch or durable reference; do not imply existing detached commits immediately disappear.
@@ -176,7 +185,13 @@ The verify → archive → read-back sequence is one entry point:
 records cite (`log.path` rewritten to the sealed copies) and re-reads it
 (`--dry-run` plans first), and returns the comment value — writing it with `orca worktree set
 --comment` and reading it back stays a delivery step; `none` declarations and lookup stay on
-`delivery_archive.py`.
+`delivery_archive.py`. `receipt` is the standalone read-back — archive revalidation plus the
+terminal `totalCount` proof — run once after the archive (or `none`) declaration and the session
+decision; `data.verified == true` is the only pass and `data.reasons` lists every failure:
+
+```bash
+python3 -B <swarm>/delivery_closeout.py receipt --root <archive root> --issue <n> [--head <sha>] [--orca <cli> --terminal-worktree <sel>] [--terminals-json <file>] [--retain-sessions "<why>"]
+```
 
 - **The archive root is deployment input**, never guessed from a parent directory, a sibling
   checkout or a same-named directory. The task supplies it; this repository states only the rule.
@@ -229,16 +244,18 @@ heading with the memory they still hold, which makes the residue visible but doe
 Reclaiming is this delivery's decision, stated once, in the report:
 
 - **Nothing in that workspace must stay resumable** → release its sessions:
-  `orca terminal close --worktree id:<repoId>::<path> --all --json`, then prove the result instead of
-  assuming it: `orca terminal list --worktree id:<repoId>::<path> --json` must report
-  `totalCount: 0`, and a claimed process stop needs a host-process check under that path. Report
+  `orca terminal close --worktree id:<repoId>::<path> --all --json`, then prove it through `receipt`
+  (`--orca <cli> --terminal-worktree ...`): `data.sessions.total_count` must be `0`
+  (`sessions_remaining` means the release did not take), and a claimed process stop still needs a
+  host-process check under that path. Report
   `released sessions: N` with the bulk receipt's `stopped` count and its `retiredSurfaces` fact, plus
   the `ptyStopVerdict` / `ptyStopReason` pair when it says the stop could not be proven — `ptyKilled`
   belongs to a single-terminal close, not this bulk result. A stop the receipt did not confirm stays
   `unknown`, never `released`.
 - **The trace must stay resumable** — an unfinished branch of the work may be picked up from that
   workspace, or that issue tab must keep offering its resume entry → retain it and report
-  `retained sessions: N (<why>)`. Never release and then describe the workspace as resumable.
+  `retained sessions: N (<why>)`, the same reason declared to `receipt` as `--retain-sessions`.
+  Never release and then describe the workspace as resumable.
 - One of those two lines belongs in every delivery report (§6), including deliveries that released
   nothing. An omitted line is the silent gap this rule closes: it is how a finished workspace comes
   to sit in the process tree with nobody having decided that it should.

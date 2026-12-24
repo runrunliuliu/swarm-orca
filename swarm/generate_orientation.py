@@ -96,6 +96,10 @@ ACTION_ROUTES = (
     ("创建 / 反查交付证据归档",
      "`python3 -B delivery_archive.py create / lookup / none --root <archive_root> ...`",
      "delivery_archive.py", "lookup"),
+    ("交付前置核验 / 收尾回执（只读）",
+     "`python3 -B delivery_closeout.py preflight --repo <worktree>` / "
+     "`receipt --root <archive_root> --issue <n> ...`",
+     "delivery_closeout.py", "preflight"),
     ("提取事后复盘事实 / 校验报告对",
      "`python3 -B session_retrospective.py --worktree <dir>` / `issue_retrospective_report.py --facts <f> --report <r> --markdown <m>`",
      "issue_retrospective_report.py", "--report"),

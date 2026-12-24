@@ -518,5 +518,269 @@ class CloseoutTests(Fixture):
         self.assertIn("closeout", out.getvalue())
 
 
+class PreflightTests(Fixture):
+    """The read-only delivery pre-check (issue #489): worktree identity, the
+    primary-checkout boundary, cleanliness, and base/remote facts — every
+    failure is a `data.reasons` entry, never a silent pass."""
+
+    def setUp(self):
+        super().setUp()
+        self.linked = self.base / "linked"
+        self._git("worktree", "add", "-q", str(self.linked), "-b", "delivery-branch")
+
+    def preflight(self, *extra, repo=None):
+        code, result = self.run_cli(
+            ["preflight", "--repo", str(repo or self.linked), *extra])
+        self.assertEqual(code, 0, result)
+        return result
+
+    def reason_codes(self, result):
+        return [reason["code"] for reason in result["data"]["reasons"]]
+
+    def note_codes(self, result):
+        return [note["code"] for note in result["data"]["notes"]]
+
+    def test_preflight_linked_clean_worktree_is_ready(self):
+        result = self.preflight()
+        self.assertEqual(result["status"], "ready")
+        self.assertTrue(result["data"]["ready"])
+        self.assertEqual(result["data"]["reasons"], [])
+        self.assertEqual(result["data"]["head"], self.head)
+        self.assertEqual(result["data"]["branch"], "delivery-branch")
+        self.assertFalse(result["data"]["detached"])
+        self.assertTrue(result["data"]["worktree"]["clean"])
+        self.assertEqual(Path(result["data"]["primary"]["path"]).resolve(),
+                         self.repo)
+        self.assertTrue(result["data"]["primary"]["clean"])
+
+    def test_preflight_primary_checkout_is_rejected(self):
+        result = self.preflight(repo=self.repo)
+        self.assertEqual(result["status"], "not_ready")
+        self.assertFalse(result["data"]["ready"])
+        self.assertIn("primary_checkout_selected", self.reason_codes(result))
+
+    def test_preflight_dirty_worktree_and_primary_are_reasons(self):
+        (self.linked / "untracked.txt").write_text("dirty\n")
+        (self.repo / "primary-dirty.txt").write_text("dirty\n")
+        result = self.preflight()
+        codes = self.reason_codes(result)
+        self.assertFalse(result["data"]["ready"])
+        self.assertIn("worktree_dirty", codes)
+        self.assertIn("primary_checkout_dirty", codes)
+        self.assertEqual(result["data"]["worktree"]["dirty_count"], 1)
+        self.assertEqual(result["data"]["primary"]["dirty_count"], 1)
+
+    def test_preflight_missing_repo_is_one_reason(self):
+        result = self.preflight(repo=self.base / "absent")
+        self.assertEqual(result["status"], "not_ready")
+        self.assertEqual(self.reason_codes(result), ["repo_missing"])
+
+    def test_preflight_worktree_selector_cross_check(self):
+        match = self.preflight(
+            "--worktree", f"{REPO_ID}::{self.linked}")
+        self.assertTrue(match["data"]["ready"])
+        mismatch = self.preflight(
+            "--worktree", f"{REPO_ID}::{self.base / 'other'}")
+        self.assertIn("worktree_repo_mismatch", self.reason_codes(mismatch))
+
+    def test_preflight_bad_selector_is_a_contract_error(self):
+        code, result = self.run_cli(
+            ["preflight", "--repo", str(self.linked), "--worktree", "bare-path"])
+        self.assertEqual(code, 2)
+        self.assertEqual(result["errors"][0]["code"], "contract_error")
+
+    def test_preflight_base_resolution_and_behind_note(self):
+        result = self.preflight("--base", "HEAD")
+        self.assertTrue(result["data"]["ready"])
+        self.assertEqual(result["data"]["base"]["ahead"], 0)
+        self.assertEqual(result["data"]["base"]["behind"], 0)
+        missing = self.preflight("--base", "no/such-ref")
+        self.assertIn("base_unresolved", self.reason_codes(missing))
+
+        primary_branch = self._git(
+            "rev-parse", "--abbrev-ref", "HEAD").strip()
+        self._git("-c", "user.email=t@t", "-c", "user.name=t",
+                  "commit", "-q", "--allow-empty", "-m", "primary moves on")
+        behind = self.preflight("--base", primary_branch)
+        self.assertTrue(behind["data"]["ready"])
+        self.assertEqual(behind["data"]["base"]["behind"], 1)
+        self.assertIn("behind_base", self.note_codes(behind))
+
+    def test_preflight_detached_head_is_a_note_not_a_block(self):
+        detached = self.base / "detached"
+        self._git("worktree", "add", "-q", "--detach", str(detached))
+        result = self.preflight(repo=detached)
+        self.assertTrue(result["data"]["ready"])
+        self.assertTrue(result["data"]["detached"])
+        self.assertIsNone(result["data"]["branch"])
+        self.assertIn("detached_head", self.note_codes(result))
+
+    def test_preflight_remote_probe(self):
+        unreachable = self.preflight("--remote", "no-such-remote")
+        self.assertIn("remote_unreachable", self.reason_codes(unreachable))
+
+        remote_repo = self.base / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote_repo)],
+                       check=True)
+        self._git("remote", "add", "origin", str(remote_repo))
+        missing = self.preflight("--remote", "origin")
+        self.assertIn("remote_ref_missing", self.reason_codes(missing))
+        self.assertTrue(missing["data"]["remote"]["reachable"])
+
+        self._git("push", "-q", "origin", "delivery-branch")
+        found = self.preflight("--remote", "origin")
+        self.assertTrue(found["data"]["ready"])
+        self.assertTrue(found["data"]["remote"]["matched"])
+        self.assertEqual(found["data"]["remote"]["ref"],
+                         "refs/heads/delivery-branch")
+
+
+class ReceiptTests(Fixture):
+    """The read-only delivery receipt (issue #489): archive lookup + full
+    revalidation + terminal `totalCount`, one JSON verdict."""
+
+    def setUp(self):
+        super().setUp()
+        self.record()
+
+    def receipt(self, *extra):
+        code, result = self.run_cli(
+            ["receipt", "--root", str(self.root), "--issue", "233", *extra])
+        self.assertEqual(code, 0, result)
+        return result
+
+    def reason_codes(self, result):
+        return [reason["code"] for reason in result["data"].get("reasons", [])]
+
+    def write_terminals(self, payload):
+        target = self.base / "terminals.json"
+        target.write_text(payload if isinstance(payload, str)
+                          else json.dumps(payload))
+        return str(target)
+
+    EMPTY_TERMINALS = {"ok": True,
+                       "result": {"terminals": [], "totalCount": 0,
+                                  "truncated": False}}
+
+    def test_receipt_unknown_archive_is_unverified(self):
+        result = self.receipt()
+        self.assertEqual(result["status"], "unverified")
+        self.assertFalse(result["data"]["verified"])
+        self.assertEqual(result["data"]["archive"]["state"], "unknown")
+        self.assertIn("archive_unknown", self.reason_codes(result))
+
+    def test_receipt_verified_after_closeout(self):
+        self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
+        terminals = self.write_terminals(self.EMPTY_TERMINALS)
+        result = self.receipt("--head", self.head,
+                              "--terminals-json", terminals)
+        self.assertEqual(result["status"], "verified")
+        self.assertTrue(result["data"]["verified"])
+        archive = result["data"]["archive"]
+        self.assertEqual(archive["state"], "archived")
+        self.assertEqual(len(archive["entries"]), 1)
+        self.assertTrue(archive["entries"][0]["intact"])
+        self.assertTrue(archive["entries"][0]["verified_for_head"])
+        self.assertTrue(result["data"]["sessions"]["clear"])
+        self.assertEqual(result["data"]["sessions"]["total_count"], 0)
+
+    def test_receipt_none_declaration_verifies(self):
+        delivery_archive.declare_none(
+            str(self.root), issue=233, worktree=self.worktree,
+            reason="no evidence produced")
+        result = self.receipt()
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["data"]["archive"]["state"], "none")
+
+    def test_receipt_head_mismatch_is_unverified(self):
+        self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
+        result = self.receipt("--head", "0" * 40)
+        self.assertEqual(result["status"], "unverified")
+        self.assertIn("archive_head_unverified", self.reason_codes(result))
+        self.assertFalse(
+            result["data"]["archive"]["entries"][0]["verified_for_head"])
+
+    def test_receipt_corrupt_archive_is_unverified(self):
+        self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
+        archived = next(self.root.glob("issue-233-*"))
+        (archived / "report.md").write_text("tampered\n")
+        result = self.receipt()
+        self.assertEqual(result["status"], "unverified")
+        self.assertIn("archive_corrupt", self.reason_codes(result))
+        self.assertFalse(result["data"]["archive"]["entries"][0]["intact"])
+
+    def test_receipt_vanished_archive_is_unverified(self):
+        self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
+        shutil.rmtree(next(self.root.glob("issue-233-*")))
+        result = self.receipt()
+        self.assertEqual(result["status"], "unverified")
+        self.assertIn("archive_unverified", self.reason_codes(result))
+
+    def test_receipt_sessions_remaining_needs_a_declared_reason(self):
+        self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
+        busy = self.write_terminals({"ok": True, "result": {
+            "terminals": [{"handle": "t1"}, {"handle": "t2"}],
+            "totalCount": 2, "truncated": False}})
+        result = self.receipt("--terminals-json", busy)
+        self.assertEqual(result["status"], "unverified")
+        self.assertIn("sessions_remaining", self.reason_codes(result))
+        self.assertEqual(result["data"]["sessions"]["total_count"], 2)
+
+        retained = self.receipt("--terminals-json", busy,
+                                "--retain-sessions", "trace must stay resumable")
+        self.assertEqual(retained["status"], "verified")
+        self.assertEqual(retained["data"]["sessions"]["retained"],
+                         "trace must stay resumable")
+
+    def test_receipt_invalid_terminal_input_is_a_reason(self):
+        self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
+        bad = self.write_terminals("{not json")
+        result = self.receipt("--terminals-json", bad)
+        self.assertIn("terminals_invalid", self.reason_codes(result))
+        no_count = self.write_terminals({"ok": True, "result": {}})
+        result = self.receipt("--terminals-json", no_count)
+        self.assertIn("terminals_invalid", self.reason_codes(result))
+        refused = self.write_terminals({"ok": False,
+                                        "error": {"code": "runtime_unavailable"}})
+        result = self.receipt("--terminals-json", refused)
+        self.assertIn("terminals_unavailable", self.reason_codes(result))
+
+    def test_receipt_orca_cli_mode(self):
+        delivery_archive.declare_none(
+            str(self.root), issue=233, worktree=self.worktree,
+            reason="no evidence produced")
+        fake = self.base / "fake-orca"
+        fake.write_text("#!/bin/sh\nprintf '%s' '" + json.dumps(
+            self.EMPTY_TERMINALS) + "'\n")
+        fake.chmod(0o755)
+        result = self.receipt("--orca", str(fake),
+                              "--terminal-worktree", self.worktree)
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["data"]["sessions"]["source"], "orca")
+        self.assertEqual(result["data"]["sessions"]["worktree"], self.worktree)
+
+    def test_receipt_contract_errors(self):
+        code, result = self.run_cli(["receipt", "--root", str(self.root)])
+        self.assertEqual(code, 2)
+        self.assertEqual(result["status"], "error")
+        for extra in (["--head", "xyz"],
+                      ["--retain-sessions", "why"],
+                      ["--terminals-json", "x", "--orca", "y"],
+                      ["--orca", "y"],
+                      ["--terminal-worktree", "sel"]):
+            code, result = self.run_cli(
+                ["receipt", "--root", str(self.root), "--issue", "233", *extra])
+            self.assertEqual(code, 2, extra)
+            self.assertEqual(result["status"], "error", extra)
+
+    def test_receipt_writes_nothing(self):
+        self.assertEqual(self.run_cli(self.closeout_args())[0], 0)
+        index = (self.root / "index.jsonl").read_bytes()
+        before = sorted(p.name for p in self.root.iterdir())
+        self.receipt("--head", self.head)
+        self.assertEqual((self.root / "index.jsonl").read_bytes(), index)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), before)
+
+
 if __name__ == "__main__":
     unittest.main()
