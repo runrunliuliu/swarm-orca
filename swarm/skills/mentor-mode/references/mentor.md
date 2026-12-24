@@ -75,7 +75,7 @@ python3 swarm/skills/mentor-mode/scripts/checkpoint.py await \
 ```
 
 Exit 0 `state: checkpoint` is the Worker's post (no verdict yet — review and reply);
-`state: verdict` would mean the peer answered a checkpoint you posted. Exit 1 `unmatched`
+`state: verdict` would mean the peer answered a checkpoint you posted. Exit 4 `unmatched`
 means the batch held nothing for this checkpoint — re-invoke; exit 124 `timeout` is not a
 post — re-invoke the same bounded wait. The helper ACKs the whole batch after processing, so
 unrelated mail is surfaced in `messages`, never silently swallowed. Keep replies under ~30

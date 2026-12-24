@@ -21,7 +21,7 @@ This helper makes the unsafe sequence impossible by construction:
 * `await` runs one bounded `check --wait` on the caller's own mailbox with the
   full verdict type set (including `status`), processes the whole FIFO batch,
   then ACKs the delivery. A timeout is exit 124 and is never a pass; an
-  unmatched batch is exit 1 after ACK, not swallowed mail.
+  unmatched batch is exit 4 after ACK, not swallowed mail.
 
 States: `queued`, `rejected`, `unknown`, `verdict`, `checkpoint`, `unmatched`,
 `empty`, `timeout`, `transport`. Standard library only, like the rest of
@@ -213,6 +213,7 @@ def _row_summary(row: dict) -> dict:
         "to_handle": row.get("to_handle"),
         "type": row.get("type"),
         "subject": row.get("subject"),
+        "body": row.get("body"),
         "thread_id": row.get("thread_id"),
     }
 
@@ -232,6 +233,10 @@ def classify_batch(rows: list, *, peer: str, checkpoint: str, thread: str | None
         # on. The subject tag only counts for posts that carry no body tag.
         body_tags = _checkpoint_tags(row.get("body"))
         subject_tags = _checkpoint_tags(row.get("subject"))
+        if checkpoint != "any" and body_tags and checkpoint not in body_tags:
+            # A body tag naming other checkpoints is authoritative: this row
+            # belongs to that exchange even when the thread id coincides.
+            continue
         if checkpoint == "any":
             tagged = bool(body_tags or subject_tags)
         else:
@@ -266,7 +271,7 @@ def cmd_send(args, cli: Cli) -> int:
         return EXIT_REJECTED
     if args.checkpoint not in _checkpoint_tags(body):
         body = f"checkpoint:{args.checkpoint}\n{body}"
-    request_id = args.request_id or uuid.uuid4().hex
+    request_id = args.request_id or str(uuid.uuid4())
     argv = [
         "orchestration", "send",
         "--to", args.to,

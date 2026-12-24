@@ -26,10 +26,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 
 STATE_PATH = os.environ.get("FAKE_ORCA_STATE", "")
+
+# Same gate as orca/src/shared/orchestration-retry-request-id.ts.
+RETRY_REQUEST_ID = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE)
 
 
 def load():
@@ -134,6 +140,9 @@ def cmd_send(state, argv):
     if not to:
         return fail("invalid_argument", "send requires --to")
     retry = opts.get("--retry-request")
+    if retry and not RETRY_REQUEST_ID.match(retry):
+        return fail("invalid_argument",
+                    "--retry-request must be a UUID in 8-4-4-4-12 hex form")
     if retry and retry in state["requests"]:
         stored = state["requests"][retry]
         emit(stored["receipt"])
@@ -154,9 +163,12 @@ def cmd_send(state, argv):
             "message": f"{to} is a live terminal-only mailbox; nothing nudges that pane."}]
         result["nextSteps"] = [
             f"Recipient side: run `orca orchestration check` in the {to} pane."]
+    if os.environ.get("FAKE_ORCA_RECEIPT_NO_MESSAGE_ID") == "1":
+        result["message"].pop("id", None)
     if retry:
         state["requests"][retry] = {
-            "requestId": retry, "state": "completed",
+            "requestId": retry,
+            "state": os.environ.get("FAKE_ORCA_REQUEST_STATE", "completed"),
             "method": "orchestration.send", "receipt": result}
     if os.environ.get("FAKE_ORCA_LOSE_SEND_RESPONSE") == "1":
         save(state)
@@ -209,6 +221,8 @@ def cmd_check(state, argv):
     opts = parse(argv)
     if opts.get("--ack"):
         did = opts["--ack"]
+        if os.environ.get("FAKE_ORCA_ACK_FAIL") == "1":
+            return fail("ack_failed", f"delivery {did} could not be acknowledged")
         for box in state["mailboxes"].values():
             for delivery in box["deliveries"]:
                 if delivery["id"] == did:

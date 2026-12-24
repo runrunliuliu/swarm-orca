@@ -59,8 +59,10 @@ class CheckpointCase(unittest.TestCase):
         })
         self.env.start()
         self.addCleanup(self.env.stop)
-        # A lost-response send must not leak into later cases.
-        os.environ.pop("FAKE_ORCA_LOSE_SEND_RESPONSE", None)
+        # Fault-injection flags must not leak into later cases.
+        for var in ("FAKE_ORCA_LOSE_SEND_RESPONSE", "FAKE_ORCA_RECEIPT_NO_MESSAGE_ID",
+                    "FAKE_ORCA_REQUEST_STATE", "FAKE_ORCA_ACK_FAIL"):
+            os.environ.pop(var, None)
 
     def run_helper(self, *argv):
         out = io.StringIO()
@@ -146,8 +148,9 @@ class SendTests(CheckpointCase):
         self.assertFalse(any("check" in entry for entry in self.log()))
 
     def test_lost_response_is_reconciled_not_resent(self):
+        rid = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
         os.environ["FAKE_ORCA_LOSE_SEND_RESPONSE"] = "1"
-        code, out = self.send(request_id="req-lost-1")
+        code, out = self.send(request_id=rid)
         self.assertEqual(code, 0)
         self.assertEqual(out["state"], "queued")
         self.assertTrue(out.get("reconciled"))
@@ -155,7 +158,7 @@ class SendTests(CheckpointCase):
         self.assertEqual(len(self.messages_to("run:run_mentor")), 1)
         # Replaying the same request id returns the same message, not a duplicate.
         os.environ.pop("FAKE_ORCA_LOSE_SEND_RESPONSE")
-        code, replay = self.send(request_id="req-lost-1")
+        code, replay = self.send(request_id=rid)
         self.assertEqual(code, 0)
         self.assertEqual(replay["state"], "queued")
         self.assertEqual(replay["message"]["id"], out["message"]["id"])
@@ -175,6 +178,45 @@ class SendTests(CheckpointCase):
         self.assertEqual(out["state"], "queued")
         self.assertEqual(out["message"]["to_handle"], "term_lost")
         self.assertEqual(out["delivery"], "enqueue_only")
+
+    def test_retry_request_id_must_be_a_uuid(self):
+        # The real CLI rejects non-UUID --retry-request values outright; the
+        # fixture enforces the same shape so a bad id can never look queued.
+        code, receipt = self.run_fixture(
+            "orchestration", "send", "--to", "term_mentor",
+            "--subject", "checkpoint:plan-gate", "--body", "plan",
+            "--retry-request", "not-a-uuid", "--json")
+        self.assertEqual(code, 1)
+        self.assertFalse(receipt["ok"])
+        self.assertEqual(receipt["error"]["code"], "invalid_argument")
+        self.assertEqual(self.messages_to("run:run_mentor"), [])
+
+    def test_missing_message_id_stays_unknown_even_when_completed(self):
+        os.environ["FAKE_ORCA_RECEIPT_NO_MESSAGE_ID"] = "1"
+        rid = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e"
+        code, out = self.send(request_id=rid)
+        self.assertEqual(code, checkpoint.EXIT_UNKNOWN)
+        self.assertEqual(out["state"], "unknown")
+        self.assertEqual(out["reason"], "receipt_missing_message_id")
+        # request-show returns the same id-less receipt: completed but
+        # unverifiable, so it must not be promoted to queued.
+        self.assertEqual(out["reconcile"]["request_state"], "completed")
+        self.assertNotIn("reconciled", out)
+
+    def test_pending_or_absent_request_show_stays_unknown(self):
+        rid = "3c4d5e6f-7a8b-4c9d-0e1f-2a3b4c5d6e7f"
+        os.environ["FAKE_ORCA_LOSE_SEND_RESPONSE"] = "1"
+        os.environ["FAKE_ORCA_REQUEST_STATE"] = "pending"
+        code, out = self.send(request_id=rid)
+        self.assertEqual(code, checkpoint.EXIT_UNKNOWN)
+        self.assertEqual(out["state"], "unknown")
+        self.assertEqual(out["reconcile"]["request_state"], "pending")
+        self.assertNotIn("reconciled", out)
+        # A request id the server never saw is equally unconfirmable.
+        lookup = checkpoint.reconcile_request(
+            checkpoint.Cli(str(FIXTURE)),
+            "4d5e6f7a-8b9c-4d0e-1f2a-3b4c5d6e7f8a")
+        self.assertEqual(lookup["state"], "absent")
 
 
 class AwaitTests(CheckpointCase):
@@ -197,6 +239,8 @@ class AwaitTests(CheckpointCase):
         self.assertEqual(out["verdict"], "go")
         self.assertEqual(out["message"]["from_handle"], "term_mentor")
         self.assertTrue(out["message"]["subject"].startswith("Re: checkpoint:plan-gate"))
+        # The body is the review payload — verdict reason, evidence, plan text.
+        self.assertIn("reason: ok", out["message"]["body"])
         self.assertTrue(out["ack"]["acknowledged"])
         # The delivery is consumed: a second wait sees an empty mailbox.
         code, again = self.await_(thread="cp-plan-gate-r1", timeout_ms=200)
@@ -261,6 +305,65 @@ class AwaitTests(CheckpointCase):
         self.assertEqual(code, 0)
         self.assertEqual(waited["state"], "checkpoint")
         self.assertTrue(waited["ack"]["acknowledged"])
+
+    def test_same_run_pairing_round_trip(self):
+        # Default mentor pairing: Worker and Mentor share one Run, so neither
+        # side passes scope flags and both resolve the same mailbox.
+        self.state_path.write_text(json.dumps({
+            "seq": 0,
+            "handles": {"term_worker": {"run": "run_shared"},
+                        "term_mentor": {"run": "run_shared"}},
+            "mailboxes": {}, "requests": {}, "by_id": {}, "log": []}))
+        os.environ["FAKE_ORCA_SELF_MAILBOX"] = "run:run_shared"
+        code, sent = self.send(thread_id="cp-shared-r1")
+        self.assertEqual((code, sent["state"]), (0, "queued"))
+        self.assertEqual(sent["message"]["to_handle"], "run:run_shared")
+        sends = [entry for entry in self.log() if "send" in entry]
+        self.assertNotIn("--run", sends[0])
+        # Mentor side: the Worker's post is the awaited message (`any`).
+        code, post = self.await_(checkpoint_name="any", peer="term_worker",
+                                 thread="cp-shared-r1", timeout_ms=2000)
+        self.assertEqual((code, post["state"]), (0, "checkpoint"))
+        self.assertIn("files: a.py", post["message"]["body"])
+        code, receipt = self.reply(
+            sent["message"]["id"],
+            "checkpoint: plan-gate\nverdict: revise\nreason: tighten scope")
+        self.assertTrue(receipt["ok"])
+        code, out = self.await_(thread="cp-shared-r1", timeout_ms=2000)
+        self.assertEqual((code, out["state"], out["verdict"]),
+                         (0, "verdict", "revise"))
+        self.assertIn("tighten scope", out["message"]["body"])
+
+    def test_unacked_delivery_is_redelivered_not_dropped(self):
+        self.post_and_answer()
+        os.environ["FAKE_ORCA_ACK_FAIL"] = "1"
+        code, out = self.await_(thread="cp-plan-gate-r1", timeout_ms=2000)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["verdict"], "go")
+        self.assertFalse(out["ack"]["acknowledged"])
+        # The delivery stays outstanding: the next wait replays the same batch.
+        os.environ.pop("FAKE_ORCA_ACK_FAIL")
+        code, dup = self.await_(thread="cp-plan-gate-r1", timeout_ms=2000)
+        self.assertEqual(code, 0)
+        self.assertEqual(dup["message"]["id"], out["message"]["id"])
+        self.assertTrue(dup["ack"]["acknowledged"])
+
+    def test_same_thread_other_checkpoint_tag_does_not_release(self):
+        # The reply inherits the checkpoint's thread id, but its body names a
+        # different checkpoint — the tag is authoritative over the thread.
+        code, sent = self.send(thread_id="cp-shared-thread")
+        self.assertEqual(code, 0)
+        code, receipt = self.reply(
+            sent["message"]["id"],
+            "checkpoint: milestone\nverdict: go\nreason: other checkpoint")
+        self.assertTrue(receipt["ok"])
+        reply_msg = receipt["result"]["message"]
+        self.assertEqual(reply_msg["thread_id"], "cp-shared-thread")
+        code, out = self.await_(thread="cp-shared-thread", timeout_ms=5000)
+        self.assertEqual(code, checkpoint.EXIT_UNMATCHED)
+        self.assertEqual(out["state"], "unmatched")
+        self.assertEqual(len(out["messages"]), 1)
+        self.assertIn("checkpoint: milestone", out["messages"][0]["body"])
 
     def test_timeout_is_never_a_pass(self):
         code, out = self.await_(timeout_ms=150)

@@ -44,7 +44,7 @@ python3 swarm/skills/mentor-mode/scripts/checkpoint.py await \
   (including `status`). It processes the whole FIFO batch and ACKs the delivery
   before returning: exit 0 `state: verdict` carries the `verdict:` line
   (`go|revise|stop|escalate`); `state: checkpoint` is the peer's post without a
-  verdict; exit 1 `unmatched` means the batch held nothing for this checkpoint
+  verdict; exit 4 `unmatched` means the batch held nothing for this checkpoint
   — re-invoke; exit 124 `timeout` is not a verdict — re-invoke the same bounded
   wait (one window is at most 300 s, repository policy). A wake is not a
   verdict — dispatch on the message type and read the `verdict:` line.
