@@ -21,27 +21,35 @@ A/B 对照。评测引擎与题库解耦：题库、repo-dir、日志路径全�
 `started_at`/`finished_at` 时取全体时间戳的 min/max）。无法识别的行计入
 `_skipped_records`，不猜测、不折算。
 
-缺字段保持 unknown：没有 `tool_calls` 字段的 run 其 search/read 成本为
-`null`；没有 turn 标记也没有 `meta.turns` 时 turn 数缺省。空列表 `[]` 是
-"真实的 0"，与缺字段语义不同——这与评分器的口径一致。
+缺字段保持 unknown：日志里没有工具调用记录（只有 `meta`/`turn`）时 run 不带
+`tool_calls`，其 search/read 成本为 `null`；只有 `meta.tool_calls` 显式给出列表
+（含 `[]`）时才按已知成本计算。没有 turn 标记也没有 `meta.turns` 时 turn 数缺省。
+空列表 `[]` 是 "真实的 0"，与缺字段语义不同——这与评分器的口径一致。
+
+`--record` 产物里每条指针只还原成它所指向的那一个 run（按 `run_id` 匹配，缺省按
+文件内顺序取下一个未消费的 run）；找不到对应 run 时直接报错，不把整个结果文件重复
+展开。`compare` 的 `--baseline`/`--treatment` 是 `action="append"`，多个输入要各写
+一个 flag。
 
 ## 命令
 
 ```bash
 # 1) 把若干 session 日志归一化成 --results 形状的 run 集
-python3 -B evals/session_benchmark.py normalize \
+python3 -B swarm/evals/session_benchmark.py normalize \
     --log /private/path/session-a.jsonl --log /private/path/session-b.jsonl \
     --out /private/path/arm-baseline-runs.json
 
 # 也可以先用 score_counterfactual 产出 --record，再直接对比两组 record
-python3 -B evals/score_counterfactual.py --results arm-a.json --record rec-a.json \
+python3 -B swarm/evals/score_counterfactual.py --results arm-a.json --record rec-a.json \
     --repo-dir .
 
-# 2) A/B 对照（--baseline/--treatment 可混合 results|record|log: 前缀或自动识别）
-python3 -B evals/session_benchmark.py compare \
-    --questions evals/counterfactual_questions.json \
+# 2) A/B 对照（--baseline/--treatment 各自可重复，每个输入单独一个 flag；
+#    每个输入可用 results:|record:|log: 前缀或自动识别）
+python3 -B swarm/evals/session_benchmark.py compare \
+    --questions swarm/evals/counterfactual_questions.json \
     --repo-dir . \
-    --baseline record:/private/path/rec-a.json log:/private/path/session-c.jsonl \
+    --baseline record:/private/path/rec-a.json \
+    --baseline log:/private/path/session-c.jsonl \
     --treatment record:/private/path/rec-b.json \
     --baseline-label no-swm --treatment-label swm-map \
     --out /private/path/ab-report.json

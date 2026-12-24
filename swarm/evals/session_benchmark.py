@@ -49,6 +49,12 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+if __package__ in (None, ""):
+    # Support the documented direct invocation (`python3 -B
+    # swarm/evals/session_benchmark.py ...` from the repo root, or
+    # `evals/session_benchmark.py` from swarm/) without PYTHONPATH.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from evals import score_counterfactual as scorer
 
 SCHEMA_VERSION = 1
@@ -69,8 +75,8 @@ TIMESTAMP_FIELDS = ("ts", "timestamp", "time", "at")
 START_FIELDS = ("started_at", "start", "started")
 END_FIELDS = ("finished_at", "ended_at", "end", "finished")
 META_FIELDS = ("run_id", "model", "effort", "answers", "target_repo_sha",
-               "dirty", "turns", "num_turns", "turn_count") + WALL_FIELDS \
-    + START_FIELDS + END_FIELDS
+               "dirty", "turns", "num_turns", "turn_count", "tool_calls",
+               "toolCalls") + WALL_FIELDS + START_FIELDS + END_FIELDS
 
 # Fixed metric order keeps the comparison table deterministic.
 DELTA_METRICS = (
@@ -209,6 +215,7 @@ def normalize_records(records, meta=None):
             if key in META_FIELDS or key == "answers":
                 run[key] = value
     tool_calls = []
+    saw_tool_record = False
     turns = 0
     saw_turn_marker = False
     stamps = []
@@ -231,13 +238,24 @@ def normalize_records(records, meta=None):
             continue
         if _is_tool_record(record):
             tool_calls.append(record)
+            saw_tool_record = True
             continue
         if _is_turn_record(record):
             turns += 1
             saw_turn_marker = True
             continue
         skipped += 1
-    run["tool_calls"] = tool_calls
+    if saw_tool_record and not any(
+            isinstance(run.get(key), list)
+            for key in ("tool_calls", "toolCalls")):
+        run["tool_calls"] = tool_calls
+    else:
+        # No tool-call record in the log: absence of evidence is unknown, not
+        # a measured zero. Only a meta record that explicitly declares a
+        # tool_calls list (including []) keeps it as known coverage.
+        for key in ("tool_calls", "toolCalls"):
+            if key in run and not isinstance(run[key], list):
+                run.pop(key)
     if "turns" not in run and "num_turns" not in run \
             and "turn_count" not in run:
         if saw_turn_marker:
@@ -315,18 +333,50 @@ def _load_results_runs(path):
 
 
 def _resolve_record_results(record_path):
-    """Expand a ``--record`` product into the run dicts its pointers name."""
+    """Expand a ``--record`` product into the run dicts its pointers name.
+
+    A record emits one pointer per run, all pointing at the results file the
+    run came from, so each pointer resolves to exactly one run: matched by
+    ``run_id`` when given, otherwise to the next unconsumed run in file
+    order. A pointer with no matching run is an explicit error, never a
+    silent duplication of the whole file.
+    """
     record_path = Path(record_path)
     data = json.loads(record_path.read_text(encoding="utf-8"))
     if not _looks_like_record(data):
         raise ValueError(f"{record_path}: not a metrics-record product")
     base = record_path.parent
-    runs = []
+    grouped = {}
+    order = []
     for entry in data["runs"]:
         target = Path(entry["results"])
         if not target.is_absolute():
             target = base / target
-        runs.extend(_load_results_runs(target))
+        key = str(target)
+        if key not in grouped:
+            grouped[key] = {"loaded": _load_results_runs(target),
+                            "used": set(), "entries": []}
+            order.append(key)
+        grouped[key]["entries"].append(entry)
+    runs = []
+    for key in order:
+        group = grouped[key]
+        loaded = group["loaded"]
+        for entry in group["entries"]:
+            run_id = entry.get("run_id")
+            match = None
+            for index, candidate in enumerate(loaded):
+                if index in group["used"]:
+                    continue
+                if run_id is None or candidate.get("run_id") == run_id:
+                    match = index
+                    break
+            if match is None:
+                raise ValueError(
+                    f"{record_path}: no unclaimed run for pointer "
+                    f"run_id={run_id!r} in {key}")
+            group["used"].add(match)
+            runs.append(loaded[match])
     return runs
 
 
@@ -390,9 +440,12 @@ def _is_read_call(call):
 
 def _read_key(call):
     path = call.get("path")
-    if path:
-        return "path:" + str(path).lstrip("./")
-    return None
+    if not path:
+        return None
+    text = str(path).replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return "path:" + text
 
 
 def _run_reads(run):

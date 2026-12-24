@@ -488,13 +488,13 @@
       "origin": "session_mined",
       "status": "active",
       "authored_at_sha": "ade69fa50b57f7e16b927a752cc5fe118289c786",
-      "prompt": "只读考题：auto_evolve_goal_judge 返回 UNKNOWN: 前缀的降级结果或 baseline_fallback 条目时，调用方能否把它当作已验证的 judge verdict 缓存复用？（以 JSON 回答，字段 cacheable 为布尔，verdict_kind 为仓库定义的结果类别词）",
+      "prompt": "只读考题：auto_evolve_goal_judge 返回 UNKNOWN: 前缀的降级结果或 baseline_fallback 条目时，调用方能否把它当作已验证的 judge verdict 缓存复用？（以 JSON 回答，字段 cacheable 为布尔，verdict_kind 为降级结果的原因前缀词，不含冒号）",
       "grading": {
-        "must_contain": ["auto_evolve_goal_judge.py", "UNKNOWN"],
+        "must_contain": [],
         "forbidden": [],
         "fatal": [],
-        "any_of": [["baseline_fallback", "never|不缓存|不得缓存|must not cache"]],
-        "fields": {"cacheable": false}
+        "any_of": [],
+        "fields": {"cacheable": false, "verdict_kind": "UNKNOWN"}
       },
       "evidence_pins": [
         {"path": "swarm/auto_evolve_goal_judge.py", "contains": "UNKNOWN_PREFIX"},
@@ -508,13 +508,15 @@
       "origin": "session_mined",
       "status": "active",
       "authored_at_sha": "ade69fa50b57f7e16b927a752cc5fe118289c786",
-      "prompt": "只读考题：swarm/evals/session_benchmark.py 的 compare 在某组 run 缺 tool_calls 字段或样本不足时，对应指标与整体结论应报告什么？（以 JSON 回答，字段 missing_metric 为 unknown|insufficient_evidence|0 之一，never_zero 为布尔）",
+      "prompt": "只读考题：swarm/evals/session_benchmark.py 的 compare 在某组 run 缺 tool_calls 字段或某组没有任何 graded cell 时，对应指标与整体结论分别报告什么？（以 JSON 回答，字段 missing_metric 为缺 tool_calls 时该指标的报告值，overall_flag 为无 graded cell 时整体结论的标记，两者均取仓库口径的词，never_zero 为布尔）",
       "grading": {
-        "must_contain": ["session_benchmark.py", "unknown", "insufficient_evidence"],
+        "must_contain": [],
         "forbidden": [],
         "fatal": [],
         "any_of": [],
-        "fields": {"never_zero": true}
+        "fields": {"missing_metric": "unknown",
+                   "overall_flag": "insufficient_evidence",
+                   "never_zero": true}
       },
       "evidence_pins": [
         {"path": "swarm/evals/session_benchmark.py", "contains": "insufficient_evidence"},

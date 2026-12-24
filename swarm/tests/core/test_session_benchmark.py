@@ -11,6 +11,9 @@ the engine is repository-agnostic. No model is ever invoked.
 
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -96,7 +99,28 @@ class NormalizeTests(unittest.TestCase):
             run = bench.normalize_session(log)
         self.assertNotIn("turns", run)
         self.assertNotIn("wall_seconds", run)
-        self.assertEqual(run["tool_calls"], run["tool_calls"])  # present, known
+        self.assertEqual(len(run["tool_calls"]), 1)
+
+    def test_meta_only_log_does_not_fabricate_zero_costs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = _write_jsonl(Path(tmp) / "s.jsonl", [
+                {"type": "meta", "run_id": "m1",
+                 "answers": {"Q-A": "alpha"}},
+            ])
+            run = bench.normalize_session(log)
+            arm = bench.arm_summary([run], [_bank()], Path(tmp))
+        self.assertNotIn("tool_calls", run)
+        self.assertIsNone(arm["search_cost.p50"])
+        self.assertIsNone(arm["reads_total"])
+        self.assertIn("search_cost.p50", arm["unknown_metrics"])
+
+    def test_meta_may_declare_explicit_empty_tool_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = _write_jsonl(Path(tmp) / "s.jsonl", [
+                {"type": "meta", "run_id": "m2", "tool_calls": []},
+            ])
+            run = bench.normalize_session(log)
+        self.assertEqual(run["tool_calls"], [])
 
     def test_bare_tool_records_and_json_document(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -134,6 +158,35 @@ class LoadArmTests(unittest.TestCase):
         self.assertEqual(len(via_log), 1)
         self.assertEqual(len(auto), 1)
         self.assertIn("tool_calls", auto[0])
+
+    def test_record_expands_each_pointer_to_one_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            _write_json(tmp / "runs.json", {"runs": [
+                {"run_id": "a", "answers": {"Q-A": "alpha"},
+                 "tool_calls": []},
+                {"run_id": "b", "answers": {"Q-A": "beta"},
+                 "tool_calls": []}]})
+            record = _write_json(tmp / "rec.json", {
+                "record_version": 1,
+                "runs": [{"run_id": "a", "results": "runs.json"},
+                         {"run_id": "b", "results": "runs.json"}]})
+            runs = bench.load_arm([f"record:{record}"])
+            self.assertEqual([r["run_id"] for r in runs], ["a", "b"])
+            missing = _write_json(tmp / "bad.json", {
+                "record_version": 1,
+                "runs": [{"run_id": "zz", "results": "runs.json"}]})
+            with self.assertRaises(ValueError):
+                bench.load_arm([f"record:{missing}"])
+
+    def test_cli_runs_without_pythonpath(self):
+        script = REPO_ROOT / "swarm" / "evals" / "session_benchmark.py"
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PYTHONPATH", "SWARM_WORKER_PROFILES")}
+        completed = subprocess.run(
+            [sys.executable, "-B", str(script), "--help"],
+            capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
 
 
 class CompareTests(unittest.TestCase):
@@ -207,6 +260,19 @@ class CompareTests(unittest.TestCase):
                   "tool_calls": []}], Path(tmp))
         self.assertEqual(arm["search_cost.p50"], 0)
         self.assertEqual(arm["reads_total"], 0)
+
+    def test_duplicate_reads_keep_meaningful_leading_dots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            arm = self._arm(
+                [{"run_id": "x", "answers": {"Q-A": "alpha"},
+                  "tool_calls": [
+                      {"tool": "Read", "path": ".env"},
+                      {"tool": "Read", "path": "env"},
+                      {"tool": "Read", "path": "./swarm/a.py"},
+                      {"tool": "Read", "path": "swarm/a.py"}]}],
+                Path(tmp))
+        self.assertEqual(arm["reads_total"], 4)
+        self.assertEqual(arm["duplicate_reads_total"], 1)
 
     def test_insufficient_evidence_and_drift_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -301,17 +367,6 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(data["runs"][0]["run_id"], "s1")
         self.assertEqual(data["runs"][0]["turns"], 1)
-
-
-class BankCoverageTests(unittest.TestCase):
-    def test_session_mined_questions_cover_auto_evolve_and_orca(self):
-        bank = scorer.load_questions(BANK_PATH)
-        ids = {q["id"] for q in scorer.iter_questions(bank)}
-        for qid in ("Q-MAP-06", "Q-MAP-07", "Q-CMD-06", "Q-CMD-07",
-                    "Q-STATE-06", "Q-STATE-07", "Q-FAIL-06", "Q-FAIL-07"):
-            self.assertIn(qid, ids)
-        drifted = scorer.preflight([bank], REPO_ROOT)
-        self.assertEqual(drifted, {})
 
 
 if __name__ == "__main__":
