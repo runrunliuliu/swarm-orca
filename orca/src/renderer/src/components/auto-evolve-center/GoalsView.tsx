@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import type {
@@ -8,102 +8,39 @@ import type {
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import {
-  goalHitCounts,
-  goalPriorityPillClass,
   goalVersionLabel,
-  goalsProjectLabel
+  goalsMode,
+  goalsModePillClass,
+  goalsProjectLabel,
+  rankingFallbackReason,
+  type AutoEvolveGoalsMode
 } from './auto-evolve-goals-model'
 import { sameAutoEvolveRepo } from './auto-evolve-goals-index'
-import { GoalsEditor } from './GoalsEditor'
+import { goalRowValid, GoalListPanel } from './GoalsListPanel'
 import { GoalsRankingTable } from './GoalsRankingTable'
 
-function goalRowValid(goal: AutoEvolveGoal): boolean {
-  const hasMatch = goal.match.labels.length + goal.match.keywords.length > 0
-  return (
-    goal.id.trim().length > 0 &&
-    goal.title.trim().length > 0 &&
-    hasMatch &&
-    (!goal.deferred || (goal.reason ?? '').trim().length > 0)
-  )
-}
-
-function GoalListPanel({
-  project,
-  editing,
-  draft,
-  onDraftChange
-}: {
-  project: AutoEvolveGoalsProject
-  editing: boolean
-  draft: AutoEvolveGoal[]
-  onDraftChange: (goals: AutoEvolveGoal[]) => void
-}): React.JSX.Element {
-  const goals = editing ? draft : (project.current?.goals ?? [])
-  const hits = useMemo(() => goalHitCounts(project.comparison), [project.comparison])
-  if (editing) {
-    return <GoalsEditor goals={draft} onChange={onDraftChange} />
+function goalsModeLabel(mode: AutoEvolveGoalsMode): string {
+  switch (mode) {
+    case 'invalid':
+      return translate('auto.components.auto-evolve-center.goals.modeInvalid', 'Invalid')
+    case 'observe':
+      return translate('auto.components.auto-evolve-center.goals.modeObserve', 'Observe')
+    case 'authoritative':
+      return translate(
+        'auto.components.auto-evolve-center.goals.modeAuthoritative',
+        'Authoritative'
+      )
+    case 'authoritative-fallback':
+      return translate(
+        'auto.components.auto-evolve-center.goals.modeFallback',
+        'Authoritative · fallback'
+      )
+    default:
+      return translate(
+        'auto.components.auto-evolve-center.goals.modeUnconfigured',
+        'Not configured'
+      )
   }
-  if (goals.length === 0) {
-    return (
-      <p className="px-1 py-2 text-[11.5px] text-muted-foreground">
-        {translate('auto.components.auto-evolve-center.goals.empty', 'No goals configured yet.')}
-      </p>
-    )
-  }
-  return (
-    <ul className="ae-rows flex flex-col">
-      {goals.map((goal) => (
-        <li
-          key={goal.id}
-          className={`flex items-start gap-3 px-1 py-2.5 ${
-            goal.deferred ? 'ae-goal-row--deferred' : ''
-          }`}
-        >
-          <span
-            className={`ae-pill ${goal.deferred ? 'ae-pill--warning' : goalPriorityPillClass(goal.priority)}`}
-          >
-            {goal.deferred
-              ? translate('auto.components.auto-evolve-center.goals.deferredTag', 'Deferred')
-              : goal.priority}
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-[12.5px] font-medium leading-snug text-foreground/90">
-              {goal.title}
-            </div>
-            <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-              {translate(
-                'auto.components.auto-evolve-center.goals.matchHint',
-                'Labels: {{labels}} · Keywords: {{keywords}}',
-                {
-                  labels: goal.match.labels.join(', ') || '—',
-                  keywords: goal.match.keywords.join(', ') || '—'
-                }
-              )}
-            </div>
-            {goal.deferred && goal.reason ? (
-              <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                {goal.reason}
-              </div>
-            ) : null}
-            {goal.metrics.length > 0 ? (
-              <div className="mt-0.5 text-[10.5px] text-muted-foreground/80">
-                {translate(
-                  'auto.components.auto-evolve-center.goals.metricsValue',
-                  'Metrics: {{metrics}}',
-                  { metrics: goal.metrics.join(', ') }
-                )}
-              </div>
-            ) : null}
-          </div>
-          <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">
-            {translate('auto.components.auto-evolve-center.goals.hitCount', '{{count}} matched', {
-              count: hits.get(goal.id) ?? 0
-            })}
-          </span>
-        </li>
-      ))}
-    </ul>
-  )
 }
 
 function ComparisonNotice({ project }: { project: AutoEvolveGoalsProject }): React.JSX.Element {
@@ -146,6 +83,7 @@ export function GoalsView({
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState<AutoEvolveGoal[]>([])
   const [draftRepo, setDraftRepo] = useState<string | null>(null)
+  const [draftAuthoritative, setDraftAuthoritative] = useState(false)
   const [consumedFocusRepoId, setConsumedFocusRepoId] = useState<string | null>(null)
   const { pending, saveGoals } = model
 
@@ -179,12 +117,50 @@ export function GoalsView({
       setEditing(false)
       setDraft([])
       setDraftRepo(null)
+      setDraftAuthoritative(false)
     }
   }, [editing, draftRepo, project])
 
   const comparison = project?.comparison ?? null
+  const mode: AutoEvolveGoalsMode = project ? goalsMode(project) : 'unconfigured'
   const counts = comparison?.counts
   const currentVersion = project?.current?.version ?? null
+  const compareTitle =
+    mode === 'observe'
+      ? translate(
+          'auto.components.auto-evolve-center.goals.compareTitleObserve',
+          'Observation · agent ranking vs rule baseline'
+        )
+      : mode === 'authoritative' || mode === 'authoritative-fallback'
+        ? translate(
+            'auto.components.auto-evolve-center.goals.compareTitleAuthoritative',
+            'Authoritative · agent ranking vs rule baseline'
+          )
+        : translate(
+            'auto.components.auto-evolve-center.goals.compareTitle',
+            'Read-only snapshot · baseline vs goal ranking'
+          )
+  const compareSub =
+    mode === 'observe'
+      ? translate(
+          'auto.components.auto-evolve-center.goals.compareSubObserve',
+          'Comparison only — this ranking does not drive launch · only admitted rows reorder'
+        )
+      : mode === 'authoritative'
+        ? translate(
+            'auto.components.auto-evolve-center.goals.compareSubAuthoritative',
+            'Agent ranking drives the launch pick for this version · only admitted rows reorder'
+          )
+        : mode === 'authoritative-fallback'
+          ? translate(
+              'auto.components.auto-evolve-center.goals.compareSubFallback',
+              'This round fell back to the rule baseline: {{reason}}',
+              { reason: rankingFallbackReason(comparison?.rankingReason) }
+            )
+          : translate(
+              'auto.components.auto-evolve-center.goals.compareSub',
+              'Same queue for real dispatch · only admitted rows reorder'
+            )
   const draftValid = draft.every(goalRowValid)
   const saving = project ? pending.has(`goals-save:${project.repo}`) : false
 
@@ -194,6 +170,7 @@ export function GoalsView({
     }
     setDraft((project.current?.goals ?? []).map((goal) => ({ ...goal })))
     setDraftRepo(project.repo)
+    setDraftAuthoritative(project.current?.authoritative === true)
     setEditing(true)
   }
 
@@ -201,12 +178,13 @@ export function GoalsView({
     if (!project || !draftValid || saving || draftRepo !== project.repo) {
       return
     }
-    // AE-G3: a goals edit must not silently drop the version's authoritative
-    // switch; the dedicated control lands with the Goals UI states (AE-G4).
-    const ok = await saveGoals(project.repo, draft, project.current?.authoritative === true)
+    // AE-G4: the per-version authoritative switch is an explicit save input —
+    // observe stays the default and flipping it appends a new version.
+    const ok = await saveGoals(project.repo, draft, draftAuthoritative)
     if (ok) {
       setEditing(false)
       setDraftRepo(null)
+      setDraftAuthoritative(false)
     }
   }
 
@@ -252,6 +230,14 @@ export function GoalsView({
         <span className="ae-pill ae-pill--success ae-pill--xs">
           {goalVersionLabel(currentVersion)}
         </span>
+        {project ? (
+          <span
+            className={`ae-pill ${goalsModePillClass(mode)} ae-pill--xs`}
+            data-testid="ae-goals-mode"
+          >
+            {goalsModeLabel(mode)}
+          </span>
+        ) : null}
         {comparison?.snapshotPath ? (
           <span className="text-[10.5px] text-muted-foreground">
             {translate(
@@ -264,6 +250,23 @@ export function GoalsView({
         <span className="ml-auto flex items-center gap-1.5">
           {editing ? (
             <>
+              <label
+                className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
+                title={translate(
+                  'auto.components.auto-evolve-center.goals.authoritativeHint',
+                  'When on, the agent ranking picks the launch recommendation for this version; when off the ranking is comparison-only.'
+                )}
+              >
+                <input
+                  type="checkbox"
+                  checked={draftAuthoritative}
+                  onChange={(event) => setDraftAuthoritative(event.target.checked)}
+                />
+                {translate(
+                  'auto.components.auto-evolve-center.goals.authoritative',
+                  'Authoritative'
+                )}
+              </label>
               <Button
                 type="button"
                 size="xs"
@@ -328,12 +331,7 @@ export function GoalsView({
 
           <section className="ae-card flex min-h-0 flex-1 flex-col gap-1 px-4 py-3">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="text-xs font-semibold text-foreground">
-                {translate(
-                  'auto.components.auto-evolve-center.goals.compareTitle',
-                  'Read-only snapshot · baseline vs goal ranking'
-                )}
-              </h3>
+              <h3 className="text-xs font-semibold text-foreground">{compareTitle}</h3>
               <span className="flex items-center gap-2 text-[10.5px] text-muted-foreground">
                 {counts ? (
                   <>
@@ -360,12 +358,18 @@ export function GoalsView({
                     </span>
                   </>
                 ) : null}
-                {translate(
-                  'auto.components.auto-evolve-center.goals.compareSub',
-                  'Same queue for real dispatch · only admitted rows reorder'
-                )}
+                {compareSub}
               </span>
             </div>
+            {comparison?.rankingSource === 'baseline_fallback' ? (
+              <p className="px-1 text-[11px] leading-snug text-status-warning">
+                {translate(
+                  'auto.components.auto-evolve-center.goals.fallbackNotice',
+                  'Ranking degraded to the rule baseline this round ({{reason}}).',
+                  { reason: rankingFallbackReason(comparison.rankingReason) }
+                )}
+              </p>
+            ) : null}
             {comparison && comparison.status === 'active' && comparison.ranking ? (
               <GoalsRankingTable project={project} />
             ) : (

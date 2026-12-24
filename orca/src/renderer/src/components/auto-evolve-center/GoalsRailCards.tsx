@@ -5,9 +5,36 @@ import {
   formatGoalRate,
   goalPriorityPillClass,
   goalVersionLabel,
+  goalsMode,
+  goalsModePillClass,
   goalsProjectLabel,
-  statsForCurrentVersion
+  statsForCurrentVersion,
+  type AutoEvolveGoalsMode
 } from './auto-evolve-goals-model'
+
+function goalsModeShortLabel(mode: AutoEvolveGoalsMode): string {
+  switch (mode) {
+    case 'authoritative-fallback':
+      return translate(
+        'auto.components.auto-evolve-center.goalsRail.modeFallback',
+        'fallback'
+      )
+    case 'authoritative':
+      return translate(
+        'auto.components.auto-evolve-center.goalsRail.modeAuthoritative',
+        'authoritative'
+      )
+    case 'observe':
+      return translate('auto.components.auto-evolve-center.goalsRail.modeObserve', 'observe')
+    case 'invalid':
+      return translate('auto.components.auto-evolve-center.goalsRail.modeInvalid', 'invalid')
+    default:
+      return translate(
+        'auto.components.auto-evolve-center.goalsRail.modeUnconfigured',
+        'not configured'
+      )
+  }
+}
 
 function RailMetric({
   label,
@@ -151,7 +178,14 @@ export function GoalsSummaryCard({
             <li key={project.repo} className="flex flex-col gap-0.5">
               <span className="flex items-center justify-between text-[10.5px] text-muted-foreground">
                 <span className="font-medium text-foreground/80">{goalsProjectLabel(project)}</span>
-                <span className="tabular-nums">{goalVersionLabel(project.current?.version)}</span>
+                <span className="flex items-center gap-1.5 tabular-nums">
+                  <span
+                    className={`ae-pill ae-pill--xs ${goalsModePillClass(goalsMode(project))}`}
+                  >
+                    {goalsModeShortLabel(goalsMode(project))}
+                  </span>
+                  {goalVersionLabel(project.current?.version)}
+                </span>
               </span>
               {active.map((goal) => (
                 <span
@@ -183,12 +217,18 @@ export function GoalsSummaryCard({
   )
 }
 
-/** AE-14 guardrails card, shown only inside the Goals subview. */
-export function GoalsGuardrailsCard(): React.JSX.Element {
+/** AE-G4 guardrails card, shown only inside the Goals subview. The bullets
+ *  stay true in every mode: authoritative versions let the agent ranking pick
+ *  the launch, observe versions only annotate the comparison. */
+export function GoalsGuardrailsCard({
+  projects
+}: {
+  projects: readonly AutoEvolveGoalsProject[]
+}): React.JSX.Element {
   const items = [
     translate(
       'auto.components.auto-evolve-center.goalsRail.guard1',
-      'Baseline queue head is never replaced: real dispatch order stays rule-baseline.'
+      'Only versions saved as authoritative let the agent ranking pick the launch; observe versions annotate the comparison only.'
     ),
     translate(
       'auto.components.auto-evolve-center.goalsRail.guard2',
@@ -196,9 +236,12 @@ export function GoalsGuardrailsCard(): React.JSX.Element {
     ),
     translate(
       'auto.components.auto-evolve-center.goalsRail.guard3',
-      'Safe fallback: missing config or comparison errors revert to baseline with the reason logged.'
+      'Safe fallback: missing config, judge failure or a stale ranking reverts to the rule baseline with the reason shown.'
     )
   ]
+  const modes = projects
+    .filter((project) => (project.current?.goals.length ?? 0) > 0)
+    .map((project) => ({ project, mode: goalsMode(project) }))
   return (
     <section className="ae-card flex flex-col gap-2 px-4 py-3">
       <div className="flex items-center justify-between">
@@ -208,10 +251,27 @@ export function GoalsGuardrailsCard(): React.JSX.Element {
             'Goals ranking guardrails'
           )}
         </h3>
-        <span className="ae-pill ae-pill--success ae-pill--xs">
-          {translate('auto.components.auto-evolve-center.goalsRail.readOnly', 'read-only')}
+        <span className="ae-pill ae-pill--neutral ae-pill--xs">
+          {translate('auto.components.auto-evolve-center.goalsRail.perVersion', 'per-version')}
         </span>
       </div>
+      {modes.length > 0 ? (
+        <ul className="flex flex-col gap-1">
+          {modes.map(({ project, mode }) => (
+            <li
+              key={project.repo}
+              className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+            >
+              <span className="flex items-center gap-1.5">
+                <span className="truncate">{goalsProjectLabel(project)}</span>
+                <span className={`ae-pill ae-pill--xs ${goalsModePillClass(mode)}`}>
+                  {goalsModeShortLabel(mode)}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <ul className="flex flex-col gap-1.5">
         {items.map((item) => (
           <li key={item} className="text-[11px] leading-snug text-muted-foreground">

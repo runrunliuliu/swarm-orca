@@ -170,7 +170,7 @@ export function CenterRail({
             .filter((project) => project.stats !== null)
             .map((project) => <GoalsStatsCard key={project.repo} project={project} />)
         : null}
-      {view === 'goals' ? <GoalsGuardrailsCard /> : null}
+      {view === 'goals' ? <GoalsGuardrailsCard projects={snapshot.goals ?? []} /> : null}
       <GoalsSummaryCard projects={snapshot.goals ?? []} />
 
       <section className="ae-card flex flex-col gap-2 px-4 py-3">

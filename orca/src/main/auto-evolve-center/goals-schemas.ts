@@ -20,7 +20,10 @@ export const AutoEvolveGoalSchema = z.object({
 export const AutoEvolveGoalSummarySchema = AutoEvolveGoalSchema.omit({
   match: true,
   metrics: true
-}).extend({ via: z.array(z.string()) })
+}).extend({
+  via: z.array(z.string()),
+  judgementVersion: z.number().nullable().optional()
+})
 
 export const AutoEvolveGoalRankRowSchema = z.object({
   issue: z.number(),
@@ -44,6 +47,7 @@ export const AutoEvolveGoalRankRowSchema = z.object({
     .nullable(),
   deferred: z.boolean(),
   deferredReason: z.string().nullable(),
+  rankReason: z.string().nullable().optional(),
   reasons: z.array(z.string())
 })
 
@@ -65,6 +69,8 @@ export const AutoEvolveGoalsComparisonSchema = z.object({
     notAdmitted: z.number()
   }),
   ranking: z.array(AutoEvolveGoalRankRowSchema).nullable(),
+  rankingSource: z.enum(['agent', 'baseline', 'baseline_fallback']).nullable().optional(),
+  rankingReason: z.string().nullable().optional(),
   snapshotPath: z.string().optional(),
   snapshotAt: z.number().nullable().optional(),
   planStatus: z.string().nullable().optional()

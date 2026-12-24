@@ -330,16 +330,22 @@ def match_goal(issue, goal, goals_version=None):
     for label in goal['match']['labels']:
         if label.casefold() in labels:
             via.append('label:%s' % label)
+    judgement_version = None
     judgement = issue.get('goalJudgement')
     if isinstance(judgement, dict) and judgement.get('goalId') == goal['id']:
         annotated_version = judgement.get('goalsVersion')
         stale = (goals_version is not None and annotated_version is not None
                  and annotated_version != goals_version)
         if not stale:
+            # None marks a legacy annotation with no version stamp; the UI
+            # must show that attribution gap instead of implying currency.
+            judgement_version = (annotated_version
+                                 if type(annotated_version) is int else None)
             reason = judgement.get('reason')
             via.append('agent:%s' % (reason if isinstance(reason, str) and reason.strip()
                                      else 'judgement'))
-    return {'goalId': goal['id'], 'matched': bool(via), 'via': via}
+    return {'goalId': goal['id'], 'matched': bool(via), 'via': via,
+            'judgementVersion': judgement_version}
 
 
 def match_goals(issue, goals, goals_version=None):
@@ -357,10 +363,15 @@ def _goal_by_id(goals, goal_id):
 
 
 def _goal_summary(goal, match):
-    return {'id': goal['id'], 'title': goal['title'], 'priority': goal['priority'],
-            'deferred': goal['deferred'],
-            **({'reason': goal['reason']} if goal['deferred'] else {}),
-            'via': match['via'] if match else []}
+    summary = {'id': goal['id'], 'title': goal['title'], 'priority': goal['priority'],
+               'deferred': goal['deferred'],
+               **({'reason': goal['reason']} if goal['deferred'] else {}),
+               'via': match['via'] if match else []}
+    if match and any(term.startswith('agent:') for term in match['via']):
+        # The goals version the relevance judgement was stamped with (None =
+        # legacy unversioned annotation) so the UI can attribute the match.
+        summary['judgementVersion'] = match.get('judgementVersion')
+    return summary
 
 
 def _agent_ranking(ranking, ranking_meta, goals_version, eligible_numbers):
@@ -416,7 +427,7 @@ def compare_items(items, snapshot_issues, document, *, error=None,
         status = 'active'
     section = {'status': status, 'version': None, 'at': None, 'updatedBy': None,
                'authoritative': False, 'error': error, 'goals': [],
-               'rankingSource': None,
+               'rankingSource': None, 'rankingReason': None,
                'counts': {'goals': 0, 'deferred': 0, 'admitted': 0,
                           'matchedAdmitted': 0, 'deferredHits': 0,
                           'headChanged': 0, 'notAdmitted': 0},
@@ -483,6 +494,11 @@ def compare_items(items, snapshot_issues, document, *, error=None,
                                     and ranking_meta.get('source')
                                     in ('agent', 'baseline_fallback')
                                     else 'baseline')
+        # The rank-stage marker's reason names the degradation (judge
+        # timeout/invalid/unconfigured, stale version, ...); the UI shows it
+        # whenever the agent order did not drive this comparison.
+        section['rankingReason'] = (ranking_meta.get('reason')
+                                    if isinstance(ranking_meta, dict) else None)
         goal_order = sorted(eligible,
                             key=lambda row: (*row['rankClass'], row['index']))
     ranking = []

@@ -1,6 +1,10 @@
 import { translate } from '@/i18n/i18n'
 import type { AutoEvolveGoalRankRow, AutoEvolveGoalsProject } from '../../../../shared/auto-evolve-center-types'
-import { goalPriorityPillClass, goalVersionLabel } from './auto-evolve-goals-model'
+import {
+  agentJudgementVersions,
+  goalPriorityPillClass,
+  goalVersionLabel
+} from './auto-evolve-goals-model'
 
 const RANKING_COLUMNS =
   'grid-cols-[64px_minmax(0,1fr)_minmax(min(220px,35%),1.15fr)_minmax(0,1.2fr)]'
@@ -92,20 +96,46 @@ function rankReason(row: AutoEvolveGoalRankRow): string {
   if (row.deferred && row.deferredReason) {
     return row.deferredReason
   }
+  // AE-G4: concrete provenance first — the rank judge's own reason, the goal
+  // match vias, then the goals version each agent judgement was stamped with
+  // (null = legacy unversioned annotation, shown as such, never as current).
+  const segments: string[] = []
+  if (row.rankReason) {
+    segments.push(row.rankReason)
+  }
   const via = row.matchedGoals
     .flatMap((goal) => goal.via.map((term) => `${goal.id}:${term}`))
     .slice(0, 3)
     .join(' · ')
+  if (via) {
+    segments.push(via)
+  }
+  const judged = [...new Set(agentJudgementVersions(row))]
+  if (judged.length > 0) {
+    segments.push(
+      translate('auto.components.auto-evolve-center.goals.judgementVersions', '判定 {{versions}}', {
+        versions: judged
+          .map((version) => (version === null ? '未标注' : goalVersionLabel(version)))
+          .join(', ')
+      })
+    )
+  }
+  if (segments.length > 0) {
+    return segments.join(' · ')
+  }
   if (row.headChange === 'promoted') {
     return translate(
       'auto.components.auto-evolve-center.goals.promotedReason',
-      '队首变化：命中高优先级目标，压过无目标关联的早期常规单'
+      '排名上升：目标排序高于规则基线'
     )
   }
-  return (
-    via ||
-    translate('auto.components.auto-evolve-center.goals.sameReason', '规则基线顺序保留')
-  )
+  if (row.headChange === 'demoted') {
+    return translate(
+      'auto.components.auto-evolve-center.goals.demotedReason',
+      '排名下降：目标排序低于规则基线'
+    )
+  }
+  return translate('auto.components.auto-evolve-center.goals.sameReason', '规则基线顺序保留')
 }
 
 /** AE-14 comparison table: goal-driven rank vs rule baseline for one snapshot.
