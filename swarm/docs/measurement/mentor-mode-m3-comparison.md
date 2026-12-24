@@ -90,29 +90,31 @@
 > \* 口径纠偏：初版误用 scheduler `updated_at - created_at`（`50.5 min`），包含了首轮 `archive_missing` 失败后等待人工补救的 ~38 分钟；现已按事件流与 transcript 修正为纯开发耗时 `~11.8 min`（对标 Mentored `9.6 min`）。  
 > \*\* 与样本 1 相同，实验组复用了长历史 Mentor 会话导致 `cache read` 偏高；全新空白 Mentor 会话下 `cache read` 将显著更低。
 
-### 5.3 可视化对比（Mermaid `xychart-beta`）
+### 5.3 可视化权衡对比（以对应单兵基线 = 100% 归一化）
 
-> 注：当前 `n = 2` 且两样本分别只含「强单兵 vs Mentored」与「弱单兵 vs Mentored」，暂不绘制连线式 Pareto 前沿曲线；待 M4 积累 5–10 组同题三点数据后再升级为完整 Pareto 前沿散点图。
+> 注：将绝对值归一化为「对应单兵基线 = `100%`」，可直接一眼看出两类权衡关系（待 M4 积累 5–10 组同题三点数据后再补完整 Pareto 前沿散点图）。
 
-**图 1：样本 1（#503）强模型核心 Token 消耗对比（单位：k tokens，越低越省强模型额度）**
-
-```mermaid
-xychart-beta
-    title "Sample 1 (#503): Strong-Model Core Token Usage (k tokens)"
-    x-axis ["Single Uncached-In", "Mentored Uncached-In", "Single Output", "Mentored Output"]
-    y-axis "Tokens (k)" 0 --> 200
-    bar [187.3, 51.4, 40.8, 10.8]
-```
-
-**图 2：两样本纯开发墙钟时长对比（transcript 首尾对齐，单位：分钟）**
+**图 1：vs 强模型单兵（#503）—— 用少量时间（`132%`）换取强模型核心 Token 大幅下降（`27%`）**
 
 ```mermaid
 xychart-beta
-    title "Pure Development Wall-Clock Duration (minutes)"
-    x-axis ["#503 Strong Single", "#503 Mentored", "#485 Weak Single R1", "#485 Mentored"]
-    y-axis "Minutes" 0 --> 25
-    bar [15.8, 20.9, 11.8, 9.6]
+    title "#503 vs Strong Single (Baseline = 100%): Trade +32% Time for -73% Strong-Model Tokens"
+    x-axis ["Baseline (100%)", "Mentored Time", "Mentored Strong-In", "Mentored Strong-Out"]
+    y-axis "Relative to Strong Single (%)" 0 --> 150
+    bar [100, 132, 27, 27]
 ```
+
+**图 2：vs 弱模型单兵（#485）—— 仅投入 `3%` 强模型新输入，换取耗时下降（`81%`）、弱模型探索减半（`47%`）且首次验收从 `Failed` 变为一次 `Pass`**
+
+```mermaid
+xychart-beta
+    title "#485 vs Weak Single R1 (Baseline = 100%): 3% Strong-Model Input -> Faster & 1st-Pass"
+    x-axis ["Weak Baseline (100%)", "Mentored Time", "Mentored Weak-In", "Mentor Strong-In Ratio"]
+    y-axis "Relative to Weak Single (%)" 0 --> 120
+    bar [100, 81, 47, 3]
+```
+
+> 换算说明：图 1 基线为强模型单兵（`15.8 min`、`187.3k` uncached in、`40.8k` out = `100%`），Mentored 对应 `20.9 min (132%)`、`51.4k (27%)`、`10.8k (27%)`；图 2 基线为弱模型单兵首轮（`11.8 min`、`985.4k` uncached in = `100%`，首轮 `Failed`），Mentored 对应 `9.6 min (81%)`、`465.1k (47%)`、Mentor 强模型新输入 `31.4k / 985.4k ≈ 3.2% (3%)` 且首次验收一次 `Pass`。
 
 ---
 
