@@ -48,7 +48,17 @@ vi.mock('@/lib/agent-prompt-delivery-failure', () => ({
   reportAgentPromptDeliveryFailure: mockReportAgentPromptDeliveryFailure
 }))
 
-import { launchMentoredPairAfterCreate } from './mentor-pair-launch'
+import {
+  launchMentoredPairAfterCreate,
+  retryMentoredPairLaunch
+} from './mentor-pair-launch'
+import { WORKER_TERMINAL_WAIT_MS } from './mentor-pair-runtime'
+import {
+  getMentoredPair,
+  upsertMentoredPair,
+  _resetMentoredPairsForTest,
+  type MentoredPairRecord
+} from './mentor-pair-state'
 import type { WorktreeCreationRequest } from './pending-worktree-creation'
 
 const WORKTREE_ID = 'wt-1'
@@ -76,6 +86,7 @@ function requestWithMentored(): WorktreeCreationRequest {
 describe('launchMentoredPairAfterCreate', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    _resetMentoredPairsForTest()
     mockGetRuntimeEnvironmentId.mockReturnValue(null)
     store.repos = [{ id: 'repo-1', path: '/repo' }]
     store.tabsByWorktree = {
@@ -303,4 +314,87 @@ describe('launchMentoredPairAfterCreate', () => {
     expect(mockLaunchAgentInNewTab).not.toHaveBeenCalled()
     expect(mockDeliverSubmittedLaunchPromptWhenReady).not.toHaveBeenCalled()
   })
+
+  it('records a mentor-failed pair when the Worker terminal never appears (issue #502)', async () => {
+    vi.useFakeTimers()
+    try {
+      mockCallRuntimeRpc.mockImplementation(() => Promise.resolve({ terminals: [] }))
+      const pending = launchMentoredPairAfterCreate({
+        request: requestWithMentored(),
+        worktreeId: WORKTREE_ID,
+        primaryTabId: null,
+        backendSpawned: false
+      })
+      await vi.advanceTimersByTimeAsync(WORKER_TERMINAL_WAIT_MS + 1_000)
+      await pending
+    } finally {
+      vi.useRealTimers()
+    }
+
+    const record = getMentoredPair(WORKTREE_ID)
+    expect(record?.status).toBe('mentor-failed')
+    expect(record?.failure).toBe('worker-terminal')
+    expect(mockLaunchAgentInNewTab).not.toHaveBeenCalled()
+    expect(mockDeliverSubmittedLaunchPromptWhenReady).not.toHaveBeenCalled()
+  })
+
+  it('converges an unexpected post-upsert exception to mentor-failed (issue #502)', async () => {
+    mockLaunchAgentInNewTab.mockImplementation(() => {
+      throw new Error('mentor launch exploded')
+    })
+
+    await launchMentoredPairAfterCreate({
+      request: requestWithMentored(),
+      worktreeId: WORKTREE_ID,
+      primaryTabId: null,
+      backendSpawned: false
+    })
+
+    const record = getMentoredPair(WORKTREE_ID)
+    expect(record?.status).toBe('mentor-failed')
+    expect(record?.failure).toBe('launch-error')
+  })
+
+  it('converges a retry that throws mid-flight back to mentor-failed (issue #502)', async () => {
+    upsertMentoredPair(pairRecord({ status: 'mentor-failed', runId: 'run_1' }))
+    mockLaunchAgentInNewTab.mockImplementation(() => {
+      throw new Error('mentor relaunch exploded')
+    })
+
+    await expect(retryMentoredPairLaunch(WORKTREE_ID)).resolves.toBe(true)
+
+    const record = getMentoredPair(WORKTREE_ID)
+    expect(record?.status).toBe('mentor-failed')
+    expect(record?.failure).toBe('launch-error')
+  })
 })
+
+function pairRecord(overrides: Partial<MentoredPairRecord> = {}): MentoredPairRecord {
+  return {
+    worktreeId: WORKTREE_ID,
+    runId: null,
+    workerHandle: 'term_worker',
+    mentorHandle: null,
+    workerPtyId: 'pty_worker',
+    workerTabId: 'worker-tab',
+    mentorTabId: null,
+    mentorSurfaceRemote: false,
+    workerAgent: 'pi',
+    mentorAgent: 'claude',
+    layout: 'split',
+    status: 'launching',
+    workerPromptDelivered: false,
+    retry: {
+      objective: 'Mentored pair: mentored-ws',
+      workerAgent: 'pi',
+      primaryTabId: null,
+      backendSpawned: false,
+      issueUrl: null,
+      repoPath: '/repo',
+      baseRef: null,
+      note: ''
+    },
+    createdAt: 0,
+    ...overrides
+  }
+}

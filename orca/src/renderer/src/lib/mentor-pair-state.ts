@@ -36,6 +36,8 @@ export type MentoredPairFailure =
   | 'mentor-launch'
   | 'mentor-terminal'
   | 'mentor-prompt'
+  /** Catch-all for an escaped exception outside the named stages (issue #502). */
+  | 'launch-error'
 
 /** Everything a Mentor retry needs that the post-create args no longer carry. */
 export type MentoredPairRetryContext = {

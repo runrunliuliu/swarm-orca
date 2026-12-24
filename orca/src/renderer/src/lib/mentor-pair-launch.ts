@@ -26,6 +26,24 @@ import {
 export { runtimeTargetForWorktree }
 
 /**
+ * Last-resort convergence (issue #502): an escaped exception must never leave
+ * a pair record parked in 'launching' — the collaboration bar would show
+ * "Mentor starting…" forever and the deliver gate would keep refusing with
+ * mentor-release-failed. Only a still-launching record is downgraded; a pair
+ * that already reached 'active' keeps its state.
+ */
+export function failLaunchingMentoredPair(worktreeId: string): void {
+  if (getMentoredPair(worktreeId)?.status !== 'launching') {
+    return
+  }
+  try {
+    patchMentoredPair(worktreeId, { status: 'mentor-failed', failure: 'launch-error' })
+  } catch (error) {
+    console.warn('Mentored launch: could not record the failure state', error)
+  }
+}
+
+/**
  * Launch (or relaunch) the Mentor pane for a recorded pair and, once the Mentor
  * terminal is confirmed, deliver the Worker prompt if it never went out.
  *
@@ -271,17 +289,17 @@ export async function launchMentoredPairAfterCreate(args: {
     hostTabId: workerTab.hostTabId,
     timeoutMs: WORKER_TERMINAL_WAIT_MS
   })
-  if (!workerTerminal?.handle) {
-    console.warn('Mentored launch: Worker terminal never appeared; skipping pair setup')
-    return
-  }
 
+  // Issue #502: a Worker pane that never appeared is a failed pair, not a
+  // silent skip — the record gives the collaboration bar its error state and
+  // the degrade/retry entries instead of vanishing without a trace.
+  const workerReady = Boolean(workerTerminal?.handle)
   const record: MentoredPairRecord = {
     worktreeId,
     runId: null,
-    workerHandle: workerTerminal.handle,
+    workerHandle: workerTerminal?.handle ?? null,
     mentorHandle: null,
-    workerPtyId: workerTerminal.ptyId,
+    workerPtyId: workerTerminal?.ptyId ?? null,
     workerTabId: workerTab.tabId,
     mentorTabId: null,
     mentorSurfaceRemote: false,
@@ -289,19 +307,30 @@ export async function launchMentoredPairAfterCreate(args: {
     mentorAgent: mentored.mentorAgent,
     ...(mentored.mentorModel ? { mentorModel: mentored.mentorModel } : {}),
     layout: mentored.layout,
-    status: 'launching',
+    status: workerReady ? 'launching' : 'mentor-failed',
+    ...(workerReady ? {} : { failure: 'worker-terminal' as const }),
     workerPromptDelivered: false,
     retry,
     createdAt: Date.now()
   }
   upsertMentoredPair(record)
+  if (!workerReady) {
+    console.warn('Mentored launch: Worker terminal never appeared; pair recorded as failed')
+    return
+  }
 
   // Why a fresh snapshot: the worker-terminal wait can span seconds and the
-  // Worker tab/group may only be stamped into the store meanwhile.
-  workerTab = resolveWorkerTab(useAppStore.getState(), workerTabArgs)
-  patchMentoredPair(worktreeId, { workerTabId: workerTab.tabId })
-
-  await ensureMentorPaneAndWorkerPrompt({ ...record, workerTabId: workerTab.tabId })
+  // Worker tab/group may only be stamped into the store meanwhile. Everything
+  // past the upsert is wrapped so an escaped exception converges the record
+  // to mentor-failed instead of stranding it in 'launching' (issue #502).
+  try {
+    workerTab = resolveWorkerTab(useAppStore.getState(), workerTabArgs)
+    patchMentoredPair(worktreeId, { workerTabId: workerTab.tabId })
+    await ensureMentorPaneAndWorkerPrompt({ ...record, workerTabId: workerTab.tabId })
+  } catch (error) {
+    console.warn('Mentored launch: unexpected failure during pair setup', error)
+    failLaunchingMentoredPair(worktreeId)
+  }
 }
 
 /**
@@ -315,7 +344,12 @@ export async function retryMentoredPairLaunch(worktreeId: string): Promise<boole
   if (!record || record.status === 'released' || record.status === 'degraded') {
     return false
   }
-  patchMentoredPair(worktreeId, { status: 'launching', failure: undefined })
-  await ensureMentorPaneAndWorkerPrompt(record)
+  try {
+    patchMentoredPair(worktreeId, { status: 'launching', failure: undefined })
+    await ensureMentorPaneAndWorkerPrompt(record)
+  } catch (error) {
+    console.warn('Mentored launch: retry failed unexpectedly', error)
+    failLaunchingMentoredPair(worktreeId)
+  }
   return true
 }
