@@ -35,6 +35,7 @@ DUPLICATE_READ = 'duplicate_read'
 NO_PROGRESS_POLL = 'no_progress_poll'
 LARGE_OUTPUT = 'large_output'
 LONG_WAIT = 'long_wait_or_sleep'
+LONG_SESSION_SPAN = 'long_session_span'
 
 RESULT_STATUSES = frozenset({
     'hit', 'miss', 'insufficient_evidence', 'pending_verification', 'observed',
@@ -46,19 +47,21 @@ MECHANISMS = {
     NO_PROGRESS_POLL: 'no_progress_polling',
     LARGE_OUTPUT: 'large_output_observation',
     LONG_WAIT: 'long_wait_or_sleep_observation',
+    LONG_SESSION_SPAN: 'long_session_span_observation',
 }
 MECHANISM_SIGNATURES = {
     'repeated_identical_read': 'same-scope-same-digest-no-write',
     'no_progress_polling': 'unchanged-progress-k-consecutive',
     'large_output_observation': 'recorded-output-bytes-topk',
     'long_wait_or_sleep_observation': 'wait-evidence-tiers',
+    'long_session_span_observation': 'session-span-topk-attributed',
 }
 
 # Pure observers (P1): they describe what was recorded and can never return
 # 'hit', so they can never become candidates, net-benefit inputs or review
 # material — the _candidate_rows hit-gate plus this status contract is the
 # hard boundary against accidental issue creation.
-OBSERVER_DETECTORS = frozenset({LARGE_OUTPUT, LONG_WAIT})
+OBSERVER_DETECTORS = frozenset({LARGE_OUTPUT, LONG_WAIT, LONG_SESSION_SPAN})
 
 # detail.canonicalKind values that count as a write for the "no write
 # between" rule; 'edit' is the taxonomy's mutation kind.
@@ -544,11 +547,303 @@ def _detect_long_wait(document, policy):
                              'labels are observations, not waste verdicts')
 
 
+def _subtract_segments(covered_a, covered_b):
+    """The ``a \\ b`` segments of two merged covers (both sorted disjoint)."""
+    segments = []
+    for lo, hi in covered_a:
+        cursor = lo
+        for blo, bhi in covered_b:
+            if bhi <= cursor:
+                continue
+            if blo >= hi:
+                break
+            if blo > cursor:
+                segments.append((cursor, min(hi, blo)))
+            cursor = max(cursor, bhi)
+            if cursor >= hi:
+                break
+        if cursor < hi:
+            segments.append((cursor, hi))
+    return segments
+
+
+def _session_open(attempt):
+    for step in attempt.get('steps') or []:
+        detail = step.get('detail') or {}
+        if detail.get('phase') == 'session_open':
+            return detail
+    return {}
+
+
+def _is_turn_step(step):
+    detail = step.get('detail') or {}
+    return step.get('kind') == 'note' and detail.get('phase') == 'turn'
+
+
+_SLEEP_NAME = re.compile(r'^(wait|sleep|await|poll|check|status|watch)$')
+_SLEEP_COMMAND = re.compile(r'\b(?:sleep|wait)\b', re.I)
+
+
+def _poll_step(step):
+    """A recorded status/wait query: the same signals long_wait grades as
+    ``explicit_sleep_wait`` plus the collector's ``query`` verdict."""
+    if step.get('kind') != 'tool':
+        return False
+    detail = step.get('detail') or {}
+    if detail.get('query') or (detail.get('polling') or {}).get('normalWait'):
+        return True
+    name = (step.get('tool') or '').strip().lower()
+    if _SLEEP_NAME.match(name):
+        return True
+    command = detail.get('command')
+    return bool(command and _SLEEP_COMMAND.search(command))
+
+
+def _wait_tier(step, low_output):
+    """The long_wait_or_sleep evidence tier for one long tool call."""
+    detail = step.get('detail') or {}
+    name = (step.get('tool') or '').lower()
+    command = detail.get('command')
+    polling = detail.get('polling') or {}
+    if (_SLEEP_NAME.match(name) or (command and _SLEEP_COMMAND.search(command))
+            or polling.get('normalWait')):
+        return 'explicit_sleep_wait'
+    if detail.get('requiresEscalation'):
+        return 'permission_request'
+    out_bytes = detail.get('recordedOutputBytes')
+    low_hit = (isinstance(out_bytes, (int, float))
+               and not isinstance(out_bytes, bool)
+               and out_bytes < low_output)
+    if low_hit:
+        return 'long_low_output'
+    return 'unexplained_duration'
+
+
+def _detect_long_session_span(document, policy):
+    """long_session_span.v1 — which sessions ran long and where the time went.
+
+    Per attempt, the recorded timeline is split into measured segments:
+    long tool calls (graded with the ``long_wait_or_sleep`` evidence tiers),
+    consecutive sleep/check poll series (``poll_series``), and the
+    turn-coverage remainder no tool call explains. A remainder segment is
+    ``delegated_agent_wait`` only when a *recorded* ``parentThreadId`` link
+    ties a child attempt whose exec intervals overlap it; time overlap alone
+    never proves parentage, so everything else stays
+    ``model_or_unattributed``. Pure observation: ``observed`` or
+    ``insufficient_evidence``, never ``hit``.
+    """
+    version = 'v1'
+    mechanism = MECHANISMS[LONG_SESSION_SPAN]
+    policy = policy or {}
+    min_segment = policy.get('minSegmentMs', 30000)
+    top_k = policy.get('topK', 5)
+    min_polls = policy.get('minPollSteps', 2)
+    low_output = policy.get('lowOutputBytes', 1024)
+
+    def _clock_key(interval):
+        return interval['clockKey']
+
+    # First pass: per-attempt measured intervals grouped by clock key, plus
+    # the session_open link fields used for delegated-wait attribution.
+    attempt_rows = []
+    measured_any = False
+    for attempt in document.get('attempts') or []:
+        open_detail = _session_open(attempt)
+        groups = {}
+        stamps = []
+        for step in attempt.get('steps') or []:
+            at = step.get('at')
+            if isinstance(at, (int, float)) and not isinstance(at, bool):
+                stamps.append(at)
+            interval = efficiency._interval(step)
+            if interval is None:
+                continue
+            measured_any = True
+            key = _clock_key(interval)
+            entry = {'step': step, 'interval': interval}
+            if step.get('kind') == 'tool':
+                groups.setdefault(key, {'tool': [], 'turn': []})
+                groups[key]['tool'].append(entry)
+            elif _is_turn_step(step):
+                groups.setdefault(key, {'tool': [], 'turn': []})
+                groups[key]['turn'].append(entry)
+        attempt_rows.append({
+            'attempt': attempt, 'open': open_detail,
+            'groups': groups,
+            'spanMs': (max(stamps) - min(stamps)) if stamps else None,
+        })
+
+    counts = {'attempts': len(attempt_rows), 'segments': 0,
+              'pollSeries': 0, 'delegatedWaitSegments': 0, 'byCause': {}}
+    candidates = []
+    for index, row in enumerate(attempt_rows):
+        session_id = row['open'].get('sessionId')
+        segments = []
+        for clock_key, group in sorted(
+                row['groups'].items(),
+                key=lambda item: (item[0][0], item[0][1] or '')):
+            label = ('%s' % clock_key[0] if clock_key[1] is None
+                     else '%s#%s' % clock_key)
+            tool_rows = sorted(group['tool'],
+                               key=lambda e: e['step'].get('seq') or 0)
+            # Poll runs: consecutive poll-flagged tool steps; a non-poll
+            # tool step or a write ends the series. Non-tool steps do not.
+            runs = []
+            current = []
+
+            def flush_run():
+                if current:
+                    runs.append(list(current))
+                    current.clear()
+
+            for entry in tool_rows:
+                step = entry['step']
+                if _poll_step(step) and not _is_write(step):
+                    current.append(entry)
+                else:
+                    flush_run()
+            flush_run()
+            poll_spans = []
+            in_poll_run = set()
+            for run in runs:
+                if len(run) < min_polls:
+                    continue
+                timed = [e for e in run if e['interval'] is not None]
+                if not timed:
+                    continue
+                start = min(e['interval']['start'] for e in timed)
+                end = max(e['interval']['end'] for e in timed)
+                if end - start < min_segment:
+                    continue
+                poll_spans.append((start, end))
+                for e in run:
+                    in_poll_run.add(e['step'].get('seq'))
+                first = run[0]['step']
+                segments.append({
+                    'start': start, 'end': end, 'durationMs': end - start,
+                    'clockSource': label, 'cause': 'poll_series',
+                    'polls': len(run),
+                    'toolMs': sum(e['interval']['end'] - e['interval']['start']
+                                  for e in timed),
+                    'object': first.get('object'),
+                    'firstSeq': first.get('seq'),
+                    'lastSeq': run[-1]['step'].get('seq'),
+                })
+            # Long tool calls outside a qualified poll series reuse the
+            # long_wait_or_sleep evidence tiers.
+            for entry in tool_rows:
+                step = entry['step']
+                interval = entry['interval']
+                if interval is None or step.get('seq') in in_poll_run:
+                    continue
+                duration = interval['end'] - interval['start']
+                if duration < min_segment:
+                    continue
+                tier = _wait_tier(step, low_output)
+                detail = step.get('detail') or {}
+                segments.append({
+                    'start': interval['start'], 'end': interval['end'],
+                    'durationMs': duration, 'clockSource': label,
+                    'cause': tier, 'tool': step.get('tool'),
+                    'command': detail.get('command'),
+                    'seq': step.get('seq'),
+                })
+            # Turn-coverage remainder: what no tool call (or qualified poll
+            # episode) explains. Delegated wait needs a recorded
+            # parentThreadId link plus exec overlap — never time overlap
+            # alone.
+            call_intervals = [(e['interval']['start'], e['interval']['end'])
+                              for e in tool_rows if e['interval']]
+            turn_intervals = [(e['interval']['start'], e['interval']['end'])
+                              for e in group['turn'] if e['interval']]
+            covered_calls = efficiency._covered(call_intervals + poll_spans)
+            remainder = _subtract_segments(
+                efficiency._covered(turn_intervals), covered_calls)
+            # Exec intervals of every other attempt, kept for the overlap
+            # check; the parentThreadId equality below is the only link.
+            child_exec = []
+            for other_index, other in enumerate(attempt_rows):
+                if other_index == index:
+                    continue
+                intervals = []
+                for other_group in other['groups'].values():
+                    for kind in ('tool', 'turn'):
+                        for e in other_group[kind]:
+                            iv = e['interval']
+                            intervals.append((iv['start'], iv['end']))
+                if intervals:
+                    child_exec.append((other, intervals))
+            for lo, hi in remainder:
+                if hi - lo < min_segment:
+                    continue
+                linked_children = []
+                unproven = 0
+                for other, intervals in child_exec:
+                    overlap = any(iv_lo < hi and iv_hi > lo
+                                  for iv_lo, iv_hi in intervals)
+                    if not overlap:
+                        continue
+                    if (other['open'].get('parentThreadId')
+                            and other['open'].get('parentThreadId')
+                            == session_id):
+                        linked_children.append(other['attempt'].get('attemptId'))
+                    else:
+                        unproven += 1
+                if linked_children:
+                    segments.append({
+                        'start': lo, 'end': hi, 'durationMs': hi - lo,
+                        'clockSource': label,
+                        'cause': 'delegated_agent_wait',
+                        'childAttemptIds': sorted(linked_children),
+                        'unprovenChildOverlaps': unproven or None,
+                    })
+                    counts['delegatedWaitSegments'] += 1
+                else:
+                    segments.append({
+                        'start': lo, 'end': hi, 'durationMs': hi - lo,
+                        'clockSource': label,
+                        'cause': 'model_or_unattributed',
+                        'unprovenChildOverlaps': unproven or None,
+                    })
+        segments.sort(key=lambda seg: -seg['durationMs'])
+        by_cause = {}
+        for seg in segments:
+            by_cause[seg['cause']] = by_cause.get(seg['cause'], 0) + 1
+            counts['byCause'][seg['cause']] = \
+                counts['byCause'].get(seg['cause'], 0) + 1
+        counts['segments'] += len(segments)
+        counts['pollSeries'] += sum(
+            1 for seg in segments if seg['cause'] == 'poll_series')
+        candidates.append({
+            'attemptId': row['attempt'].get('attemptId'),
+            'agent': row['open'].get('agent') or row['attempt'].get('origin'),
+            'sessionId': session_id,
+            'parentThreadId': row['open'].get('parentThreadId'),
+            'threadSource': row['open'].get('threadSource'),
+            'sessionSpanMs': row['spanMs'],
+            'segmentCount': len(segments),
+            'segments': segments[:top_k],
+            'byCause': by_cause,
+        })
+    counts['measuredAttempts'] = sum(
+        1 for row in attempt_rows if row['spanMs'] is not None)
+    if not measured_any:
+        return _result(LONG_SESSION_SPAN, version, 'insufficient_evidence',
+                       mechanism=mechanism, counts=counts,
+                       rationale='no measured tool or turn intervals recorded',
+                       gaps=['session_span_evidence_missing'])
+    return _result(LONG_SESSION_SPAN, version, 'observed',
+                   mechanism=mechanism, candidates=candidates, counts=counts,
+                   rationale='per-attempt long segments attributed by recorded '
+                             'evidence; unattributed time stays unattributed')
+
+
 _DETECTORS = {
     DUPLICATE_READ: (_detect_duplicate_read, 'duplicate_read.v1'),
     NO_PROGRESS_POLL: (_detect_no_progress_poll, 'no_progress_poll.v1'),
     LARGE_OUTPUT: (_detect_large_output, 'large_output.v1'),
     LONG_WAIT: (_detect_long_wait, 'long_wait_or_sleep.v1'),
+    LONG_SESSION_SPAN: (_detect_long_session_span, 'long_session_span.v1'),
 }
 
 
@@ -564,7 +859,8 @@ def detect(detector_id, trace_document, *, policy=None):
             'trace_schema_version')
     view = trace.unlabeled(trace_document)
     function, _version = _DETECTORS[detector_id]
-    if detector_id in (NO_PROGRESS_POLL, LARGE_OUTPUT, LONG_WAIT):
+    if detector_id in (NO_PROGRESS_POLL, LARGE_OUTPUT, LONG_WAIT,
+                       LONG_SESSION_SPAN):
         return function(view, policy)
     return function(view)
 

@@ -6,7 +6,8 @@
 > [start grant](../../docs/design/start-grant.md)。
 
 
-状态：**P1–P5 已实现并过离线回归（§7 第 1–4 条）；P6 与 live 对照（§7 第 5–6 条）未执行**。本文只给诊断、
+状态：**P1–P5 已实现并过离线回归（§7 第 1–4 条）；P6 仓库侧判定表已实现（`sleep_guard.py` +
+离线测试 + [sleep-guard](sleep-guard.md)），运行侧 hook 与 live 对照（§7 第 5–6 条）未执行**。本文只给诊断、
 设计、实现包与验收判据，**不构成**部署、重启、启动 Agent、修改运行中 attempt/Run 或放宽任何 gate 的授权；
 也不授权在主检出落地。等待的授权语义仍以
 [strict 启动](../../coordinator-strict-start.md)、[Operator 启动](../../operator-startup.md) 与
@@ -296,7 +297,9 @@ wait_for_file.py --path P [--mode appear|change] [--timeout-ms N] [--json]
 ### P6（可选）运行时门禁
 
 pi pre-tool hook 拒绝 `sleep N` 且 `N>=30` 的 `bash` 调用，回显三层替代形态。前置条件：P3/P4 已可用
-（否则只是把 sleep 换成报错）。
+（否则只是把 sleep 换成报错）。**仓库侧已落地**：判定表 `swarm/sleep_guard.py`（`sleep>=30s` 与
+循环内 `sleep` 两种 deny 形状，fail-open，改写指向 T1/T2/T3）+ `tests/core/test_sleep_guard.py` +
+[sleep-guard](sleep-guard.md)；运行侧 hook 本体与 live 验收仍未做。
 
 - **阈值与现有纪律的关系**（评审要求写清）：仓内文档的禁用线是 `N>=60`，本包取 30 是**更严**的运行侧选择，
   理由是把“又快又没用的唤醒”也算进去；因此它**必须**：只作用在 agent 交接场景（交互式 pane 会话），

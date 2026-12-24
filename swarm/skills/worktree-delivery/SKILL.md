@@ -1,10 +1,11 @@
 ---
 name: worktree-delivery
 description: >-
-  Verify and deliver completed Orca worktree changes: independent review, integration into a
-  confirmed target branch, optional authorized deployment, and non-destructive cleanup by
-  default (physical removal only on explicit request). Use for merge, delivery or
-  worktree-cleanup requests; not for starting new work or automatic service operations.
+  Verify and deliver completed Orca worktree changes: verification, integration into a
+  confirmed target branch (with an independent review only when required), optional authorized
+  deployment, and non-destructive cleanup by default (physical removal only on explicit request).
+  Use for merge, delivery or worktree-cleanup requests; not for starting new work or automatic
+  service operations.
 ---
 
 # Worktree delivery
@@ -67,8 +68,13 @@ changed the code, or when the merged result needs post-integration verification.
 
 Inspect actual dependencies and documented test environments before assuming packages are missing.
 Do not download, install or replace dependency links silently. Reuse only verified compatible inputs.
-Obtain independent review of the actual change and fix findings before integration. When neither
-the user nor the task names a reviewer, do not default to spawning a bare `codex exec`: first run
+Delivery does not add an external independent review by default: the verification above — the
+actual diff plus a reusable `verification.json` check — is the review. Obtain an independent
+review of the change only when the user or the task explicitly asks for one, or when review
+credentials exist but HEAD has drifted: a delivery carrying a reviewed HEAD (`reviewedHead`) that
+no longer matches the live HEAD owes a review of only the `reviewedHead..HEAD` increment before
+integrating or merging. When neither the user nor the task names a reviewer, do not default to
+spawning a bare `codex exec`: first run
 the read-only `orca agent recommend --json` and pick a top-ranked candidate from `rankedCandidates`
 that is `eligible: true` and can perform a read-only review, preferring a reviewer different from
 the primary author when possible. Only when `orca agent recommend` is unavailable or returns no
@@ -386,8 +392,10 @@ projection, not just Git:
 
 ## 6. Report distinct outcomes
 
-Report reviewed and integrated commits, the independent reviewer chosen and the basis for it
-(§2), target branch/remote, push status, post-integration tests,
+Report reviewed and integrated commits, the review status (§2) — citing existing clearance (a
+Mentor Pre-Delivery go or an Auto Evolve `deliveryReceipt`), `independent review: not requested`,
+or the independent reviewer chosen and the basis for it when a review ran — target
+branch/remote, push status, post-integration tests,
 deployed version (if any), live checks, rollback reference, cleanup performed — retained by default,
 removed only when explicitly requested — including whether the client-facing projection was verified
 or is still stale, resources retained and coverage gaps. Name the terminal sessions explicitly with

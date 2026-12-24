@@ -1,5 +1,8 @@
 import { getPreferredPairingOffer } from '../../shared/runtime-environments'
-import { ELECTRON_REMOTE_RUNTIME_CLIENT_CAPABILITIES } from '../../shared/protocol-version'
+import {
+  ELECTRON_REMOTE_RUNTIME_CLIENT_CAPABILITIES,
+  ORCHESTRATION_CONTRACT_VERSION
+} from '../../shared/protocol-version'
 import { resolveEnvironment, markEnvironmentUsed } from '../../shared/runtime-environment-store'
 import { recordRuntimeEnvironmentUsage } from './runtime-environment-usage-record'
 import { isOrchestrationMutation } from '../../shared/orchestration-rpc-contract'
@@ -107,14 +110,25 @@ export async function callRuntimeEnvironment(
         const pairing = getPreferredPairingOffer(currentEnvironment)
         endpoint = pairing.endpoint
         const effectiveTimeoutMs = timeoutMs ?? DEFAULT_REMOTE_RUNTIME_TIMEOUT_MS
-        const sharedControlEnvelope = shouldUseSharedControlEnvelope(method, params, envelope)
-        if (envelope && !sharedControlEnvelope) {
+        // Why: renderer calls arrive without an envelope, and the remote contract
+        // fence refuses orchestration mutations that do not declare the version.
+        const requestEnvelope =
+          method.startsWith('orchestration.') &&
+          envelope?.orchestrationContractVersion === undefined
+            ? { ...envelope, orchestrationContractVersion: ORCHESTRATION_CONTRACT_VERSION }
+            : envelope
+        const sharedControlEnvelope = shouldUseSharedControlEnvelope(
+          method,
+          params,
+          requestEnvelope
+        )
+        if (requestEnvelope && !sharedControlEnvelope) {
           const response = await sendRemoteRuntimeRequestAbortable(
             pairing,
             method,
             params,
             effectiveTimeoutMs,
-            envelope,
+            requestEnvelope,
             options?.signal,
             ELECTRON_REMOTE_RUNTIME_CLIENT_CAPABILITIES
           )
