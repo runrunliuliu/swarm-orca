@@ -80,8 +80,8 @@ reasons and required changes. `revise` must name the concrete change; `stop` end
   the Mentor produces the concise blockage summary — checkpoint, open question, both positions,
   options, recommended next step — which is the handoff to the human; the human may interject in
   either TUI. Both roles then wait using the bounded `check --wait` form from
-  [swarm-orchestration](../swarm-orchestration/SKILL.md) — never a sleep loop, never
-  screen-scraping the peer pane.
+  [swarm-orchestration](../swarm-orchestration/SKILL.md) — never a sleep loop (the deterministic
+  guard is [sleep-guard](../../docs/design/sleep-guard.md)), never screen-scraping the peer pane.
 - A Mentor that cannot verify a claim from read-only evidence says `unverifiable` and names what
   would settle it; it does not guess and it does not ask for write access to "just check".
 

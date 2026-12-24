@@ -409,8 +409,8 @@ python3 swarm/wait_for_file.py --path <log.jsonl> --mode change --timeout-ms 120
 
 **阶段文件等待已随旧握手删除**（`strict-bootstrap-wait-stage`、`events/000N-*.json` 与 attempt bundle
 读取器都不再存在）：现行设计只签发一次 start grant，没有阶段文件需要等待，文件等待只剩上面那条通用形式。
-**`sleep` 小步循环（`for/while` + `sleep`，与单次时长无关）同样是禁用的等待形式**：现规则的 `N>=60`
-只管单次时长，逐次 8 秒的循环同样把「慢」读成「死」。
+**`sleep` 小步循环（`for/while` + `sleep`，与单次时长无关）同样是禁用的等待形式**，判定与改写提示见
+[sleep 护栏](docs/design/sleep-guard.md)（`N>=60` 只管单次时长，逐次 8 秒的循环同样把「慢」读成「死」）。
 
 本仓**不**采用 `--for output-change`（PTY 输出是 token 级噪声，不是决策点），三条通道也**都不**覆盖人工决策、
 外部长任务、gate 阶段门与本地进程退出。设计、不变量与各通道不证明什么，见
