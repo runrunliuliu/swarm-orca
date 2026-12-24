@@ -1,6 +1,6 @@
 # Mentored 模式 M3 同题对照度量记录（Tech Report 草案）
 
-状态：**样本 1（#503）已实测回填，样本 2（#485）待测**。  
+状态：**M3 两样本同题对照已完成，结论：Go（有条件立项 M4）**。  
 关联：[#386](https://github.com/runrunliuliu/swarm-orca/issues/386)（Mentored 模式 Epic M3）、[#517](https://github.com/runrunliuliu/swarm-orca/issues/517)（已合入并通过本地重装）、[mentor-mode 开发计划](../design/mentor-mode/development-plan.md)。
 
 > [!NOTE]
@@ -40,7 +40,7 @@
 | **锁定 Base SHA** | `4da20563` | `b32cec5b` |
 | **历史合入参考** | PR `#514`（merge `f45ad7a2`；18 files, +935 / -254） | PR `#518`（merge `0297c116`；10 files, +697 / -15） |
 | **历史单兵对照组** | **强模型单兵**（高阶编码模型池） | **弱模型单兵**（高配额轻量模型池） |
-| **历史单兵墙钟耗时** | `~20.6 min`（已验证通过验收） | `~50.5 min`（已验证通过验收） |
+| **历史单兵纯开发耗时** | `15.8 min`（transcript 首尾；含等 tick 结算共 `20.6 min`） | 首轮 `~11.8 min`（首轮因 `archive_missing` 判 `Failed`，含人工补救共 `50.5 min`） |
 | **核心检验命题** | **省强模型额度**：Mentored 能否大幅压低强模型消耗且保持首次验收质量不降 | **提效防走偏**：Mentored 能否用 Plan Gate / Milestone 显著压短弱模型摸索耗时 |
 
 ---
@@ -63,7 +63,7 @@
 | 指标 | 强模型单兵（历史基线） | Mentored 实验组（已实测） | Delta / 观察 |
 | --- | --- | --- | --- |
 | 首次验收是否通过 | `pass` | **`pass`**（10 Vitest files / 114 tests + `tsc` 0 errors + `oxlint` 0 errors） | 质量持平，一次通过 |
-| 总墙钟时长 | `20.6 min` | **`20.9 min`** | 基本持平（`+1.5%`），无通信拖慢 |
+| 总纯开发墙钟时长（transcript 对齐） | `15.8 min`（含等 tick 结算 `20.6 min`） | **`20.9 min`** | 慢 `+32%`（仍在 `≤ 1.5x` 门禁内） |
 | 强模型非缓存输入（uncached input） | `187,323` | **`51,371`**（仅 Mentor 侧） | **`-72.6%`**（远超 `≥ 50%` 门槛） |
 | 强模型输出（output） | `40,788`（含 reasoning `12,545`） | **`10,825`**（仅 Mentor 侧） | **`-73.5%`**（远超 `≥ 50%` 门槛） |
 | 强模型缓存读取（cache read） | `10,516,261` | `7,020,727` \* | `-33.2%` \* |
@@ -77,14 +77,42 @@
 
 ### 5.2 样本 2（#485 @ `b32cec5b`）：弱模型单兵 vs. Mentored
 
-| 指标 | 弱模型单兵（历史基线） | Mentored 实验组（待测） | Delta / 观察 |
+| 指标 | 弱模型单兵（历史基线） | Mentored 实验组（已实测） | Delta / 观察 |
 | --- | --- | --- | --- |
-| 首次验收是否通过 | `pass` | _pending_ | — |
-| 总墙钟时长 | `50.5 min` | _pending_ | — |
-| 强模型消耗（token / 回合） | `N/A` | _pending_（仅 Mentor 侧） | — |
-| 弱模型消耗（token / 回合） | _待从私有 transcript 回填_ | _pending_（仅 Worker 侧） | — |
-| Mentor 介入轮次（`go` / `revise`） | `N/A` | _pending_ | — |
-| 等待与搜索税（`poll_series` / `search_costs`） | _待从 `#481`/`#496` 回填_ | _pending_ | — |
+| 首次验收是否通过 | 首轮 `Failed`（`archive_missing`，后人工补救通过） | **`pass`**（`run_blast.sh` 4/165 modules, 45 tests + `ORIENTATION --check` 全绿） | Mentored 一次完整通过 |
+| 总纯开发墙钟时长（transcript 对齐） | 首轮 `~11.8 min`（含失败后人工补救共 `50.5 min`） | **`9.6 min`** | **比首轮快 `-19%`**（且无失败返工） |
+| 强模型消耗（Mentor 侧） | `N/A` | `uncached input 31,383` / `output 6,014` / `cache read 4,492,876` \*\* | 极低强模型增量投入 |
+| 弱模型消耗（Worker 侧） | `prompt 2,997,297`（`cached 2,011,904` / `uncached 985,393`）、`completion 24,502`、`47 steps` | `prompt 5,325,758`（`cached 4,860,672` / `uncached 465,086`）、`completion 50,310`、`62 steps` | 非缓存新输入下降 **`-52.8%`**，缓存命中率 `67.1% → 91.3%`；输出与步数略高 |
+| 精确美元成本 | `unknown`（免费池） | `unknown`（免费池 + 订阅制） | 未知不折算为 0 |
+| Mentor 介入轮次（`go` / `revise`） | `N/A` | `3 轮`（`plan-gate go` / `milestone go` / `pre-delivery go`，`0 revise`） | Plan Gate 提前给出 `sleep infinity`、文档篇幅与产物布局链接 3 条提示，零返工 |
+| 等待与搜索税（`poll_series` / `search_costs`） | `unknown` | `poll_series: 0`（零 `sleep` 轮询）；`search_costs: unknown`（未运行离线计数器） | 原生阻塞等待零空转 |
+
+> \* 口径纠偏：初版误用 scheduler `updated_at - created_at`（`50.5 min`），包含了首轮 `archive_missing` 失败后等待人工补救的 ~38 分钟；现已按事件流与 transcript 修正为纯开发耗时 `~11.8 min`（对标 Mentored `9.6 min`）。  
+> \*\* 与样本 1 相同，实验组复用了长历史 Mentor 会话导致 `cache read` 偏高；全新空白 Mentor 会话下 `cache read` 将显著更低。
+
+### 5.3 可视化对比（Mermaid `xychart-beta`）
+
+> 注：当前 `n = 2` 且两样本分别只含「强单兵 vs Mentored」与「弱单兵 vs Mentored」，暂不绘制连线式 Pareto 前沿曲线；待 M4 积累 5–10 组同题三点数据后再升级为完整 Pareto 前沿散点图。
+
+**图 1：样本 1（#503）强模型核心 Token 消耗对比（单位：k tokens，越低越省强模型额度）**
+
+```mermaid
+xychart-beta
+    title "Sample 1 (#503): Strong-Model Core Token Usage (k tokens)"
+    x-axis ["Single Uncached-In", "Mentored Uncached-In", "Single Output", "Mentored Output"]
+    y-axis "Tokens (k)" 0 --> 200
+    bar [187.3, 51.4, 40.8, 10.8]
+```
+
+**图 2：两样本纯开发墙钟时长对比（transcript 首尾对齐，单位：分钟）**
+
+```mermaid
+xychart-beta
+    title "Pure Development Wall-Clock Duration (minutes)"
+    x-axis ["#503 Strong Single", "#503 Mentored", "#485 Weak Single R1", "#485 Mentored"]
+    y-axis "Minutes" 0 --> 25
+    bar [15.8, 20.9, 11.8, 9.6]
+```
 
 ---
 
@@ -100,6 +128,18 @@
 
 ---
 
-## 7. 结论与复盘（待实验后填写）
+## 7. 结论与复盘
 
-_pending（待 `#517` 合入重装并完成两组实验回填）。_
+### 7.1 Go / No-Go 裁决：**Go（满足 M4 立项门槛，建议分阶段受控接入）**
+
+1. **核心收益得到直接验证**：
+   - **对标强模型单兵（样本 1 `#503`）**：首次验收一次通过，纯开发墙钟从 `15.8 min` 增至 `20.9 min`（`+32%`，仍在 `≤ 1.5x` 门禁内），换来强模型核心消耗大幅下降（**非缓存输入 `-72.6%`、输出 `-73.5%`**），远超 `≥ 50%` 门槛；
+   - **对标弱模型单兵（样本 2 `#485`）**：同模型、同 Base SHA 下，仅投入极轻量强模型 Mentor（`31.4k` 非缓存输入 + `6.0k` 输出），纯开发墙钟比首轮单兵更短（`~11.8 min → 9.6 min`，`-19%`），弱模型非缓存输入下降 `-52.8%`，且一次通过验收（历史弱模型单兵首轮曾因 `archive_missing` 失败）；
+   - **Plan Gate 杠杆显著**：两单均在改第一行代码前于 `plan-gate` 给出 3 条精准防坑提示（遥测分类表/环境降级/门禁联动；`sleep infinity`/文档篇幅/产物布局链接），两单均 **0 次 `revise` 返工**、**0 次 `sleep` 轮询**。
+2. **必须如实记录的实验局限**：
+   - 样本量小（`n = 2`），且均由 CLI 驱动（未覆盖 GUI 新建弹窗、协作条渲染与重试/降级交互）；
+   - Mentor 侧复用了已有长历史会话，导致 `cache read` 偏高，真实全新 Mentor 会话的缓存读开销应明显更低；
+   - 订阅制/免费池无精确美元账单，成本以实测 token 降幅衡量，美元金额保持 `unknown`。
+3. **M4 落地建议**：
+   - 仅对**中等复杂度**任务启用 Mentored（简单小单继续走 `single` 弱模型，避免固定启动与检查点开销）；
+   - 接入 `auto-evolve` 时配合 `#481` / `#509` 持续监控线上 `delegated_agent_wait`、强模型 token 与首次验收率，发现退化可随时回退 `single`。
