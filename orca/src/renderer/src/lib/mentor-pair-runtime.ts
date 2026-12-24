@@ -5,6 +5,7 @@ import { getRuntimeEnvironmentIdForWorktree } from '@/lib/worktree-runtime-owner
 import { toHostSessionTabId, toWebTerminalSurfaceTabId } from '@/runtime/web-terminal-surface-id'
 import type { WorktreeCreationRequest } from '@/lib/pending-worktree-creation'
 import type { MentoredPairRetryContext } from '@/lib/mentor-pair-state'
+import type { SavedMentoredPair } from './mentor-pair-persistence'
 import type {
   RuntimeTerminalListResult,
   RuntimeTerminalSummary
@@ -15,6 +16,7 @@ const TERMINAL_POLL_INTERVAL_MS = 500
 export const WORKER_TERMINAL_WAIT_MS = 60_000
 export const MENTOR_TERMINAL_WAIT_MS = 30_000
 const RUN_CREATE_TIMEOUT_MS = 15_000
+export const MENTORED_RUN_OBJECTIVE_PREFIX = 'Mentored pair: '
 
 type AppStoreSnapshot = ReturnType<typeof useAppStore.getState>
 
@@ -47,6 +49,18 @@ function terminalMatchesAgent(terminal: RuntimeTerminalSummary, agent: TuiAgent)
   return terminal.agentIdentity === agent
 }
 
+export function mentoredTerminalIdentity(
+  terminal: RuntimeTerminalSummary,
+  ptyId: string
+): SavedMentoredPair['worker'] {
+  return {
+    handle: terminal.handle,
+    ptyId,
+    incarnationId: terminal.incarnationId ?? null,
+    executionHostId: terminal.executionHostId ?? null
+  }
+}
+
 /** The renderer tab the Worker agent runs in, mirroring the seed resolver's order. */
 export function resolveWorkerTab(
   state: AppStoreSnapshot,
@@ -67,10 +81,7 @@ export function resolveWorkerTab(
         : args.startupTerminalTabId
       : null
   const rendererTabId =
-    (backendTabId ?? stamped?.id) ??
-    args.primaryTabId ??
-    args.startupTerminalTabId ??
-    null
+    backendTabId ?? stamped?.id ?? args.primaryTabId ?? args.startupTerminalTabId ?? null
   return {
     tabId: rendererTabId,
     hostTabId: rendererTabId ? toHostSessionTabId(rendererTabId) : null
@@ -142,7 +153,7 @@ export function retryContextFrom(
 ): MentoredPairRetryContext {
   const context = promptContext(request)
   return {
-    objective: `Mentored pair: ${request.name}`,
+    objective: MENTORED_RUN_OBJECTIVE_PREFIX + request.name,
     workerAgent: request.agent as TuiAgent,
     primaryTabId: args.primaryTabId,
     ...(args.startupTerminalTabId !== undefined

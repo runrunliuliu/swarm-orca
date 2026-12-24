@@ -75,11 +75,12 @@ export async function submitTaskWorkbenchDeliver(args: {
   // still `launching` cannot be released safely (its Mentor pane may appear
   // after the record is gone), and a failed release must not let delivery
   // proceed as if the Mentor were already gone.
+  const { recoverMentoredPair } = await import('@/lib/mentor-pair-recovery')
+  if (!(await recoverMentoredPair(args.worktreeId))) {
+    return { ok: false, reason: 'mentor-release-failed' }
+  }
   const pair = getMentoredPair(args.worktreeId)
   if (pair && pair.status !== 'released' && pair.status !== 'degraded') {
-    if (pair.status === 'launching') {
-      return { ok: false, reason: 'mentor-release-failed' }
-    }
     const { releaseMentoredMentor } = await import('@/lib/mentor-pair-lifecycle')
     const released = await releaseMentoredMentor(args.worktreeId, 'deliver')
     if (!released.ok) {

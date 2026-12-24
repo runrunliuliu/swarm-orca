@@ -8,6 +8,7 @@ import { MacosTccPromptNoticeHost } from '../hooks/MacosTccPromptNoticeHost'
 import { useAppStore } from '../store'
 import { StructuredAgentSessionAttentionBridge } from '../components/native-chat/StructuredAgentSessionAttentionBridge'
 import { StructuredAgentSessionStatusBridge } from '../components/native-chat/StructuredAgentSessionStatusBridge'
+import { useMentoredPairRecovery } from './use-mentored-pair-recovery'
 
 const DashboardPopoutBridge = lazy(() => import('../components/dashboard/DashboardPopoutBridge'))
 
@@ -16,6 +17,7 @@ const DashboardPopoutBridge = lazy(() => import('../components/dashboard/Dashboa
  * needs it so its high-churn store subscriptions stay out of the App render tree.
  */
 export function AppBackgroundServices(): React.JSX.Element {
+  useMentoredPairRecovery()
   const workspaceSessionReady = useAppStore((s) => s.workspaceSessionReady)
   const dashboardPopoutEnabled = useAppStore(
     (s) => s.settings?.experimentalAgentDashboardPopout === true

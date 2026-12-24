@@ -28,6 +28,33 @@ export const nthRepoAddedSchema = z.number().int().nonnegative().optional()
 
 export const appOpenedSchema = z.object({ nth_repo_added: nthRepoAddedSchema }).strict()
 
+export const mentoredPairLifecycleSchema = z
+  .object({
+    action: z.enum(['launch', 'retry', 'release', 'deliver', 'degrade', 'restore']),
+    status: z.enum(['launching', 'active', 'mentor-failed', 'degraded', 'released']),
+    layout: z.enum(['split', 'tabs']),
+    worker_agent_kind: agentKindSchema,
+    mentor_agent_kind: agentKindSchema,
+    failure: z
+      .enum([
+        'worker-terminal',
+        'run-create',
+        'mentor-launch',
+        'mentor-terminal',
+        'mentor-prompt',
+        'worker-prompt',
+        'worker-prompt-unsubmitted',
+        'unexpected-launch',
+        'launch-in-progress',
+        'close-failed',
+        'worker-notification',
+        'unbind-failed',
+        'fallback-prompt'
+      ])
+      .optional()
+  })
+  .strict()
+
 export const featureInteractionIdSchema = z.enum(FEATURE_INTERACTION_IDS)
 export const featureInteractionCategorySchema = z.enum(FEATURE_INTERACTION_CATEGORIES)
 export const featureInteractionUsageBucketSchema = z.enum(FEATURE_INTERACTION_USAGE_BUCKETS)

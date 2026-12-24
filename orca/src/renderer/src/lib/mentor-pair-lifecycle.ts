@@ -9,6 +9,8 @@ import {
   type MentoredPairRecord
 } from '@/lib/mentor-pair-state'
 import { retryMentoredPairLaunch, runtimeTargetForWorktree } from '@/lib/mentor-pair-launch'
+import { trackMentoredPair, type MentoredPairAction } from './mentor-pair-telemetry'
+import type { RuntimeTerminalClose } from '../../../shared/runtime-terminal-contracts'
 
 /**
  * Shared teardown for the Mentored pair's Mentor half (issue #389): the
@@ -26,6 +28,7 @@ import { retryMentoredPairLaunch, runtimeTargetForWorktree } from '@/lib/mentor-
 
 async function notifyWorkerViaMailbox(
   record: MentoredPairRecord,
+  action: MentoredPairAction,
   subject: string,
   body: string
 ): Promise<void> {
@@ -35,7 +38,7 @@ async function notifyWorkerViaMailbox(
   }
   try {
     const state = useAppStore.getState()
-    const target = runtimeTargetForWorktree(state, record.worktreeId)
+    const target = record.runtimeTarget ?? runtimeTargetForWorktree(state, record.worktreeId)
     await callRuntimeRpc(
       target,
       'orchestration.send',
@@ -49,8 +52,8 @@ async function notifyWorkerViaMailbox(
       },
       { timeoutMs: 10_000 }
     )
-  } catch (error) {
-    console.warn('Mentored release: worker notification failed', error)
+  } catch {
+    trackMentoredPair(record, action, record.status, 'worker-notification')
   }
 }
 
@@ -70,7 +73,7 @@ async function unbindMentoredRun(record: MentoredPairRecord): Promise<boolean> {
   }
   try {
     const state = useAppStore.getState()
-    const target = runtimeTargetForWorktree(state, worktreeId)
+    const target = record.runtimeTarget ?? runtimeTargetForWorktree(state, worktreeId)
     await callRuntimeRpc(
       target,
       'orchestration.runUnbind',
@@ -78,8 +81,7 @@ async function unbindMentoredRun(record: MentoredPairRecord): Promise<boolean> {
       { timeoutMs: 10_000 }
     )
     return true
-  } catch (error) {
-    console.warn('Mentored release: run unbind failed', error)
+  } catch {
     return false
   }
 }
@@ -102,8 +104,7 @@ function closeLocalMentorTab(mentorTabId: string): Promise<boolean> {
           onCancel: () => resolve(false)
         })
       })
-      .catch((error: unknown) => {
-        console.warn('Mentored release: closeTerminalTab import failed', error)
+      .catch(() => {
         resolve(false)
       })
   })
@@ -112,25 +113,20 @@ function closeLocalMentorTab(mentorTabId: string): Promise<boolean> {
 async function closeMentorSurface(record: MentoredPairRecord): Promise<boolean> {
   const { worktreeId, mentorTabId, mentorHandle, mentorSurfaceRemote } = record
   if (mentorTabId && !mentorSurfaceRemote) {
-    const closed = await closeLocalMentorTab(mentorTabId)
-    if (!closed) {
-      console.warn('Mentored release: Mentor tab close was cancelled')
-    }
-    return closed
+    return closeLocalMentorTab(mentorTabId)
   }
   if (mentorHandle) {
     try {
       const state = useAppStore.getState()
-      const target = runtimeTargetForWorktree(state, worktreeId)
-      await callRuntimeRpc(
+      const target = record.runtimeTarget ?? runtimeTargetForWorktree(state, worktreeId)
+      const { close } = await callRuntimeRpc<{ close: RuntimeTerminalClose }>(
         target,
         'terminal.close',
         { terminal: mentorHandle },
         { timeoutMs: 10_000 }
       )
-      return true
-    } catch (error) {
-      console.warn('Mentored release: terminal.close failed', error)
+      return close.handle === mentorHandle && !close.ptyStopVerdict && !close.pendingKillRecorded
+    } catch {
       return false
     }
   }
@@ -142,6 +138,32 @@ async function closeMentorSurface(record: MentoredPairRecord): Promise<boolean> 
 export type MentoredReleaseOutcome =
   | { ok: true }
   | { ok: false; reason: 'close-failed' | 'unbind-failed' | 'launching' }
+
+async function closeMentoredPair(
+  record: MentoredPairRecord,
+  action: 'release' | 'deliver' | 'degrade',
+  subject: string,
+  body: string
+): Promise<MentoredReleaseOutcome> {
+  if (record.status === 'launching') {
+    trackMentoredPair(record, action, record.status, 'launch-in-progress')
+    return { ok: false, reason: 'launching' }
+  }
+  if (!record.mentorSurfaceClosed) {
+    if (!(await closeMentorSurface(record))) {
+      trackMentoredPair(record, action, record.status, 'close-failed')
+      return { ok: false, reason: 'close-failed' }
+    }
+    // A retry after a refused unbind must not close an already retired handle.
+    patchMentoredPair(record.worktreeId, { mentorSurfaceClosed: true })
+    await notifyWorkerViaMailbox(record, action, subject, body)
+  }
+  if (!(await unbindMentoredRun(record))) {
+    trackMentoredPair(record, action, record.status, 'unbind-failed')
+    return { ok: false, reason: 'unbind-failed' }
+  }
+  return { ok: true }
+}
 
 /**
  * Release the Mentor half of a pair. `notice` selects the mailbox sentence the
@@ -156,11 +178,6 @@ export async function releaseMentoredMentor(
   if (!record || record.status === 'released' || record.status === 'degraded') {
     return { ok: true }
   }
-  // Why: a launching pair's surface and Run are still being created; releasing it now would let
-  // the in-flight launch finish without a record, stranding an untracked Mentor and bound Run.
-  if (record.status === 'launching') {
-    return { ok: false, reason: 'launching' }
-  }
   const [subject, body] =
     notice === 'released'
       ? [
@@ -171,18 +188,13 @@ export async function releaseMentoredMentor(
           'Mentor released for delivery',
           'Delivery started, so the read-only Mentor was released automatically. Stop at the next checkpoint boundary and hand off through the normal delivery flow.'
         ]
-  const closed = await closeMentorSurface(record)
-  if (!closed) {
-    return { ok: false, reason: 'close-failed' }
+  const action = notice === 'deliver' ? 'deliver' : 'release'
+  const outcome = await closeMentoredPair(record, action, subject, body)
+  if (outcome.ok) {
+    removeMentoredPair(worktreeId)
+    trackMentoredPair(record, action, 'released')
   }
-  // Why before unbind: the Worker's next checkpoint reads its current Run mailbox; once unbound,
-  // neither `check` nor its current binding can reach the notice, so it would wait forever.
-  await notifyWorkerViaMailbox(record, subject, body)
-  if (!(await unbindMentoredRun(record))) {
-    return { ok: false, reason: 'unbind-failed' }
-  }
-  removeMentoredPair(worktreeId)
-  return { ok: true }
+  return outcome
 }
 
 /**
@@ -200,42 +212,33 @@ export async function degradeMentoredPairToSingleAgent(
   if (!record || record.status === 'released' || record.status === 'degraded') {
     return { ok: true }
   }
-  if (record.status === 'launching') {
-    return { ok: false, reason: 'launching' }
-  }
-  const closed = await closeMentorSurface(record)
-  if (!closed) {
-    return { ok: false, reason: 'close-failed' }
-  }
-  // Why before unbind: same reason as release — the Worker must still be bound to its Run when the
-  // degrade notice arrives at its next checkpoint.
-  await notifyWorkerViaMailbox(
+  const outcome = await closeMentoredPair(
     record,
+    'degrade',
     'Mentor unavailable',
     'The Mentor could not be started and the pair is degraded to single-agent mode. Continue the task as the only writer; no checkpoint replies will arrive.'
   )
-  if (!(await unbindMentoredRun(record))) {
-    return { ok: false, reason: 'unbind-failed' }
+  if (!outcome.ok) {
+    return outcome
   }
-  if (!record.workerPromptDelivered && record.workerTabId && record.workerPtyId) {
-    const prompt = buildMentoredSingleAgentPrompt({
-      issueUrl: record.retry.issueUrl,
-      repoPath: record.retry.repoPath,
-      baseRef: record.retry.baseRef,
-      note: record.retry.note
-    })
-    await deliverSubmittedLaunchPromptWhenReady({
-      tabId: record.workerTabId,
-      ptyId: record.workerPtyId,
-      agent: record.workerAgent,
-      content: prompt
-    }).catch((error: unknown) => {
-      console.warn('Mentored degrade: Worker fallback prompt failed', error)
-    })
+  let fallbackFailed = false
+  if (!record.workerPromptDelivered) {
+    const { workerTabId, workerPtyId, retry } = record
+    fallbackFailed =
+      !workerTabId ||
+      !workerPtyId ||
+      !retry ||
+      (await deliverSubmittedLaunchPromptWhenReady({
+        tabId: workerTabId,
+        ptyId: workerPtyId,
+        agent: record.workerAgent,
+        content: buildMentoredSingleAgentPrompt(retry)
+      }).catch(() => 'failed' as const)) !== 'submitted'
   }
   // Why last: the record is the only handle a second degrade/retry needs, so
   // it survives until the fallback prompt has been handed to the Worker.
   removeMentoredPair(worktreeId)
+  trackMentoredPair(record, 'degrade', 'degraded', fallbackFailed ? 'fallback-prompt' : undefined)
   return { ok: true }
 }
 
@@ -244,14 +247,19 @@ export async function retryMentoredMentor(worktreeId: string): Promise<void> {
   // A failed first attempt can leave a half-open Mentor tab behind; close it
   // before relaunching so the retry does not stack a second pane.
   const record = getMentoredPair(worktreeId)
-  if (record?.mentorTabId && record.status === 'mentor-failed') {
+  if (record?.status === 'mentor-failed' && (record.mentorTabId || record.mentorHandle)) {
     // A cancelled close leaves the half-open pane (and its handles) in place;
     // relaunching now would stack a second Mentor on top of it.
-    const closed = await closeLocalMentorTab(record.mentorTabId)
+    const closed = record.mentorSurfaceClosed || (await closeMentorSurface(record))
     if (!closed) {
+      trackMentoredPair(record, 'retry', record.status, 'close-failed')
       return
     }
-    patchMentoredPair(worktreeId, { mentorTabId: null, mentorHandle: null })
+    patchMentoredPair(worktreeId, {
+      mentorTabId: null,
+      mentorHandle: null,
+      mentorSurfaceClosed: false
+    })
   }
   await retryMentoredPairLaunch(worktreeId)
 }

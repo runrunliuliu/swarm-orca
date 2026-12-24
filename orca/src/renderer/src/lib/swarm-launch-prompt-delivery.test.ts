@@ -56,7 +56,7 @@ describe('deliverSubmittedLaunchPromptWhenReady', () => {
   })
 
   it('pastes and submits the brief through the launch-delivery helper', async () => {
-    await deliverSubmittedLaunchPromptWhenReady(args)
+    await expect(deliverSubmittedLaunchPromptWhenReady(args)).resolves.toBe('submitted')
 
     expect(mockDeliverLaunchPromptToAgentTab).toHaveBeenCalledWith({
       tabId: 'tab-1',
@@ -76,7 +76,7 @@ describe('deliverSubmittedLaunchPromptWhenReady', () => {
     // input box; pasting it again would duplicate the brief.
     mockDeliverLaunchPromptToAgentTab.mockResolvedValue(false)
 
-    await deliverSubmittedLaunchPromptWhenReady(args)
+    await expect(deliverSubmittedLaunchPromptWhenReady(args)).resolves.toBe('draft')
 
     expect(mockPasteDraftToAgentPtyWhenReady).not.toHaveBeenCalled()
     expect(mockToastMessage).toHaveBeenCalledTimes(1)
@@ -93,7 +93,7 @@ describe('deliverSubmittedLaunchPromptWhenReady', () => {
     mockDeliverLaunchPromptToAgentTab.mockRejectedValue(new Error('pty write failed'))
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
-    await expect(deliverSubmittedLaunchPromptWhenReady(args)).resolves.toBeUndefined()
+    await expect(deliverSubmittedLaunchPromptWhenReady(args)).resolves.toBe('failed')
 
     expect(mockReportAgentPromptDeliveryFailure).toHaveBeenCalledWith('pi')
     // Why: the rejection is reported once, not re-toasted as a readiness verdict.
@@ -110,7 +110,7 @@ describe('deliverSubmittedLaunchPromptWhenReady', () => {
       }
     )
 
-    await deliverSubmittedLaunchPromptWhenReady(args)
+    await expect(deliverSubmittedLaunchPromptWhenReady(args)).resolves.toBe('draft')
 
     expect(mockPasteDraftToAgentPtyWhenReady).toHaveBeenCalledWith({
       tabId: 'tab-1',
@@ -143,7 +143,7 @@ describe('deliverSubmittedLaunchPromptWhenReady', () => {
       }
     )
 
-    await deliverSubmittedLaunchPromptWhenReady(args)
+    await expect(deliverSubmittedLaunchPromptWhenReady(args)).resolves.toBe('failed')
 
     expect(mockShowAutomationPromptNotSentToast).toHaveBeenCalledWith('pi')
     // Why: one notice, not two — the helper only toasts when the text actually stayed.

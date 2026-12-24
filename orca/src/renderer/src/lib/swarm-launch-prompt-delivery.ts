@@ -26,14 +26,15 @@ export async function deliverSubmittedLaunchPromptWhenReady(args: {
   ptyId: string
   agent: TuiAgent
   content: string
-}): Promise<void> {
+}): Promise<'submitted' | 'draft' | 'failed'> {
   try {
-    await submitLaunchPromptInAgentComposer(args)
+    return await submitLaunchPromptInAgentComposer(args)
   } catch (error) {
     // Why: a rejected write (destroyed PTY, failed input RPC) previously escaped to nobody,
     // so a lost Coordinator brief produced no turn, no toast and no event (#54).
     console.warn('Coordinator prompt delivery failed', error)
     reportAgentPromptDeliveryFailure(args.agent)
+    return 'failed'
   }
 }
 
@@ -42,7 +43,7 @@ async function submitLaunchPromptInAgentComposer(args: {
   ptyId: string
   agent: TuiAgent
   content: string
-}): Promise<void> {
+}): Promise<'submitted' | 'draft' | 'failed'> {
   let readinessTimedOut = false
   const submitted = await deliverLaunchPromptToAgentTab({
     tabId: args.tabId,
@@ -55,7 +56,7 @@ async function submitLaunchPromptInAgentComposer(args: {
     }
   })
   if (submitted) {
-    return
+    return 'submitted'
   }
   if (!readinessTimedOut) {
     // Why: the paste was issued but the Enter verdict was not observed. Pasting
@@ -70,7 +71,7 @@ async function submitLaunchPromptInAgentComposer(args: {
       error_class: 'submit_not_verified',
       agent_kind: tuiAgentToAgentKind(args.agent)
     })
-    return
+    return 'draft'
   }
   const keptAsDraft = await pasteDraftToAgentPtyWhenReady({
     tabId: args.tabId,
@@ -82,7 +83,7 @@ async function submitLaunchPromptInAgentComposer(args: {
     onTimeout: () => showAutomationPromptNotSentToast(args.agent)
   })
   if (!keptAsDraft) {
-    return
+    return 'failed'
   }
   toast.message(
     translate(
@@ -94,4 +95,5 @@ async function submitLaunchPromptInAgentComposer(args: {
     error_class: 'paste_readiness_timeout',
     agent_kind: tuiAgentToAgentKind(args.agent)
   })
+  return 'draft'
 }

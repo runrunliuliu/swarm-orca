@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
   mockCallRuntimeRpc,
@@ -46,6 +46,15 @@ import {
 } from './mentor-pair-state'
 
 const WORKTREE_ID = 'wt-1'
+const track = vi.fn()
+const lifecycleEvent = {
+  layout: 'split',
+  worker_agent_kind: 'pi',
+  mentor_agent_kind: 'claude-code'
+}
+
+beforeEach(() => vi.stubGlobal('window', { api: { telemetryTrack: track } }))
+afterEach(() => vi.unstubAllGlobals())
 
 function pairRecord(overrides: Partial<MentoredPairRecord> = {}): MentoredPairRecord {
   return {
@@ -151,6 +160,11 @@ describe('releaseMentoredMentor', () => {
       'orchestration.runUnbind'
     ])
     expect(getMentoredPair(WORKTREE_ID)).toBeUndefined()
+    expect(track).toHaveBeenLastCalledWith('mentored_pair_lifecycle', {
+      ...lifecycleEvent,
+      action: 'release',
+      status: 'released'
+    })
   })
 
   it('refuses to release a pair whose launch is still in flight', async () => {
@@ -177,6 +191,21 @@ describe('releaseMentoredMentor', () => {
 
     expect(result).toEqual({ ok: false, reason: 'unbind-failed' })
     expect(getMentoredPair(WORKTREE_ID)).toBeDefined()
+    expect(track).toHaveBeenLastCalledWith('mentored_pair_lifecycle', {
+      ...lifecycleEvent,
+      action: 'release',
+      status: 'active',
+      failure: 'unbind-failed'
+    })
+
+    mockCallRuntimeRpc.mockResolvedValue({})
+    await expect(releaseMentoredMentor(WORKTREE_ID)).resolves.toEqual({ ok: true })
+    expect(mockCloseTerminalTab).toHaveBeenCalledOnce()
+    expect(mockCallRuntimeRpc.mock.calls.map((call) => call[1])).toEqual([
+      'orchestration.send',
+      'orchestration.runUnbind',
+      'orchestration.runUnbind'
+    ])
   })
 
   it('is a no-op for a worktree with no live pair', async () => {
@@ -190,14 +219,12 @@ describe('degradeMentoredPairToSingleAgent', () => {
     vi.clearAllMocks()
     _resetMentoredPairsForTest()
     mockCallRuntimeRpc.mockResolvedValue({})
-    mockDeliverSubmittedLaunchPromptWhenReady.mockResolvedValue(undefined)
+    mockDeliverSubmittedLaunchPromptWhenReady.mockResolvedValue('submitted')
     closeOutcome('closed')
   })
 
   it('hands the Worker the single-agent prompt only when its prompt never went out', async () => {
-    upsertMentoredPair(
-      pairRecord({ status: 'mentor-failed', workerPromptDelivered: false })
-    )
+    upsertMentoredPair(pairRecord({ status: 'mentor-failed', workerPromptDelivered: false }))
 
     const result = await degradeMentoredPairToSingleAgent(WORKTREE_ID)
 
@@ -209,8 +236,7 @@ describe('degradeMentoredPairToSingleAgent', () => {
         agent: 'pi'
       })
     )
-    const prompt = mockDeliverSubmittedLaunchPromptWhenReady.mock.calls[0][0]
-      .content as string
+    const prompt = mockDeliverSubmittedLaunchPromptWhenReady.mock.calls[0][0].content as string
     expect(prompt).toContain('/repo')
     expect(prompt).not.toContain('run_1')
     expect(mockCallRuntimeRpc.mock.calls.map((call) => call[1])).toEqual([
@@ -218,12 +244,15 @@ describe('degradeMentoredPairToSingleAgent', () => {
       'orchestration.runUnbind'
     ])
     expect(getMentoredPair(WORKTREE_ID)).toBeUndefined()
+    expect(track).toHaveBeenLastCalledWith('mentored_pair_lifecycle', {
+      ...lifecycleEvent,
+      action: 'degrade',
+      status: 'degraded'
+    })
   })
 
   it('never pastes twice: a delivered Worker prompt stays delivered', async () => {
-    upsertMentoredPair(
-      pairRecord({ status: 'mentor-failed', workerPromptDelivered: true })
-    )
+    upsertMentoredPair(pairRecord({ status: 'mentor-failed', workerPromptDelivered: true }))
 
     await degradeMentoredPairToSingleAgent(WORKTREE_ID)
 
