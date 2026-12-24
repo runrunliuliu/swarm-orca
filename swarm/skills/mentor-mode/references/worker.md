@@ -16,22 +16,44 @@ read-only Mentor reviews your work at four fixed checkpoints. Read
 
 ## 2. The four checkpoints — when you block
 
-All four are hard stops. "Block" means: post the checkpoint message, then wait with the bounded
-mailbox form — never proceed on a timeout, a keepalive line, or silence.
+All four are hard stops. "Block" means: post the checkpoint through the helper,
+confirm it was enqueued, then wait through the same helper — never proceed on a
+timeout, a keepalive line, or silence, and never wait for a send that was not
+confirmed.
 
 ```bash
-orca orchestration check --wait --types "handoff,question,escalation" \
-  --timeout-ms 300000 --json 2> >(grep -v _keepalive >&2)
+python3 swarm/skills/mentor-mode/scripts/checkpoint.py send \
+  --to <mentor handle> --checkpoint plan-gate --thread-id cp-plan-gate-r1 \
+  --body-file <plan file>
+python3 swarm/skills/mentor-mode/scripts/checkpoint.py await \
+  --peer <mentor handle> --checkpoint plan-gate --thread cp-plan-gate-r1 \
+  --timeout-ms 300000
 ```
 
-Re-enter the call after a timeout; one window is at most 300 s (repository policy). A wake is not
-a verdict — dispatch on the message type and read the `verdict:` line before acting.
-
-`check` always targets **your own bound Run**. In the default same-Run pairing both roles share
-one Run and the form above is complete. When the pair instead binds two pre-existing terminals
-each with its own `auto_pane` Run (manual pairing), keep `check --wait` on your own Run —
-`orca orchestration check --terminal <worker> --wait` — and never pass `--run <mentor_run>`;
-a cross-Run `--run` is fenced with `consumer_fenced`.
+- `send` addresses the peer's mailbox itself and never attaches the paired Run
+  id as `--run` — that pairing identifier is not a recipient constraint, and
+  passing it is what produced `recipient_run_mismatch`. Only `state: queued`
+  (a receipt with a valid `message.id` and a matching `to_handle`) permits
+  `await`. `state: rejected` returns the error code, target and correction:
+  fix the address and resend, do not wait. `state: unknown` means the outcome
+  could not be confirmed; the helper already ran `request-show` on its
+  `--retry-request` id — re-run `send` with the printed `request_id` as
+  `--request-id` to replay idempotently, and if it still cannot be confirmed,
+  stop and ask the human rather than risk a duplicate post.
+- `await` waits on **your own** mailbox with the full verdict type set
+  (including `status`). It processes the whole FIFO batch and ACKs the delivery
+  before returning: exit 0 `state: verdict` carries the `verdict:` line
+  (`go|revise|stop|escalate`); `state: checkpoint` is the peer's post without a
+  verdict; exit 1 `unmatched` means the batch held nothing for this checkpoint
+  — re-invoke; exit 124 `timeout` is not a verdict — re-invoke the same bounded
+  wait (one window is at most 300 s, repository policy). A wake is not a
+  verdict — dispatch on the message type and read the `verdict:` line.
+- `check`/`await` always target **your own bound Run**. In the default
+  same-Run pairing both roles share one Run and no scope flags are needed. When
+  the pair instead binds two pre-existing terminals each with its own
+  `auto_pane` Run (manual pairing), keep `await` on your own Run —
+  `checkpoint.py await --run <your_run>` — and never name the peer's Run; a
+  cross-Run `--run` is fenced with `consumer_fenced`.
 
 | Checkpoint | You must post and wait **before** |
 | --- | --- |
@@ -68,7 +90,9 @@ Checkpoint messages are signals, not logs. Limits:
 - If evidence genuinely needs more, write it to a file **outside the tracked diff** (e.g. the
   task's working directory) and send the path plus a 5-line summary.
 
-Tag every message `checkpoint:<name>` as the first line so the Mentor can route it.
+Tag every message `checkpoint:<name>` as the first line so the Mentor can route it — the
+checkpoint helper adds the tag itself; do not hand-assemble `orca orchestration send`/`check`
+for checkpoints, the helper owns addressing, enqueue verification and the bounded wait.
 
 ## 4. When the protocol ends
 
