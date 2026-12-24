@@ -61,6 +61,12 @@ note: watch the error path at foo.py:120 — untested fallback
 - `stop` — the approach or the task should end; state why.
 - `escalate` — the question needs the human; state the question, both positions, and options.
 
+Route the reply with `orca orchestration reply --id <msg_id>` on the checkpoint message being
+answered — correct in both pairing shapes. In same-Run pairing `send --to` also reaches the
+Worker, but when the pair spans two pre-existing terminals bound to separate `auto_pane` Runs,
+`send --run <mentor_run> --to <worker>` is rejected `recipient_run_mismatch`; `reply --id` is
+the only reliable route back.
+
 Keep replies under ~30 lines. Quote `file:line`, not paragraphs of code.
 
 ## 4. When to escalate to the human

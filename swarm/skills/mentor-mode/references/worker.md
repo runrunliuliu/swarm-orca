@@ -27,6 +27,12 @@ orca orchestration check --wait --types "handoff,question,escalation" \
 Re-enter the call after a timeout; one window is at most 300 s (repository policy). A wake is not
 a verdict — dispatch on the message type and read the `verdict:` line before acting.
 
+`check` always targets **your own bound Run**. In the default same-Run pairing both roles share
+one Run and the form above is complete. When the pair instead binds two pre-existing terminals
+each with its own `auto_pane` Run (manual pairing), keep `check --wait` on your own Run —
+`orca orchestration check --terminal <worker> --wait` — and never pass `--run <mentor_run>`;
+a cross-Run `--run` is fenced with `consumer_fenced`.
+
 | Checkpoint | You must post and wait **before** |
 | --- | --- |
 | `plan-gate` | the first edit of the task — plan: files, approach, test plan, out-of-scope |
