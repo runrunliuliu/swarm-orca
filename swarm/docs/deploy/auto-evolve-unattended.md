@@ -74,7 +74,8 @@ repo / issue ID、凭据或私有策略；私有配置文件一律落在**仓库
   "baseRef": "origin/main",
   "workDir": "<abs-private-work-root>",
   "archiveDir": "<abs-private-archive-root>",
-  "facts": {}
+  "facts": {},
+  "projectPolicy": { "<可选：见 auto-evolve-project-onboarding.md §3.4>": "省略则使用向后兼容默认值" }
 }
 ```
 
@@ -87,6 +88,7 @@ repo / issue ID、凭据或私有策略；私有配置文件一律落在**仓库
 | `baseBranch` | 用 **固定 40 位小写 hex commit SHA** 锁定基线（`pinned_base_sha_required`）。与 `baseRef` 二选一，同时配置报 `base_config_conflict` |
 | `workDir` / `archiveDir` | 两个已批准的**互异绝对路径**（`distinct_absolute_directories_required`）；tick 在其下追加 `issue-<n>-<attemptId 前 12 位>` 任务子目录 |
 | `facts` | 可选，按 issue 号字符串索引的启动形态事实，供 `launch_mode` 判定；无人值守只允许 single，swarm/blocked 候选不会启动 |
+| `projectPolicy` | 可选，项目级验证/交付策略（`docsOnlyRoots`、`emptySelection`、`coordinatorSkillPath`、`restartRules`、`defaultDelivery`），字段与 `swarm-orca` 样例见 [onboarding §3.4](auto-evolve-project-onboarding.md#34-项目策略-projectpolicy平台通用能力-vs-项目特有策略)；省略时保持向后兼容默认值，仅派生交付提示，不授权自动合并/部署/重启 |
 
 跟踪分支时，每次准备创建 worktree 都在已校验的本地仓库中 fetch 指定远端分支，
 随后将同一个完整 commit SHA 写入创建请求、启动提示和账本。账本 `baseline` 记录

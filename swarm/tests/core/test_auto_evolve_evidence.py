@@ -222,5 +222,79 @@ class EvidenceIntegrityTests(EvidenceCase):
         self.assertIsNone(attempt['humanInterventions']['count'])
 
 
+CUSTOM_POLICY = {
+    'docsOnlyRoots': ['design/'],
+    'emptySelection': {'exitCode': 5, 'commandContains': ['collect-check']},
+    'restartRules': [{
+        'id': 'ui-runtime',
+        'paths': ['ui/'],
+        'restartScope': 'ui-restart',
+        'restartLevel': 'required',
+        'e2eLevel': 'required',
+        'afterMerge': True,
+        'targets': ['ui'],
+        'hint': '重启 UI 并实机复核',
+        'checklist': ['重启 UI', '实机复核'],
+    }],
+}
+
+
+class PolicyAwareGateTests(EvidenceCase):
+    def test_custom_docs_root_accepts_configured_empty_selection_probe(self):
+        ref = self.running()
+        evidence.record_change(
+            self.root, ref, change(changedPaths=[{'path': 'design/note.md'}]),
+            policy=CUSTOM_POLICY)
+        evidence.record_verification(
+            self.root, ref, verification(command='custom collect-check --all', exit_code=5),
+            at=11)
+        evidence.submit_for_review(self.root, ref, policy=CUSTOM_POLICY)
+        self.assertEqual(self.attempt(ref)['state'], 'ReadyForReview')
+
+    def test_default_policy_still_rejects_a_foreign_empty_selection_probe(self):
+        ref = self.running()
+        evidence.record_change(
+            self.root, ref, change(changedPaths=[{'path': 'design/note.md'}]))
+        evidence.record_verification(
+            self.root, ref, verification(command='custom collect-check --all', exit_code=5))
+        self.assert_refused('verification_failed',
+                            lambda: evidence.submit_for_review(self.root, ref))
+
+    def test_disabled_empty_selection_rejects_exit_two_docs_probe(self):
+        ref = self.running()
+        policy = {**CUSTOM_POLICY, 'emptySelection': None}
+        evidence.record_change(
+            self.root, ref, change(changedPaths=[{'path': 'design/note.md'}]), policy=policy)
+        evidence.record_verification(
+            self.root, ref, verification(command=EMPTY_SELECTION, exit_code=2))
+        self.assert_refused('verification_failed',
+                            lambda: evidence.submit_for_review(self.root, ref, policy=policy))
+
+    def test_change_summary_and_status_carry_project_delivery_hint(self):
+        ref = self.running()
+        evidence.record_change(
+            self.root, ref, change(changedPaths=[{'path': 'ui/app.tsx'}]),
+            policy=CUSTOM_POLICY)
+        attempt = self.attempt(ref)
+        summary = attempt['evidence']['change']['summary']
+        self.assertEqual(summary['restartScope'], 'ui-restart')
+        self.assertEqual(summary['deliveryHint']['ruleIds'], ['ui-runtime'])
+        self.assertEqual(summary['deliveryHint']['checklist'], ['重启 UI', '实机复核'])
+        report = evidence.status(self.root, ref['taskKey'], policy=CUSTOM_POLICY)
+        ready_attempt = report['attempts'][0]
+        self.assertEqual(ready_attempt['restartScope'], 'ui-restart')
+        self.assertEqual(ready_attempt['deliveryHint']['e2eLevel'], 'required')
+        self.assertEqual(ready_attempt['completion']['restartScope'], 'ui-restart')
+
+    def test_pure_docs_change_reports_no_restart_even_with_runtime_rules(self):
+        ref = self.running()
+        evidence.record_change(
+            self.root, ref, change(changedPaths=[{'path': 'design/note.md'}]),
+            policy=CUSTOM_POLICY)
+        summary = self.attempt(ref)['evidence']['change']['summary']
+        self.assertEqual(summary['restartScope'], 'none')
+        self.assertTrue(summary['deliveryHint']['offlineOnly'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -31,15 +31,16 @@ class CenterTests(OpsCase):
         ops.request_decision(case.root, 'attempt-1', question='Which design?',
                              options=['a', 'b'], valid_until=NOW + 1000, at=self.at)
 
-    def ledger_review_ready(self, attempt='attempt-1', **change_fields):
+    def ledger_review_ready(self, attempt='attempt-1', policy=None, **change_fields):
         """A ReadyForReview attempt that exists only in the ledger."""
         ref = self.ledger_attempt(attempt, state='Running')
         lifecycle.record_worktree(self.root, ref, {'result': {'worktree': {
             'id': 'wt-%s' % attempt, 'path': '/tmp/wt-%s' % attempt,
             'branch': 'b', 'head': 'd' * 40}}})
-        evidence.record_change(self.root, ref, change(attempt=attempt, **change_fields))
+        evidence.record_change(self.root, ref, change(attempt=attempt, **change_fields),
+                               policy=policy)
         evidence.record_verification(self.root, ref, verification())
-        evidence.submit_for_review(self.root, ref)
+        evidence.submit_for_review(self.root, ref, policy=policy)
         return ref
 
     def confirm(self, scope, **overrides):
@@ -226,6 +227,34 @@ class CenterTests(OpsCase):
         item = self.call()['items'][0]
         self.assertEqual(item['kind'], 'review')
         self.assertEqual(item['verificationCommand'], 'tests/run_offline.sh')
+
+    def test_ready_for_review_and_delivery_expose_project_restart_hint(self):
+        policy = {
+            'restartRules': [{
+                'id': 'orca-runtime',
+                'paths': ['orca/'],
+                'restartScope': 'orca-gui',
+                'restartLevel': 'required',
+                'e2eLevel': 'required',
+                'afterMerge': True,
+                'targets': ['orca-gui'],
+                'hint': '合并后重启 Orca GUI',
+                'checklist': ['运行隔离 E2E', '合并后重启 Orca GUI'],
+            }],
+        }
+        self.ledger_review_ready(
+            risk='low', policy=policy,
+            changedPaths=[{'path': 'orca/src/renderer/app.tsx'}])
+        item = self.call()['items'][0]
+        self.assertEqual(item['kind'], 'review')
+        self.assertEqual(item['restartScope'], 'orca-gui')
+        self.assertEqual(item['deliveryHint']['ruleIds'], ['orca-runtime'])
+        self.assertEqual(item['deliveryHint']['e2eLevel'], 'required')
+        accepted = self.call('review', id=item['id'], verdict='accepted')['items'][0]
+        self.assertEqual(accepted['kind'], 'delivery')
+        self.assertEqual(accepted['delivery']['restartScope'], 'orca-gui')
+        self.assertEqual(accepted['delivery']['deliveryHint']['checklist'],
+                         ['运行隔离 E2E', '合并后重启 Orca GUI'])
 
     def test_ledger_only_review_accept_reaches_delivery(self):
         ref = self.ledger_review_ready(risk='low')

@@ -852,11 +852,15 @@ def _delivery(entry, attempt, head):
         worktree_id = ledger_id if ledger_id == scheduler_id else ''
     elif ledger_id or scheduler_id:
         worktree_id = ledger_id or scheduler_id
+    change_summary = ((attempt.get('evidence') or {}).get('change') or {}).get('summary') or {}
+    hint = ops.summary_delivery_hint(change_summary)
     return {
         'taskKey': entry.get('taskKey') or '',
         'attemptId': attempt.get('attemptId') or '',
         'worktreeId': worktree_id,
         'reviewedHead': review_summary.get('reviewedHeadSha') or head or '',
+        'restartScope': hint['restartScope'],
+        'deliveryHint': hint,
     }
 
 
@@ -910,6 +914,9 @@ def _item(root, entry, status, revision, at):
                 if ready['attemptId'] == attempt['attemptId'] and ready['gates']['readyForReview']['ok']:
                     item['kind'] = 'review'
                     item['verificationCommand'] = ops._latest_verification_summary(ready, head)['command']
+                    hint = ops.summary_delivery_hint(change)
+                    item['restartScope'] = hint['restartScope']
+                    item['deliveryHint'] = hint
             except (ValueError, OSError):
                 item['reason'] = 'evidence_unavailable'
     elif entry['state'] == 'Accepted':

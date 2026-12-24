@@ -433,9 +433,9 @@ class BaselineReproductionCase(unittest.TestCase):
         self._git('commit', '-qm', message)
 
     def _verdict(self, observed, current, mechanism='launch_command_ineffective',
-                 repo_path=None, include_repo_path=True):
+                 repo_path=None, include_repo_path=True, extra_config=None):
         config = {'baselines': {'example/project': {'baselineSha': current}},
-                  'host': None}
+                  'host': None, **(extra_config or {})}
         meta = {'repo': 'example/project'}
         if include_repo_path:
             meta['repoPath'] = str(repo_path or self.repo)
@@ -467,6 +467,22 @@ class BaselineReproductionCase(unittest.TestCase):
                                         include_repo_path=False))
         self.assertIsNone(self._verdict(self.sha1, self.head,
                                         repo_path=self.root / 'missing'))
+
+    def test_project_injected_mechanism_paths_override_defaults(self):
+        injected = {'mechanismPaths': {'launch_command_ineffective': ['other.txt'],
+                                       'custom_mechanism': ['other.txt']}}
+        # Default swarm-orca mapping watches the launch script, so head..fix
+        # (which only changed launch_delivery.py) is not reproducible; a
+        # project mapping that watches other.txt ignores that change.
+        self.assertIs(self._verdict(self.head, self.fix), False)
+        self.assertIs(self._verdict(self.head, self.fix, extra_config=injected), True)
+        # A mechanism absent from swarm-orca's defaults becomes usable when
+        # the project injects paths for it.
+        self.assertIsNone(self._verdict(self.head, self.fix,
+                                        mechanism='custom_mechanism'))
+        self.assertIs(self._verdict(self.head, self.fix,
+                                    mechanism='custom_mechanism',
+                                    extra_config=injected), True)
 
     def test_two_historical_baselines_admit_draft_worthy(self):
         rows = [row for row in failures.fixture_dataset()

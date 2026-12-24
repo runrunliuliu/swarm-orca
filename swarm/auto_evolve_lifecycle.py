@@ -19,6 +19,8 @@ import re
 import time
 from pathlib import Path
 
+import auto_evolve_project_policy as project_policy
+
 SCHEMA_VERSION = 1
 
 STATES = (
@@ -1017,7 +1019,7 @@ def _fold(task_dir, events, attempt_id):
     return record
 
 
-def verification_satisfied(docs_only, run):
+def verification_satisfied(docs_only, run, policy=None):
     """A passed run, or a docs-only change's not-applicable/empty-selection run."""
     if not isinstance(run, dict):
         return False
@@ -1029,14 +1031,12 @@ def verification_satisfied(docs_only, run):
         return True
     if not docs_only:
         return False
-    # An empty run_blast selection exits 2 before any module starts; only a
-    # change with no code paths may treat that as "nothing applicable to run".
-    command = run.get('command') or ''
-    return (run.get('exitCode') == 2 and 'run_blast.sh' in command
-            and '--range' in command)
+    # The configured empty-selection probe's exit code means "nothing
+    # applicable to run" only for a change with no code paths.
+    return project_policy.empty_selection_matches(run, policy)
 
 
-def _completion(record):
+def _completion(record, policy=None):
     change = record['evidence']['change']
     change_sha = (change or {}).get('summary', {}).get('headSha')
     docs_only = bool((change or {}).get('summary', {}).get('docsOnly'))
@@ -1046,8 +1046,8 @@ def _completion(record):
     if change_sha is None:
         verification = 'missing'
     elif for_change:
-        verification = ('passed' if verification_satisfied(docs_only, for_change[-1]['summary'])
-                        else 'failed')
+        verification = ('passed' if verification_satisfied(
+            docs_only, for_change[-1]['summary'], policy) else 'failed')
     else:
         verification = 'stale' if verifications else 'missing'
     review = record['evidence']['review']
@@ -1080,7 +1080,7 @@ def _human(record):
             'source': source}
 
 
-def read_attempts(root, task_key_value):
+def read_attempts(root, task_key_value, policy=None):
     task_dir = _existing_task_dir(root, task_key_value)
     events = _events(task_dir)
     attempts = []
@@ -1090,7 +1090,7 @@ def read_attempts(root, task_key_value):
             if any(row['attemptId'] == attempt_id for row in attempts):
                 continue
             record = _fold(task_dir, events, attempt_id)
-            record['completion'] = _completion(record)
+            record['completion'] = _completion(record, policy)
             record['humanInterventions'] = _human(record)
             opening = record['quota']['opening']
             closing = record['quota']['closing']
@@ -1104,13 +1104,13 @@ def read_attempts(root, task_key_value):
     return attempts
 
 
-def status(root, task_key_value):
+def status(root, task_key_value, policy=None):
     task_dir = _existing_task_dir(root, task_key_value)
     task = _read(task_dir / 'task.json')
     claim = _read(task_dir / 'claim.json') if (task_dir / 'claim.json').exists() else None
     hold = (_read(task_dir / 'manual-hold.json')
             if (task_dir / 'manual-hold.json').exists() else None)
-    attempts = read_attempts(root, task_key_value)
+    attempts = read_attempts(root, task_key_value, policy)
     diagnostics = []
     if claim is not None:
         holder = next((row for row in attempts if row['attemptId'] == claim.get('attemptId')),

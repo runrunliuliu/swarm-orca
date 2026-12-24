@@ -702,10 +702,12 @@ def current_baseline(repo, meta, config):
     return value if isinstance(value, str) and SHA40.fullmatch(value) else None
 
 
-# Repo-relative path prefixes whose change can plausibly fix or mask each
-# verified mechanism. The ancestor check diffs only this controlled set: a
-# mechanism missing from the table can never be promoted across baselines and
-# stays fail-closed (None -> baseline_reproduction_unverified).
+# swarm-orca self-diagnostic defaults: repo-relative path prefixes whose change
+# can plausibly fix or mask each verified mechanism. The ancestor check diffs
+# only this controlled set. Another project injects its own mapping through
+# config `mechanismPaths` (mechanism -> list of repo-relative prefixes); a
+# mechanism missing from both never promotes across baselines and stays
+# fail-closed (None -> baseline_reproduction_unverified).
 _DELIVERY_PATHS = (
     'swarm/skills/auto-evolve/',
     'swarm/auto_evolve_lifecycle.py',
@@ -799,6 +801,18 @@ def _ancestor_reproduction(repo_path, observed, current, paths):
     return False if changed else True
 
 
+def _mechanism_paths(mechanism, config):
+    """Project-injected mechanism path prefixes, else swarm-orca defaults."""
+    injected = (config or {}).get('mechanismPaths') if isinstance(config, dict) else None
+    if isinstance(injected, dict) and mechanism in injected:
+        value = injected[mechanism]
+        if (isinstance(value, (list, tuple)) and value
+                and all(isinstance(item, str) and item for item in value)):
+            return tuple(value)
+        return None
+    return MECHANISM_PATHS.get(mechanism)
+
+
 def _reproduction_verdict(candidate, observed, current, meta, config, cache):
     """True/False/None for reproducibleOnBaseline; None stays fail-closed."""
     if not observed or not current:
@@ -808,7 +822,7 @@ def _reproduction_verdict(candidate, observed, current, meta, config, cache):
     if not (isinstance(observed, str) and isinstance(current, str)
             and SHA40.fullmatch(observed) and SHA40.fullmatch(current)):
         return None
-    paths = MECHANISM_PATHS.get(candidate.get('mechanism'))
+    paths = _mechanism_paths(candidate.get('mechanism'), config)
     if not paths:
         return None
     repo = candidate.get('repo') or meta.get('repo')

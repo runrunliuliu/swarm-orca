@@ -1513,6 +1513,22 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
         self.assertEqual(single['decision']['mode'], 'single')
         self.assertIsNone(single['prompt'])
 
+    def test_project_policy_customizes_coordinator_skill_path(self):
+        facts = swarm_facts(
+            requires_parallel_roles=True,
+            projectPolicy={'coordinatorSkillPath': 'skills/coord/COORDINATOR.md'},
+        )
+        plan = launch_mode.plan_launch(facts, swarm_authorization())
+        self.assertEqual(plan['decision']['mode'], 'swarm')
+        self.assertIn('skills/coord/COORDINATOR.md', plan['prompt'])
+        self.assertNotIn('swarm/skills/swarm-orchestration/SKILL.md', plan['prompt'])
+
+    def test_invalid_coordinator_skill_path_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'coordinatorSkillPath'):
+            launch_mode.build_swarm_prompt(
+                issue_url='https://github.com/e/p/issues/1', max_workers=4,
+                coordinator_skill_path='/absolute/SKILL.md')
+
     def test_cli_prints_json_verdict(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

@@ -5,7 +5,11 @@ it binds the host's newest hook row to the attempt's recorded live-turn
 baseline and answers ended/hold. Every hold reason is a distinct refusal —
 none of them may ever read as a settlement.
 """
+import json
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 import auto_evolve_completion as completion
 
@@ -231,6 +235,59 @@ class FirstTurnBaselineTests(unittest.TestCase):
                 (row(agentType='claude'), {'agent': 'codex'})):
             with self.subTest(evidence=evidence, kwargs=kwargs):
                 self.assertIsNone(self.baseline(evidence, **kwargs))
+
+
+class AssessDeliveryHintTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.repo = self.root / 'wt'
+        self.repo.mkdir()
+        for args in (('init', '-q'), ('config', 'user.email', 'test@example.com'),
+                     ('config', 'user.name', 'test')):
+            subprocess.run(['git', '-C', str(self.repo), *args], check=True)
+        (self.repo / 'README.md').write_text('base\n')
+        subprocess.run(['git', '-C', str(self.repo), 'add', '-A'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'commit', '-qm', 'base'], check=True)
+        self.base = subprocess.run(
+            ['git', '-C', str(self.repo), 'rev-parse', 'HEAD'],
+            capture_output=True, text=True, check=True).stdout.strip()
+        (self.repo / 'ui').mkdir()
+        (self.repo / 'ui' / 'app.tsx').write_text('render\n')
+        self.head = subprocess.run(
+            ['git', '-C', str(self.repo), 'rev-parse', 'HEAD'],
+            capture_output=True, text=True, check=True).stdout.strip()
+        self.archive = self.root / 'archive'
+        self.archive.mkdir()
+        (self.archive / 'verification.json').write_text(json.dumps([{
+            'command': 'tests/run_offline.sh --modules ui',
+            'cwd': str(self.repo), 'startedAt': 10, 'finishedAt': 20,
+            'exitCode': 0, 'passed': True, 'headSha': self.head,
+            'scope': 'targeted'}]))
+
+    def assess(self, policy=None):
+        return completion.assess(
+            self.repo, self.archive, self.base, at=30,
+            attempt_id='attempt-1', agent='pi', policy=policy)
+
+    def test_assess_derives_restart_scope_from_project_policy(self):
+        policy = {'restartRules': [{
+            'id': 'ui-runtime', 'paths': ['ui/'], 'restartScope': 'ui-restart',
+            'restartLevel': 'required', 'e2eLevel': 'required',
+            'afterMerge': True, 'targets': ['ui'],
+            'hint': '重启 UI 并实机复核', 'checklist': ['重启 UI']}]}
+        result = self.assess(policy)
+        self.assertEqual(result['verdict'], 'ready')
+        self.assertEqual(result['restartScope'], 'ui-restart')
+        self.assertEqual(result['deliveryHint']['ruleIds'], ['ui-runtime'])
+        self.assertEqual(result['deliveryHint']['checklist'], ['重启 UI'])
+
+    def test_assess_without_policy_keeps_compatible_default_hint(self):
+        result = self.assess()
+        self.assertEqual(result['verdict'], 'ready')
+        self.assertEqual(result['restartScope'], 'none')
+        self.assertEqual(result['deliveryHint']['ruleIds'], [])
 
 
 if __name__ == '__main__':

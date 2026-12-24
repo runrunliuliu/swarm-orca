@@ -28,6 +28,7 @@ from pathlib import Path
 import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_plan as planner
+import auto_evolve_project_policy as project_policy
 import auto_evolve_scheduler as scheduler
 
 SCHEMA_VERSION = 1
@@ -125,8 +126,8 @@ def _ledger_keys(root):
             if path.is_dir() and lifecycle.TASK_KEY.fullmatch(path.name)]
 
 
-def _ledger_reports(root):
-    return {key: lifecycle.status(root, key) for key in _ledger_keys(root)}
+def _ledger_reports(root, policy=None):
+    return {key: lifecycle.status(root, key, policy=policy) for key in _ledger_keys(root)}
 
 
 def _ledger_attempt(root, attempt_id, task_key=None):
@@ -459,20 +460,65 @@ def _latest_verification_summary(attempt, head_sha):
     return (entry or {}).get('summary')
 
 
-def _review_evidence(attempt, verdict, reviewed_head):
+def summary_delivery_hint(summary):
+    """The stored project delivery hint of a change summary, else the default."""
+    if isinstance(summary, dict):
+        hint = summary.get('deliveryHint')
+        if isinstance(hint, dict) and isinstance(hint.get('restartScope'), str):
+            return hint
+    return project_policy.delivery_hint([])
+
+
+def _change_delivery_hint(root, task_key, attempt, policy=None):
+    change = ((attempt or {}).get('evidence') or {}).get('change') or {}
+    summary = change.get('summary') or {}
+    if policy is None:
+        return summary_delivery_hint(summary)
+    if root is not None and task_key and change.get('path'):
+        try:
+            value = json.loads((Path(root) / 'ledger' / 'tasks' / task_key
+                                / change['path']).read_text())
+            paths = value.get('changedPaths')
+            if isinstance(paths, list):
+                return project_policy.delivery_hint(paths, policy)
+        except (OSError, ValueError, TypeError):
+            pass
+    return summary_delivery_hint(summary)
+
+
+def _delivery_hint_text(hint):
+    if not isinstance(hint, dict):
+        return ''
+    parts = []
+    if hint.get('hint'):
+        parts.append(str(hint['hint']))
+    elif hint.get('ruleIds') or hint.get('restartScope'):
+        parts.append('restartScope=%s' % hint.get('restartScope', 'none'))
+    if hint.get('e2eLevel') and hint.get('e2eLevel') != 'not-required':
+        parts.append('隔离E2E=%s' % hint['e2eLevel'])
+    if hint.get('checklist'):
+        parts.append('清单：' + '；'.join(str(item) for item in hint['checklist']))
+    return '；'.join(parts)
+
+
+def _review_evidence(attempt, verdict, reviewed_head, hint=None, policy=None):
     change = attempt['evidence']['change']
     summary = (change or {}).get('summary') or {}
     change_sha = summary.get('headSha')
     latest = _latest_verification_summary(attempt, change_sha) \
         if change_sha else None
-    return {'verdict': verdict, 'reviewedHeadSha': reviewed_head,
-            'changeSha': change_sha,
-            'verificationPassed': lifecycle.verification_satisfied(
-                bool(summary.get('docsOnly')), latest)}
+    evidence_doc = {'verdict': verdict, 'reviewedHeadSha': reviewed_head,
+                    'changeSha': change_sha,
+                    'verificationPassed': lifecycle.verification_satisfied(
+                        bool(summary.get('docsOnly')), latest, policy=policy)}
+    if hint is not None:
+        evidence_doc['restartScope'] = hint['restartScope']
+        evidence_doc['deliveryHint'] = hint
+    return evidence_doc
 
 
 def record_review(state_dir, attempt_id, *, verdict, reviewer, reviewed_head,
-                  notes=None, task_key=None, at=None):
+                  notes=None, task_key=None, at=None, policy=None):
     """Register an Accepted/Rejected review on both stores, once.
 
     The ledger gate (current head, latest verification still passed) runs
@@ -507,7 +553,8 @@ def record_review(state_dir, attempt_id, *, verdict, reviewer, reviewed_head,
         ledger_result = evidence.record_review(
             root, _ref(ctx['taskKey'], attempt_id),
             {'verdict': verdict, 'reviewer': reviewer,
-             'reviewedHeadSha': reviewed_head, 'at': at, 'notes': notes}, at=at)
+             'reviewedHeadSha': reviewed_head, 'at': at, 'notes': notes},
+            at=at, policy=policy)
         _, lattempt = _ledger_attempt(root, attempt_id, ctx['taskKey'])
 
     scheduler_result = None
@@ -516,9 +563,12 @@ def record_review(state_dir, attempt_id, *, verdict, reviewer, reviewed_head,
             scheduler_result = {'attemptId': attempt_id, 'state': target,
                                 'duplicate': True}
         else:
+            hint = _change_delivery_hint(root, ctx['taskKey'], lattempt, policy)
             scheduler_result = store.settle(
                 attempt_id, target, reason='review_' + verdict,
-                evidence=_review_evidence(lattempt, verdict, reviewed_head), at=at)
+                evidence=_review_evidence(lattempt, verdict, reviewed_head, hint,
+                                          policy),
+                at=at)
     return _outcome(attempt_id, ctx, ledger=ledger_result,
                     scheduler_result=scheduler_result, verdict=verdict)
 
@@ -815,7 +865,7 @@ def rebind_runtime(state_dir, *, runtime_id, actor, reason, expected_repo,
 # --------------------------------------------------------- read-only views
 
 
-def collect_facts(state_dir, *, at=None):
+def collect_facts(state_dir, *, at=None, policy=None):
     """A fresh read-only snapshot for resume rechecks and operator review."""
     at = _resolve_at(at)
     root = state_root(state_dir)
@@ -827,10 +877,10 @@ def collect_facts(state_dir, *, at=None):
             'scheduler': {'present': store is not None,
                           'status': scheduler_status},
             'ledger': {'present': bool(_ledger_keys(root)),
-                       'tasks': _ledger_reports(root)}}
+                       'tasks': _ledger_reports(root, policy)}}
 
 
-def collect_status(state_dir):
+def collect_status(state_dir, *, policy=None):
     """Merge scheduler attempts and ledger tasks into one honest view.
 
     ``state`` prefers the scheduler row (the scheduling authority); when both
@@ -840,7 +890,7 @@ def collect_status(state_dir):
     root = state_root(state_dir)
     scheduler_status = (scheduler.SchedulerStore(root, read_only=True).status()
                         if (root / scheduler.STORE_RELATIVE).is_file() else None)
-    reports = _ledger_reports(root)
+    reports = _ledger_reports(root, policy)
 
     by_task = {}
     for row in (scheduler_status or {}).get('attempts') or []:
@@ -865,6 +915,8 @@ def collect_status(state_dir):
                                 'ledger': ledger_state})
         for item in report.get('diagnostics') or []:
             diagnostics.append({'taskKey': key, **item})
+        hint = _change_delivery_hint(root, key, lattempt, policy) \
+            if lattempt is not None else None
         entries.append({
             'taskKey': key,
             'issue': (srow or {}).get('issue', task.get('issue')),
@@ -884,6 +936,8 @@ def collect_status(state_dir):
                            'reservation': srow['reservation']}
                           if srow is not None else (lattempt or {}).get('occupancy')),
             'attemptCount': {'scheduler': len(rows), 'ledger': len(lattempts)},
+            **({'deliveryHint': hint, 'restartScope': hint['restartScope']}
+               if hint else {}),
         })
     return {'schemaVersion': SCHEMA_VERSION, 'stateDir': str(root),
             'scheduler': {'present': scheduler_status is not None,
@@ -1036,6 +1090,10 @@ def _entry_lines(entry, prs, at):
                 entry.get('taskKey'), verification_entry['path']))
         if evidence_dir:
             parts.append('变更证据 `%s`' % evidence_dir)
+        hint_text = _delivery_hint_text(summary_delivery_hint(
+            (change.get('summary') or {})))
+        if hint_text:
+            parts.append('离线验证已过，合并后交付提示：%s' % hint_text)
         if pr:
             parts.append(pr)
         return '- %s — %s' % (' · '.join(head), ' · '.join(parts))
@@ -1107,6 +1165,10 @@ def _entry_lines(entry, prs, at):
             parts.append('已合并 `%s`' % str((merge.get('summary') or {}).get('commit'))[:12])
         elif merged is False:
             parts.append('未合并')
+        change_summary = ((ledger.get('evidence') or {}).get('change') or {}).get('summary') or {}
+        hint_text = _delivery_hint_text(summary_delivery_hint(change_summary))
+        if hint_text:
+            parts.append('交付提示：%s' % hint_text)
         if pr:
             parts.append(pr)
         return '- %s — %s' % (' · '.join(head), ' · '.join(parts))
@@ -1124,7 +1186,7 @@ def _entry_lines(entry, prs, at):
     return '- %s — %s' % (' · '.join(head), ' · '.join(parts))
 
 
-def morning_report(state_dir, *, snapshot=None, at=None, status=None):
+def morning_report(state_dir, *, snapshot=None, at=None, status=None, policy=None):
     """Render the Markdown morning report; pure read, no writes.
 
     ``status`` lets a caller that already ran :func:`collect_status` reuse the
@@ -1137,7 +1199,7 @@ def morning_report(state_dir, *, snapshot=None, at=None, status=None):
     supplied plan snapshot actually links one.
     """
     at = _resolve_at(at)
-    status = status if status is not None else collect_status(state_dir)
+    status = status if status is not None else collect_status(state_dir, policy=policy)
     prs = _pull_request_index(snapshot)
     grouped = {name: [] for name, _ in REPORT_SECTIONS}
     for entry in status['tasks']:

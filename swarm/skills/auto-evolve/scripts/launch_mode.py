@@ -145,6 +145,19 @@ def decide_launch_mode(
     }
 
 
+def _coordinator_skill_path(policy: Any, override: Any) -> str:
+    candidate = override
+    if candidate is None and isinstance(policy, Mapping):
+        candidate = policy.get('coordinatorSkillPath')
+    if candidate is None:
+        return SWARM_COORDINATOR_SKILL_PATH
+    if (not isinstance(candidate, str) or not candidate.strip()
+            or candidate.strip().startswith('/')
+            or '..' in candidate.strip().split('/')):
+        raise ValueError('coordinatorSkillPath must be a non-empty relative path')
+    return candidate.strip()
+
+
 def build_swarm_prompt(
     *,
     issue_url: str,
@@ -154,6 +167,8 @@ def build_swarm_prompt(
     budget: Any = UNLIMITED_BUDGET,
     write_scope: str = 'worktree',
     merge_deploy: bool = False,
+    coordinator_skill_path: Optional[str] = None,
+    policy: Optional[Mapping[str, Any]] = None,
 ) -> str:
     """Build the first prompt for a Coordinator launch with an explicit, unattended policy.
 
@@ -174,6 +189,7 @@ def build_swarm_prompt(
         raise ValueError('write_scope must be "worktree"')
     if merge_deploy is not False:
         raise ValueError('merge_deploy must be false')
+    skill_path = _coordinator_skill_path(policy, coordinator_skill_path)
 
     location = ''
     if isinstance(repo_path, str) and repo_path.strip():
@@ -186,7 +202,7 @@ def build_swarm_prompt(
         else f'预算：{budget}（用户已授权）。'
     )
     lines = [
-        f'以 Swarm Coordinator 模式开始工作；先完整读取 {SWARM_COORDINATOR_SKILL_PATH} 再动手。',
+        f'以 Swarm Coordinator 模式开始工作；先完整读取 {skill_path} 再动手。',
         f'目标：{issue_url.strip()}{location}。',
         f'max_workers={workers}；含审查、集成、嵌套与讨论用 agent，不另开 Run 绕过该上限。',
         budget_line,
@@ -213,6 +229,7 @@ def plan_launch(
             budget=decision['policy']['budget'],
             write_scope=decision['policy']['write_scope'],
             merge_deploy=decision['policy']['merge_deploy'],
+            policy=facts.get('projectPolicy'),
         )
     return {'decision': decision, 'prompt': prompt}
 
