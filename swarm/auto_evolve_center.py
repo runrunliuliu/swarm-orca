@@ -14,6 +14,7 @@ import auto_evolve_goals as goals_module
 import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
 import auto_evolve_plan as planner
+import auto_evolve_project_policy as project_policy
 import auto_evolve_scheduler as scheduler
 from auto_evolve_ops import require
 
@@ -852,15 +853,31 @@ def _delivery(entry, attempt, head):
         worktree_id = ledger_id if ledger_id == scheduler_id else ''
     elif ledger_id or scheduler_id:
         worktree_id = ledger_id or scheduler_id
+    change_summary = ((attempt.get('evidence') or {}).get('change') or {}).get('summary') or {}
+    hint = (entry.get('deliveryHint')
+            if isinstance(entry.get('deliveryHint'), dict)
+            else ops.summary_delivery_hint(change_summary))
     return {
         'taskKey': entry.get('taskKey') or '',
         'attemptId': attempt.get('attemptId') or '',
         'worktreeId': worktree_id,
         'reviewedHead': review_summary.get('reviewedHeadSha') or head or '',
+        'restartScope': hint['restartScope'],
+        'deliveryHint': hint,
     }
 
 
-def _item(root, entry, status, revision, at):
+def _policy_for_root(root, *, launch_file_path=None, host_config_path=None,
+                     single_root=False):
+    """Resolve one project's policy without bleeding across stateDirs."""
+    policy = project_policy.configured_for_state_dir(
+        root, launch_file_path if single_root else None)
+    if policy is None and single_root:
+        return project_policy.for_host(root, host_config_path)
+    return policy
+
+
+def _item(root, entry, status, revision, at, *, policy=None):
     attempt = entry['ledger'] or {}
     row = entry['scheduler'] or {}
     auth = status.get('authorization') or {}
@@ -906,10 +923,16 @@ def _item(root, entry, status, revision, at):
     if entry['state'] == 'ReadyForReview':
         if head and change.get('risk') == 'low':
             try:
-                ready = evidence.status(root, entry['taskKey'])['attempts'][-1]
+                ready = evidence.status(
+                    root, entry['taskKey'], policy=policy)['attempts'][-1]
                 if ready['attemptId'] == attempt['attemptId'] and ready['gates']['readyForReview']['ok']:
                     item['kind'] = 'review'
                     item['verificationCommand'] = ops._latest_verification_summary(ready, head)['command']
+                    hint = (entry.get('deliveryHint')
+                            if isinstance(entry.get('deliveryHint'), dict)
+                            else ops.summary_delivery_hint(change))
+                    item['restartScope'] = hint['restartScope']
+                    item['deliveryHint'] = hint
             except (ValueError, OSError):
                 item['reason'] = 'evidence_unavailable'
     elif entry['state'] == 'Accepted':
@@ -987,8 +1010,17 @@ def _global_stop_resumable(code, reason, auth, at):
                 and reason == scheduler.RUNTIME_MISMATCH_STOP_REASON)
 
 
-def _snapshot(roots, history, at, *, runtime_id=None, launch=None):
-    sources = [(root, ops.collect_status(root)) for root in roots]
+def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
+              launch_file_path=None, host_config_path=None):
+    single_root = len(roots) == 1
+    policies_by_root = {
+        root: _policy_for_root(
+            root, launch_file_path=launch_file_path,
+            host_config_path=host_config_path, single_root=single_root)
+        for root in roots
+    }
+    sources = [(root, ops.collect_status(root, policy=policies_by_root[root]))
+               for root in roots]
     auth_by_root = {}
     for root, source in sources:
         status = source['scheduler']['status'] or {}
@@ -1049,7 +1081,8 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None):
                 if event.get('scope') in ('project', 'all', 'deny')]
     for root, source in sources:
         for entry in source['tasks']:
-            item = _item(root, entry, source['scheduler']['status'] or {}, revision, at)
+            item = _item(root, entry, source['scheduler']['status'] or {},
+                         revision, at, policy=policies_by_root[root])
             row = entry['scheduler'] or {}
             attempt = entry['ledger'] or {}
             targets[item['id']] = (root, row.get('attemptId') or attempt.get('attemptId'),
@@ -1060,7 +1093,8 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None):
         # A report failure must not take down the whole snapshot; the overview
         # simply shows no morning-report section for that root.
         try:
-            markdown = ops.morning_report(root, at=at, status=source)
+            markdown = ops.morning_report(
+                root, at=at, status=source, policy=policies_by_root[root])
         except (ValueError, OSError, KeyError, TypeError):
             continue
         auth = ((source['scheduler']['status'] or {}).get('authorization')) or {}
@@ -1211,10 +1245,13 @@ def _matching(policies, key, grant, at):
 
 
 def _apply(roots, request, history, now, *, runtime_id=None,
-           expected_provider_identity=None, host_config_path=None, launch=None):
+           expected_provider_identity=None, host_config_path=None, launch=None,
+           launch_file_path=None):
     at = now()
-    view, targets, grants = _snapshot(roots, history, at,
-                                    runtime_id=runtime_id, launch=launch)
+    single_root = len(roots) == 1
+    view, targets, grants = _snapshot(
+        roots, history, at, runtime_id=runtime_id, launch=launch,
+        launch_file_path=launch_file_path, host_config_path=host_config_path)
     action = request['action']
     policies = view['policies']
     if action == 'revoke':
@@ -1465,8 +1502,11 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         item = items.get(request['id'])
         require(item and item['kind'] == 'review', 'stale_review')
         root, attempt, _ = targets[item['id']]
+        policy = _policy_for_root(
+            root, launch_file_path=launch_file_path,
+            host_config_path=host_config_path, single_root=single_root)
         ops.record_review(root, attempt, verdict=request['verdict'], reviewer='operator',
-                          reviewed_head=item['head'], at=at)
+                          reviewed_head=item['head'], at=at, policy=policy)
         return None
 
     decisions = [item for item in items.values() if item['kind'] == 'decision']
@@ -1514,14 +1554,17 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         # Re-read each task independently; a stale sibling never borrows a good check.
         at = now()
         root, attempt, grant = targets[original['id']]
-        source = ops.collect_status(root)
+        policy = _policy_for_root(
+            root, launch_file_path=launch_file_path,
+            host_config_path=host_config_path, single_root=single_root)
+        source = ops.collect_status(root, policy=policy)
         entry = next((e for e in source['tasks']
                       if (e['scheduler'] or {}).get('attemptId') == attempt), None)
         if not entry:
             outcomes[original['id']] = 'missing'
             continue
         item = _item(root, entry, source['scheduler']['status'] or {},
-                     _digest(sorted(grants), len(history)), at)
+                     _digest(sorted(grants), len(history)), at, policy=policy)
         if item['id'] != original['id']:
             outcomes[original['id']] = 'changed'
             continue
@@ -1639,7 +1682,8 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
     writing = action not in ('snapshot', 'pause')
     if not writing and not path.exists():
         return _snapshot(roots, [], now(), runtime_id=runtime_id,
-                         launch=launch)[0]
+                         launch=launch, launch_file_path=launch_file_path,
+                         host_config_path=host_config_path)[0]
     event = None
     with closing(sqlite3.connect(path)) as db, db:
         if writing:
@@ -1653,12 +1697,14 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
                 expected_provider_identity=expected_provider_identity,
                 host_config_path=host_config_path,
                 launch=launch,
+                launch_file_path=launch_file_path,
             )
             if event:
                 db.execute('INSERT INTO history VALUES (?)', (json.dumps(event),))
                 history.append(event)
         snapshot = _snapshot(roots, history, now(), runtime_id=runtime_id,
-                           launch=launch)[0]
+                           launch=launch, launch_file_path=launch_file_path,
+                           host_config_path=host_config_path)[0]
     if isinstance(event, dict) and isinstance(event.get('outcomes'), dict):
         # Decide receipt (#394): the renderer shows the per-item verdict instead
         # of guessing from the post-submit snapshot. deny/policy events carry

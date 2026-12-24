@@ -58,6 +58,38 @@ class RecordCliTests(LifecycleCase):
         self.assertEqual(attempt['completion']['review'], 'accepted')
         self.assertIs(attempt['completion']['merged'], False)
 
+    def test_state_dir_policy_enables_non_swarm_docs_and_empty_selection(self):
+        import auto_evolve_project_policy as project_policy
+
+        custom = {
+            'docsOnlyRoots': ['guides/'],
+            'emptySelection': {'exitCode': 5, 'commandContains': ['pytest', '--collect-only']},
+        }
+        project_policy.save_for_state_dir(self.root, custom)
+        ref = self.running()
+        code, _, err = self.run_cli(*self.common(
+            'record-change', ref,
+            evidence=self.evidence_file(
+                'change.json', change(changedPaths=[{'path': 'guides/setup.md'}]))))
+        self.assertEqual(code, 0, err)
+        code, _, err = self.run_cli(*self.common(
+            'record-verification', ref,
+            evidence=self.evidence_file(
+                'verification.json',
+                verification(command='pytest --collect-only', exitCode=5, passed=False))))
+        self.assertEqual(code, 0, err)
+        code, out, err = self.run_cli(*self.common('submit-for-review', ref))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)['attempts'][0]['state'], 'ReadyForReview')
+        code, out, err = self.run_cli(*self.common(
+            'record-review', ref, verdict='accepted', reviewer='reviewer',
+            reviewed_head='c' * 40))
+        self.assertEqual(code, 0, err)
+        attempt = json.loads(out)['attempts'][0]
+        self.assertEqual(attempt['state'], 'Accepted')
+        self.assertEqual(attempt['completion']['verification'], 'passed')
+        self.assertTrue(attempt['gates']['accepted']['ok'])
+
     def test_missing_verification_exits_nonzero_and_keeps_state(self):
         ref = self.running()
         self.assertEqual(self.run_cli(*self.common(

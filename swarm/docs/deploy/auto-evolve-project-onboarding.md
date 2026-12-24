@@ -109,7 +109,8 @@ chmod 700 "$PRIVATE_DIR" "$PRIVATE_DIR/state" "$PRIVATE_DIR/work" "$PRIVATE_DIR/
   "baseRef": "origin/main",
   "workDir": "<PRIVATE_DIR>/work",
   "archiveDir": "<PRIVATE_DIR>/archive",
-  "startupPrompt": "请完成下方指定的 GitHub Issue。先核验当前 worktree（确认非主检出、基于指定 Base SHA）并阅读仓库 AGENTS.md 与冻结简报 issue-brief.md。\n验证要求：仅在当前 worktree 内改动并运行覆盖变更的最小定向测试（<替换为本项目的定向测试命令与环境约束>）。\n收尾要求：在当前 worktree 分支提交最终 commit（确保 git status --porcelain 干净）；将 report.md、测试日志与 verification.json 写入下方 Archive directory 并做只读 SHA256 回读校验（严禁全局 sync）。严禁创建 PR、合并、推送、部署、重启服务、关闭 Issue 或挑选下一题。"
+  "startupPrompt": "请完成下方指定的 GitHub Issue。先核验当前 worktree（确认非主检出、基于指定 Base SHA）并阅读仓库 AGENTS.md 与冻结简报 issue-brief.md。\n验证要求：仅在当前 worktree 内改动并运行覆盖变更的最小定向测试（<替换为本项目的定向测试命令与环境约束>）。\n收尾要求：在当前 worktree 分支提交最终 commit（确保 git status --porcelain 干净）；将 report.md、测试日志与 verification.json 写入下方 Archive directory 并做只读 SHA256 回读校验（严禁全局 sync）。严禁创建 PR、合并、推送、部署、重启服务、关闭 Issue 或挑选下一题。",
+  "projectPolicy": { "<按下方 3.4 声明的项目级验证/交付策略>": "省略则该字段使用向后兼容默认值" }
 }
 ```
 
@@ -138,6 +139,74 @@ chmod 700 "$PRIVATE_DIR" "$PRIVATE_DIR/state" "$PRIVATE_DIR/work" "$PRIVATE_DIR/
 ```
 
 > `agent` 目前支持 `antigravity`（调用 `agy` CLI）或 `codex`（调用 `codex exec`）。
+
+### 3.4 项目策略 `projectPolicy`（平台通用能力 vs 项目特有策略）
+
+Auto Evolve 的平台通用能力**不内置任何项目的路径或测试命令作为唯一实现**：通用模块
+`auto_evolve_evidence.py`、`auto_evolve_lifecycle.py`、`auto_evolve_completion.py`、
+`auto_evolve_ops.py`、`auto_evolve_center.py`、`auto_evolve_cli.py`、`auto_evolve_record.py`、
+`launch_mode.py` 都优先读取项目策略，缺省时回退安全默认值（保持旧行为）。项目特有规则按项目
+`stateDir` 隔离：可写在项目 `launch.json` 的 `projectPolicy` 字段（`tick --execute` 会同步到
+`<stateDir>/project-policy.json`），或直接放在 `<stateDir>/project-policy.json`；单项目场景下也可
+在 `auto-evolve-host.json` 顶层 `projectPolicy` 作为回退，仅当宿主配置中的绝对路径 `stateDir` 解析到当前项目时生效。多项目 Center 严格按各自
+`<stateDir>/project-policy.json` 解析，互不串味；CLI 与 Record 工具默认读取对应
+`<stateDir>/project-policy.json`，也支持 `--policy-file` 显式覆盖。新项目只需声明配置，不需要
+修改平台源码。
+
+```json
+{
+  "schemaVersion": 1,
+  "docsOnlyRoots": ["docs/", "docs-site/"],
+  "emptySelection": {
+    "exitCode": 2,
+    "commandContains": ["run_blast.sh", "--range"]
+  },
+  "coordinatorSkillPath": "swarm/skills/swarm-orchestration/SKILL.md",
+  "restartRules": [
+    {
+      "id": "example-runtime",
+      "paths": ["src/"],
+      "restartScope": "example-gui",
+      "restartLevel": "required",
+      "e2eLevel": "required",
+      "afterMerge": true,
+      "targets": ["example-gui"],
+      "hint": "涉及运行时：需隔离 E2E，合并后重启并实机复核。",
+      "checklist": ["运行隔离 E2E", "合并后重启目标运行时"]
+    }
+  ],
+  "defaultDelivery": {
+    "restartScope": "none",
+    "restartLevel": "none",
+    "e2eLevel": "not-required",
+    "afterMerge": false,
+    "targets": [],
+    "hint": "",
+    "checklist": []
+  }
+}
+```
+
+| 字段 | 语义 |
+| --- | --- |
+| `docsOnlyRoots` | 纯文档根目录前缀列表；每个目录前缀**必须以 `/` 结尾**，仓库根目录的 `*.md` 始终视为文档。纯文档改动允许 `not-applicable` 验证或空选择探针；混合改动中的单个文档路径也不会触发 `restartRules` |
+| `emptySelection` | 允许空选择的定向测试命令规则：`exitCode` 与命令必须同时包含的 `commandContains` 片段；设为 `null` 可禁用空选择放行。缺省保持历史 `run_blast.sh --range` 退出码 2 的规则 |
+| `coordinatorSkillPath` | swarm 模式首轮 prompt 要求先读取的 Coordinator 技能路径 |
+| `restartRules` | 按 `changedPaths` 匹配的验证/重启提示规则；`paths` 支持目录前缀（末尾 `/`）、glob 或精确路径，按声明顺序每路径取首个命中规则，多路径命中会聚合且主 `restartScope` 按规则声明顺序（优先级）确定，不依赖路径输入顺序。字段：`restartScope`（交付提示标识）、`restartLevel`（`none`/`suggested`/`required`）、`e2eLevel`（`not-required`/`suggested`/`required`）、`afterMerge`、`targets`、`hint`、`checklist` |
+| `defaultDelivery` | 未命中任何规则（含纯文档改动）时使用的交付提示 |
+
+纯文档改动始终使用 `defaultDelivery`，不会命中代码路径规则。结算与展示层会把派生结果写入
+change 证据摘要的 `restartScope` / `deliveryHint`：`ReadyForReview` 视图、晨报待审与已接受
+条目以及交付摘要都会标出“离线验证已过，合并后需执行哪类重启/实机复核”；开发 Agent 的启动
+prompt 在策略存在重启规则时会要求在交付报告附上对应清单，但**仍然禁止自动合并、部署或重启宿主**。
+这些提示只是交付说明，不授予任何执行权限。
+
+`swarm-orca` 自身的策略样例见
+[auto-evolve-project-policy.swarm-orca.json](auto-evolve-project-policy.swarm-orca.json)
+（覆盖 `swarm/` 控制平面发布、`orca/` 运行时隔离 E2E + 合并后 GUI 重启、
+且 `orca/src/main/daemon/` 优先于 `orca/` 常规规则，命中合并后 Daemon 重启；纯文档走默认无重启）。
+`auto_evolve_live.py` 的 `MECHANISM_PATHS` 同样只是 `swarm-orca` 自身诊断的默认映射，
+其他项目可通过配置文件顶层 `mechanismPaths`（机制名 → 仓库相对路径前缀列表）注入自己的受控路径。
 
 ---
 

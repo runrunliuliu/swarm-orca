@@ -506,6 +506,39 @@ class TickTests(LifecycleCase):
         self.assertEqual(attempt['request']['goal']['rankingSource'], 'agent')
         self.assertEqual(attempt['request']['goal']['version'], 1)
 
+    def test_project_policy_adds_restart_checklist_requirement_to_prompt(self):
+        self.authorize()
+        self.config['projectPolicy'] = {'restartRules': [{
+            'id': 'runtime', 'paths': ['src/'], 'restartScope': 'runtime-restart',
+            'restartLevel': 'required', 'afterMerge': True,
+            'hint': '合并后重启运行时', 'checklist': ['重启运行时']}]}
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        _, params = self.brief_path()
+        prompt = params['startupPrompt']
+        self.assertIn('report.md 必须附上', prompt)
+        self.assertIn('不得自动合并、部署或重启宿主', prompt)
+        saved = tick.project_policy.state_policy_path(self.state)
+        self.assertTrue(saved.is_file())
+        self.assertEqual(tick.project_policy.load_file(saved)['restartRules'][0]['id'],
+                         'runtime')
+
+    def test_project_policy_config_comes_from_launch_then_host(self):
+        launch = self.root / 'launch-policy.json'
+        host = self.root / 'host-policy.json'
+        host.write_text(json.dumps({'stateDir': str(self.state),
+                                    'projectPolicy': {'docsOnlyRoots': ['host-docs/']}}))
+        launch.write_text(json.dumps({'projectPolicy': {'docsOnlyRoots': ['launch-docs/']}}))
+        args = SimpleNamespace(launch_file=str(launch), host_config=str(host),
+                               state_dir=str(self.state))
+        self.assertEqual(tick.project_policy_config(args)['docsOnlyRoots'],
+                         ['launch-docs/'])
+        launch.write_text(json.dumps({'startupPrompt': 'no policy'}))
+        self.assertEqual(tick.project_policy_config(args)['docsOnlyRoots'],
+                         ['host-docs/'])
+        args.state_dir = str(self.root / 'other-project')
+        self.assertEqual(tick.project_policy_config(args), tick.project_policy.default_policy())
+
     def brief_path(self):
         (params, _), = self.creates
         return Path(self.config['workDir']) / params['name'] / 'issue-brief.md', params

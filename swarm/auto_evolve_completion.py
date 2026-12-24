@@ -27,6 +27,7 @@ from pathlib import Path
 
 import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
+import auto_evolve_project_policy as project_policy
 
 VERIFICATION_NAME = 'verification.json'
 VERIFICATION_LIMIT = 64
@@ -303,7 +304,7 @@ def load_verifications(archive_dir):
     return [evidence.validate_verification(record) for record in records]
 
 
-def assess(worktree, archive_dir, base_ref, *, at, attempt_id, agent):
+def assess(worktree, archive_dir, base_ref, *, at, attempt_id, agent, policy=None):
     """One read-only completion assessment; never writes to either store.
 
     ``ready`` carries the change and normalized verification materials for the
@@ -326,23 +327,24 @@ def assess(worktree, archive_dir, base_ref, *, at, attempt_id, agent):
     except CompletionError as error:
         return {**result, 'verdict': 'unknown', 'reason': error.code,
                 'detail': error.detail}
+    hint = project_policy.delivery_hint(change['changedPaths'], policy)
+    result = {**result, 'headSha': change['headSha'], 'restartScope': hint['restartScope'],
+              'deliveryHint': hint}
     if change['worktreeCheck'] != 'verified':
-        return {**result, 'verdict': 'unknown', 'reason': 'worktree_mismatch',
-                'headSha': change['headSha']}
+        return {**result, 'verdict': 'unknown', 'reason': 'worktree_mismatch'}
     if not change['changedPaths']:
         return {**result, 'verdict': 'failed', 'reason': 'no_changes',
-                'headSha': change['headSha'], 'worktree': change['worktree']}
+                'worktree': change['worktree']}
     try:
         verifications = load_verifications(adir)
     except lifecycle.LifecycleError as error:
         return {**result, 'verdict': 'failed', 'reason': error.code,
-                'detail': error.detail, 'headSha': change['headSha']}
+                'detail': error.detail}
     except CompletionError as error:
         return {**result, 'verdict': 'failed', 'reason': error.code,
-                'detail': error.detail, 'headSha': change['headSha']}
+                'detail': error.detail}
     if not verifications:
-        return {**result, 'verdict': 'failed', 'reason': 'verification_missing',
-                'headSha': change['headSha']}
+        return {**result, 'verdict': 'failed', 'reason': 'verification_missing'}
     return {**result, 'verdict': 'ready', 'change': change,
-            'verifications': verifications, 'headSha': change['headSha'],
+            'verifications': verifications,
             'changedPathCount': len(change['changedPaths'])}

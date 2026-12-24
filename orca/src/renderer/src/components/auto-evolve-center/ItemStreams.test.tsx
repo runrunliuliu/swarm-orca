@@ -55,6 +55,25 @@ function makeReviewItem(overrides: Partial<AutoEvolveItem> = {}): AutoEvolveItem
 afterEach(cleanup)
 
 describe('ReviewStream', () => {
+  it('shows the project checklist before review', () => {
+    const item = makeReviewItem({
+      deliveryHint: {
+        restartScope: 'worker',
+        restartScopes: ['worker'],
+        restartLevel: 'required',
+        e2eLevel: 'suggested',
+        afterMerge: true,
+        targets: ['worker'],
+        hint: 'Restart after merge',
+        checklist: ['Check worker health'],
+        ruleIds: ['worker'],
+        offlineOnly: false
+      }
+    })
+    render(<ReviewStream model={makeModel()} items={[item]} />)
+    expect(screen.getByText('Check worker health')).toBeInTheDocument()
+  })
+
   it('enables Accept on a verified head even when resume checks fail', () => {
     // Review verdicts bind to the verified head, not to permission to resume:
     // baseline/authorization/budget may all be red and Accept stays live.

@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "docsOnlyRoots": [
+    "swarm/docs/",
+    "orca/docs/",
+    "docs/"
+  ],
+  "emptySelection": {
+    "exitCode": 2,
+    "commandContains": [
+      "run_blast.sh",
+      "--range"
+    ]
+  },
+  "coordinatorSkillPath": "swarm/skills/swarm-orchestration/SKILL.md",
+  "defaultDelivery": {
+    "restartScope": "none",
+    "restartLevel": "none",
+    "e2eLevel": "not-required",
+    "afterMerge": false,
+    "targets": [],
+    "hint": "纯文档或无运行时影响：离线验证通过后无需重启或实机复核。",
+    "checklist": []
+  },
+  "restartRules": [
+    {
+      "id": "orca-daemon",
+      "paths": [
+        "orca/src/main/daemon/"
+      ],
+      "restartScope": "orca-daemon",
+      "restartLevel": "required",
+      "e2eLevel": "required",
+      "afterMerge": true,
+      "targets": [
+        "orca-daemon"
+      ],
+      "hint": "涉及 Orca Daemon：离线验证外需隔离 E2E，合并后需重启 Orca Daemon 并实机复核。",
+      "checklist": [
+        "合并后重启 Orca Daemon",
+        "确认 daemon 启动日志无错误",
+        "实机复核本次 daemon 路径变更"
+      ]
+    },
+    {
+      "id": "orca-runtime",
+      "paths": [
+        "orca/"
+      ],
+      "restartScope": "orca-gui",
+      "restartLevel": "required",
+      "e2eLevel": "required",
+      "afterMerge": true,
+      "targets": [
+        "orca-gui"
+      ],
+      "hint": "涉及 Orca 客户端运行时/UI/IPC：离线验证外需隔离 E2E，合并后需重启 Orca GUI 并实机复核。",
+      "checklist": [
+        "运行隔离 E2E 验证",
+        "合并后重启 Orca GUI",
+        "实机复核本次 UI/IPC 变更"
+      ]
+    },
+    {
+      "id": "swarm-control-plane",
+      "paths": [
+        "swarm/"
+      ],
+      "restartScope": "control-plane-publish",
+      "restartLevel": "required",
+      "e2eLevel": "suggested",
+      "afterMerge": true,
+      "targets": [
+        "control-plane"
+      ],
+      "hint": "涉及 swarm 控制平面：离线验证通过后，合并后按控制平面发布流程更新产物并重连技能。",
+      "checklist": [
+        "按 control-plane-publish 流程发布控制平面产物",
+        "核对产物 pin 与技能重连结果"
+      ]
+    }
+  ]
+}

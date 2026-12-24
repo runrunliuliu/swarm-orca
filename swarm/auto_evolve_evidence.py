@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 import auto_evolve_lifecycle as lifecycle
+import auto_evolve_project_policy as project_policy
 
 SHA = re.compile(r'[0-9a-f]{40}')
 DIGEST = re.compile(r'[0-9a-f]{64}')
@@ -18,7 +19,7 @@ VERIFICATION_SCOPES = frozenset({'targeted', 'full', 'unknown', 'not-applicable'
 # Explicit allowlist by location: the documentation trees plus a top-level *.md.
 # Skills, profiles and generated indexes (swarm/AGENTS.md, swarm/ORIENTATION.md)
 # stay code paths even when their name ends in .md.
-DOCS_ONLY_ROOTS = ('swarm/docs/', 'docs/')
+DOCS_ONLY_ROOTS = project_policy.LEGACY_DOCS_ONLY_ROOTS
 LOG_DIGEST_LIMIT = 256 * 1024 * 1024
 
 
@@ -40,13 +41,12 @@ def _relative(value, code):
     return value
 
 
-def _docs_only_path(path):
-    return path.startswith(DOCS_ONLY_ROOTS) or ('/' not in path and path.endswith('.md'))
+def _docs_only_path(path, policy=None):
+    return project_policy.docs_only_path(path, policy)
 
 
-def docs_only(changed_paths):
-    return bool(changed_paths) and all(_docs_only_path(item['path'])
-                                       for item in changed_paths)
+def docs_only(changed_paths, policy=None):
+    return project_policy.docs_only(changed_paths, policy)
 
 
 def validate_change(value, attempt_id):
@@ -189,36 +189,39 @@ def _latest_for_head(runs, head_sha):
     return matching[-1] if matching else None
 
 
-def ready_for_review(change_value, runs):
+def ready_for_review(change_value, runs, policy=None):
     if change_value is None:
         return False, 'change_evidence_required'
     latest = _latest_for_head(runs, change_value['headSha'])
     if latest is None:
         return False, ('verification_stale' if runs else 'verification_missing')
     satisfied = lifecycle.verification_satisfied(
-        docs_only(change_value['changedPaths']), latest)
+        docs_only(change_value['changedPaths'], policy), latest, policy=policy)
     return (True, None) if satisfied else (False, 'verification_failed')
 
 
-def record_change(root, ref, value, *, at=None):
+def record_change(root, ref, value, *, at=None, policy=None):
     attempt = _attempt(root, ref)
     require(attempt['state'] in ('Running', 'Reconciling', 'Validating'),
             'change_state_not_allowed', attempt['state'])
     normalized = validate_change(value, ref['attemptId'])
+    hint = project_policy.delivery_hint(normalized['changedPaths'], policy)
     lifecycle.store_evidence(root, ref, 'change', normalized,
                              {'headSha': normalized['headSha'], 'baseSha': normalized['baseSha'],
                               'worktree': normalized['worktree'],
                               **({'risk': normalized['risk']} if 'risk' in normalized else {}),
                               'changedPathCount': len(normalized['changedPaths']),
-                              'docsOnly': docs_only(normalized['changedPaths'])}, at=at)
+                              'docsOnly': docs_only(normalized['changedPaths'], policy),
+                              'restartScope': hint['restartScope'],
+                              'deliveryHint': hint}, at=at)
     if attempt['state'] != 'Validating':
         lifecycle.transition(root, ref, 'Validating', reason='development_completed',
                              evidence={'changeSha': normalized['headSha'],
                                        'developmentCompleted': True}, at=at)
-    return status(root, ref['taskKey'])
+    return status(root, ref['taskKey'], policy=policy)
 
 
-def record_verification(root, ref, value, *, at=None):
+def record_verification(root, ref, value, *, at=None, policy=None):
     attempt = _attempt(root, ref)
     require(attempt['state'] in ('Running', 'Reconciling', 'Validating'),
             'verification_state_not_allowed', attempt['state'])
@@ -229,23 +232,23 @@ def record_verification(root, ref, value, *, at=None):
                               'exitCode': normalized['exitCode'],
                               'scope': normalized['scope'],
                               'command': normalized['command']}, at=at)
-    return status(root, ref['taskKey'])
+    return status(root, ref['taskKey'], policy=policy)
 
 
-def submit_for_review(root, ref, *, at=None):
+def submit_for_review(root, ref, *, at=None, policy=None):
     task_dir, attempt, change_value, change_summary, runs = _verified_attempt(root, ref)
     require(attempt['state'] == 'Validating', 'review_state_not_allowed', attempt['state'])
-    ok, code = ready_for_review(change_value, runs)
+    ok, code = ready_for_review(change_value, runs, policy)
     require(ok, code or 'verification_not_passed')
     latest = _latest_for_head(runs, change_summary['headSha'])
     lifecycle.transition(root, ref, 'ReadyForReview', reason='verification_passed',
                          evidence={'changeSha': change_summary['headSha'],
                                    'verificationSha': latest['headSha'],
                                    'verificationPassed': True}, at=at)
-    return status(root, ref['taskKey'])
+    return status(root, ref['taskKey'], policy=policy)
 
 
-def record_review(root, ref, value, *, at=None):
+def record_review(root, ref, value, *, at=None, policy=None):
     task_dir, attempt, change_value, change_summary, runs = _verified_attempt(root, ref)
     require(attempt['state'] == 'ReadyForReview', 'review_state_not_allowed', attempt['state'])
     normalized = validate_review(value)
@@ -253,7 +256,7 @@ def record_review(root, ref, value, *, at=None):
     require(normalized['reviewedHeadSha'] == change_summary['headSha'], 'review_stale')
     latest = _latest_for_head(runs, change_summary['headSha'])
     passed = lifecycle.verification_satisfied(
-        docs_only(change_value['changedPaths']), latest)
+        docs_only(change_value['changedPaths'], policy), latest, policy=policy)
     if normalized['verdict'] == 'accepted':
         require(passed, 'verification_not_passed')
     lifecycle.store_evidence(root, ref, 'review', normalized,
@@ -266,10 +269,10 @@ def record_review(root, ref, value, *, at=None):
                                    'reviewedHeadSha': normalized['reviewedHeadSha'],
                                    'changeSha': change_summary['headSha'],
                                    'verificationPassed': passed}, at=at)
-    return status(root, ref['taskKey'])
+    return status(root, ref['taskKey'], policy=policy)
 
 
-def record_merge(root, ref, value, *, at=None):
+def record_merge(root, ref, value, *, at=None, policy=None):
     attempt = _attempt(root, ref)
     normalized = validate_merge(value)
     reviewed = normalized.get('reviewedHeadSha')
@@ -286,11 +289,11 @@ def record_merge(root, ref, value, *, at=None):
     # State, prior-outcome and append are judged inside one task lock so an
     # unmerged -> merged progression cannot be raced or silently rewritten.
     lifecycle.store_merge_evidence(root, ref, normalized, at=at)
-    return status(root, ref['taskKey'])
+    return status(root, ref['taskKey'], policy=policy)
 
 
-def status(root, task_key_value):
-    report = lifecycle.status(root, task_key_value)
+def status(root, task_key_value, policy=None):
+    report = lifecycle.status(root, task_key_value, policy=policy)
     task_dir = root / 'ledger' / 'tasks' / task_key_value
     for attempt in report['attempts']:
         change = attempt['evidence']['change']
@@ -301,7 +304,13 @@ def status(root, task_key_value):
         verified_runs = []
         for entry in runs:
             verified_runs.append(_verified(task_dir, entry))
-        ok, code = ready_for_review(change_value, verified_runs)
+        ok, code = ready_for_review(change_value, verified_runs, policy)
+        hint = project_policy.delivery_hint(
+            (change_value or {}).get('changedPaths') or [], policy)
+        attempt['deliveryHint'] = hint
+        attempt['restartScope'] = hint['restartScope']
+        if isinstance(attempt.get('completion'), dict):
+            attempt['completion']['restartScope'] = hint['restartScope']
         review = attempt['evidence']['review']
         review_summary = _verified(task_dir, review)[1] if review else None
         accepted = bool(ok and review_summary and review_summary.get('verdict') == 'accepted'

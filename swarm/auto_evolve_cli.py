@@ -21,15 +21,21 @@ import auto_evolve_goals as goals
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
+import auto_evolve_project_policy as project_policy
 import auto_evolve_scheduler as scheduler
+
+
+def _policy(args):
+    return project_policy.configured_for_state_dir(
+        args.state_dir, policy_file=getattr(args, 'policy_file', None))
 
 
 def _run(args):
     command = args.command
     if command == 'status':
-        return ops.collect_status(args.state_dir)
+        return ops.collect_status(args.state_dir, policy=_policy(args))
     if command == 'facts':
-        return ops.collect_facts(args.state_dir, at=args.at)
+        return ops.collect_facts(args.state_dir, at=args.at, policy=_policy(args))
     if command == 'pause':
         return ops.pause(args.state_dir, scope=args.scope, target=args.target,
                          code=args.code, reason=args.reason,
@@ -81,10 +87,12 @@ def _run(args):
         return ops.record_review(args.state_dir, args.attempt_id,
                                  verdict=args.verdict, reviewer=args.reviewer,
                                  reviewed_head=args.reviewed_head, notes=args.notes,
-                                 task_key=args.task_key, at=args.at)
+                                 task_key=args.task_key, at=args.at,
+                                 policy=_policy(args))
     if command == 'report':
         snapshot = json.loads(Path(args.snapshot).read_text()) if args.snapshot else None
-        report = ops.morning_report(args.state_dir, snapshot=snapshot, at=args.at)
+        report = ops.morning_report(args.state_dir, snapshot=snapshot, at=args.at,
+                                    policy=_policy(args))
         if args.out:
             Path(args.out).write_text(report)
             return {'ok': True, 'report': str(args.out), 'bytes': len(report)}
@@ -145,8 +153,10 @@ def _parser():
                              help='evaluation timestamp (ms); default now')
         return command
 
-    base('status', 'merged scheduler + ledger status as JSON')
-    base('facts', 'fresh read-only facts document as JSON')
+    status_cmd = base('status', 'merged scheduler + ledger status as JSON')
+    status_cmd.add_argument('--policy-file', help='optional project policy or launch JSON')
+    facts_cmd = base('facts', 'fresh read-only facts document as JSON')
+    facts_cmd.add_argument('--policy-file', help='optional project policy or launch JSON')
 
     pause = base('pause', 'persist a refill stop')
     pause.add_argument('--scope', required=True, choices=sorted(scheduler.STOP_SCOPES))
@@ -220,11 +230,13 @@ def _parser():
     review.add_argument('--reviewer', required=True)
     review.add_argument('--reviewed-head', required=True)
     review.add_argument('--notes')
+    review.add_argument('--policy-file', help='optional project policy or launch JSON')
 
     report = base('report', 'render the Markdown morning report')
     report.add_argument('--snapshot',
                         help='plan snapshot JSON for PR links; none means no links')
     report.add_argument('--out', help='write the report to this file')
+    report.add_argument('--policy-file', help='optional project policy or launch JSON')
 
     live = commands.add_parser('live-config',
                                help='read/write the live node of auto-evolve-host.json')
@@ -264,7 +276,8 @@ def main(argv=None):
         code = getattr(error, 'code', None) or type(error).__name__
         message = str(error) if isinstance(
             error, (ops.OpsError, lifecycle.LifecycleError, scheduler.SchedulerError,
-                    live_config.LiveConfigError, goals.GoalsError, OSError)) else type(error).__name__
+                    live_config.LiveConfigError, goals.GoalsError,
+                    project_policy.ProjectPolicyError, OSError)) else type(error).__name__
         output = {'ok': False, 'error': {'code': code, 'message': message}}
         if getattr(error, 'detail', None) is not None:
             output['error']['detail'] = error.detail

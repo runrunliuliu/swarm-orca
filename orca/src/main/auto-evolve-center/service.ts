@@ -154,7 +154,26 @@ const AutoEvolveDecisionSchema = z.object({
   context: AutoEvolveDecisionContextSchema.optional()
 })
 
+const deliveryFields = {
+  restartScope: z.string().optional(),
+  deliveryHint: z
+    .object({
+      restartScope: z.string(),
+      restartScopes: z.array(z.string()),
+      restartLevel: z.string(),
+      e2eLevel: z.string(),
+      afterMerge: z.boolean(),
+      targets: z.array(z.string()),
+      hint: z.string(),
+      checklist: z.array(z.string()),
+      ruleIds: z.array(z.string()),
+      offlineOnly: z.boolean()
+    })
+    .optional()
+}
+
 const AutoEvolveItemSchema = z.object({
+  ...deliveryFields,
   id: z.string(),
   repo: z.string(),
   issue: z.number(),
@@ -189,6 +208,7 @@ const AutoEvolveItemSchema = z.object({
       taskKey: z.string(),
       attemptId: z.string(),
       worktreeId: z.string(),
+      ...deliveryFields,
       reviewedHead: z.string()
     })
     .optional()

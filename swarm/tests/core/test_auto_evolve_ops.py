@@ -412,6 +412,118 @@ class ReviewTests(OpsCase):
                          ('released', 'released', 'released'))
 
 
+class ReviewDeliveryHintTests(OpsCase):
+    POLICY = {
+        'restartRules': [{
+            'id': 'ui-runtime',
+            'paths': ['ui/'],
+            'restartScope': 'ui-restart',
+            'restartLevel': 'required',
+            'e2eLevel': 'required',
+            'afterMerge': True,
+            'targets': ['ui'],
+            'hint': '重启 UI 并实机复核',
+            'checklist': ['重启 UI', '实机复核'],
+        }],
+    }
+
+    def hinted_review_ready(self):
+        ref = self.paired('attempt-1')
+        evidence.record_change(
+            self.root, ref, change(changedPaths=[{'path': 'ui/app.tsx'}]),
+            policy=self.POLICY)
+        evidence.record_verification(self.root, ref, verification())
+        evidence.submit_for_review(self.root, ref, policy=self.POLICY)
+        self.store.settle('attempt-1', 'Validating', evidence={
+            'changeSha': 'c' * 40, 'developmentCompleted': True})
+        self.store.settle('attempt-1', 'ReadyForReview', evidence={
+            'verificationPassed': True, 'changeSha': 'c' * 40,
+            'verificationSha': 'c' * 40})
+        return ref
+
+    def test_ready_for_review_status_and_report_show_restart_hint(self):
+        ref = self.hinted_review_ready()
+        status = ops.collect_status(self.root, policy=self.POLICY)
+        entry = next(row for row in status['tasks'] if row['taskKey'] == ref['taskKey'])
+        self.assertEqual(entry['restartScope'], 'ui-restart')
+        self.assertEqual(entry['deliveryHint']['ruleIds'], ['ui-runtime'])
+        report = ops.morning_report(self.root, at=self.at, status=status)
+        self.assertIn('离线验证已过，合并后交付提示', report)
+        self.assertIn('重启 UI 并实机复核', report)
+        self.assertIn('清单：重启 UI；实机复核', report)
+
+    def test_accepted_report_and_review_evidence_keep_delivery_hint(self):
+        ref = self.hinted_review_ready()
+        result = ops.record_review(
+            self.root, 'attempt-1', verdict='accepted', reviewer='reviewer',
+            reviewed_head='c' * 40, at=self.at, policy=self.POLICY)
+        self.assertTrue(result['ok'])
+        report = ops.morning_report(self.root, at=self.at, policy=self.POLICY)
+        self.assertIn('交付提示：重启 UI 并实机复核', report)
+        accepted = [event['detail'] for event in self.store.events()
+                    if event.get('kind') == 'settled'
+                    and event.get('detail', {}).get('toState') == 'Accepted']
+        self.assertTrue(accepted)
+        detail = accepted[-1]
+        self.assertEqual(detail['evidence']['restartScope'], 'ui-restart')
+        self.assertEqual(detail['evidence']['deliveryHint']['checklist'],
+                         ['重启 UI', '实机复核'])
+
+    def test_morning_report_uses_live_policy_and_omits_default_none_noise(self):
+        ref = self.paired('attempt-1')
+        evidence.record_change(
+            self.root, ref, change(changedPaths=[{'path': 'ui/app.tsx'}]))
+        evidence.record_verification(self.root, ref, verification())
+        evidence.submit_for_review(self.root, ref)
+        self.store.settle('attempt-1', 'Validating', evidence={
+            'changeSha': 'c' * 40, 'developmentCompleted': True})
+        self.store.settle('attempt-1', 'ReadyForReview', evidence={
+            'verificationPassed': True, 'changeSha': 'c' * 40,
+            'verificationSha': 'c' * 40})
+        default_report = ops.morning_report(self.root, at=self.at)
+        self.assertNotIn('restartScope=none', default_report)
+        live_report = ops.morning_report(self.root, at=self.at, policy=self.POLICY)
+        self.assertIn('重启 UI 并实机复核', live_report)
+
+    def test_cli_loads_state_dir_policy_for_non_swarm_repo(self):
+        import contextlib
+        import io
+        import auto_evolve_cli as cli
+        import auto_evolve_project_policy as project_policy
+
+        custom = {
+            'docsOnlyRoots': ['guides/'],
+            'emptySelection': {'exitCode': 5, 'commandContains': ['pytest', '--collect-only']},
+            'restartRules': [{
+                'id': 'svc', 'paths': ['svc/'], 'restartScope': 'svc-restart',
+                'restartLevel': 'required', 'afterMerge': True,
+                'hint': '重启服务', 'checklist': ['重启服务'],
+            }],
+        }
+        project_policy.save_for_state_dir(self.root, custom)
+        ref = self.paired('attempt-1')
+        evidence.record_change(
+            self.root, ref, change(changedPaths=[{'path': 'guides/intro.md'}]),
+            policy=custom)
+        evidence.record_verification(
+            self.root, ref,
+            verification(command='pytest --collect-only', exitCode=5, passed=False))
+        evidence.submit_for_review(self.root, ref, policy=custom)
+        self.store.settle('attempt-1', 'Validating', evidence={
+            'changeSha': 'c' * 40, 'developmentCompleted': True})
+        self.store.settle('attempt-1', 'ReadyForReview', evidence={
+            'verificationPassed': True, 'changeSha': 'c' * 40,
+            'verificationSha': 'c' * 40})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(['review', '--state-dir', str(self.root),
+                             '--attempt-id', 'attempt-1', '--verdict', 'accepted',
+                             '--reviewer', 'op', '--reviewed-head', 'c' * 40,
+                             '--at', str(self.at)])
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out.getvalue())['ok'])
+
+
 class PauseResumeTests(OpsCase):
     def test_resume_requires_fresh_matching_facts(self):
         self.store.pause(scope='global', code='user_pause',
