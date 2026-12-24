@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ELECTRON_REMOTE_RUNTIME_CLIENT_CAPABILITIES,
+  ORCHESTRATION_CONTRACT_VERSION,
   REMOTE_RUNTIME_SHARED_CONTROL_CAPABILITY
 } from '../../shared/protocol-version'
 import * as environmentStore from '../../shared/runtime-environment-store'
@@ -158,6 +159,100 @@ describe('registerRuntimeEnvironmentHandlers', () => {
       ELECTRON_REMOTE_RUNTIME_CLIENT_CAPABILITIES
     )
     expect(sendRemoteRuntimeConnectionRequestMock).not.toHaveBeenCalled()
+  })
+
+  it('attaches the orchestration contract version to orchestration mutations', async () => {
+    registerRuntimeEnvironmentHandlers(store as never)
+    sendRemoteRuntimeRequestMock.mockResolvedValue({
+      id: 'rpc-orchestration',
+      ok: true,
+      result: { run: { id: 'run-1' } },
+      _meta: { runtimeId: 'runtime-remote' }
+    })
+
+    const add = handler<
+      { name: string; pairingCode: string },
+      { environment: { id: string; name: string } }
+    >('runtimeEnvironments:addFromPairingCode')
+    await add(null, { name: 'desk', pairingCode: pairingCode() })
+
+    const call = handler<
+      { selector: string; method: string; params?: unknown; timeoutMs?: number },
+      { ok: true; result: unknown }
+    >('runtimeEnvironments:call')
+    await call(null, {
+      selector: 'desk',
+      method: 'orchestration.runCreate',
+      params: { objective: 'objective', from: 'term-1' },
+      timeoutMs: 75
+    })
+
+    // Without the contract version the remote migration fence answers
+    // orchestration_migration_required / client_contract_missing.
+    expect(sendRemoteRuntimeRequestMock).toHaveBeenCalledWith(
+      expect.objectContaining({ endpoint: 'ws://127.0.0.1:6768' }),
+      'orchestration.runCreate',
+      { objective: 'objective', from: 'term-1' },
+      75,
+      { orchestrationContractVersion: ORCHESTRATION_CONTRACT_VERSION },
+      undefined,
+      ELECTRON_REMOTE_RUNTIME_CLIENT_CAPABILITIES
+    )
+  })
+
+  it('attaches the orchestration contract version to orchestration reads on shared control', async () => {
+    registerRuntimeEnvironmentHandlers(store as never)
+    sendRemoteRuntimeRequestMock.mockImplementation(async (_pairing, method) => {
+      if (method === 'status.get') {
+        return {
+          id: 'status',
+          ok: true,
+          result: {
+            runtimeId: 'runtime-remote',
+            capabilities: [REMOTE_RUNTIME_SHARED_CONTROL_CAPABILITY]
+          },
+          _meta: { runtimeId: 'runtime-remote' }
+        }
+      }
+      return {
+        id: 'run-list',
+        ok: true,
+        result: { runs: [] },
+        _meta: { runtimeId: 'runtime-remote' }
+      }
+    })
+    sendRemoteRuntimeSharedControlRequestMock.mockResolvedValue({
+      id: 'run-list',
+      ok: true,
+      result: { runs: [] },
+      _meta: { runtimeId: 'runtime-remote' }
+    })
+
+    const add = handler<
+      { name: string; pairingCode: string },
+      { environment: { id: string; name: string } }
+    >('runtimeEnvironments:addFromPairingCode')
+    await add(null, { name: 'desk', pairingCode: pairingCode() })
+
+    const call = handler<
+      { selector: string; method: string; params?: unknown; timeoutMs?: number },
+      { ok: true; result: unknown }
+    >('runtimeEnvironments:call')
+    await call(null, {
+      selector: 'desk',
+      method: 'orchestration.runList',
+      params: {},
+      timeoutMs: 75
+    })
+
+    expect(sendRemoteRuntimeSharedControlRequestMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ endpoint: 'ws://127.0.0.1:6768' }),
+      'orchestration.runList',
+      {},
+      75,
+      { orchestrationContractVersion: ORCHESTRATION_CONTRACT_VERSION }
+    )
   })
 
   it('falls back to one-shot RPC when the saved runtime lacks shared-control support', async () => {
