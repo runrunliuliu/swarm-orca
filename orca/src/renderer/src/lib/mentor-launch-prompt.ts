@@ -9,6 +9,14 @@ import type { MentoredLaunchLayout, MentoredLaunchSelection } from './swarm-laun
  */
 export const MENTOR_MODE_SKILL_PATH = 'swarm/skills/mentor-mode/SKILL.md'
 
+/**
+ * The checkpoint transport both role prompts must route through (issue #517):
+ * `send` proves enqueue before `await` is allowed, `await` matches the peer's
+ * verdict and ACKs the whole batch. Hand-assembled `orca orchestration
+ * send`/`check` pairs are what let both panes wait on a refused send.
+ */
+export const MENTOR_MODE_CHECKPOINT_PATH = 'swarm/skills/mentor-mode/scripts/checkpoint.py'
+
 export type MentoredLaunchPromptRole = 'worker' | 'mentor'
 
 export type MentoredLaunchPromptArgs = {
@@ -63,10 +71,14 @@ export function buildMentoredLaunchPrompt(args: MentoredLaunchPromptArgs): strin
   ]
   if (!isWorker) {
     lines.push(
-      'Worker 在 plan-gate / milestone / stuck-scope / pre-delivery 检查点通过 orchestration 邮箱找你；你的裁决只有 go|revise|stop|escalate。'
+      'Worker 在 plan-gate / milestone / stuck-scope / pre-delivery 检查点通过 orchestration 邮箱找你；你的裁决只有 go|revise|stop|escalate。',
+      `检查点收发只走 ${MENTOR_MODE_CHECKPOINT_PATH}（send 确认 queued 才允许 await；不要手拼 orca orchestration send/check，不要把配对 Run 当 --run）。`
     )
   } else {
-    lines.push('缺预算、可写根、是否允许合并或部署时先问我，不要用默认值。')
+    lines.push(
+      '缺预算、可写根、是否允许合并或部署时先问我，不要用默认值。',
+      `检查点收发只走 ${MENTOR_MODE_CHECKPOINT_PATH}（send 确认 queued 才允许 await；不要手拼 orca orchestration send/check，不要把配对 Run 当 --run）。`
+    )
   }
   const note = args.note?.trim()
   if (note) {

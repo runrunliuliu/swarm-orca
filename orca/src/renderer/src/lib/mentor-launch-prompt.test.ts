@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { MENTOR_MODE_SKILL_PATH, buildMentoredLaunchPrompt } from './mentor-launch-prompt'
+import {
+  MENTOR_MODE_CHECKPOINT_PATH,
+  MENTOR_MODE_SKILL_PATH,
+  buildMentoredLaunchPrompt
+} from './mentor-launch-prompt'
 
 const base = {
   runId: 'run_123',
@@ -41,6 +45,14 @@ describe('buildMentoredLaunchPrompt', () => {
 
     expect(prompt).toContain('开工前先问我目标')
     expect(prompt).not.toContain('目标：https')
+  })
+
+  it('routes both roles through the checkpoint helper instead of hand-built mail commands', () => {
+    for (const role of ['worker', 'mentor'] as const) {
+      const prompt = buildMentoredLaunchPrompt({ ...base, role })
+      expect(prompt).toContain(MENTOR_MODE_CHECKPOINT_PATH)
+      expect(prompt).toContain('queued')
+    }
   })
 
   it('appends a note after the template instead of replacing it', () => {
