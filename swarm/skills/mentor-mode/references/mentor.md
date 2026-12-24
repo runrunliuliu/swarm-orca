@@ -67,7 +67,19 @@ Worker, but when the pair spans two pre-existing terminals bound to separate `au
 `send --run <mentor_run> --to <worker>` is rejected `recipient_run_mismatch`; `reply --id` is
 the only reliable route back.
 
-Keep replies under ~30 lines. Quote `file:line`, not paragraphs of code.
+Receive checkpoint posts through the same helper the Worker sends with, on your own mailbox:
+
+```bash
+python3 swarm/skills/mentor-mode/scripts/checkpoint.py await \
+  --peer <worker handle> --checkpoint any --timeout-ms 300000
+```
+
+Exit 0 `state: checkpoint` is the Worker's post (no verdict yet — review and reply);
+`state: verdict` would mean the peer answered a checkpoint you posted. Exit 4 `unmatched`
+means the batch held nothing for this checkpoint — re-invoke; exit 124 `timeout` is not a
+post — re-invoke the same bounded wait. The helper ACKs the whole batch after processing, so
+unrelated mail is surfaced in `messages`, never silently swallowed. Keep replies under ~30
+lines. Quote `file:line`, not paragraphs of code.
 
 ## 4. When to escalate to the human
 

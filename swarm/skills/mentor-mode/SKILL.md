@@ -24,8 +24,13 @@ Mentor mode pairs two TUI agents in **one worktree** on **one lightweight orches
   state, never runs a command that produces artifacts inside the worktree.
 
 The channel is the existing `orca orchestration` native messaging (mailbox `send` /
-`check --wait`); this skill adds no new transport, scheduler, or gate. Resolve exact commands
-with `orca skills get orchestration` and `--help`; do not invent flags.
+`check --wait`); this skill adds no new transport, scheduler, or gate. Checkpoint
+posts and verdict waits go through the helper
+[scripts/checkpoint.py](scripts/checkpoint.py): `send` proves the message was
+enqueued before any wait is allowed (`queued` / `rejected` / `unknown`), and
+`await` runs one bounded `check --wait` on the caller's own mailbox, matches the
+reply to the peer and checkpoint, and ACKs the whole batch. Resolve exact
+commands with `orca skills get orchestration` and `--help`; do not invent flags.
 
 ## 1. Invariants
 
@@ -70,7 +75,9 @@ Every checkpoint message carries, in order:
 
 Mentor replies use a fixed verdict line first: `verdict: go | revise | stop | escalate`, then
 reasons and required changes. `revise` must name the concrete change; `stop` ends the attempt;
-`escalate` hands the question to the human (§4).
+`escalate` hands the question to the human (§4). The reply body also carries the
+`checkpoint: <name>` line so the helper can match it to the exchange; `reply --id <msg_id>`
+keeps the thread.
 
 ## 4. Stop-loss and escalation
 
@@ -79,8 +86,10 @@ reasons and required changes. `revise` must name the concrete change; `stop` end
 - After two rounds without a `go` (or an explicit human decision relayed through the mailbox),
   the Mentor produces the concise blockage summary — checkpoint, open question, both positions,
   options, recommended next step — which is the handoff to the human; the human may interject in
-  either TUI. Both roles then wait using the bounded `check --wait` form from
-  [swarm-orchestration](../swarm-orchestration/SKILL.md) — never a sleep loop (the deterministic
+  either TUI. Both roles then wait through `checkpoint.py await` — the bounded
+  `check --wait` form from
+  [swarm-orchestration](../swarm-orchestration/SKILL.md) underneath it — never a
+  sleep loop (the deterministic
   guard is [sleep-guard](../../docs/design/sleep-guard.md)), never screen-scraping the peer pane.
 - A Mentor that cannot verify a claim from read-only evidence says `unverifiable` and names what
   would settle it; it does not guess and it does not ask for write access to "just check".

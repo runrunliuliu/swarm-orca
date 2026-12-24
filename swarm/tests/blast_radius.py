@@ -104,6 +104,9 @@ DOC_ONLY_TESTS: dict[str, str] = {
     "core.test_task_tier":
         "path-loads skills/auto-evolve/scripts/task_tier.py and rpc.py via importlib, so no "
         "static import reaches the subject; PATH_MAP names both scripts explicitly",
+    "core.test_mentor_checkpoint":
+        "path-loads skills/mentor-mode/scripts/checkpoint.py via importlib and drives "
+        "tests/fixtures/mentor-checkpoint/fake_orca.py as a subprocess; PATH_MAP names both",
 }
 
 # Modules under `tests/` that are code rather than fixtures. They are sources for the same reason
@@ -158,6 +161,11 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
                                         "core.test_delivery_closeout"),
     "swarm/skills/incident-triage/": ("core.test_incident_triage_skill", "core.test_search_discipline_docs"),
     "swarm/skills/mentor-mode/": ("core.test_search_discipline_docs",),
+    # Longest-prefix wins: the checkpoint helper is path-loaded by
+    # core.test_mentor_checkpoint, so its file row carries that module on top of
+    # the shared skill radius (same shape as the auto-evolve script rows).
+    "swarm/skills/mentor-mode/scripts/checkpoint.py": (
+        "core.test_mentor_checkpoint", "core.test_search_discipline_docs"),
     "swarm/skills/orca-local-redeploy/": ("core.test_search_discipline_docs",),
     "swarm/skills/auto-evolve/": ("core.test_auto_evolve", "core.test_auto_evolve_plan",
                                 "core.test_launch_delivery",
@@ -171,6 +179,7 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
         "core.test_auto_evolve", "core.test_auto_evolve_plan", "core.test_launch_delivery",
         "core.test_search_discipline_docs", "core.test_task_tier"),
     "swarm/tests/fixtures/launch-command/": ("core.test_launch_delivery",),
+    "swarm/tests/fixtures/mentor-checkpoint/": ("core.test_mentor_checkpoint",),
     # The launch-pin integration test loads these two by path in a Node subprocess, so no AST
     # import reaches them; a fixture-only diff must still run the module that reads them.
     "swarm/tests/fixtures/resolve-worker-launch.mjs": ("core.test_peer_launch_pin_integration",),
