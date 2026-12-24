@@ -324,6 +324,8 @@ Coordinator agent，`startupPrompt` 用 `scripts/launch_mode.py` 的 `plan_launc
 
 ## 6. 核验与结束（不接着挑下一题）
 
+普通 Trae 终端的 992/993 终态观测与有界续跑见[网关轮次恢复](references/turn-recovery-hook.md)。
+
 成功响应不等于开发完成，甚至不必然证明首轮任务开始。分别记录：
 
 1. **workspace_created**：实际 worktree ID、规范路径、分支、HEAD、issue/host 绑定正确。

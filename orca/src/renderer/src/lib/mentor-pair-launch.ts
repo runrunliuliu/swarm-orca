@@ -7,7 +7,6 @@ import { buildMentoredLaunchPrompt } from '@/lib/mentor-launch-prompt'
 import {
   getMentoredPair,
   patchMentoredPair,
-  removeMentoredPair,
   upsertMentoredPair,
   type MentoredPairFailure,
   type MentoredPairRecord
@@ -29,6 +28,26 @@ import {
 
 // Re-exported so existing callers (mentor-pair-lifecycle) keep one import site.
 export { runtimeTargetForWorktree }
+
+/**
+ * Last-resort convergence (issue #502): an escaped exception must never leave
+ * a pair record parked in 'launching' — the collaboration bar would show
+ * "Mentor starting…" forever and the deliver gate would keep refusing with
+ * mentor-release-failed. Only a still-launching record is downgraded; a pair
+ * that already reached 'active' keeps its state.
+ */
+export function failLaunchingMentoredPair(worktreeId: string): void {
+  const record = getMentoredPair(worktreeId)
+  if (record?.status !== 'launching') {
+    return
+  }
+  try {
+    patchMentoredPair(worktreeId, { status: 'mentor-failed', failure: 'launch-error' })
+    trackMentoredPair(record, 'launch', 'mentor-failed', 'launch-error')
+  } catch (error) {
+    console.warn('Mentored launch: could not record the failure state', error)
+  }
+}
 
 /** A retry reuses the bound Worker and skips any prompt already handed to it. */
 async function ensureMentorPaneAndWorkerPrompt(
@@ -233,7 +252,7 @@ async function finishMentoredLaunch(
   try {
     await ensureMentorPaneAndWorkerPrompt(record, fail, action)
   } catch {
-    fail('unexpected-launch')
+    fail('launch-error')
   }
 }
 
@@ -268,50 +287,60 @@ export async function launchMentoredPairAfterCreate(args: {
     startupTerminalTabId: args.startupTerminalTabId,
     backendSpawned: args.backendSpawned
   }
+  let workerTab = resolveWorkerTab(state, workerTabArgs)
+  const workerTerminal = await waitForTerminal({
+    target,
+    worktreeId,
+    agent: workerAgent,
+    hostTabId: workerTab.hostTabId,
+    timeoutMs: WORKER_TERMINAL_WAIT_MS
+  })
+
+  // Issue #502: a Worker pane that never appeared is a failed pair, not a
+  // silent skip — the record gives the collaboration bar its error state and
+  // the degrade/retry entries instead of vanishing without a trace.
+  const workerReady = Boolean(workerTerminal?.handle && workerTerminal.ptyId)
   const record: MentoredPairRecord = {
     ...pairDescription,
     worktreeId,
     runtimeTarget: target,
     runId: null,
-    workerHandle: null,
+    workerHandle: workerTerminal?.handle ?? null,
     mentorHandle: null,
-    workerPtyId: null,
-    workerTabId: null,
+    workerPtyId: workerTerminal?.ptyId ?? null,
+    ...(workerReady && workerTerminal?.ptyId
+      ? { workerIdentity: mentoredTerminalIdentity(workerTerminal, workerTerminal.ptyId) }
+      : {}),
+    workerTabId: workerTab.tabId,
     mentorTabId: null,
     mentorSurfaceRemote: false,
     ...(mentored.mentorModel ? { mentorModel: mentored.mentorModel } : {}),
-    status: 'launching',
+    status: workerReady ? 'launching' : 'mentor-failed',
+    ...(workerReady ? {} : { failure: 'worker-terminal' as const }),
     workerPromptDelivered: false,
     retry,
     createdAt: Date.now()
   }
   upsertMentoredPair(record)
-
-  const workerTerminal = await waitForTerminal({
-    target,
-    worktreeId,
-    agent: workerAgent,
-    hostTabId: resolveWorkerTab(state, workerTabArgs).hostTabId,
-    timeoutMs: WORKER_TERMINAL_WAIT_MS
-  })
-  if (getMentoredPair(worktreeId) !== record) {
-    return
-  }
-  if (!workerTerminal?.handle || !workerTerminal.ptyId) {
+  if (!workerReady) {
+    console.warn('Mentored launch: Worker terminal never appeared; pair recorded as failed')
     trackMentoredPair(record, 'launch', 'mentor-failed', 'worker-terminal')
-    removeMentoredPair(worktreeId)
     return
   }
-  // Group stamps can arrive during the Worker terminal wait.
-  const workerTab = resolveWorkerTab(useAppStore.getState(), workerTabArgs)
-  const ready = patchMentoredPair(worktreeId, {
-    workerHandle: workerTerminal.handle,
-    workerPtyId: workerTerminal.ptyId,
-    workerIdentity: mentoredTerminalIdentity(workerTerminal, workerTerminal.ptyId),
-    workerTabId: workerTab.tabId
-  })
-  if (ready) {
-    await finishMentoredLaunch(ready, 'launch')
+
+  // Why a fresh snapshot: the worker-terminal wait can span seconds and the
+  // Worker tab/group may only be stamped into the store meanwhile. Everything
+  // past the upsert is wrapped so an escaped exception converges the record
+  // to mentor-failed instead of stranding it in 'launching' (issue #502).
+  try {
+    workerTab = resolveWorkerTab(useAppStore.getState(), workerTabArgs)
+    const ready = patchMentoredPair(worktreeId, { workerTabId: workerTab.tabId })
+    if (ready) {
+      await finishMentoredLaunch(ready, 'launch')
+    }
+  } catch (error) {
+    console.warn('Mentored launch: unexpected failure during pair setup', error)
+    failLaunchingMentoredPair(worktreeId)
   }
 }
 

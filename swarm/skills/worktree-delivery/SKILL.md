@@ -42,9 +42,29 @@ For bug fixes, demonstrate the regression against the old baseline where practic
 fixture/checkout. Do not temporarily revert a live shared checkout or invalidate a running source pin.
 Tests need not all fail on the old version to be useful.
 
+A `verification.json` written by `delivery_closeout.py record` at the worktree's current HEAD can
+stand in for re-running identical pre-merge commands. Check it read-only before deciding:
+
+```bash
+python3 -B <swarm>/delivery_closeout.py check --repo <worktree> --verification <path>
+```
+
+`data.reusable == true` means every record is bound to the current HEAD, the tree is clean, every
+run passed and every cited log still hashes to its recorded digest; cite the covered commands
+(`data.commands`) instead of repeating them. `reusable == false` is fail-closed — read
+`data.reasons` and re-run the commands for real. Reuse is never allowed when the check refuses
+(HEAD drift, dirty tree, failed or stale record, missing or tampered log), when review fixes
+changed the code, or when the merged result needs post-integration verification.
+
 Inspect actual dependencies and documented test environments before assuming packages are missing.
 Do not download, install or replace dependency links silently. Reuse only verified compatible inputs.
-Obtain independent review of the actual change and fix findings before integration. Scope the
+Obtain independent review of the actual change and fix findings before integration. When neither
+the user nor the task names a reviewer, do not default to spawning a bare `codex exec`: first run
+the read-only `orca agent recommend --json` and pick a top-ranked candidate from `rankedCandidates`
+that is `eligible: true` and can perform a read-only review, preferring a reviewer different from
+the primary author when possible. Only when `orca agent recommend` is unavailable or returns no
+eligible candidate may you fall back to another locally available read-only reviewer, and the
+report must name the reviewer used and the basis for the choice (§6). Scope the
 review to problems **introduced by this diff that affect correctness or safety in production**;
 pre-existing issues, style and docs wording are non-blocking — report them, do not fix them
 before merging. Run the review **once**: fix the blocking findings, then re-run the tests and
@@ -349,7 +369,8 @@ projection, not just Git:
 
 ## 6. Report distinct outcomes
 
-Report reviewed and integrated commits, target branch/remote, push status, post-integration tests,
+Report reviewed and integrated commits, the independent reviewer chosen and the basis for it
+(§2), target branch/remote, push status, post-integration tests,
 deployed version (if any), live checks, rollback reference, cleanup performed — retained by default,
 removed only when explicitly requested — including whether the client-facing projection was verified
 or is still stale, resources retained and coverage gaps. Name the terminal sessions explicitly with

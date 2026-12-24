@@ -3,7 +3,10 @@ import { ensureAgentStartupInTerminal } from '@/lib/new-workspace'
 import { reportAgentPromptDeliveryFailure } from '@/lib/agent-prompt-delivery-failure'
 import { queueWorkspaceActivationTerminalFocus } from '@/lib/workspace-activation-terminal-focus'
 import { seedAgentTabStateAfterWorktreeCreate } from '@/lib/worktree-creation-agent-seeds'
-import { launchMentoredPairAfterCreate } from '@/lib/mentor-pair-launch'
+import {
+  failLaunchingMentoredPair,
+  launchMentoredPairAfterCreate
+} from '@/lib/mentor-pair-launch'
 import type { ActivateAndRevealResult } from '@/lib/worktree-activation'
 import type { WorktreeCreationRequest } from '@/lib/pending-worktree-creation'
 
@@ -58,6 +61,10 @@ export async function completeWorktreeCreation(args: {
       backendSpawned: args.backendSpawned
     }).catch((error: unknown) => {
       console.warn('Mentored pair launch failed after worktree creation', error)
+      // Issue #502: an escaped launch error must not strand the record in
+      // 'launching' — the bar would show "Mentor starting…" forever and the
+      // deliver gate would keep refusing with mentor-release-failed.
+      failLaunchingMentoredPair(args.worktreeId)
     })
   }
   if (

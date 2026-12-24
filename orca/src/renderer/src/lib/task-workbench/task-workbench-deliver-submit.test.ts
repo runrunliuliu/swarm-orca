@@ -7,7 +7,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   validateTaskWorkbenchDeliverModel: vi.fn(),
   launchTaskWorkbenchDeliver: vi.fn(),
-  readTaskWorkbenchDeliverArchiveRoot: vi.fn()
+  readTaskWorkbenchDeliverArchiveRoot: vi.fn(),
+  releaseMentoredMentor: vi.fn()
 }))
 
 vi.mock('./task-workbench-deliver-model-read', () => ({
@@ -22,7 +23,16 @@ vi.mock('./task-workbench-deliver-launch', () => ({
   launchTaskWorkbenchDeliver: mocks.launchTaskWorkbenchDeliver
 }))
 
+vi.mock('@/lib/mentor-pair-lifecycle', () => ({
+  releaseMentoredMentor: mocks.releaseMentoredMentor
+}))
+
 import { submitTaskWorkbenchDeliver } from './task-workbench-deliver-submit'
+import {
+  upsertMentoredPair,
+  _resetMentoredPairsForTest,
+  type MentoredPairRecord
+} from '@/lib/mentor-pair-state'
 
 const BASE = {
   worktreeId: 'repo-1::/work/tree',
@@ -36,6 +46,8 @@ const BASE = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  _resetMentoredPairsForTest()
+  mocks.releaseMentoredMentor.mockResolvedValue({ ok: true })
   mocks.validateTaskWorkbenchDeliverModel.mockResolvedValue(true)
   mocks.readTaskWorkbenchDeliverArchiveRoot.mockResolvedValue(null)
   mocks.launchTaskWorkbenchDeliver.mockReturnValue({
@@ -138,6 +150,48 @@ describe('submitTaskWorkbenchDeliver', () => {
     expect('archiveRoot' in input).toBe(false)
   })
 
+  // Issue #502: the gate must only refuse while a pair is genuinely
+  // 'launching'; a converged 'mentor-failed' record goes through the release
+  // path like any other live pair.
+  it('refuses delivery while the pair is still launching', async () => {
+    upsertMentoredPair(pairRecord({ status: 'launching' }))
+
+    const result = await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex' }
+    })
+
+    expect(result).toEqual({ ok: false, reason: 'mentor-release-failed' })
+    expect(mocks.releaseMentoredMentor).not.toHaveBeenCalled()
+    expect(mocks.launchTaskWorkbenchDeliver).not.toHaveBeenCalled()
+  })
+
+  it('releases a mentor-failed pair and proceeds with delivery', async () => {
+    upsertMentoredPair(pairRecord({ status: 'mentor-failed', failure: 'launch-error' }))
+
+    const result = await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex' }
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(mocks.releaseMentoredMentor).toHaveBeenCalledWith(BASE.worktreeId, 'deliver')
+    expect(mocks.launchTaskWorkbenchDeliver).toHaveBeenCalled()
+  })
+
+  it('refuses delivery when releasing the mentor-failed pair fails', async () => {
+    upsertMentoredPair(pairRecord({ status: 'mentor-failed' }))
+    mocks.releaseMentoredMentor.mockResolvedValue({ ok: false, reason: 'close-failed' })
+
+    const result = await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex' }
+    })
+
+    expect(result).toEqual({ ok: false, reason: 'mentor-release-failed' })
+    expect(mocks.launchTaskWorkbenchDeliver).not.toHaveBeenCalled()
+  })
+
   it('propagates the launcher refusal reasons unchanged', async () => {
     for (const reason of ['no-agent', 'already-delivering', 'agent-unavailable'] as const) {
       mocks.launchTaskWorkbenchDeliver.mockReturnValue({ ok: false, reason })
@@ -151,3 +205,33 @@ describe('submitTaskWorkbenchDeliver', () => {
     }
   })
 })
+
+function pairRecord(overrides: Partial<MentoredPairRecord> = {}): MentoredPairRecord {
+  return {
+    worktreeId: BASE.worktreeId,
+    runId: 'run_1',
+    workerHandle: 'term_worker',
+    mentorHandle: 'term_mentor',
+    workerPtyId: 'pty_worker',
+    workerTabId: 'worker-tab',
+    mentorTabId: 'mentor-tab',
+    mentorSurfaceRemote: false,
+    workerAgent: 'pi',
+    mentorAgent: 'claude',
+    layout: 'split',
+    status: 'active',
+    workerPromptDelivered: true,
+    retry: {
+      objective: 'Mentored pair: tree',
+      workerAgent: 'pi',
+      primaryTabId: null,
+      backendSpawned: false,
+      issueUrl: null,
+      repoPath: '/repo',
+      baseRef: 'main',
+      note: ''
+    },
+    createdAt: 0,
+    ...overrides
+  }
+}

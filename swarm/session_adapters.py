@@ -24,6 +24,8 @@ from session_taxonomy import (SHELL_TOOLS, annotate_call, classify_tool, _comman
                               _custom_call_args, _custom_call_commands,
                               _custom_call_escalations, _custom_call_kinds)
 
+from trae_turn_error import gateway_failure
+
 
 KNOWN_PI_RECORDS = frozenset({"session", "model_change", "thinking_level_change", "custom",
                               "message", "session_info"})
@@ -553,6 +555,10 @@ def parse_codex_rollout(path, agent, issue=None):
                     current_turn["duration_s"] = round(payload["duration_ms"] / 1000.0, 3)
                 if payload.get("time_to_first_token_ms") is not None:
                     current_turn["ttft_s"] = round(payload["time_to_first_token_ms"] / 1000.0, 3)
+                if agent == "trae" and (code := gateway_failure(payload.get("error"))) is not None:
+                    current_turn["error_code"] = code
+                    session["gaps"].append({"kind": "turn_gateway_error", "line": index,
+                                            "error_code": code})
         elif stream == ("event_msg", "token_count"):
             info = _as_dict(payload.get("info"))
             total = _as_dict(info.get("total_token_usage"))

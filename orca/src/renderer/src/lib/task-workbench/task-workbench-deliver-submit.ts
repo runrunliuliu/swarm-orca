@@ -81,6 +81,9 @@ export async function submitTaskWorkbenchDeliver(args: {
   }
   const pair = getMentoredPair(args.worktreeId)
   if (pair && pair.status !== 'released' && pair.status !== 'degraded') {
+    if (pair.status === 'launching') {
+      return { ok: false, reason: 'mentor-release-failed' }
+    }
     const { releaseMentoredMentor } = await import('@/lib/mentor-pair-lifecycle')
     const released = await releaseMentoredMentor(args.worktreeId, 'deliver')
     if (!released.ok) {

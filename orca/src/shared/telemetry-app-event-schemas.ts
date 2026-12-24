@@ -44,7 +44,7 @@ export const mentoredPairLifecycleSchema = z
         'mentor-prompt',
         'worker-prompt',
         'worker-prompt-unsubmitted',
-        'unexpected-launch',
+        'launch-error',
         'launch-in-progress',
         'close-failed',
         'worker-notification',

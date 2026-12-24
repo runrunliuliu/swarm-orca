@@ -149,6 +149,129 @@ class RecordTests(Fixture):
         self.assertEqual(result["data"]["record"]["exitCode"], 1)
 
 
+class CheckTests(Fixture):
+    """The read-only reuse judgement (issue #510): same HEAD, clean tree, all
+    passed, intact log digests — anything less fails closed with reason codes."""
+
+    def setUp(self):
+        super().setUp()
+        self.record()
+
+    def check_args(self, **overrides):
+        args = ["check", "--repo", str(self.repo),
+                "--verification", str(self.verification)]
+        for key, value in overrides.items():
+            flag = "--" + key.replace("_", "-")
+            index = args.index(flag)
+            args[index + 1] = str(value)
+        return args
+
+    def check(self, **overrides):
+        code, result = self.run_cli(self.check_args(**overrides))
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "checked")
+        return result
+
+    def reason_codes(self, result):
+        return [reason["code"] for reason in result["data"]["reasons"]]
+
+    def test_check_same_head_clean_tree_is_reusable(self):
+        result = self.check()
+        self.assertTrue(result["data"]["reusable"])
+        self.assertEqual(result["data"]["reasons"], [])
+        self.assertEqual(result["data"]["head"], self.head)
+        self.assertEqual(result["data"]["records"], 1)
+        self.assertEqual(result["data"]["commands"], [
+            {"command": "tests/run_offline.sh", "cwd": str(self.repo),
+             "scope": "targeted"}])
+
+    def test_check_dedupes_covered_commands(self):
+        self.record(command="tests/run_blast.sh", scope="full")
+        result = self.check()
+        self.assertTrue(result["data"]["reusable"])
+        self.assertEqual(len(result["data"]["commands"]), 2)
+
+    def test_check_head_drift_is_not_reusable(self):
+        self._git("-c", "user.email=t@t", "-c", "user.name=t",
+                  "commit", "-q", "--allow-empty", "-m", "next")
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_stale", self.reason_codes(result))
+
+    def test_check_record_for_another_head_is_not_reusable(self):
+        records = json.loads(self.verification.read_text())
+        foreign = dict(records[0])
+        foreign["headSha"] = "0" * 40
+        records.append(foreign)
+        self.write_verification(records)
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_stale", self.reason_codes(result))
+
+    def test_check_dirty_worktree_is_not_reusable(self):
+        (self.repo / "untracked.txt").write_text("dirty\n")
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("worktree_dirty", self.reason_codes(result))
+
+    def test_check_failed_record_is_not_reusable(self):
+        self.record(exit_code="1", started_at="3000", finished_at="4000")
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_failed", self.reason_codes(result))
+
+    def test_check_tampered_log_is_not_reusable(self):
+        self.log.write_text("tampered\n")
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_log_changed", self.reason_codes(result))
+
+    def test_check_missing_log_is_not_reusable(self):
+        self.log.unlink()
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_log_missing", self.reason_codes(result))
+
+    def test_check_unreadable_verification_is_not_reusable(self):
+        self.verification.write_text("{not json")
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_file_unreadable", self.reason_codes(result))
+
+    def test_check_schema_invalid_record_is_not_reusable(self):
+        records = json.loads(self.verification.read_text())
+        records[0]["passed"] = False  # contradicts exitCode 0
+        self.write_verification(records)
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_passed_contradicts_exit_code",
+                      self.reason_codes(result))
+
+    def test_check_empty_verification_is_not_reusable(self):
+        self.verification.write_text("[]")
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_missing", self.reason_codes(result))
+
+    def test_check_reports_every_reason_not_just_the_first(self):
+        self._git("-c", "user.email=t@t", "-c", "user.name=t",
+                  "commit", "-q", "--allow-empty", "-m", "next")
+        (self.repo / "untracked.txt").write_text("dirty\n")
+        self.record(exit_code="1", started_at="3000", finished_at="4000")
+        result = self.check()
+        codes = self.reason_codes(result)
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_stale", codes)
+        self.assertIn("worktree_dirty", codes)
+        self.assertIn("verification_failed", codes)
+
+    def test_check_writes_nothing(self):
+        before = self.verification.read_bytes()
+        self.check()
+        self.assertEqual(self.verification.read_bytes(), before)
+        self.assertFalse((self.root / "index.jsonl").exists())
+
+
 class CloseoutTests(Fixture):
     def setUp(self):
         super().setUp()

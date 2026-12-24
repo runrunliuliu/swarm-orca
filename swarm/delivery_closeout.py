@@ -8,7 +8,7 @@ whether the change is correct, whether the archive root is the right one, what
 the report says — stays with the caller and the skill; everything below is a
 check or a write with a fixed shape.
 
-Two subcommands, one write boundary each:
+Two subcommands write or archive; a third only reads (issue #510):
 
   * `record` — turn a finished test run into a `verification.json` record. The
     log's SHA256 is computed here, never typed by hand, and the record is
@@ -23,6 +23,12 @@ Two subcommands, one write boundary each:
     record and log digest and confirm the index lookup still reports
     `archived`. `--dry-run` runs every read-only check and reports the plan
     without creating anything.
+  * `check` — the read-only reuse judgement worktree-delivery §2 makes before
+    re-running pre-merge tests: every record must be bound to the worktree's
+    current HEAD, the tree must be clean, every run must have passed and every
+    cited log must still hash to its recorded digest. `data.reusable` is the
+    answer; `data.reasons` lists every failed check, so any drift, dirty tree,
+    failed record or tampered log fails closed instead of being argued away.
 
 Exit codes: 0 completed (including `already_archived` and a passing dry-run),
 1 a business check blocked the step (missing/tampered log, stale HEAD, failed
@@ -577,6 +583,87 @@ def closeout(args):
                       "produces no evidence"]))
 
 
+def _porcelain_status(repo):
+    """`git status --porcelain` output; any line means the tree is not clean."""
+    completed = subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain"],
+        capture_output=True, text=True, timeout=30)
+    if completed.returncode != 0:
+        _blocked("worktree_status_unreadable", completed.stderr.strip() or str(repo))
+    return completed.stdout
+
+
+def _reason(code, detail=None):
+    entry = {"code": code}
+    if detail is not None:
+        entry["detail"] = detail
+    return entry
+
+
+def check(args):
+    """Judge whether a same-HEAD verification.json can replace re-running its commands.
+
+    Read-only and fail-closed: every check that cannot be proven contributes a
+    reason, and `reusable` is true only when the reason list is empty. The
+    record-level invariants (`passed == (exitCode == 0)`, log digests) are
+    already enforced by `validate_verification` inside `_verification_files`;
+    what is added here is the binding to *this* worktree's current HEAD, a clean
+    tree, and an all-passed file.
+    """
+    repo = Path(args.repo)
+    reasons = []
+    head = None
+    try:
+        head = _head_sha(repo)
+    except Blocked as blocked:
+        reasons.append(_reason(blocked.code, blocked.detail))
+    try:
+        porcelain = _porcelain_status(repo)
+        dirty = [line for line in porcelain.splitlines() if line.strip()]
+        if dirty:
+            reasons.append(_reason("worktree_dirty",
+                                   {"files": dirty[:50], "count": len(dirty)}))
+    except Blocked as blocked:
+        reasons.append(_reason(blocked.code, blocked.detail))
+
+    records = []
+    try:
+        records = _verification_files(args.verification)
+    except Blocked as blocked:
+        reasons.append(_reason(blocked.code, blocked.detail))
+    except ValueError as error:
+        reasons.append(_reason("verification_file_unreadable", str(error)))
+    else:
+        if head is not None:
+            recorded = sorted({record["headSha"] for record in records
+                               if record["headSha"] != head})
+            if recorded:
+                reasons.append(_reason("verification_stale",
+                                       {"head": head, "recordedHeads": recorded}))
+        for record in records:
+            if not record["passed"]:
+                reasons.append(_reason(
+                    "verification_failed",
+                    {"headSha": record["headSha"], "exitCode": record["exitCode"],
+                     "command": record["command"]}))
+
+    commands = sorted({(record["command"], record["cwd"], record["scope"])
+                       for record in records})
+    reusable = not reasons
+    return _emit(_envelope(
+        True, "checked",
+        (f"verification is reusable for {head[:12]}: {len(records)} record(s), "
+         f"{len(commands)} command(s) covered" if reusable else
+         f"verification is not reusable: {len(reasons)} reason(s)"),
+        {"reusable": reusable, "head": head, "records": len(records),
+         "commands": [{"command": command, "cwd": cwd, "scope": scope}
+                      for command, cwd, scope in commands],
+         "reasons": reasons},
+        next_actions=([] if reusable else
+                      ["re-run the covered commands and rewrite verification.json",
+                       "read data.reasons for every failed check"])))
+
+
 class _Parser(argparse.ArgumentParser):
     """Usage errors keep the fixed envelope on stderr instead of argparse's text."""
 
@@ -630,6 +717,16 @@ def build_parser():
                      help="extra evidence file; repeatable")
     arc.add_argument("--dry-run", action="store_true")
     arc.set_defaults(func=closeout)
+
+    chk = sub.add_parser(
+        "check", help="read-only: may a same-HEAD verification.json replace re-running its commands")
+    chk.add_argument("--json", action="store_true",
+                     help="accepted for contract symmetry; output is always the fixed JSON envelope")
+    chk.add_argument("--repo", required=True,
+                     help="worktree path whose HEAD and cleanliness are checked")
+    chk.add_argument("--verification", action="append", required=True,
+                     help="verification.json file; repeatable, records are merged")
+    chk.set_defaults(func=check)
     return parser
 
 
