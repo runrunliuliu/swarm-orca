@@ -72,13 +72,13 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | judge 返回 `UNKNOWN: agent_unavailable`（`live.goals.judge` 的 agent CLI 不在 `PATH`） | `command -v <agent>`（host config `goals.judge.agent`，`codex`/`agy` 须在 PATH；judge 由 `auto_evolve_goal_judge.py` 以只读沙箱子进程调用） | `auto_evolve_goal_judge.py`、`auto_evolve_live_config.py` |
 | 调度停 `reconcile_blocked` / `runtime_identity_mismatch`（重启后 runtimeId 对账未通过） | `python3 -B auto_evolve_cli.py status --state-dir <dir>` 看 stops/occupancy 与 runtimeId；对账入口 `auto_evolve_tick.py --reconcile-only`，换绑 `rebind-runtime` 属写操作须单独授权 | `auto_evolve_scheduler.py`、`auto_evolve_tick.py` |
 
-## 符号索引（29 个：现行规范与角色技能点名的顶层定义与方法）
+## 符号索引（30 个：现行规范与角色技能点名的顶层定义与方法）
 
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
 | `Evidence` | `provider_capability.py:48-54` | `def Evidence` / `class Evidence` |
 | `Round` | `auto_evolve_tick.py:349-1360` | `def Round` / `class Round` |
-| `SchedulerStore` | `auto_evolve_scheduler.py:578-2406` | `def SchedulerStore` / `class SchedulerStore` |
+| `SchedulerStore` | `auto_evolve_scheduler.py:578-2412` | `def SchedulerStore` / `class SchedulerStore` |
 | `_baseline_check` | `native_preflight.py:436-482` | `def _baseline_check` / `class _baseline_check` |
 | `anomaly_pointers` | `session_retrospective.py:555-659` | `def anomaly_pointers` / `class anomaly_pointers` |
 | `build_plan` | `auto_evolve_plan.py:729-1009` | `def build_plan` / `class build_plan` |
@@ -105,6 +105,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `startup_gate` | `startup_execution.py:172-178` | `def startup_gate` / `class startup_gate` |
 | `state` | `start_grant.py:188-217` | `def state` / `class state` |
 | `strict_plan` | `coordinator_strict.py:195-295` | `def strict_plan` / `class strict_plan` |
+| `sync_directory` | `trae_turn_recovery_hook.py:85-90` | `def sync_directory` / `class sync_directory` |
 | `unique_refs` | `coordinator_task_source.py:16-28` | `def unique_refs` / `class unique_refs` |
 | `unique_refs` | `operator_materials.py:63-69` | `def unique_refs` / `class unique_refs` |
 | `validate_inputs` | `coordinator_tui_prepare.py:25-68` | `def validate_inputs` / `class validate_inputs` |

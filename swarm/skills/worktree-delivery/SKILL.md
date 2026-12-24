@@ -44,7 +44,13 @@ Tests need not all fail on the old version to be useful.
 
 Inspect actual dependencies and documented test environments before assuming packages are missing.
 Do not download, install or replace dependency links silently. Reuse only verified compatible inputs.
-Obtain independent review of the actual change and fix findings before integration. Scope the
+Obtain independent review of the actual change and fix findings before integration. When neither
+the user nor the task names a reviewer, do not default to spawning a bare `codex exec`: first run
+the read-only `orca agent recommend --json` and pick a top-ranked candidate from `rankedCandidates`
+that is `eligible: true` and can perform a read-only review, preferring a reviewer different from
+the primary author when possible. Only when `orca agent recommend` is unavailable or returns no
+eligible candidate may you fall back to another locally available read-only reviewer, and the
+report must name the reviewer used and the basis for the choice (§6). Scope the
 review to problems **introduced by this diff that affect correctness or safety in production**;
 pre-existing issues, style and docs wording are non-blocking — report them, do not fix them
 before merging. Run the review **once**: fix the blocking findings, then re-run the tests and
@@ -349,7 +355,8 @@ projection, not just Git:
 
 ## 6. Report distinct outcomes
 
-Report reviewed and integrated commits, target branch/remote, push status, post-integration tests,
+Report reviewed and integrated commits, the independent reviewer chosen and the basis for it
+(§2), target branch/remote, push status, post-integration tests,
 deployed version (if any), live checks, rollback reference, cleanup performed — retained by default,
 removed only when explicitly requested — including whether the client-facing projection was verified
 or is still stale, resources retained and coverage gaps. Name the terminal sessions explicitly with
