@@ -1416,6 +1416,7 @@ def _run_once(args, stack):
         'traces': len(rows), 'candidates': len(candidates),
         'skippedRepos': skipped_repos,
         'groups': len(groups), 'detectionCounts': _detection_counts(rows),
+        'longSessions': _long_sessions(rows),
         'authorization': {k: v for k, v in auth_status.items()
                           if k != 'authorization'},
         'groupsDetail': [], 'reviews': [], 'publish': [],
@@ -1570,6 +1571,45 @@ def _run_once(args, stack):
     return report
 
 
+def _long_sessions(rows):
+    """long_session_span observer rows → the timed report's session list.
+
+    One entry per measured attempt, longest span first: which session ran
+    long and the attributed causes of its top segments. Observation only —
+    the observer never emits candidates, so this list feeds the report and
+    nothing downstream.
+    """
+    sessions = []
+    for row in rows:
+        result = (row.get('efficiencyDetections') or {}).get(
+            eff_detect.LONG_SESSION_SPAN) or {}
+        if result.get('status') != 'observed':
+            continue
+        task_key = (row.get('task') or {}).get('taskKey')
+        for entry in result.get('candidates') or []:
+            span = entry.get('sessionSpanMs')
+            if not isinstance(span, (int, float)) or isinstance(span, bool):
+                continue
+            causes = {}
+            for segment in entry.get('segments') or []:
+                cause = segment.get('cause')
+                if not cause:
+                    continue
+                causes[cause] = causes.get(cause, 0) + (
+                    segment.get('durationMs') or 0)
+            sessions.append({
+                'taskKey': task_key,
+                'attemptId': entry.get('attemptId'),
+                'agent': entry.get('agent'),
+                'spanMs': span,
+                'topCauses': [{'cause': cause, 'durationMs': ms}
+                              for cause, ms in sorted(
+                                  causes.items(), key=lambda kv: -kv[1])],
+            })
+    sessions.sort(key=lambda item: -item['spanMs'])
+    return sessions[:50]
+
+
 def _detection_counts(rows):
     counts = {'failureHit': 0, 'failureResults': 0,
               'statuses': {}, 'pendingReadGroups': 0, 'pollSeries': 0,
@@ -1614,6 +1654,7 @@ def _summary(report):
         'traces': report.get('traces'),
         'pendingReadGroups': report['detectionCounts']['pendingReadGroups'],
         'pollSeries': report['detectionCounts']['pollSeries'],
+        'longSessions': report.get('longSessions'),
         'candidates': report.get('candidates'),
         'groups': report.get('groups'),
         'draftWorthy': report.get('draftWorthy'),

@@ -431,5 +431,186 @@ class ObserverDetectorTests(unittest.TestCase):
         self.assertEqual(replay_mod._candidate_rows(rows), [])
 
 
+def span_doc(attempts):
+    """Normalized trace with session_open link fields, turn and tool exec
+    intervals — the shape ``long_session_span.v1`` reads."""
+    docs = []
+    for spec in attempts:
+        steps = [{
+            'seq': 1, 'at': spec.get('opened_at', 0), 'kind': 'attempt-opened',
+            'clockSource': 'epoch_ms', 'missing': [],
+            'detail': {'phase': 'session_open',
+                       'agent': spec.get('agent', 'agent'),
+                       'sessionId': spec.get('session_id'),
+                       'parentThreadId': spec.get('parent_thread_id'),
+                       'threadSource': spec.get('thread_source')}}]
+        seq = 2
+        for start, end in spec.get('turns') or []:
+            steps.append({'seq': seq, 'at': start, 'kind': 'note',
+                          'clockSource': 'epoch_ms', 'missing': [],
+                          'detail': {'phase': 'turn', 'durationMs': end - start,
+                                     'exec': {'start': start, 'end': end,
+                                              'clockSource': 'epoch_ms'}}})
+            seq += 1
+        for tool in spec.get('tools') or []:
+            start, end = tool['exec']
+            detail = {'canonicalKind': 'exec_other',
+                      'exec': {'start': start, 'end': end,
+                               'clockSource': 'epoch_ms'}}
+            detail.update(tool.get('detail') or {})
+            fields = {'seq': seq, 'at': start, 'kind': 'tool',
+                      'tool': tool.get('tool', 'exec'),
+                      'object': tool.get('object'),
+                      'clockSource': 'epoch_ms', 'missing': [],
+                      'detail': detail}
+            steps.append(fields)
+            seq += 1
+        if spec.get('last_at') is not None:
+            steps.append({'seq': seq, 'at': spec['last_at'], 'kind': 'note',
+                          'clockSource': 'epoch_ms', 'missing': [],
+                          'detail': {'phase': 'usage'}})
+        docs.append({'attemptId': spec['attempt_id'],
+                     'origin': spec.get('agent', 'agent'),
+                     'steps': steps,
+                     'humanInterventions': {'count': 0,
+                                            'durationSeconds': 0.0,
+                                            'source': 'recorded'},
+                     'evidenceRefs': []})
+    document = {
+        'schemaVersion': trace.TRACE_SCHEMA_VERSION,
+        'task': {'taskKey': 'f' * 64, 'repo': 'id:repo', 'issue': 11,
+                 'baselineSha': 'b' * 40, 'authorizationVersion': 'a1'},
+        'evidenceSource': {'kind': 'fixture', 'ref': 'span-test',
+                           'snapshotDigest': 'd' * 64},
+        'clock': {'source': 'epoch_ms'},
+        'coverage': {'eventCount': 0, 'attemptCount': len(docs),
+                     'taskCount': 1,
+                     'sources': [{'kind': 'fixture', 'ref': 'span-test',
+                                  'records': len(docs), 'truncated': 0,
+                                  'missing': []}],
+                     'truncated': False},
+        'attempts': docs,
+    }
+    normalized = trace.normalize_trace(document)
+    normalized['outcome'] = trace.classify_trace(normalized)
+    return normalized
+
+
+class LongSessionSpanTests(unittest.TestCase):
+    """long_session_span.v1: top-K attributed segments, observer-only."""
+
+    def _result(self, doc, policy=None):
+        return detect.detect('long_session_span', doc, policy=policy)
+
+    def test_poll_series_aggregates_sleep_check_run(self):
+        doc = span_doc([{
+            'attempt_id': 'att-1', 'session_id': 'S1', 'last_at': 140_000,
+            'turns': [(0, 140_000)],
+            'tools': [
+                {'exec': (1_000, 61_000), 'object': 'cell-1',
+                 'detail': {'command': 'sleep 60'}},
+                {'exec': (62_000, 70_000), 'object': 'cell-1',
+                 'detail': {'query': True, 'command': 'orca check'}},
+                {'exec': (71_000, 131_000), 'object': 'cell-1',
+                 'detail': {'command': 'sleep 60'}},
+            ],
+        }])
+        result = self._result(doc)
+        self.assertEqual(result['status'], 'observed')
+        self.assertNotEqual(result['status'], 'hit')
+        entry = result['candidates'][0]
+        self.assertEqual(entry['sessionSpanMs'], 140_000)
+        top = entry['segments'][0]
+        self.assertEqual(top['cause'], 'poll_series')
+        self.assertEqual(top['polls'], 3)
+        self.assertEqual(top['durationMs'], 130_000)
+        self.assertEqual(top['object'], 'cell-1')
+        self.assertEqual(result['counts']['pollSeries'], 1)
+
+    def test_delegated_wait_requires_recorded_parent_link(self):
+        child = {
+            'attempt_id': 'att-child', 'session_id': 'CHILD',
+            'parent_thread_id': 'PARENT', 'thread_source': 'subagent',
+            'turns': [(60_000, 190_000)], 'tools': [],
+        }
+        parent = {
+            'attempt_id': 'att-parent', 'session_id': 'PARENT',
+            'thread_source': 'user', 'turns': [(0, 200_000)],
+            'tools': [{'exec': (50_000, 51_000),
+                       'detail': {'canonicalKind': 'read'}}],
+        }
+        result = self._result(span_doc([parent, child]))
+        row = next(c for c in result['candidates']
+                   if c['attemptId'] == 'att-parent')
+        causes = {seg['cause'] for seg in row['segments']}
+        self.assertEqual(causes,
+                         {'delegated_agent_wait', 'model_or_unattributed'})
+        delegated = next(seg for seg in row['segments']
+                         if seg['cause'] == 'delegated_agent_wait')
+        self.assertEqual(delegated['childAttemptIds'], ['att-child'])
+        self.assertEqual(result['counts']['delegatedWaitSegments'], 1)
+
+    def test_missing_or_mismatched_link_stays_unattributed(self):
+        for parent_id in (None, 'OTHER'):
+            child = {
+                'attempt_id': 'att-child', 'session_id': 'CHILD',
+                'parent_thread_id': parent_id,
+                'turns': [(60_000, 190_000)], 'tools': [],
+            }
+            parent = {
+                'attempt_id': 'att-parent', 'session_id': 'PARENT',
+                'turns': [(0, 200_000)],
+                'tools': [{'exec': (50_000, 51_000),
+                           'detail': {'canonicalKind': 'read'}}],
+            }
+            result = self._result(span_doc([parent, child]))
+            row = next(c for c in result['candidates']
+                       if c['attemptId'] == 'att-parent')
+            self.assertTrue(all(seg['cause'] == 'model_or_unattributed'
+                                for seg in row['segments']), parent_id)
+            overlapping = [seg for seg in row['segments']
+                           if seg['start'] <= 60_000 < seg['end']]
+            self.assertTrue(all(seg.get('unprovenChildOverlaps') == 1
+                                for seg in overlapping), parent_id)
+
+    def test_long_tool_calls_reuse_wait_tiers(self):
+        doc = span_doc([{
+            'attempt_id': 'att-1', 'session_id': 'S1',
+            'turns': [(0, 100_000)],
+            'tools': [
+                {'exec': (0, 45_000),
+                 'detail': {'command': 'sleep 45'}},
+                {'exec': (50_000, 98_000),
+                 'detail': {'canonicalKind': 'exec_other',
+                            'recordedOutputBytes': 100}},
+            ],
+        }])
+        result = self._result(doc)
+        causes = {seg['cause'] for seg in result['candidates'][0]['segments']}
+        self.assertEqual(causes, {'explicit_sleep_wait', 'long_low_output'})
+
+    def test_no_measured_intervals_is_insufficient(self):
+        doc = span_doc([{'attempt_id': 'att-1', 'session_id': 'S1',
+                         'turns': [], 'tools': []}])
+        # Give the lone step a timestamp but no exec/duration evidence.
+        for step in doc['attempts'][0]['steps']:
+            step['detail'] = {}
+        doc = renormalize(doc)
+        result = self._result(doc)
+        self.assertEqual(result['status'], 'insufficient_evidence')
+        self.assertIn('session_span_evidence_missing', result['gaps'])
+
+    def test_observer_never_becomes_candidate(self):
+        import auto_evolve_efficiency_replay as replay_mod
+        detections = {
+            'long_session_span': {'status': 'hit',
+                                  'mechanism': 'forged',
+                                  'candidates': [{'attemptId': 'x'}]},
+        }
+        rows = [{'case': 'eff-x', 'outcome': 'success', 'taskKey': 't' * 64,
+                 'detections': detections}]
+        self.assertEqual(replay_mod._candidate_rows(rows), [])
+
+
 if __name__ == '__main__':
     unittest.main()

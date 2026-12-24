@@ -300,6 +300,8 @@ def session_to_attempt(session, index=1, *, attempt_id=None):
         'detail': {'phase': 'session_open', 'agent': session.get('agent'),
                    'contract': session.get('contract'),
                    'sessionId': session.get('session_id'),
+                   'parentThreadId': session.get('parent_thread_id'),
+                   'threadSource': session.get('thread_source'),
                    'transcriptSha256': session.get('sha256'),
                    'gaps': [gap.get('kind') for gap in gaps if isinstance(gap, dict)]},
     })
@@ -411,6 +413,8 @@ def collect_facts(facts, *, task_key=None, evidence_ref=None):
             'detail': {'phase': 'session_open', 'agent': session.get('agent'),
                        'contract': session.get('contract'),
                        'sessionId': session.get('session_id'),
+                       'parentThreadId': session.get('parent_thread_id'),
+                       'threadSource': session.get('thread_source'),
                        'transcriptSha256': session.get('sha256')},
         }]
         seq = 2

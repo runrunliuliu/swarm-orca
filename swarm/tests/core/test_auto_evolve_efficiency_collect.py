@@ -150,6 +150,19 @@ class SessionCollectionTests(unittest.TestCase):
         self.assertEqual(usage_steps[0]['tokens']['attribution'], 'recorded')
         self.assertEqual(usage_steps[0]['detail']['tokenScope'], 'session')
 
+    def test_session_open_passes_thread_link_fields(self):
+        document = collect.collect_sessions(
+            [session(parent_thread_id='P', thread_source='subagent')],
+            task_key='t' * 64)
+        detail = document['attempts'][0]['steps'][0]['detail']
+        self.assertEqual(detail['parentThreadId'], 'P')
+        self.assertEqual(detail['threadSource'], 'subagent')
+        # Sources that never recorded the fields stay None — never guessed.
+        plain = collect.collect_sessions([session()], task_key='t' * 64)
+        detail = plain['attempts'][0]['steps'][0]['detail']
+        self.assertIsNone(detail['parentThreadId'])
+        self.assertIsNone(detail['threadSource'])
+
     def test_turn_interval_and_tool_duration_recorded(self):
         document = collect.collect_sessions(
             [session()], task_key='t' * 64)
@@ -432,6 +445,7 @@ class FactsCollectionTests(unittest.TestCase):
                 'summary_metrics': {}, 'token_usage_groups': [],
                 'sessions': [{
                     'agent': 'pi', 'contract': 'pi/1', 'session_id': 's1',
+                    'parent_thread_id': 'parent-1', 'thread_source': 'subagent',
                     'path': '/fake/t.jsonl', 'sha256': 'b' * 64,
                     'first_at': '2026-12-01T10:00:00Z',
                     'last_at': '2026-12-01T10:10:00Z',
@@ -455,6 +469,9 @@ class FactsCollectionTests(unittest.TestCase):
         usage = next(s for s in attempt['steps']
                      if (s.get('detail') or {}).get('phase') == 'usage')
         self.assertEqual(usage['tokens']['value'], 500)
+        opened = attempt['steps'][0]['detail']
+        self.assertEqual(opened['parentThreadId'], 'parent-1')
+        self.assertEqual(opened['threadSource'], 'subagent')
 
     def test_facts_requires_sessions(self):
         facts = self.facts()

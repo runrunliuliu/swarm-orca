@@ -492,3 +492,41 @@ class BaselineReproductionCase(unittest.TestCase):
         group = report['groupsDetail'][0]
         self.assertTrue(group['admission']['admitted'])
         self.assertEqual(group['admission']['independentTasks'], 2)
+
+
+class LongSessionsReportTests(unittest.TestCase):
+    """The timed report lists long sessions and their attributed causes;
+    the observer itself never produces candidates."""
+
+    def _row(self, task_key, span, causes, status='observed'):
+        segments = [{'cause': cause, 'durationMs': ms}
+                    for cause, ms in causes]
+        return {'task': {'taskKey': task_key},
+                'efficiencyDetections': {'long_session_span': {
+                    'status': status,
+                    'candidates': [{
+                        'attemptId': 'att-%s' % task_key[:4],
+                        'agent': 'agent-x', 'sessionSpanMs': span,
+                        'segments': segments}]}}}
+
+    def test_long_sessions_sorted_with_aggregated_causes(self):
+        rows = [
+            self._row('a' * 8, 100_000,
+                      [('poll_series', 60_000), ('model_or_unattributed', 40_000)]),
+            self._row('b' * 8, 50_000, [('delegated_agent_wait', 50_000)]),
+            self._row('c' * 8, None, [], status='insufficient_evidence'),
+        ]
+        sessions = live._long_sessions(rows)
+        self.assertEqual([s['taskKey'] for s in sessions], ['a' * 8, 'b' * 8])
+        first = sessions[0]
+        self.assertEqual(first['spanMs'], 100_000)
+        self.assertEqual(first['agent'], 'agent-x')
+        self.assertEqual(first['topCauses'],
+                         [{'cause': 'poll_series', 'durationMs': 60_000},
+                          {'cause': 'model_or_unattributed',
+                           'durationMs': 40_000}])
+
+    def test_long_sessions_empty_without_observer_output(self):
+        self.assertEqual(live._long_sessions([{'task': {},
+                                               'efficiencyDetections': {}}]),
+                         [])
