@@ -336,6 +336,33 @@ describe('useAutoEvolveCenter', () => {
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1)
   })
 
+  it('sends the resume-global payload with confirmed and the stop target', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    await act(async () => {
+      await result.current.resumeGlobal('id:repo-1', '', 'Hold cleared')
+      await result.current.resumeGlobal('id:repo-1', 'operator', 'Hold cleared')
+    })
+    expect(mocks.request).toHaveBeenCalledWith({
+      action: 'resume-global',
+      repo: 'id:repo-1',
+      target: '',
+      reason: 'Hold cleared',
+      confirmed: true
+    })
+    expect(mocks.request).toHaveBeenCalledWith({
+      action: 'resume-global',
+      repo: 'id:repo-1',
+      target: 'operator',
+      reason: 'Hold cleared',
+      confirmed: true
+    })
+  })
+
   it('sends pause and revoke payloads', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
     await act(async () => {

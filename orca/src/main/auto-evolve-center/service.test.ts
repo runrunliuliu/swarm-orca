@@ -130,6 +130,40 @@ describe('parseAutoEvolveCenterRequest', () => {
     })
   })
 
+  it('validates resume-global requests and rejects unconfirmed or forged fields', () => {
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'resume-global',
+        repo: 'id:repo-1',
+        reason: 'hold cleared'
+      })
+    ).toThrow('invalid request')
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'resume-global',
+        repo: 'id:repo-1',
+        reason: 'hold cleared',
+        confirmed: true,
+        runtimeId: 'forged'
+      })
+    ).toThrow('invalid request')
+    expect(
+      parseAutoEvolveCenterRequest({
+        action: 'resume-global',
+        repo: 'id:repo-1',
+        target: 'operator',
+        reason: 'hold cleared',
+        confirmed: true
+      })
+    ).toEqual({
+      action: 'resume-global',
+      repo: 'id:repo-1',
+      target: 'operator',
+      reason: 'hold cleared',
+      confirmed: true
+    })
+  })
+
   it('requires a confirmed takeover with a declared process state', () => {
     expect(() =>
       parseAutoEvolveCenterRequest({

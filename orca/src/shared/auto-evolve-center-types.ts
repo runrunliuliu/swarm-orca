@@ -133,6 +133,9 @@ export type AutoEvolveStop = {
   poolObservedAt?: number | null
   /** True for a global config_mismatch stop caused by an Orca restart runtimeId change. */
   rebindable?: boolean
+  /** True for a global stop an operator may resume after the backend recheck
+   *  (active authorization, no dedicated recovery path, not transient). */
+  resumable?: boolean
 }
 
 export type AutoEvolveTickAction =
@@ -562,6 +565,14 @@ export type AutoEvolveCenterRequest =
       action: 'resume-pool'
       repo: string
       poolId: string
+      reason: string
+      confirmed: true
+    }
+  | {
+      action: 'resume-global'
+      repo: string
+      /** Stop target for targeted global stops; '' when untargeted. */
+      target?: string
       reason: string
       confirmed: true
     }
