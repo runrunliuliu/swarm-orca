@@ -1,0 +1,209 @@
+// @vitest-environment happy-dom
+
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useMentoredPairRecovery } from '@/app-shell/use-mentored-pair-recovery'
+import { MentoredPairBar } from '@/components/mentor-pair-bar'
+import { submitTaskWorkbenchDeliver } from './task-workbench/task-workbench-deliver-submit'
+import { recoverMentoredPair } from './mentor-pair-recovery'
+import { readSavedMentoredPairs, saveMentoredPair } from './mentor-pair-persistence'
+import { _resetMentoredPairsForTest, getMentoredPair } from './mentor-pair-state'
+
+const { callRpc, launchDelivery, route, state } = vi.hoisted(() => ({
+  callRpc: vi.fn(),
+  launchDelivery: vi.fn(),
+  route: vi.fn(),
+  state: { terminalStartupRestorationReady: true }
+}))
+vi.mock('@/store', () => ({
+  useAppStore: Object.assign((selector: (s: typeof state) => unknown) => selector(state), {
+    getState: () => state
+  })
+}))
+vi.mock('@/runtime/runtime-rpc-client', () => ({ callRuntimeRpc: callRpc }))
+vi.mock('./worktree-operation-route', () => ({ resolveWorktreeOperationRoute: route }))
+vi.mock('./mentor-pair-launch', () => ({
+  runtimeTargetForWorktree: () => ({ kind: 'local' }),
+  retryMentoredPairLaunch: vi.fn()
+}))
+vi.mock('./swarm-launch-prompt-delivery', () => ({
+  deliverSubmittedLaunchPromptWhenReady: vi.fn()
+}))
+vi.mock('@/runtime/runtime-deliver-archive-root-client', () => ({
+  readTaskWorkbenchDeliverArchiveRoot: async () => null
+}))
+vi.mock('./task-workbench/task-workbench-deliver-model-read', () => ({
+  validateTaskWorkbenchDeliverModel: async () => true
+}))
+vi.mock('./task-workbench/task-workbench-deliver-launch', () => ({
+  launchTaskWorkbenchDeliver: launchDelivery
+}))
+
+const worktreeId = 'repo::/test/worktree'
+const delivery = {
+  worktreeId,
+  source: 'task_page',
+  value: {
+    targetBranch: 'main',
+    integrationMode: 'pr',
+    mergePullRequest: false,
+    closeIssue: false,
+    archiveAfter: false
+  }
+} as const
+const terminals = [
+  { handle: 'current-worker', ptyId: 'worker-pty', incarnationId: 'worker-incarnation' },
+  { handle: 'current-mentor', ptyId: 'mentor-pty', incarnationId: 'mentor-incarnation' }
+].map((terminal) => ({
+  ...terminal,
+  executionHostId: 'local',
+  worktreeId,
+  connected: true
+}))
+const activeRun = {
+  id: 'run_1',
+  objective: 'Mentored pair: test',
+  kind: 'manual',
+  retired_at: null
+}
+const list = {
+  terminals,
+  truncated: false,
+  hostScope: { hostIds: ['local'], omittedHostIds: [] }
+}
+
+function writeSavedPair(runtimeEnvironmentId: string | null = null): void {
+  saveMentoredPair({
+    worktreeId,
+    runtimeEnvironmentId,
+    runId: activeRun.id,
+    worker: { ...terminals[0], handle: 'old-worker' },
+    mentor: { ...terminals[1], handle: 'old-mentor' },
+    workerAgent: 'pi',
+    mentorAgent: 'claude',
+    layout: 'split',
+    createdAt: 42
+  })
+  _resetMentoredPairsForTest()
+}
+
+function Surface() {
+  useMentoredPairRecovery()
+  return <MentoredPairBar worktreeId={worktreeId} />
+}
+
+describe('after a renderer reload', () => {
+  beforeEach(() => {
+    route.mockReturnValue({ executionHostId: 'local', runtimeEnvironmentId: null })
+    callRpc.mockImplementation(async (_target: unknown, method: string) => {
+      switch (method) {
+        case 'terminal.list':
+          return list
+        case 'orchestration.runCurrent':
+          return { run: activeRun, coordinatorPolicy: null }
+        case 'orchestration.check':
+          return { count: 1 }
+        case 'terminal.close':
+          return { close: { handle: 'current-mentor', ptyKilled: true } }
+        case 'orchestration.send':
+        case 'orchestration.runUnbind':
+          return {}
+        default:
+          throw new Error(`unexpected RPC ${method}`)
+      }
+    })
+    launchDelivery.mockReturnValue({ ok: true })
+  })
+
+  afterEach(() => {
+    cleanup()
+    _resetMentoredPairsForTest()
+    localStorage.clear()
+    vi.clearAllMocks()
+  })
+
+  it('restores the collaboration bar at startup and releases the verified Mentor handle', async () => {
+    writeSavedPair()
+    render(<Surface />)
+    const release = await screen.findByRole('button', { name: 'Release Mentor' })
+    expect(callRpc).toHaveBeenCalledWith(
+      { kind: 'local' },
+      'orchestration.runCurrent',
+      { from: 'current-worker' },
+      expect.anything()
+    )
+    expect(callRpc.mock.calls.some((call) => call[1] === 'terminal.close')).toBe(false)
+
+    fireEvent.click(release)
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Release Mentor' })).toBeNull())
+    expect(callRpc).toHaveBeenCalledWith(
+      { kind: 'local' },
+      'terminal.close',
+      { terminal: 'current-mentor' },
+      expect.anything()
+    )
+    expect(callRpc).toHaveBeenCalledWith(
+      { kind: 'local' },
+      'orchestration.runUnbind',
+      { run: 'run_1', from: 'current-worker' },
+      expect.anything()
+    )
+    expect(readSavedMentoredPairs()).toEqual([])
+  })
+
+  it('restores and releases on the owning runtime before delivery can launch', async () => {
+    writeSavedPair('paired')
+    route.mockReturnValue({ executionHostId: 'runtime:paired', runtimeEnvironmentId: 'paired' })
+    launchDelivery.mockImplementation(() => {
+      expect(getMentoredPair(worktreeId)).toBeUndefined()
+      expect(callRpc).toHaveBeenCalledWith(
+        { kind: 'environment', environmentId: 'paired' },
+        'orchestration.runUnbind',
+        { run: 'run_1', from: 'current-worker' },
+        expect.anything()
+      )
+      return { ok: true }
+    })
+    await expect(submitTaskWorkbenchDeliver(delivery)).resolves.toEqual({ ok: true })
+    expect(launchDelivery).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['unbound', null],
+    ['retired', { ...activeRun, retired_at: '2026-01-01T00:00:00Z' }],
+    ['replaced', { ...activeRun, id: 'another-run' }]
+  ])('discards a saved pair whose Run is %s', async (_name, run) => {
+    writeSavedPair()
+    callRpc.mockResolvedValueOnce(list).mockResolvedValueOnce({ run, coordinatorPolicy: null })
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
+    expect(getMentoredPair(worktreeId)).toBeUndefined()
+    expect(readSavedMentoredPairs()).toEqual([])
+    expect(callRpc.mock.calls.map((call) => call[1])).toEqual([
+      'terminal.list',
+      'orchestration.runCurrent'
+    ])
+  })
+
+  it('does not substitute a new Mentor PTY or discard its saved identity during host loss', async () => {
+    writeSavedPair()
+    const replacement = { ...terminals[1], incarnationId: 'different-incarnation' }
+    callRpc.mockResolvedValueOnce({
+      ...list,
+      terminals: [terminals[0], replacement],
+      hostScope: { hostIds: [], omittedHostIds: ['local'] }
+    })
+    await expect(submitTaskWorkbenchDeliver(delivery)).resolves.toEqual({
+      ok: false,
+      reason: 'mentor-release-failed'
+    })
+    expect(launchDelivery).not.toHaveBeenCalled()
+    expect(getMentoredPair(worktreeId)).toBeUndefined()
+    expect(readSavedMentoredPairs()).toHaveLength(1)
+
+    callRpc.mockResolvedValueOnce({ ...list, terminals: [terminals[0], replacement] })
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
+    expect(getMentoredPair(worktreeId)).toBeUndefined()
+    expect(readSavedMentoredPairs()).toEqual([])
+  })
+})

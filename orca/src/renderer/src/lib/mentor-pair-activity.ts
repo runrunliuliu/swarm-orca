@@ -25,16 +25,14 @@ export async function fetchMentoredPairTurnCount(
   }
   try {
     const state = useAppStore.getState()
-    const target = runtimeTargetForWorktree(state, worktreeId)
+    const target = record.runtimeTarget ?? runtimeTargetForWorktree(state, worktreeId)
     const result = await callRuntimeRpc<{ count?: unknown }>(
       target,
       'orchestration.check',
       { terminal: record.workerHandle, run: record.runId, all: true },
       { timeoutMs: 10_000 }
     )
-    return typeof result.count === 'number' && Number.isFinite(result.count)
-      ? result.count
-      : null
+    return typeof result.count === 'number' && Number.isFinite(result.count) ? result.count : null
   } catch (error) {
     console.warn('Mentored bar: turn count check failed', error)
     return null

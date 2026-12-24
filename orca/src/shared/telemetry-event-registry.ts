@@ -6,6 +6,7 @@ import {
   appOpenedSchema,
   appStarredOrcaSchema,
   featureInteractionUsageBucketReachedSchema,
+  mentoredPairLifecycleSchema,
   repoAddedSchema,
   starNagOutcomeEventSchema,
   workspaceCreatedSchema
@@ -116,6 +117,7 @@ export const eventSchemas = {
   add_repo_nested_import_result: addRepoNestedImportResultSchema,
   workspace_created: workspaceCreatedSchema,
   workspace_create_failed: workspaceCreateFailedSchema,
+  mentored_pair_lifecycle: mentoredPairLifecycleSchema,
   setup_script_prompt_shown: setupScriptPromptShownSchema,
   setup_script_prompt_action: setupScriptPromptActionSchema,
 

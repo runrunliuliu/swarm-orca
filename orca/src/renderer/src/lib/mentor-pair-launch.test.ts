@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { eventSchemas } from '../../../shared/telemetry-events'
 
 const {
   mockCallRuntimeRpc,
@@ -53,6 +54,7 @@ import {
   retryMentoredPairLaunch
 } from './mentor-pair-launch'
 import { WORKER_TERMINAL_WAIT_MS } from './mentor-pair-runtime'
+import { readSavedMentoredPairs } from './mentor-pair-persistence'
 import {
   getMentoredPair,
   upsertMentoredPair,
@@ -62,6 +64,12 @@ import {
 import type { WorktreeCreationRequest } from './pending-worktree-creation'
 
 const WORKTREE_ID = 'wt-1'
+const lifecycleEvent = {
+  layout: 'split',
+  worker_agent_kind: 'pi',
+  mentor_agent_kind: 'claude-code'
+}
+const track = vi.fn()
 
 function terminal(overrides: Record<string, unknown>) {
   return {
@@ -84,9 +92,21 @@ function requestWithMentored(): WorktreeCreationRequest {
 }
 
 describe('launchMentoredPairAfterCreate', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     _resetMentoredPairsForTest()
+    vi.stubGlobal('window', { api: { telemetryTrack: track } })
+    const storage = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key)
+    })
     mockGetRuntimeEnvironmentId.mockReturnValue(null)
     store.repos = [{ id: 'repo-1', path: '/repo' }]
     store.tabsByWorktree = {
@@ -101,7 +121,7 @@ describe('launchMentoredPairAfterCreate', () => {
     mockLaunchAgentInNewTab.mockReturnValue({
       surface: { kind: 'local-terminal', tabId: 'mentor-tab' }
     })
-    mockDeliverSubmittedLaunchPromptWhenReady.mockResolvedValue(undefined)
+    mockDeliverSubmittedLaunchPromptWhenReady.mockResolvedValue('submitted')
     mockCallRuntimeRpc.mockImplementation((_target: unknown, method: string) => {
       if (method === 'terminal.list') {
         return Promise.resolve({
@@ -138,6 +158,7 @@ describe('launchMentoredPairAfterCreate', () => {
     })
     expect(mockCallRuntimeRpc).not.toHaveBeenCalled()
     expect(mockLaunchAgentInNewTab).not.toHaveBeenCalled()
+    expect(track).not.toHaveBeenCalled()
   })
 
   it('creates the Run from the Worker handle, splits the group, and delivers both prompts', async () => {
@@ -179,6 +200,36 @@ describe('launchMentoredPairAfterCreate', () => {
       .content as string
     expect(workerPrompt).toContain('run_1')
     expect(workerPrompt).toContain('term_mentor')
+    expect(track.mock.calls).toEqual([
+      ['mentored_pair_lifecycle', { ...lifecycleEvent, action: 'launch', status: 'launching' }],
+      ['mentored_pair_lifecycle', { ...lifecycleEvent, action: 'launch', status: 'active' }]
+    ])
+    for (const [, payload] of track.mock.calls) {
+      expect(eventSchemas.mentored_pair_lifecycle.parse(payload)).toEqual(payload)
+    }
+    expect(readSavedMentoredPairs()).toEqual([
+      {
+        worktreeId: WORKTREE_ID,
+        runId: 'run_1',
+        runtimeEnvironmentId: null,
+        worker: {
+          handle: 'term_worker',
+          ptyId: 'pty_worker',
+          incarnationId: null,
+          executionHostId: null
+        },
+        mentor: {
+          handle: 'term_mentor',
+          ptyId: 'pty_mentor',
+          incarnationId: null,
+          executionHostId: null
+        },
+        workerAgent: 'pi',
+        mentorAgent: 'claude',
+        layout: 'split',
+        createdAt: expect.any(Number)
+      }
+    ])
   })
 
   it('splits and delivers prompts when the Worker tab/group lands mid-wait', async () => {
@@ -272,6 +323,12 @@ describe('launchMentoredPairAfterCreate', () => {
     await vi.waitFor(() => {
       expect(mockReportAgentPromptDeliveryFailure).toHaveBeenCalledWith('claude')
     })
+    expect(track).toHaveBeenLastCalledWith('mentored_pair_lifecycle', {
+      ...lifecycleEvent,
+      action: 'launch',
+      status: 'mentor-failed',
+      failure: 'mentor-prompt'
+    })
   })
 
   it('keeps both panes in the same group for the tabs layout', async () => {
@@ -313,6 +370,59 @@ describe('launchMentoredPairAfterCreate', () => {
     })
     expect(mockLaunchAgentInNewTab).not.toHaveBeenCalled()
     expect(mockDeliverSubmittedLaunchPromptWhenReady).not.toHaveBeenCalled()
+    expect(track).toHaveBeenLastCalledWith('mentored_pair_lifecycle', {
+      ...lifecycleEvent,
+      action: 'launch',
+      status: 'mentor-failed',
+      failure: 'run-create'
+    })
+  })
+
+  it('records a selected Mentored launch even if the Worker terminal never appears', async () => {
+    vi.useFakeTimers()
+    mockCallRuntimeRpc.mockResolvedValue({ terminals: [] })
+    const launch = launchMentoredPairAfterCreate({
+      request: requestWithMentored(),
+      worktreeId: WORKTREE_ID,
+      primaryTabId: null,
+      backendSpawned: false
+    })
+    await vi.runAllTimersAsync()
+    await launch
+    expect(track.mock.calls).toEqual([
+      ['mentored_pair_lifecycle', { ...lifecycleEvent, action: 'launch', status: 'launching' }],
+      [
+        'mentored_pair_lifecycle',
+        {
+          ...lifecycleEvent,
+          action: 'launch',
+          status: 'mentor-failed',
+          failure: 'worker-terminal'
+        }
+      ]
+    ])
+  })
+
+  it('records a dropped Worker prompt and leaves the pair available for retry or release', async () => {
+    mockDeliverSubmittedLaunchPromptWhenReady.mockResolvedValue('failed')
+    await launchMentoredPairAfterCreate({
+      request: requestWithMentored(),
+      worktreeId: WORKTREE_ID,
+      primaryTabId: null,
+      backendSpawned: false
+    })
+    expect(getMentoredPair(WORKTREE_ID)).toMatchObject({
+      status: 'mentor-failed',
+      workerPromptDelivered: false,
+      mentorHandle: 'term_mentor'
+    })
+    expect(track).toHaveBeenLastCalledWith('mentored_pair_lifecycle', {
+      ...lifecycleEvent,
+      action: 'launch',
+      status: 'mentor-failed',
+      failure: 'worker-prompt'
+    })
+    expect(readSavedMentoredPairs()).toEqual([])
   })
 
   it('records a mentor-failed pair when the Worker terminal never appears (issue #502)', async () => {

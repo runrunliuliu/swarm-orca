@@ -1,22 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import type { TuiAgent } from '../../../shared/tui-agent'
+import type { RuntimeClientTarget } from '@/runtime/runtime-client-target'
+import { forgetSavedMentoredPairs, type SavedMentoredPair } from './mentor-pair-persistence'
 import type { MentoredLaunchLayout } from './swarm-launch-prompt'
-
-/**
- * Renderer-side record of one Mentored launch (issue #389, M2).
- *
- * M1 (`mentor-pair-launch.ts`) creates the pair entirely in the renderer: a
- * lightweight orchestration Run, a Worker TUI and a Mentor TUI. Nothing in the
- * runtime tags that Run as "mentored", so the collaboration bar, the failure
- * degrade path and the deliver gate all read this one store instead of
- * re-deriving the pairing from terminal titles or mailbox contents.
- *
- * Why a module store and not an app-store slice: the record is launch-scoped UI
- * state (like the codex restart notice), read by one bar and two deliver hosts,
- * and it must not enter persistence or the leak-tested store cascades. Records
- * are keyed by worktreeId; a worktree removal drops its record through
- * `dropMentoredPairsForWorktrees`, wired next to the other per-worktree purges.
- */
 
 export type MentoredPairStatus =
   /** Run/mentor setup still in flight; the Worker pane exists. */
@@ -36,6 +22,7 @@ export type MentoredPairFailure =
   | 'mentor-launch'
   | 'mentor-terminal'
   | 'mentor-prompt'
+  | 'worker-prompt'
   /** Catch-all for an escaped exception outside the named stages (issue #502). */
   | 'launch-error'
 
@@ -54,15 +41,18 @@ export type MentoredPairRetryContext = {
 
 export type MentoredPairRecord = {
   worktreeId: string
+  runtimeTarget?: RuntimeClientTarget
   runId: string | null
   workerHandle: string | null
   mentorHandle: string | null
   /** ptyId of the Worker pane, for prompt delivery on retry/degrade. */
   workerPtyId: string | null
+  workerIdentity?: SavedMentoredPair['worker']
   workerTabId: string | null
   /** Renderer tab id of the Mentor surface; null for host-published launches. */
   mentorTabId: string | null
   mentorSurfaceRemote: boolean
+  mentorSurfaceClosed?: boolean
   workerAgent: TuiAgent
   mentorAgent: TuiAgent
   mentorModel?: string | null
@@ -72,7 +62,8 @@ export type MentoredPairRecord = {
   /** True once the Worker received either its Mentored prompt or the degraded
    *  single-agent prompt — the flag that keeps retry/degrade from double-pasting. */
   workerPromptDelivered: boolean
-  retry: MentoredPairRetryContext
+  /** Prompt context is kept only for launches in this renderer. */
+  retry: MentoredPairRetryContext | null
   createdAt: number
 }
 
@@ -135,16 +126,12 @@ export function patchMentoredPair(
 /** Terminal states remove the record: the bar hides and the deliver gate stops
  *  seeing a Mentor that no longer exists. */
 export function removeMentoredPair(worktreeId: string): void {
-  if (!state.pairs.has(worktreeId)) {
-    return
-  }
-  const pairs = new Map(state.pairs)
-  pairs.delete(worktreeId)
-  setPairs(pairs)
+  dropMentoredPairsForWorktrees([worktreeId])
 }
 
 /** Worktree removal must not leave a pair record pointing at a dead workspace. */
 export function dropMentoredPairsForWorktrees(worktreeIds: readonly string[]): void {
+  forgetSavedMentoredPairs(worktreeIds)
   const doomed = new Set(worktreeIds)
   const pairs = new Map(state.pairs)
   let changed = false
