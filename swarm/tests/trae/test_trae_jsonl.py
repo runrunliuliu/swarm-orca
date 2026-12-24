@@ -133,6 +133,17 @@ class TraeJsonlTests(unittest.TestCase):
         self.assertNotEqual(actor["elapsed_seconds"], 17.055)
         self.assertEqual(self.store(sample)["agents"][1]["turn_count"], 1)
 
+    def test_gateway_failure_survives_ledger_whitelisting_as_completion_metadata(self):
+        error = {"message": "(992) Model response failed, please try again later.",
+                 "trae_error_info": "other"}
+        self.write(event(), timed_complete(error={**error, "debug": "private provider data"}))
+        sample = self.scan()
+        self.assertEqual(sample["turns"][0]["error"], error)
+        self.store(sample)
+        samples = self.ledger.get("rt", "run-1")["agents"]["dispatch-1"]["samples"]
+        row = next(iter(samples.values()))["turns"][0]
+        self.assertEqual((row["status"], row["error_code"], row["error"]), ("completed", 992, error))
+
     def test_identical_completion_deduplicated(self):
         self.write(event(), timed_complete(), timed_complete())
         self.assertEqual(len(self.scan()["turns"]), 1)
