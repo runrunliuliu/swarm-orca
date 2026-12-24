@@ -252,6 +252,7 @@ describe('GoalsView', () => {
     expect(screen.getByText(/unblocks the epic batch/)).toBeInTheDocument()
     expect(screen.getByText(/agent:serves the launch goal/)).toBeInTheDocument()
     expect(screen.getByText(/判定 goals\.v3/)).toBeInTheDocument()
+    expect(screen.getByText(/Agent ranking drives the launch pick/)).toBeInTheDocument()
   })
 
   it('surfaces the baseline_fallback degradation reason under authoritative', () => {
@@ -271,6 +272,49 @@ describe('GoalsView', () => {
       screen.getByText(/Ranking degraded to the rule baseline this round \(judge timed out\)/)
     ).toBeInTheDocument()
     expect(screen.getByText(/fell back to the rule baseline: judge timed out/)).toBeInTheDocument()
+  })
+
+  it('treats a named pre-invocation baseline skip as degraded, not driving launch', () => {
+    const base = makeProject()
+    const project = makeProject({
+      comparison: {
+        ...base.comparison!,
+        rankingSource: 'baseline',
+        rankingReason: 'too_many_active_goals'
+      }
+    })
+    render(<GoalsView model={makeModel()} snapshot={makeSnapshot([project])} />)
+    expect(screen.getByTestId('ae-goals-mode')).toHaveTextContent(
+      'Authoritative · fallback'
+    )
+    expect(
+      screen.getByText(/Ranking degraded to the rule baseline this round \(too many active goals\)/)
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/fell back to the rule baseline: too many active goals/)
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Agent ranking drives the launch pick/)
+    ).not.toBeInTheDocument()
+  })
+
+  it('does not flag a plain baseline source without a reason as degraded', () => {
+    const base = makeProject()
+    const project = makeProject({
+      comparison: {
+        ...base.comparison!,
+        rankingSource: 'baseline',
+        rankingReason: null
+      }
+    })
+    render(<GoalsView model={makeModel()} snapshot={makeSnapshot([project])} />)
+    expect(screen.getByTestId('ae-goals-mode')).toHaveTextContent('Authoritative')
+    expect(
+      screen.queryByText(/Ranking degraded to the rule baseline/)
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/Agent ranking drives the launch pick/)
+    ).not.toBeInTheDocument()
   })
 
   it('distinguishes invalid and unconfigured states', () => {

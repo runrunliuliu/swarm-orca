@@ -71,15 +71,32 @@ export function statsForCurrentVersion(
 }
 
 /** AE-G4 goals lifecycle mode for one project. `authoritative-fallback` is
- *  the authoritative version whose latest rank attempt degraded to the rule
- *  baseline (`rankingSource: 'baseline_fallback'`); a missing comparison or
- *  ranking fields on an older snapshot never crashes the derivation. */
+ *  the authoritative version whose latest round did not use the agent order:
+ *  `rankingSource: 'baseline_fallback'`, or a pre-invocation skip to the
+ *  baseline (`rankingSource: 'baseline'` with a named reason such as
+ *  `too_many_active_goals`). A missing comparison or ranking fields on an
+ *  older snapshot never crashes the derivation. */
 export type AutoEvolveGoalsMode =
   | 'unconfigured'
   | 'invalid'
   | 'observe'
   | 'authoritative'
   | 'authoritative-fallback'
+
+/** Whether an authoritative round fell back to the rule baseline. A plain
+ *  `baseline` source without a reason is the normal deterministic order (old
+ *  snapshots, judge unconfigured) and stays the plain authoritative mode. */
+export function authoritativeFallback(
+  comparison: AutoEvolveGoalsComparison | null | undefined
+): boolean {
+  if (!comparison) {
+    return false
+  }
+  if (comparison.rankingSource === 'baseline_fallback') {
+    return true
+  }
+  return comparison.rankingSource === 'baseline' && Boolean(comparison.rankingReason)
+}
 
 export function goalsMode(project: AutoEvolveGoalsProject): AutoEvolveGoalsMode {
   const status = project.comparison?.status ?? project.status
@@ -92,7 +109,7 @@ export function goalsMode(project: AutoEvolveGoalsProject): AutoEvolveGoalsMode 
   if (project.current.authoritative !== true) {
     return 'observe'
   }
-  if (project.comparison?.rankingSource === 'baseline_fallback') {
+  if (authoritativeFallback(project.comparison)) {
     return 'authoritative-fallback'
   }
   return 'authoritative'

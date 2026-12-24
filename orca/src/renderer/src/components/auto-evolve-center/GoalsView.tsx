@@ -8,6 +8,7 @@ import type {
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import {
+  authoritativeFallback,
   goalVersionLabel,
   goalsMode,
   goalsModePillClass,
@@ -146,7 +147,7 @@ export function GoalsView({
           'auto.components.auto-evolve-center.goals.compareSubObserve',
           'Comparison only — this ranking does not drive launch · only admitted rows reorder'
         )
-      : mode === 'authoritative'
+      : mode === 'authoritative' && comparison?.rankingSource === 'agent'
         ? translate(
             'auto.components.auto-evolve-center.goals.compareSubAuthoritative',
             'Agent ranking drives the launch pick for this version · only admitted rows reorder'
@@ -361,12 +362,12 @@ export function GoalsView({
                 {compareSub}
               </span>
             </div>
-            {comparison?.rankingSource === 'baseline_fallback' ? (
+            {authoritativeFallback(comparison) ? (
               <p className="px-1 text-[11px] leading-snug text-status-warning">
                 {translate(
                   'auto.components.auto-evolve-center.goals.fallbackNotice',
                   'Ranking degraded to the rule baseline this round ({{reason}}).',
-                  { reason: rankingFallbackReason(comparison.rankingReason) }
+                  { reason: rankingFallbackReason(comparison?.rankingReason) }
                 )}
               </p>
             ) : null}
