@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 460" width="1120" height="460" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif">
+  <defs>
+    <filter id="cardShadow" x="-2%" y="-2%" width="104%" height="106%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <!-- Outer background -->
+  <rect width="1120" height="460" rx="14" fill="#f8fafc"/>
+
+  <!-- Main Header -->
+  <text x="36" y="40" font-size="19" font-weight="700" fill="#0f172a">Mentored Mode M3 同题对照核心权衡（以对应单兵基线 = 100%）</text>
+  <text x="36" y="62" font-size="12.5" fill="#64748b">Transcript 首尾对齐纯开发耗时 · 实测精确 Token · 同 Base SHA 隔离回放（n = 2）</text>
+
+  <!-- ==================== LEFT PANEL: #503 vs Strong Single ==================== -->
+  <rect x="28" y="82" width="522" height="352" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" filter="url(#cardShadow)"/>
+
+  <!-- Left Panel Title & Badge -->
+  <text x="50" y="112" font-size="15" font-weight="700" fill="#0f172a">样本 1（#503）vs 强模型单兵</text>
+  <text x="50" y="132" font-size="12.5" font-weight="600" fill="#059669">用 +32% 时间，换取 -73% 强模型核心 Token</text>
+  <rect x="374" y="96" width="154" height="24" rx="12" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="451" y="112" font-size="11.5" font-weight="600" fill="#047857" text-anchor="middle">首次验收: PASS → PASS</text>
+
+  <!-- Left Chart Axes (y: 0% at y=365, 150% at y=170 -> 1.3px per 1%) -->
+  <!-- Gridlines: 0, 50, 100, 150 -->
+  <line x1="82" y1="365" x2="524" y2="365" stroke="#cbd5e1" stroke-width="1.2"/>
+  <line x1="82" y1="300" x2="524" y2="300" stroke="#f1f5f9" stroke-width="1"/>
+  <line x1="82" y1="170" x2="524" y2="170" stroke="#f1f5f9" stroke-width="1"/>
+  <!-- 100% Baseline Dashed Line at y=235 -->
+  <line x1="82" y1="235" x2="524" y2="235" stroke="#64748b" stroke-width="1.4" stroke-dasharray="6,4"/>
+  <rect x="412" y="213" width="110" height="18" rx="4" fill="#f1f5f9"/>
+  <text x="467" y="226" font-size="10.5" font-weight="600" fill="#475569" text-anchor="middle">强单兵基线 = 100%</text>
+
+  <!-- Y-axis labels -->
+  <text x="72" y="369" font-size="11" fill="#64748b" text-anchor="end">0%</text>
+  <text x="72" y="304" font-size="11" fill="#64748b" text-anchor="end">50%</text>
+  <text x="72" y="239" font-size="11" font-weight="700" fill="#334155" text-anchor="end">100%</text>
+  <text x="72" y="174" font-size="11" fill="#64748b" text-anchor="end">150%</text>
+
+  <!-- Left Bar 1: Time 132% (h = 171.6, y = 193.4) -->
+  <rect x="118" y="193" width="84" height="172" rx="6" fill="#f59e0b"/>
+  <text x="160" y="185" font-size="13.5" font-weight="700" fill="#b45309" text-anchor="middle">132% (+32%)</text>
+  <text x="160" y="386" font-size="12" font-weight="600" fill="#1e293b" text-anchor="middle">纯开发时长</text>
+  <text x="160" y="403" font-size="10.5" fill="#64748b" text-anchor="middle">15.8m → 20.9m</text>
+
+  <!-- Left Bar 2: Strong Uncached-In 27% (h = 35.1, y = 329.9) -->
+  <rect x="260" y="330" width="84" height="35" rx="6" fill="#10b981"/>
+  <text x="302" y="321" font-size="13.5" font-weight="700" fill="#047857" text-anchor="middle">27% (-73%)</text>
+  <text x="302" y="386" font-size="12" font-weight="600" fill="#1e293b" text-anchor="middle">强模型新输入</text>
+  <text x="302" y="403" font-size="10.5" fill="#64748b" text-anchor="middle">187.3k → 51.4k</text>
+
+  <!-- Left Bar 3: Strong Output 27% (h = 35.1, y = 329.9) -->
+  <rect x="402" y="330" width="84" height="35" rx="6" fill="#059669"/>
+  <text x="444" y="321" font-size="13.5" font-weight="700" fill="#065f46" text-anchor="middle">27% (-73%)</text>
+  <text x="444" y="386" font-size="12" font-weight="600" fill="#1e293b" text-anchor="middle">强模型输出</text>
+  <text x="444" y="403" font-size="10.5" fill="#64748b" text-anchor="middle">40.8k → 10.8k</text>
+
+  <!-- ==================== RIGHT PANEL: #485 vs Weak Single ==================== -->
+  <rect x="570" y="82" width="522" height="352" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" filter="url(#cardShadow)"/>
+
+  <!-- Right Panel Title & Badge -->
+  <text x="592" y="112" font-size="15" font-weight="700" fill="#0f172a">样本 2（#485）vs 弱模型单兵（首轮）</text>
+  <text x="592" y="132" font-size="12.5" font-weight="600" fill="#059669">仅投入 3% 强模型输入，提速 -19% 且一次过关</text>
+  <rect x="904" y="96" width="166" height="24" rx="12" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+  <text x="987" y="112" font-size="11.5" font-weight="600" fill="#047857" text-anchor="middle">首次验收: FAILED → PASS</text>
+
+  <!-- Right Chart Axes (y: 0% at y=365, 120% at y=173 -> 1.6px per 1%) -->
+  <line x1="624" y1="365" x2="1066" y2="365" stroke="#cbd5e1" stroke-width="1.2"/>
+  <line x1="624" y1="285" x2="1066" y2="285" stroke="#f1f5f9" stroke-width="1"/>
+  <!-- 100% Baseline Dashed Line at y=205 -->
+  <line x1="624" y1="205" x2="1066" y2="205" stroke="#64748b" stroke-width="1.4" stroke-dasharray="6,4"/>
+  <rect x="942" y="183" width="122" height="18" rx="4" fill="#f1f5f9"/>
+  <text x="1003" y="196" font-size="10.5" font-weight="600" fill="#475569" text-anchor="middle">弱单兵首轮 = 100%</text>
+
+  <!-- Y-axis labels -->
+  <text x="614" y="369" font-size="11" fill="#64748b" text-anchor="end">0%</text>
+  <text x="614" y="289" font-size="11" fill="#64748b" text-anchor="end">50%</text>
+  <text x="614" y="209" font-size="11" font-weight="700" fill="#334155" text-anchor="end">100%</text>
+
+  <!-- Right Bar 1: Time 81% (h = 129.6, y = 235.4) -->
+  <rect x="660" y="235" width="84" height="130" rx="6" fill="#10b981"/>
+  <text x="702" y="226" font-size="13.5" font-weight="700" fill="#047857" text-anchor="middle">81% (-19%)</text>
+  <text x="702" y="386" font-size="12" font-weight="600" fill="#1e293b" text-anchor="middle">纯开发时长</text>
+  <text x="702" y="403" font-size="10.5" fill="#64748b" text-anchor="middle">11.8m → 9.6m</text>
+
+  <!-- Right Bar 2: Weak Uncached-In 47% (h = 75.2, y = 289.8) -->
+  <rect x="802" y="290" width="84" height="75" rx="6" fill="#059669"/>
+  <text x="844" y="281" font-size="13.5" font-weight="700" fill="#065f46" text-anchor="middle">47% (-53%)</text>
+  <text x="844" y="386" font-size="12" font-weight="600" fill="#1e293b" text-anchor="middle">弱模型新输入</text>
+  <text x="844" y="403" font-size="10.5" fill="#64748b" text-anchor="middle">985.4k → 465.1k</text>
+
+  <!-- Right Bar 3: Mentor Strong-In 3.2% (h = 8px visible min, y = 357) -->
+  <rect x="944" y="357" width="84" height="8" rx="3" fill="#6366f1"/>
+  <text x="986" y="346" font-size="13.5" font-weight="700" fill="#4338ca" text-anchor="middle">3.2%</text>
+  <text x="986" y="386" font-size="12" font-weight="600" fill="#1e293b" text-anchor="middle">新增强模型输入</text>
+  <text x="986" y="403" font-size="10.5" fill="#64748b" text-anchor="middle">仅 31.4k（极轻）</text>
+
+  <!-- Footer -->
+  <text x="36" y="449" font-size="11" fill="#94a3b8">注：绿色 = 相比单兵基线更优；琥珀色 = 合理时间代价；紫色 = 极少量强模型增量投入。待 M4 积累 5–10 组同题三点样本后升级为完整 Pareto 前沿散点图。</text>
+</svg>

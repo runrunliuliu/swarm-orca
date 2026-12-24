@@ -92,29 +92,9 @@
 
 ### 5.3 可视化权衡对比（以对应单兵基线 = 100% 归一化）
 
-> 注：将绝对值归一化为「对应单兵基线 = `100%`」，可直接一眼看出两类权衡关系（待 M4 积累 5–10 组同题三点数据后再补完整 Pareto 前沿散点图）。
+![Mentored Mode M3 同题对照核心权衡](assets/mentor-mode-m3-tradeoff.svg)
 
-**图 1：vs 强模型单兵（#503）—— 用少量时间（`132%`）换取强模型核心 Token 大幅下降（`27%`）**
-
-```mermaid
-xychart-beta
-    title "#503 vs Strong Single (Baseline = 100%): Trade +32% Time for -73% Strong-Model Tokens"
-    x-axis ["Baseline (100%)", "Mentored Time", "Mentored Strong-In", "Mentored Strong-Out"]
-    y-axis "Relative to Strong Single (%)" 0 --> 150
-    bar [100, 132, 27, 27]
-```
-
-**图 2：vs 弱模型单兵（#485）—— 仅投入 `3%` 强模型新输入，换取耗时下降（`81%`）、弱模型探索减半（`47%`）且首次验收从 `Failed` 变为一次 `Pass`**
-
-```mermaid
-xychart-beta
-    title "#485 vs Weak Single R1 (Baseline = 100%): 3% Strong-Model Input -> Faster & 1st-Pass"
-    x-axis ["Weak Baseline (100%)", "Mentored Time", "Mentored Weak-In", "Mentor Strong-In Ratio"]
-    y-axis "Relative to Weak Single (%)" 0 --> 120
-    bar [100, 81, 47, 3]
-```
-
-> 换算说明：图 1 基线为强模型单兵（`15.8 min`、`187.3k` uncached in、`40.8k` out = `100%`），Mentored 对应 `20.9 min (132%)`、`51.4k (27%)`、`10.8k (27%)`；图 2 基线为弱模型单兵首轮（`11.8 min`、`985.4k` uncached in = `100%`，首轮 `Failed`），Mentored 对应 `9.6 min (81%)`、`465.1k (47%)`、Mentor 强模型新输入 `31.4k / 985.4k ≈ 3.2% (3%)` 且首次验收一次 `Pass`。
+> 换算说明：左图基线为强模型单兵（`15.8 min`、`187.3k` uncached in、`40.8k` out = `100%`），Mentored 对应 `20.9 min (132%)`、`51.4k (27%)`、`10.8k (27%)`；右图基线为弱模型单兵首轮（`11.8 min`、`985.4k` uncached in = `100%`，首轮 `Failed`），Mentored 对应 `9.6 min (81%)`、`465.1k (47%)`、Mentor 强模型新输入 `31.4k / 985.4k ≈ 3.2%` 且首次验收一次 `Pass`。待 M4 积累 5–10 组同题三点数据后再升级为完整 Pareto 前沿散点图。
 
 ---
 
