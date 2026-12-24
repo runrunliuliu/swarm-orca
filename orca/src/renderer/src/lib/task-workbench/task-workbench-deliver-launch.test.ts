@@ -126,7 +126,10 @@ describe('buildTaskWorkbenchDeliverInstruction', () => {
     expect(text).toContain('Target branch: main')
     expect(text).toContain('local-merge')
     expect(text).toContain('swarm/skills/worktree-delivery/SKILL.md')
-    expect(text).toContain('independent review')
+    // Issue #519: no unconditional external review in Step 2 — the skill decides
+    // when one is required (explicit request or HEAD drift).
+    expect(text).not.toContain('independent review')
+    expect(text).toContain('inspect the actual diff')
     expect(text).toContain('Never write the primary checkout')
     expect(text).toContain('stop and report that instead')
     expect(text).toContain('Do not archive, remove, stop terminals or delete anything')

@@ -36,6 +36,8 @@ describe('buildTaskWorkbenchDeliverInstruction — Auto Evolve HEAD drift (issue
     expect(text).toContain(`Reviewed HEAD: ${reviewedHead}`)
     expect(text).toContain(`Current HEAD: ${liveHead}`)
     expect(text).toContain(`\`${reviewedHead}..HEAD\``)
+    // Issue #519: drift scopes the review to the increment, not the whole change.
+    expect(text).toContain('independent review of that increment')
     expect(text).toContain(
       `record-merge --task-key "repo-1:381" --attempt-id "att-1" --reviewed-head "${reviewedHead}"`
     )
@@ -66,6 +68,8 @@ describe('buildTaskWorkbenchDeliverInstruction — Auto Evolve HEAD drift (issue
     for (const text of [sameHead, noLiveHead]) {
       expect(text).not.toContain('Reviewed HEAD:')
       expect(text).not.toContain('..HEAD')
+      // Issue #519: without drift there is no review requirement at all.
+      expect(text).not.toContain('independent review')
       expect(text).toContain(`--reviewed-head "${reviewedHead}"`)
     }
   })
