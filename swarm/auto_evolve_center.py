@@ -971,6 +971,22 @@ def _run_summary(auth, status, project, pool_admissions, document):
     return run
 
 
+def _global_stop_resumable(code, reason, auth, at):
+    """Whether the decision center may offer an operator resume for a global stop.
+
+    Requires an unexpired authorization and excludes codes with a dedicated
+    recovery path (runtime rebind, authorization renewal) plus the transient
+    snapshot-freshness stops the next tick clears itself.
+    """
+    if not auth or auth['deadlineAt'] <= at:
+        return False
+    if (code in scheduler.TRANSIENT_GLOBAL_STOP_CODES
+            or code == 'authorization_expired'):
+        return False
+    return not (code == 'config_mismatch'
+                and reason == scheduler.RUNTIME_MISMATCH_STOP_REASON)
+
+
 def _snapshot(roots, history, at, *, runtime_id=None, launch=None):
     sources = [(root, ops.collect_status(root)) for root in roots]
     auth_by_root = {}
@@ -1010,12 +1026,14 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None):
                 else:
                     entry['poolAdmitted'] = False
                     entry['poolObservedAt'] = None
-            elif (entry['scope'] == 'global'
-                  and entry['code'] == 'config_mismatch'
-                  and entry['reason'] == scheduler.RUNTIME_MISMATCH_STOP_REASON
-                  and not has_other_global_stop
-                  and auth and auth['deadlineAt'] > at):
-                entry['rebindable'] = True
+            elif entry['scope'] == 'global':
+                if (entry['code'] == 'config_mismatch'
+                        and entry['reason'] == scheduler.RUNTIME_MISMATCH_STOP_REASON
+                        and not has_other_global_stop
+                        and auth and auth['deadlineAt'] > at):
+                    entry['rebindable'] = True
+                if _global_stop_resumable(entry['code'], entry['reason'], auth, at):
+                    entry['resumable'] = True
             stops.append(entry)
         if auth:
             runs.append(_run_summary(auth, status, project, pool_admissions, document))
@@ -1074,20 +1092,40 @@ def _repo_roots(roots, at):
     """repo id -> state dir, from the scheduler authorization or goals tag."""
     mapping = {}
     for root in roots:
-        try:
-            store = ops._store(root, at=at)
-            auth = store.authorization() if store is not None else None
-        except (ValueError, OSError, KeyError, TypeError):
-            auth = None
-        repo = (auth or {}).get('repo')
-        if not repo:
-            try:
-                repo = goals_module.stored_repo(root)
-            except (goals_module.GoalsError, OSError, ValueError):
-                repo = None
+        repo = _root_repo(root, at)
         if repo:
             mapping.setdefault(repo, root)
     return mapping
+
+
+def _root_repo(root, at):
+    """The repo id a state dir claims through its authorization or goals tag."""
+    try:
+        store = ops._store(root, at=at)
+        auth = store.authorization() if store is not None else None
+    except (ValueError, OSError, KeyError, TypeError):
+        auth = None
+    repo = (auth or {}).get('repo')
+    if not repo:
+        try:
+            repo = goals_module.stored_repo(root)
+        except (goals_module.GoalsError, OSError, ValueError):
+            repo = None
+    return repo or None
+
+
+def _repo_root(roots, repo, at, ambiguous_code):
+    """The single state dir claiming ``repo``; refuse ambiguous or missing.
+
+    ``_repo_roots`` keeps its first-wins view for the older actions, but a
+    stop-clearing action must never pick one of two state dirs by order: the
+    snapshot shows both dirs' stops, so a resume could clear another dir's
+    stop. Refuse instead, following :func:`_renewal_target`.
+    """
+    matches = [root for root in roots if _root_repo(root, at) == repo]
+    require(matches, 'project_not_found', repo)
+    require(len(matches) == 1, ambiguous_code, repo)
+    return matches[0]
 
 
 def _renewal_target(roots, repo, at):
@@ -1227,6 +1265,44 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             at=at,
         )
         require(result.get('resumed') is True, result.get('reason') or 'no_active_stop', pool_id)
+        return None
+    if action == 'resume-global':
+        # Controlled global resume (#499): mirrors resume-pool — explicit
+        # confirmation, an active authorization, the exact active global stop,
+        # then a fresh collect_facts + ops.resume recheck. Clearing the stop
+        # never bypasses the next tick's admission checks.
+        require(request.get('confirmed') is True, 'confirmation_required')
+        repo = request.get('repo')
+        reason = request.get('reason')
+        target = request.get('target', '')
+        require(isinstance(repo, str) and repo.strip(), 'resume_repo_required')
+        require(isinstance(reason, str) and reason.strip(), 'resume_reason_required')
+        require(isinstance(target, str), 'resume_target_invalid')
+        root = _repo_root(roots, repo, at, 'resume_global_ambiguous')
+        store = ops._store(root, required=True, at=at)
+        auth = store.authorization()
+        require(auth is not None and auth['deadlineAt'] > at,
+                'authorization_not_active', repo)
+        stop = next((s for s in store.active_stops()
+                     if s.get('scope') == 'global'
+                     and (s.get('target') or '') == target), None)
+        require(stop is not None, 'no_active_stop', repo)
+        require(_global_stop_resumable(stop.get('code'), stop.get('reason'), auth, at),
+                'stop_not_resumable', stop.get('code'))
+        facts = ops.collect_facts(root, at=at)
+        result = ops.resume(
+            root,
+            scope='global',
+            target=target,
+            actor='operator',
+            reason=reason.strip(),
+            recovery_basis='operator_confirmed:%s' % (stop.get('code') or ''),
+            facts=facts,
+            stop_id=stop.get('stopId'),
+            at=at,
+        )
+        require(result.get('resumed') is True,
+                result.get('reason') or 'no_active_stop', target)
         return None
     if action == 'rebind-runtime':
         # Controlled runtime rebind (#373): requires explicit confirmation,

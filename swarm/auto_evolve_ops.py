@@ -758,13 +758,15 @@ def pause(state_dir, *, scope, target='', code='user_pause', reason,
 
 
 def resume(state_dir, *, scope, target='', actor, reason, recovery_basis,
-           facts, at=None):
+           facts, stop_id=None, at=None):
     """Clear one stop only after a fresh facts re-read.
 
     ``facts`` must be a document produced by :func:`collect_facts` moments
     ago; the recheck verifies freshness and that the authorization's repo and
-    runtime still match. Clearing a stop never extends the authorization —
-    the next ``tick`` re-runs every admission check regardless.
+    runtime still match. ``stop_id``, when given, pins the exact row the
+    caller judged resumable so a stop that replaced it is not cleared.
+    Clearing a stop never extends the authorization — the next ``tick``
+    re-runs every admission check regardless.
     """
     at = _resolve_at(at)
     root = state_root(state_dir)
@@ -777,7 +779,7 @@ def resume(state_dir, *, scope, target='', actor, reason, recovery_basis,
 
     return store.resume(scope=scope, target=target or '', actor=actor,
                         reason=reason, recovery_basis=recovery_basis,
-                        recheck=recheck, at=at)
+                        recheck=recheck, stop_id=stop_id, at=at)
 
 
 def revoke_authorization(state_dir, *, auth_id=None, actor, reason, at=None):

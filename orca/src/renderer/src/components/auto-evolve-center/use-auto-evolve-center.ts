@@ -56,6 +56,8 @@ export type AutoEvolveCenterModel = {
   saveGoals: (repo: string, goals: AutoEvolveGoal[], authoritative?: boolean) => Promise<boolean>
   /** Controlled pool-level resume (#365); backend still enforces collect_facts + ops.resume. */
   resumePool: (repo: string, poolId: string, reason: string) => Promise<boolean>
+  /** Controlled global-stop resume (#499); backend still enforces collect_facts + ops.resume. */
+  resumeGlobal: (repo: string, target: string, reason: string) => Promise<boolean>
   /** Controlled runtime rebind (#373); main process supplies trusted runtimeId + providerIdentity. */
   rebindRuntime: (repo: string, reason: string) => Promise<boolean>
   /** Controlled authorization renewal (#402); main process supplies trusted runtimeId. */
@@ -278,6 +280,29 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const resumeGlobal = useCallback(
+    async (repo: string, target: string, reason: string) => {
+      const ok =
+        (await runAction(`resume-global:${repo}:${target}`, {
+          action: 'resume-global',
+          repo,
+          target,
+          reason,
+          confirmed: true
+        })) !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.activity.globalResumed',
+            'Global stop resumed after recheck.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
   const rebindRuntime = useCallback(
     async (repo: string, reason: string) => {
       const ok =
@@ -387,6 +412,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       revoke,
       saveGoals,
       resumePool,
+      resumeGlobal,
       rebindRuntime,
       renewAuthorization,
       takeover,
@@ -408,6 +434,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       revoke,
       saveGoals,
       resumePool,
+      resumeGlobal,
       rebindRuntime,
       renewAuthorization,
       takeover,

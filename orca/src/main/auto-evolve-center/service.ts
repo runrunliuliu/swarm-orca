@@ -81,6 +81,15 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
     .strict(),
   z
     .object({
+      action: z.literal('resume-global'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
+      target: z.string().max(MAX_TEXT_CHARS).optional(),
+      reason: z.string().min(1).max(MAX_TEXT_CHARS),
+      confirmed: z.literal(true)
+    })
+    .strict(),
+  z
+    .object({
       action: z.literal('rebind-runtime'),
       repo: z.string().min(1).max(MAX_TEXT_CHARS),
       reason: z.string().min(1).max(MAX_TEXT_CHARS),
@@ -240,7 +249,8 @@ const AutoEvolveStopSchema = z.object({
   triggeredAt: z.number().nullable().optional(),
   poolAdmitted: z.boolean().optional(),
   poolObservedAt: z.number().nullable().optional(),
-  rebindable: z.boolean().optional()
+  rebindable: z.boolean().optional(),
+  resumable: z.boolean().optional()
 })
 
 const AutoEvolveTickEventSchema = z.object({

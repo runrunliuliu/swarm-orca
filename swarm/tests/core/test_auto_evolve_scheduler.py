@@ -298,6 +298,22 @@ class SchedulerTests(LifecycleCase):
         self.tick()
         self.assertEqual(len(self.calls), 1)
 
+    def test_resume_stop_id_pins_the_judged_stop_against_replacement(self):
+        self.store().pause(scope='global', code='user_pause', reason='operator request')
+        original = self.store().active_stops()[0]
+        self.store().resume(scope='global', actor='operator', reason='cleared',
+                            recovery_basis='fresh observation',
+                            recheck=lambda: True, stop_id=original['stopId'])
+        replacement = self.store().pause(scope='global', code='config_mismatch',
+                                         reason='runtime differs from authorization')
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            self.store().resume(scope='global', actor='operator', reason='checked',
+                                recovery_basis='fresh observation',
+                                recheck=lambda: True, stop_id=original['stopId'])
+        self.assertEqual(caught.exception.code, 'resume_stop_changed')
+        self.assertEqual([s['stopId'] for s in self.store().active_stops()],
+                         [replacement['stopId']])
+
     def test_concurrent_triggers_and_restart_do_not_resend(self):
         gate = Barrier(2)
 

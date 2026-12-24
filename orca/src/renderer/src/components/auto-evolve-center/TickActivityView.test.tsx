@@ -34,6 +34,7 @@ function makeModel(
     revoke: vi.fn(async () => true),
     saveGoals: vi.fn(async () => true),
     resumePool: vi.fn(async () => true),
+    resumeGlobal: vi.fn(async () => true),
     rebindRuntime: vi.fn(async () => true),
     renewAuthorization: vi.fn(async () => true),
     takeover: vi.fn(async () => true),
@@ -231,6 +232,60 @@ describe('TickActivityView', () => {
         'pool-admitted',
         'Quota recovered after window reset'
       )
+    })
+  })
+
+  it('offers Resume only on resumable global stops and confirms via resumeGlobal', async () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      runs: [],
+      items: [],
+      policies: [],
+      stops: [
+        {
+          repo: 'id:repo-1',
+          project: 'example/project',
+          scope: 'global',
+          target: '',
+          code: 'user_pause',
+          reason: 'operator hold',
+          triggeredAt: NOW - 60_000,
+          resumable: true
+        },
+        {
+          repo: 'id:repo-1',
+          project: 'example/project',
+          scope: 'global',
+          target: 'auth',
+          code: 'authorization_expired',
+          reason: 'authorization expired',
+          triggeredAt: NOW - 60_000
+        }
+      ],
+      ticks: []
+    }
+    const model = makeModel(snapshot, {
+      configured: false,
+      available: false,
+      truncated: false,
+      entries: []
+    })
+    render(<TickActivityView model={model} snapshot={snapshot} />)
+
+    // Only the resumable global stop gets a Resume button.
+    const resumeButtons = screen.getAllByRole('button', { name: 'Resume' })
+    expect(resumeButtons).toHaveLength(1)
+    expect(model.resumeGlobal).not.toHaveBeenCalled()
+
+    fireEvent.click(resumeButtons[0])
+    expect(model.resumeGlobal).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByLabelText('Resume reason'), {
+      target: { value: 'Hold cleared after review' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm resume' }))
+
+    await waitFor(() => {
+      expect(model.resumeGlobal).toHaveBeenCalledWith('id:repo-1', '', 'Hold cleared after review')
     })
   })
 

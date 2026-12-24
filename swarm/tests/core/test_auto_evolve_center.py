@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import auto_evolve_center as center
 import auto_evolve_evidence as evidence
+import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
@@ -468,6 +469,110 @@ class CenterTests(OpsCase):
         self.assertEqual([s for s in resumed_view['stops'] if s['target'] == 'pool-a'], [])
         self.assertTrue(any(ev['action'] == 'resumed' and ev['poolId'] == 'pool-a'
                             for ev in resumed_view['ticks']))
+
+    def test_resume_global_requires_confirmation_and_active_global_stop(self):
+        auth = self.store.authorization()
+        repo = auth['repo']
+        with self.assertRaisesRegex(ops.OpsError, 'confirmation_required'):
+            self.call('resume-global', repo=repo, reason='hold cleared', confirmed=False)
+        with self.assertRaisesRegex(ops.OpsError, 'no_active_stop'):
+            self.call('resume-global', repo=repo, reason='hold cleared', confirmed=True)
+
+        self.store.pause(scope='global', code='user_pause',
+                         reason='operator hold', at=self.at)
+        view = self.call()
+        stop = next(s for s in view['stops'] if s['scope'] == 'global')
+        self.assertIs(stop['resumable'], True)
+
+        resumed = self.call('resume-global', repo=repo, reason='hold cleared',
+                            confirmed=True)
+        self.assertFalse(any(s['scope'] == 'global' for s in resumed['stops']))
+        self.assertTrue(any(ev['action'] == 'resumed' for ev in resumed['ticks']))
+
+    def test_resume_global_resumable_flag_and_refusals(self):
+        auth = self.store.authorization()
+        repo = auth['repo']
+        # Codes with a dedicated recovery path or self-clearing transients
+        # never offer Resume; other global codes do.
+        self.store.pause(scope='global', target='a', code='authorization_expired',
+                         reason='expired', at=self.at)
+        self.store.pause(scope='global', target='b', code='config_mismatch',
+                         reason='runtime differs from authorization', at=self.at)
+        self.store.pause(scope='global', target='c', code='snapshot_expired',
+                         reason='snapshot_expired', at=self.at)
+        self.store.pause(scope='global', target='d', code='human_backlog',
+                         reason='backlog high', at=self.at)
+        view = self.call()
+        stops = {s['target']: s for s in view['stops'] if s['scope'] == 'global'}
+        for target in ('a', 'b', 'c'):
+            self.assertNotIn('resumable', stops[target])
+        self.assertIs(stops['d']['resumable'], True)
+        # Other active global stops suppress the runtime-mismatch rebind hint.
+        self.assertNotIn('rebindable', stops['b'])
+
+        with self.assertRaisesRegex(ops.OpsError, 'stop_not_resumable'):
+            self.call('resume-global', repo=repo, target='a',
+                      reason='retry', confirmed=True)
+        with self.assertRaisesRegex(ops.OpsError, 'no_active_stop'):
+            self.call('resume-global', repo=repo, target='missing',
+                      reason='retry', confirmed=True)
+
+        # A targeted global stop resumes only its own (scope, target) row.
+        resumed = self.call('resume-global', repo=repo, target='d',
+                            reason='backlog drained', confirmed=True)
+        remaining = {s['target'] for s in resumed['stops'] if s['scope'] == 'global'}
+        self.assertEqual(remaining, {'a', 'b', 'c'})
+
+        # Without an active authorization the repo may still resolve through
+        # the goals tag, but resume is refused before touching any stop.
+        goals_module.save(self.root, [], repo=repo, at=self.at)
+        self.store.revoke_authorization(actor='operator', reason='done', at=self.at)
+        with self.assertRaisesRegex(ops.OpsError, 'authorization_not_active'):
+            self.call('resume-global', repo=repo, target='b',
+                      reason='retry', confirmed=True)
+
+    def test_resume_global_refuses_ambiguous_state_dirs_and_replaced_stop(self):
+        other = OpsCase()
+        other.setUp()
+        self.addCleanup(other.doCleanups)
+        repo = self.store.authorization()['repo']
+        self.store.pause(scope='global', target='t', code='user_pause',
+                         reason='operator hold', at=self.at)
+        other.store.pause(scope='global', target='t', code='user_pause',
+                          reason='operator hold', at=self.at)
+        # Two state dirs claiming one repo must never pick by order: the
+        # snapshot shows both stops, so a resume could clear the other dir's.
+        with self.assertRaisesRegex(ops.OpsError, 'resume_global_ambiguous'):
+            center.execute(
+                [self.root, other.root],
+                {'action': 'resume-global', 'repo': repo, 'reason': 'cleared',
+                 'confirmed': True},
+                now=lambda: self.at)
+        self.assertTrue(self.store.active_stops())
+        self.assertTrue(other.store.active_stops())
+
+        # A stop replaced between the eligibility read and the scheduler
+        # transaction (a new code with its own recovery path) is not cleared.
+        original = self.store.active_stops()[0]
+        real_collect = ops.collect_facts
+
+        def replace_before_facts(root, **kwargs):
+            self.store.resume(scope='global', target='t', actor='operator',
+                              reason='raced', recovery_basis='fresh',
+                              recheck=lambda: True, at=self.at)
+            self.store.pause(scope='global', target='t', code='config_mismatch',
+                             reason=scheduler.RUNTIME_MISMATCH_STOP_REASON,
+                             at=self.at)
+            return real_collect(root, **kwargs)
+
+        with patch.object(ops, 'collect_facts', replace_before_facts):
+            with self.assertRaisesRegex(scheduler.SchedulerError, 'resume_stop_changed'):
+                self.call('resume-global', repo=repo, target='t',
+                          reason='cleared', confirmed=True)
+        self.assertEqual([s['code'] for s in self.store.active_stops()],
+                         ['config_mismatch'])
+        self.assertNotEqual(self.store.active_stops()[0]['stopId'],
+                            original['stopId'])
 
     def test_rebind_runtime_requires_confirmation_trusted_inputs_and_active_stop(self):
         auth = self.store.authorization()

@@ -1034,18 +1034,22 @@ class SchedulerStore:
                                       recovery_basis=recovery_basis, at=at)
 
     def resume(self, *, scope, target='', actor, reason, recovery_basis,
-               recheck, at=None):
+               recheck, stop_id=None, at=None):
         """Clear one stop only after an explicit actor and a positive re-read.
 
         ``recheck`` is required and must return ``True`` or a mapping whose
         ``ok`` is exactly ``True``. A raw fact mapping, ``{'ok': False}`` or an
-        elapsed time is not recovery evidence.
+        elapsed time is not recovery evidence. When ``stop_id`` is given, the
+        stop cleared inside the transaction must be that exact row: a stop
+        that replaced it after the caller's eligibility check is refused.
         """
         require(scope in STOP_SCOPES, 'stop_scope_invalid', scope)
         require(callable(recheck), 'resume_recheck_required', scope)
         actor = _text(actor, 'resume_actor_required')
         reason = _text(reason, 'resume_reason_required')
         recovery_basis = _text(recovery_basis, 'resume_recovery_basis_required')
+        if stop_id is not None:
+            require(type(stop_id) is int, 'resume_stop_id_invalid', stop_id)
         target = target or ''
         at = _at(at, self.clock)
         with self._transaction(write=True) as connection:
@@ -1055,6 +1059,8 @@ class SchedulerStore:
             if stop is None:
                 return {'resumed': False, 'reason': 'no_active_stop',
                         'scope': scope, 'target': target}
+            require(stop_id is None or stop['stop_id'] == stop_id,
+                    'resume_stop_changed', scope)
             evidence = recheck()
             require(evidence is True or (isinstance(evidence, dict)
                                          and evidence.get('ok') is True),
@@ -1067,8 +1073,8 @@ class SchedulerStore:
                  None if evidence is True else _json(evidence), recovery_basis,
                  stop['stop_id']))
             self._event(connection, 'resumed', at=at, code=stop['code'], scope=scope, target=target,
-                        actor=actor, reason=reason, recoveryBasis=recovery_basis,
-                        recheck=evidence)
+                        stopId=stop['stop_id'], actor=actor, reason=reason,
+                        recoveryBasis=recovery_basis, recheck=evidence)
             return {'resumed': True, 'scope': scope, 'target': target,
                     'actor': actor, 'recoveryBasis': recovery_basis,
                     'recheck': evidence}

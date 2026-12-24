@@ -40,6 +40,7 @@ import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 const LOG_POLL_INTERVAL_MS = 15_000
 const DEFAULT_RESUME_REASON = 'Pool quota recovered to admitted'
+const DEFAULT_RESUME_GLOBAL_REASON = 'Operator confirmed the global stop is cleared'
 const DEFAULT_TAKEOVER_REASON = 'Cross-restart reconcile stuck; releasing the slot manually'
 
 function actionPillClass(action: AutoEvolveTickAction): string {
@@ -119,23 +120,32 @@ function PoolStopCard({
   stop,
   pending,
   onResume,
+  onResumeGlobal,
   onRebindRuntime
 }: {
   stop: AutoEvolveStop
   pending: boolean
   onResume: (repo: string, poolId: string, reason: string) => Promise<boolean>
+  onResumeGlobal: (repo: string, target: string, reason: string) => Promise<boolean>
   onRebindRuntime: (repo: string, reason: string) => Promise<boolean>
 }): React.JSX.Element {
   const [confirming, setConfirming] = useState(false)
   const canResume = stop.scope === 'pool' && Boolean(stop.target) && stop.poolAdmitted === true
+  const canResumeGlobal = stop.scope === 'global' && stop.resumable === true
   const canRebind = stop.rebindable === true && Boolean(stop.repo)
-  const [reason, setReason] = useState(DEFAULT_RESUME_REASON)
+  const [reason, setReason] = useState(
+    stop.scope === 'global' ? DEFAULT_RESUME_GLOBAL_REASON : DEFAULT_RESUME_REASON
+  )
 
   const submitResume = async (): Promise<void> => {
-    if (!stop.target || !reason.trim()) {
+    const trimmed = reason.trim()
+    if (!trimmed || (stop.scope === 'pool' && !stop.target)) {
       return
     }
-    const ok = await onResume(stop.repo, stop.target, reason.trim())
+    const ok =
+      stop.scope === 'global'
+        ? await onResumeGlobal(stop.repo, stop.target ?? '', trimmed)
+        : await onResume(stop.repo, stop.target ?? '', trimmed)
     if (ok) {
       setConfirming(false)
     }
@@ -177,6 +187,18 @@ function PoolStopCard({
             onClick={() => setConfirming(true)}
           >
             {rebindRuntimeButtonLabel()}
+          </Button>
+        ) : canResumeGlobal && !confirming ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={pending}
+            onClick={() => {
+              setReason(DEFAULT_RESUME_GLOBAL_REASON)
+              setConfirming(true)
+            }}
+          >
+            {translate('auto.components.auto-evolve-center.activity.resumeGlobal', 'Resume')}
           </Button>
         ) : canResume && !confirming ? (
           <Button
@@ -223,7 +245,7 @@ function PoolStopCard({
           onConfirm={onRebindRuntime}
           onCancel={() => setConfirming(false)}
         />
-      ) : confirming && canResume ? (
+      ) : confirming && (canResume || canResumeGlobal) ? (
         <div className="ae-inner mt-1 flex flex-col gap-2 rounded-md p-2.5">
           <p className="text-[11px] text-muted-foreground">
             {translate(
@@ -868,7 +890,8 @@ export function TickActivityView({
   snapshot: AutoEvolveCenterSnapshot
   onOpenPlan?: (repo: string) => void
 }): React.JSX.Element {
-  const { pending, refresh, resumePool, rebindRuntime, takeover, loadTickLog } = model
+  const { pending, refresh, resumePool, resumeGlobal, rebindRuntime, takeover, loadTickLog } =
+    model
   const [filter, setFilter] = useState<ActivityFilter>('all')
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set())
@@ -1089,9 +1112,12 @@ export function TickActivityView({
               pending={
                 stop.rebindable
                   ? pending.has(`rebind-runtime:${stop.repo}`)
-                  : pending.has(`resume-pool:${stop.repo}:${stop.target ?? ''}`)
+                  : stop.scope === 'global' && stop.resumable
+                    ? pending.has(`resume-global:${stop.repo}:${stop.target ?? ''}`)
+                    : pending.has(`resume-pool:${stop.repo}:${stop.target ?? ''}`)
               }
               onResume={resumePool}
+              onResumeGlobal={resumeGlobal}
               onRebindRuntime={rebindRuntime}
             />
           ))}
