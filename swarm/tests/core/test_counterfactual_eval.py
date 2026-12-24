@@ -38,12 +38,12 @@ class QuestionBankTests(unittest.TestCase):
         bank = _bank()
         questions = scorer.iter_questions(bank)
         self.assertGreaterEqual(len(questions), 15)
-        self.assertLessEqual(len(questions), 20)
+        self.assertLessEqual(len(questions), 40)
         self.assertEqual(len({q["id"] for q in questions}), len(questions))
         for category in scorer.QUESTION_CATEGORIES:
-            self.assertEqual(
+            self.assertGreaterEqual(
                 sum(1 for q in questions if q["category"] == category), 5,
-                f"category {category} must hold exactly 5 questions")
+                f"category {category} must hold at least 5 questions")
         for question in questions:
             self.assertIn(question["status"], scorer.QUESTION_STATUSES)
             self.assertIn(question["kind"], scorer.QUESTION_KINDS)

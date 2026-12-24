@@ -203,7 +203,8 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     # The M0 eval suite is pinned by path: the bank is data the test reads, and the scorer is
     # loaded through the `evals` package — one prefix keeps question-only diffs from selecting
     # nothing while the package import graph still covers the .py files.
-    "swarm/evals/": ("core.test_counterfactual_eval",),
+    "swarm/evals/": ("core.test_counterfactual_eval",
+                     "core.test_session_benchmark"),
     "swarm/tests/fixtures/peer-evaluator/": ("core.test_peer_evaluator",
                                              "core.test_peer_evaluator_candidate",
                                              "core.test_peer_evaluator_adapter"),
