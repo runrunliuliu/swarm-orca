@@ -36,7 +36,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-mint --record-file <path> -
 python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --json
 ```
 
-## 动作 → 入口命令路由（15 项：`--check` 核验目标脚本与子命令存在）
+## 动作 → 入口命令路由（16 项：`--check` 核验目标脚本与子命令存在）
 
 | 动作 | 入口命令（相对本目录） | 目标脚本 |
 | --- | --- | --- |

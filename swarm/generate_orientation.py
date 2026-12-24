@@ -53,7 +53,7 @@ BARE_VERBS = frozenset({"mint", "hand", "state"})
 #: One-screen guard. Past this the table stops being a lookup and becomes the dump it replaced;
 #: the fix is to tighten the sources or the filter, not to raise the number.
 MAX_ROWS = 40
-MAX_ACTION_ROUTES = 15
+MAX_ACTION_ROUTES = 16
 MAX_FAILURE_ROUTES = 12
 
 #: Fenced blocks are examples and pasted code, and their backticks pair with the prose around them
