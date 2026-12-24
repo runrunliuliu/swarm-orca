@@ -531,6 +531,49 @@ class CenterTests(OpsCase):
             self.call('resume-global', repo=repo, target='b',
                       reason='retry', confirmed=True)
 
+    def test_resume_global_refuses_ambiguous_state_dirs_and_replaced_stop(self):
+        other = OpsCase()
+        other.setUp()
+        self.addCleanup(other.doCleanups)
+        repo = self.store.authorization()['repo']
+        self.store.pause(scope='global', target='t', code='user_pause',
+                         reason='operator hold', at=self.at)
+        other.store.pause(scope='global', target='t', code='user_pause',
+                          reason='operator hold', at=self.at)
+        # Two state dirs claiming one repo must never pick by order: the
+        # snapshot shows both stops, so a resume could clear the other dir's.
+        with self.assertRaisesRegex(ops.OpsError, 'resume_global_ambiguous'):
+            center.execute(
+                [self.root, other.root],
+                {'action': 'resume-global', 'repo': repo, 'reason': 'cleared',
+                 'confirmed': True},
+                now=lambda: self.at)
+        self.assertTrue(self.store.active_stops())
+        self.assertTrue(other.store.active_stops())
+
+        # A stop replaced between the eligibility read and the scheduler
+        # transaction (a new code with its own recovery path) is not cleared.
+        original = self.store.active_stops()[0]
+        real_collect = ops.collect_facts
+
+        def replace_before_facts(root, **kwargs):
+            self.store.resume(scope='global', target='t', actor='operator',
+                              reason='raced', recovery_basis='fresh',
+                              recheck=lambda: True, at=self.at)
+            self.store.pause(scope='global', target='t', code='config_mismatch',
+                             reason=scheduler.RUNTIME_MISMATCH_STOP_REASON,
+                             at=self.at)
+            return real_collect(root, **kwargs)
+
+        with patch.object(ops, 'collect_facts', replace_before_facts):
+            with self.assertRaisesRegex(scheduler.SchedulerError, 'resume_stop_changed'):
+                self.call('resume-global', repo=repo, target='t',
+                          reason='cleared', confirmed=True)
+        self.assertEqual([s['code'] for s in self.store.active_stops()],
+                         ['config_mismatch'])
+        self.assertNotEqual(self.store.active_stops()[0]['stopId'],
+                            original['stopId'])
+
     def test_rebind_runtime_requires_confirmation_trusted_inputs_and_active_stop(self):
         auth = self.store.authorization()
         # Without an active runtime-mismatch stop, rebind-runtime is refused.

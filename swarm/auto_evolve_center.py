@@ -1092,20 +1092,40 @@ def _repo_roots(roots, at):
     """repo id -> state dir, from the scheduler authorization or goals tag."""
     mapping = {}
     for root in roots:
-        try:
-            store = ops._store(root, at=at)
-            auth = store.authorization() if store is not None else None
-        except (ValueError, OSError, KeyError, TypeError):
-            auth = None
-        repo = (auth or {}).get('repo')
-        if not repo:
-            try:
-                repo = goals_module.stored_repo(root)
-            except (goals_module.GoalsError, OSError, ValueError):
-                repo = None
+        repo = _root_repo(root, at)
         if repo:
             mapping.setdefault(repo, root)
     return mapping
+
+
+def _root_repo(root, at):
+    """The repo id a state dir claims through its authorization or goals tag."""
+    try:
+        store = ops._store(root, at=at)
+        auth = store.authorization() if store is not None else None
+    except (ValueError, OSError, KeyError, TypeError):
+        auth = None
+    repo = (auth or {}).get('repo')
+    if not repo:
+        try:
+            repo = goals_module.stored_repo(root)
+        except (goals_module.GoalsError, OSError, ValueError):
+            repo = None
+    return repo or None
+
+
+def _repo_root(roots, repo, at, ambiguous_code):
+    """The single state dir claiming ``repo``; refuse ambiguous or missing.
+
+    ``_repo_roots`` keeps its first-wins view for the older actions, but a
+    stop-clearing action must never pick one of two state dirs by order: the
+    snapshot shows both dirs' stops, so a resume could clear another dir's
+    stop. Refuse instead, following :func:`_renewal_target`.
+    """
+    matches = [root for root in roots if _root_repo(root, at) == repo]
+    require(matches, 'project_not_found', repo)
+    require(len(matches) == 1, ambiguous_code, repo)
+    return matches[0]
 
 
 def _renewal_target(roots, repo, at):
@@ -1258,8 +1278,7 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         require(isinstance(repo, str) and repo.strip(), 'resume_repo_required')
         require(isinstance(reason, str) and reason.strip(), 'resume_reason_required')
         require(isinstance(target, str), 'resume_target_invalid')
-        root = _repo_roots(roots, at).get(repo)
-        require(root is not None, 'project_not_found', repo)
+        root = _repo_root(roots, repo, at, 'resume_global_ambiguous')
         store = ops._store(root, required=True, at=at)
         auth = store.authorization()
         require(auth is not None and auth['deadlineAt'] > at,
@@ -1279,6 +1298,7 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             reason=reason.strip(),
             recovery_basis='operator_confirmed:%s' % (stop.get('code') or ''),
             facts=facts,
+            stop_id=stop.get('stopId'),
             at=at,
         )
         require(result.get('resumed') is True,

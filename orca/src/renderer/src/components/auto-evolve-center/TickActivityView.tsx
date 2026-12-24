@@ -40,6 +40,7 @@ import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 const LOG_POLL_INTERVAL_MS = 15_000
 const DEFAULT_RESUME_REASON = 'Pool quota recovered to admitted'
+const DEFAULT_RESUME_GLOBAL_REASON = 'Operator confirmed the global stop is cleared'
 const DEFAULT_TAKEOVER_REASON = 'Cross-restart reconcile stuck; releasing the slot manually'
 
 function actionPillClass(action: AutoEvolveTickAction): string {
@@ -132,7 +133,9 @@ function PoolStopCard({
   const canResume = stop.scope === 'pool' && Boolean(stop.target) && stop.poolAdmitted === true
   const canResumeGlobal = stop.scope === 'global' && stop.resumable === true
   const canRebind = stop.rebindable === true && Boolean(stop.repo)
-  const [reason, setReason] = useState(DEFAULT_RESUME_REASON)
+  const [reason, setReason] = useState(
+    stop.scope === 'global' ? DEFAULT_RESUME_GLOBAL_REASON : DEFAULT_RESUME_REASON
+  )
 
   const submitResume = async (): Promise<void> => {
     const trimmed = reason.trim()
@@ -191,7 +194,7 @@ function PoolStopCard({
             variant="outline"
             disabled={pending}
             onClick={() => {
-              setReason(DEFAULT_RESUME_REASON)
+              setReason(DEFAULT_RESUME_GLOBAL_REASON)
               setConfirming(true)
             }}
           >
