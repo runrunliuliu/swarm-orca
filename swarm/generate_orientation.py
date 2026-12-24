@@ -53,7 +53,7 @@ BARE_VERBS = frozenset({"mint", "hand", "state"})
 #: One-screen guard. Past this the table stops being a lookup and becomes the dump it replaced;
 #: the fix is to tighten the sources or the filter, not to raise the number.
 MAX_ROWS = 40
-MAX_ACTION_ROUTES = 15
+MAX_ACTION_ROUTES = 16
 MAX_FAILURE_ROUTES = 12
 
 #: Fenced blocks are examples and pasted code, and their backticks pair with the prose around them
@@ -99,6 +99,10 @@ ACTION_ROUTES = (
     ("创建 / 反查交付证据归档",
      "`python3 -B delivery_archive.py create / lookup / none --root <archive_root> ...`",
      "delivery_archive.py", "lookup"),
+    ("交付前置核验 / 收尾回执（只读）",
+     "`python3 -B delivery_closeout.py preflight --repo <worktree>` / "
+     "`receipt --root <archive_root> --issue <n> ...`",
+     "delivery_closeout.py", "preflight"),
     ("提取事后复盘事实 / 校验报告对",
      "`python3 -B session_retrospective.py --worktree <dir>` / `issue_retrospective_report.py --facts <f> --report <r> --markdown <m>`",
      "issue_retrospective_report.py", "--report"),

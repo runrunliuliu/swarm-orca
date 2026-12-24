@@ -36,7 +36,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-mint --record-file <path> -
 python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --json
 ```
 
-## 动作 → 入口命令路由（15 项：`--check` 核验目标脚本与子命令存在）
+## 动作 → 入口命令路由（16 项：`--check` 核验目标脚本与子命令存在）
 
 | 动作 | 入口命令（相对本目录） | 目标脚本 |
 | --- | --- | --- |
@@ -49,6 +49,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | 解释 search_guard 拦截原因 | `python3 -B search_guard.py --explain --command '<cmd>'` | `search_guard.py` |
 | 解释 sleep_guard 拦截原因 / sleep 轮询改写 | `python3 -B sleep_guard.py --explain --command '<cmd>'` | `sleep_guard.py` |
 | 创建 / 反查交付证据归档 | `python3 -B delivery_archive.py create / lookup / none --root <archive_root> ...` | `delivery_archive.py` |
+| 交付前置核验 / 收尾回执（只读） | `python3 -B delivery_closeout.py preflight --repo <worktree>` / `receipt --root <archive_root> --issue <n> ...` | `delivery_closeout.py` |
 | 提取事后复盘事实 / 校验报告对 | `python3 -B session_retrospective.py --worktree <dir>` / `issue_retrospective_report.py --facts <f> --report <r> --markdown <m>` | `issue_retrospective_report.py` |
 | 新主机只读体检（不加 --apply） | `bash deploy/install.sh --source-root <workspace>` | `deploy/install.sh` |
 | 反事实评测尺证据锚点预检 | `python3 -B evals/score_counterfactual.py --preflight --repo-dir ..` | `evals/score_counterfactual.py` |
