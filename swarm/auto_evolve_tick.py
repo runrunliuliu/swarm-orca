@@ -351,7 +351,23 @@ def goal_judge_config(args):
 
 
 def project_policy_config(args):
-    """Read the project's verification/delivery policy from launch or host config."""
+    """Read the project's verification/delivery policy.
+
+    Precedence: launch file `projectPolicy` -> `<stateDir>/project-policy.json`
+    -> host config `projectPolicy` -> backward-compatible defaults.
+    """
+    launch_path = getattr(args, 'launch_file', None)
+    if launch_path and Path(launch_path).is_file():
+        try:
+            doc = json.loads(Path(launch_path).read_text())
+        except (OSError, ValueError) as error:
+            raise project_policy.ProjectPolicyError(
+                'project_policy_unreadable', type(error).__name__) from error
+        if isinstance(doc, dict) and 'projectPolicy' in doc:
+            return project_policy.from_document(doc)
+    state_dir = getattr(args, 'state_dir', None)
+    if state_dir and project_policy.state_policy_path(state_dir).is_file():
+        return project_policy.load_file(project_policy.state_policy_path(state_dir))
     host_path = getattr(args, 'host_config', None)
     if not host_path:
         root = os.environ.get('ORCA_USER_DATA_PATH')
@@ -359,8 +375,7 @@ def project_policy_config(args):
             candidate = Path(root) / 'auto-evolve-host.json'
             if candidate.is_file():
                 host_path = str(candidate)
-    return project_policy.from_config_paths(
-        getattr(args, 'launch_file', None), host_path)
+    return project_policy.for_host(state_dir, host_path) or project_policy.default_policy()
 
 
 class Round:
@@ -381,6 +396,11 @@ class Round:
         self._capabilities = None
         if self.execute:
             self.store = scheduler.open_store(self.root, clock=clock)
+            launch_path = getattr(args, 'launch_file', None)
+            if launch_path and Path(launch_path).is_file():
+                launch_doc = json.loads(Path(launch_path).read_text())
+                if isinstance(launch_doc, dict) and 'projectPolicy' in launch_doc:
+                    project_policy.save_for_state_dir(self.root, self.policy)
         elif self.reconcile_only and (self.root / scheduler.STORE_RELATIVE).is_file():
             # Reconcile-only syncs an existing scheduler store but must never
             # fabricate one beside a ledger-only state directory.
@@ -503,7 +523,7 @@ class Round:
         return observation
 
     def reconcile(self):
-        state = ops.collect_status(self.root)
+        state = ops.collect_status(self.root, policy=self.policy)
         status = state['scheduler']['status'] or {}
         self.report['stops'] = status.get('stops', [])
         self.report['occupancy'] = status.get('occupancy')
@@ -1029,7 +1049,7 @@ class Round:
             sha = ledger.digest(ledger.canonical(normalized) + b'\n')
             if sha in existing:
                 continue
-            evidence.record_verification(self.root, ref, value, at=at)
+            evidence.record_verification(self.root, ref, value, at=at, policy=self.policy)
             existing.add(sha)
 
     def _settle_completion(self, row, attempt, facts, *, task_key=None):
@@ -1161,7 +1181,7 @@ class Round:
             auth_document = None
         repo = auth_document.get('repo') if isinstance(auth_document, dict) else None
         goals_doc, goals_error = goals_module.load_for_plan(self.root, repo=repo)
-        state = ops.collect_status(self.root)
+        state = ops.collect_status(self.root, policy=self.policy)
         occupied = {entry['scheduler']['attemptId'] for entry in state['tasks']
                     if entry['scheduler'] and (entry['scheduler']['slot'] == 'held'
                                                or entry['scheduler']['reservation'] == 'held')}

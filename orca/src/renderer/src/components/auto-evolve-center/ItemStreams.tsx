@@ -6,6 +6,33 @@ import { itemProject } from './auto-evolve-center-model'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
+function DeliveryHint({ item }: { item: AutoEvolveItem }): React.JSX.Element | null {
+  const hint = item.deliveryHint ?? item.delivery?.deliveryHint
+  if (!hint) {
+    return null
+  }
+  const details = [
+    hint.hint,
+    hint.restartLevel !== 'none' && `${hint.restartScopes.join(', ')} · ${hint.restartLevel}`,
+    hint.e2eLevel !== 'not-required' && `E2E · ${hint.e2eLevel}`
+  ].filter(Boolean)
+  if (!details.length && !hint.checklist.length) {
+    return null
+  }
+  return (
+    <div className="space-y-1 break-words text-xs">
+      {details.length > 0 && <p>{details.join(' · ')}</p>}
+      {hint.checklist.length > 0 && (
+        <ul className="list-disc pl-4 text-muted-foreground">
+          {hint.checklist.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 export function ItemChecks({ item }: { item: AutoEvolveItem }): React.JSX.Element {
   const checks: { ok: boolean; label: string }[] = [
     {
@@ -92,6 +119,7 @@ export function ReviewStream({
                 {item.verificationCommand || item.reason}
               </code>
             </div>
+            <DeliveryHint item={item} />
             <div className="flex items-center gap-2 border-t border-border/50 pt-2">
               <Button
                 size="sm"
@@ -147,6 +175,7 @@ export function DeliveryStream({ items }: { items: AutoEvolveItem[] }): React.JS
           className="flex flex-col gap-1.5 rounded-lg bg-card px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]"
         >
           <ItemTitle item={item} />
+          <DeliveryHint item={item} />
           <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-2">
             <ItemChecks item={item} />
             <span className="min-w-0 flex-1" />

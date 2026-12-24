@@ -492,7 +492,8 @@ def _delivery_hint_text(hint):
     parts = []
     if hint.get('hint'):
         parts.append(str(hint['hint']))
-    elif hint.get('ruleIds') or hint.get('restartScope'):
+    elif hint.get('ruleIds') or (hint.get('restartScope')
+                                 and hint.get('restartScope') != 'none'):
         parts.append('restartScope=%s' % hint.get('restartScope', 'none'))
     if hint.get('e2eLevel') and hint.get('e2eLevel') != 'not-required':
         parts.append('隔离E2E=%s' % hint['e2eLevel'])
@@ -1090,8 +1091,10 @@ def _entry_lines(entry, prs, at):
                 entry.get('taskKey'), verification_entry['path']))
         if evidence_dir:
             parts.append('变更证据 `%s`' % evidence_dir)
-        hint_text = _delivery_hint_text(summary_delivery_hint(
-            (change.get('summary') or {})))
+        hint = (entry.get('deliveryHint')
+                if isinstance(entry.get('deliveryHint'), dict)
+                else summary_delivery_hint(change.get('summary') or {}))
+        hint_text = _delivery_hint_text(hint)
         if hint_text:
             parts.append('离线验证已过，合并后交付提示：%s' % hint_text)
         if pr:
@@ -1166,7 +1169,10 @@ def _entry_lines(entry, prs, at):
         elif merged is False:
             parts.append('未合并')
         change_summary = ((ledger.get('evidence') or {}).get('change') or {}).get('summary') or {}
-        hint_text = _delivery_hint_text(summary_delivery_hint(change_summary))
+        hint = (entry.get('deliveryHint')
+                if isinstance(entry.get('deliveryHint'), dict)
+                else summary_delivery_hint(change_summary))
+        hint_text = _delivery_hint_text(hint)
         if hint_text:
             parts.append('交付提示：%s' % hint_text)
         if pr:

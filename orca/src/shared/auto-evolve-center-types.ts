@@ -37,15 +37,31 @@ export type AutoEvolveDecision = {
 
 export type AutoEvolveItemKind = 'decision' | 'review' | 'delivery' | 'notification'
 
+type AutoEvolveDeliveryFields = {
+  restartScope?: string
+  deliveryHint?: {
+    restartScope: string
+    restartScopes: string[]
+    restartLevel: string
+    e2eLevel: string
+    afterMerge: boolean
+    targets: string[]
+    hint: string
+    checklist: string[]
+    ruleIds: string[]
+    offlineOnly: boolean
+  }
+}
+
 /** Delivery resolves the exact workspace and pins its accepted review. */
-export type AutoEvolveDelivery = {
+export type AutoEvolveDelivery = AutoEvolveDeliveryFields & {
   taskKey: string
   attemptId: string
   worktreeId: string
   reviewedHead: string
 }
 
-export type AutoEvolveItem = {
+export type AutoEvolveItem = AutoEvolveDeliveryFields & {
   id: string
   repo: string
   issue: number

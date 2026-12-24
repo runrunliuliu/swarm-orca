@@ -469,6 +469,60 @@ class ReviewDeliveryHintTests(OpsCase):
         self.assertEqual(detail['evidence']['deliveryHint']['checklist'],
                          ['重启 UI', '实机复核'])
 
+    def test_morning_report_uses_live_policy_and_omits_default_none_noise(self):
+        ref = self.paired('attempt-1')
+        evidence.record_change(
+            self.root, ref, change(changedPaths=[{'path': 'ui/app.tsx'}]))
+        evidence.record_verification(self.root, ref, verification())
+        evidence.submit_for_review(self.root, ref)
+        self.store.settle('attempt-1', 'Validating', evidence={
+            'changeSha': 'c' * 40, 'developmentCompleted': True})
+        self.store.settle('attempt-1', 'ReadyForReview', evidence={
+            'verificationPassed': True, 'changeSha': 'c' * 40,
+            'verificationSha': 'c' * 40})
+        default_report = ops.morning_report(self.root, at=self.at)
+        self.assertNotIn('restartScope=none', default_report)
+        live_report = ops.morning_report(self.root, at=self.at, policy=self.POLICY)
+        self.assertIn('重启 UI 并实机复核', live_report)
+
+    def test_cli_loads_state_dir_policy_for_non_swarm_repo(self):
+        import contextlib
+        import io
+        import auto_evolve_cli as cli
+        import auto_evolve_project_policy as project_policy
+
+        custom = {
+            'docsOnlyRoots': ['guides/'],
+            'emptySelection': {'exitCode': 5, 'commandContains': ['pytest', '--collect-only']},
+            'restartRules': [{
+                'id': 'svc', 'paths': ['svc/'], 'restartScope': 'svc-restart',
+                'restartLevel': 'required', 'afterMerge': True,
+                'hint': '重启服务', 'checklist': ['重启服务'],
+            }],
+        }
+        project_policy.save_for_state_dir(self.root, custom)
+        ref = self.paired('attempt-1')
+        evidence.record_change(
+            self.root, ref, change(changedPaths=[{'path': 'guides/intro.md'}]),
+            policy=custom)
+        evidence.record_verification(
+            self.root, ref,
+            verification(command='pytest --collect-only', exitCode=5, passed=False))
+        evidence.submit_for_review(self.root, ref, policy=custom)
+        self.store.settle('attempt-1', 'Validating', evidence={
+            'changeSha': 'c' * 40, 'developmentCompleted': True})
+        self.store.settle('attempt-1', 'ReadyForReview', evidence={
+            'verificationPassed': True, 'changeSha': 'c' * 40,
+            'verificationSha': 'c' * 40})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(['review', '--state-dir', str(self.root),
+                             '--attempt-id', 'attempt-1', '--verdict', 'accepted',
+                             '--reviewer', 'op', '--reviewed-head', 'c' * 40,
+                             '--at', str(self.at)])
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out.getvalue())['ok'])
+
 
 class PauseResumeTests(OpsCase):
     def test_resume_requires_fresh_matching_facts(self):

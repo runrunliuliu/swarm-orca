@@ -218,10 +218,10 @@ def record_change(root, ref, value, *, at=None, policy=None):
         lifecycle.transition(root, ref, 'Validating', reason='development_completed',
                              evidence={'changeSha': normalized['headSha'],
                                        'developmentCompleted': True}, at=at)
-    return status(root, ref['taskKey'])
+    return status(root, ref['taskKey'], policy=policy)
 
 
-def record_verification(root, ref, value, *, at=None):
+def record_verification(root, ref, value, *, at=None, policy=None):
     attempt = _attempt(root, ref)
     require(attempt['state'] in ('Running', 'Reconciling', 'Validating'),
             'verification_state_not_allowed', attempt['state'])
@@ -232,7 +232,7 @@ def record_verification(root, ref, value, *, at=None):
                               'exitCode': normalized['exitCode'],
                               'scope': normalized['scope'],
                               'command': normalized['command']}, at=at)
-    return status(root, ref['taskKey'])
+    return status(root, ref['taskKey'], policy=policy)
 
 
 def submit_for_review(root, ref, *, at=None, policy=None):
@@ -245,7 +245,7 @@ def submit_for_review(root, ref, *, at=None, policy=None):
                          evidence={'changeSha': change_summary['headSha'],
                                    'verificationSha': latest['headSha'],
                                    'verificationPassed': True}, at=at)
-    return status(root, ref['taskKey'])
+    return status(root, ref['taskKey'], policy=policy)
 
 
 def record_review(root, ref, value, *, at=None, policy=None):
@@ -269,10 +269,10 @@ def record_review(root, ref, value, *, at=None, policy=None):
                                    'reviewedHeadSha': normalized['reviewedHeadSha'],
                                    'changeSha': change_summary['headSha'],
                                    'verificationPassed': passed}, at=at)
-    return status(root, ref['taskKey'])
+    return status(root, ref['taskKey'], policy=policy)
 
 
-def record_merge(root, ref, value, *, at=None):
+def record_merge(root, ref, value, *, at=None, policy=None):
     attempt = _attempt(root, ref)
     normalized = validate_merge(value)
     reviewed = normalized.get('reviewedHeadSha')
@@ -289,7 +289,7 @@ def record_merge(root, ref, value, *, at=None):
     # State, prior-outcome and append are judged inside one task lock so an
     # unmerged -> merged progression cannot be raced or silently rewritten.
     lifecycle.store_merge_evidence(root, ref, normalized, at=at)
-    return status(root, ref['taskKey'])
+    return status(root, ref['taskKey'], policy=policy)
 
 
 def status(root, task_key_value, policy=None):

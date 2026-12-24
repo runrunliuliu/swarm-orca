@@ -97,6 +97,7 @@ class CustomPolicyTests(unittest.TestCase):
             (['not-a-dict'], 'project_policy_invalid'),
             ({'schemaVersion': 2}, 'project_policy_schema_version'),
             ({'docsOnlyRoots': ['/absolute/']}, 'project_policy_docs_only_roots'),
+            ({'docsOnlyRoots': ['docs']}, 'project_policy_docs_only_roots'),
             ({'emptySelection': {'exitCode': '2', 'commandContains': ['x']}},
              'project_policy_empty_selection_invalid'),
             ({'coordinatorSkillPath': '../escape'}, 'project_policy_coordinator_skill_path'),
@@ -142,14 +143,27 @@ class SwarmOrcaSampleTests(unittest.TestCase):
 
     def test_daemon_rule_wins_over_the_general_orca_rule(self):
         # The daemon path also starts with orca/; declaration order must pick
-        # the more specific daemon rule for that path.
-        hint = policy.delivery_hint(
+        # the more specific daemon rule regardless of changedPaths ordering.
+        for paths in (
             [{'path': 'orca/src/main/daemon/a.ts'},
-             {'path': 'orca/src/renderer/b.tsx'}], self.policy)
-        self.assertEqual(hint['restartScope'], 'orca-daemon')
-        self.assertEqual(hint['restartScopes'], ['orca-daemon', 'orca-gui'])
-        self.assertEqual(hint['e2eLevel'], 'required')
-        self.assertTrue({'orca-daemon', 'orca-gui'} <= set(hint['targets']))
+             {'path': 'orca/src/renderer/b.tsx'}],
+            [{'path': 'orca/src/renderer/b.tsx'},
+             {'path': 'orca/src/main/daemon/a.ts'}],
+        ):
+            hint = policy.delivery_hint(paths, self.policy)
+            self.assertEqual(hint['restartScope'], 'orca-daemon')
+            self.assertEqual(hint['restartScopes'], ['orca-daemon', 'orca-gui'])
+            self.assertEqual(hint['ruleIds'], ['orca-daemon', 'orca-runtime'])
+            self.assertEqual(hint['e2eLevel'], 'required')
+            self.assertTrue({'orca-daemon', 'orca-gui'} <= set(hint['targets']))
+
+    def test_mixed_code_and_docs_change_ignores_doc_paths_for_restart_rules(self):
+        hint = policy.delivery_hint(
+            [{'path': 'swarm/auto_evolve_ops.py'},
+             {'path': 'orca/docs/design.md'}], self.policy)
+        self.assertEqual(hint['restartScope'], 'control-plane-publish')
+        self.assertEqual(hint['ruleIds'], ['swarm-control-plane'])
+        self.assertEqual(hint['targets'], ['control-plane'])
 
     def test_docs_only_sample_roots_include_orca_docs(self):
         self.assertTrue(policy.docs_only_path('orca/docs/STYLEGUIDE.md', self.policy))
@@ -183,6 +197,28 @@ class ConfigLoadingTests(unittest.TestCase):
             with self.assertRaises(policy.ProjectPolicyError) as caught:
                 policy.load_file(path)
             self.assertEqual(caught.exception.code, 'project_policy_unreadable')
+
+    def test_state_dir_policy_is_isolated_and_precedence_ordered(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state_a = root / 'state-a'
+            state_b = root / 'state-b'
+            fallback = root / 'host.json'
+            explicit = root / 'override.json'
+            fallback.write_text(json.dumps({'projectPolicy': {
+                'docsOnlyRoots': ['host-docs/']}}))
+            explicit.write_text(json.dumps({'docsOnlyRoots': ['explicit-docs/']}))
+            policy.save_for_state_dir(state_a, {'docsOnlyRoots': ['a-docs/']})
+            self.assertEqual(
+                policy.for_state_dir(state_a, fallback)['docsOnlyRoots'], ['a-docs/'])
+            self.assertEqual(
+                policy.for_state_dir(state_b, fallback)['docsOnlyRoots'], ['host-docs/'])
+            self.assertEqual(
+                policy.for_state_dir(state_b)['docsOnlyRoots'],
+                list(policy.LEGACY_DOCS_ONLY_ROOTS))
+            self.assertEqual(
+                policy.for_state_dir(state_a, fallback, policy_file=explicit)['docsOnlyRoots'],
+                ['explicit-docs/'])
 
 
 if __name__ == '__main__':

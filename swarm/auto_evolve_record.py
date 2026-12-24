@@ -16,6 +16,7 @@ sys.dont_write_bytecode = True
 
 import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
+import auto_evolve_project_policy as project_policy
 
 
 def _state_root(value):
@@ -63,26 +64,30 @@ def _run(args):
     root = (_merge_state_root(args) if args.command == 'record-merge'
             else _state_root(args.state_dir))
     ref = {'taskKey': args.task_key, 'attemptId': getattr(args, 'attempt_id', None)}
+    policy = project_policy.configured_for_state_dir(
+        root, policy_file=getattr(args, 'policy_file', None))
     if args.command == 'status':
-        return evidence.status(root, args.task_key)
+        return evidence.status(root, args.task_key, policy=policy)
     if args.command == 'record-change':
-        return evidence.record_change(root, ref, _read_json(args.evidence), at=args.at)
+        return evidence.record_change(root, ref, _read_json(args.evidence),
+                                      at=args.at, policy=policy)
     if args.command == 'record-verification':
-        return evidence.record_verification(root, ref, _read_json(args.evidence), at=args.at)
+        return evidence.record_verification(root, ref, _read_json(args.evidence),
+                                            at=args.at, policy=policy)
     if args.command == 'submit-for-review':
-        return evidence.submit_for_review(root, ref, at=args.at)
+        return evidence.submit_for_review(root, ref, at=args.at, policy=policy)
     if args.command == 'record-review':
         return evidence.record_review(root, ref, {
             'verdict': args.verdict, 'reviewer': args.reviewer,
             'reviewedHeadSha': args.reviewed_head, 'at': args.at or lifecycle.now_ms(),
-            'notes': args.notes}, at=args.at)
+            'notes': args.notes}, at=args.at, policy=policy)
     if args.command == 'record-merge':
         return evidence.record_merge(root, ref, {
             'merged': not args.not_merged, 'commit': args.commit,
             'at': args.at or lifecycle.now_ms(),
             **({'prUrl': args.pr_url} if args.pr_url else {}),
             **({'reviewedHeadSha': args.reviewed_head}
-               if args.reviewed_head else {})}, at=args.at)
+               if args.reviewed_head else {})}, at=args.at, policy=policy)
     if args.command == 'record-intervention':
         lifecycle.require(args.none or args.kind, 'intervention_kind_required')
         if args.none:
@@ -92,7 +97,7 @@ def _run(args):
                 'at': args.at or lifecycle.now_ms(), 'kind': args.kind,
                 'durationSeconds': args.duration_seconds,
                 'source': 'estimated' if args.estimated else 'recorded'}, at=args.at)
-        return lifecycle.status(root, args.task_key)
+        return lifecycle.status(root, args.task_key, policy=policy)
     if args.command == 'fail':
         return lifecycle.transition(root, ref, 'Failed', reason=args.reason,
                                     detail=args.detail, at=args.at)
@@ -133,22 +138,28 @@ def _parser():
     status_command = commands.add_parser('status', help='print the task ledger and gates')
     status_command.add_argument('--state-dir', required=True)
     status_command.add_argument('--task-key', required=True)
+    status_command.add_argument('--policy-file', help='optional project policy or launch JSON')
 
-    record('record-change', 'record change evidence and enter Validating')
-    record('record-verification', 'record one verification run')
+    change_cmd = record('record-change', 'record change evidence and enter Validating')
+    change_cmd.add_argument('--policy-file', help='optional project policy or launch JSON')
+    verification = record('record-verification', 'record one verification run')
+    verification.add_argument('--policy-file', help='optional project policy or launch JSON')
     review = record('record-review', 'record a review verdict', with_evidence=False)
     review.add_argument('--verdict', required=True, choices=('accepted', 'rejected'))
     review.add_argument('--reviewer', required=True)
     review.add_argument('--reviewed-head', required=True)
     review.add_argument('--notes')
+    review.add_argument('--policy-file', help='optional project policy or launch JSON')
 
     submit = commands.add_parser('submit-for-review', help='gate Validating -> ReadyForReview')
     submit.add_argument('--state-dir', required=True)
     submit.add_argument('--task-key', required=True)
     submit.add_argument('--attempt-id', required=True)
     submit.add_argument('--at', type=int)
+    submit.add_argument('--policy-file', help='optional project policy or launch JSON')
 
     merge = commands.add_parser('record-merge', help='record merge state after review')
+    merge.add_argument('--policy-file', help='optional project policy or launch JSON')
     merge.add_argument('--state-dir',
                        help='ledger state dir; defaults to the dir holding this '
                             'task key in the Auto Evolve center configuration')
@@ -219,7 +230,8 @@ def main(argv=None):
         return 0
     except (lifecycle.LifecycleError, OSError, ValueError, TypeError, KeyError) as error:
         code = getattr(error, 'code', None) or type(error).__name__
-        message = str(error) if isinstance(error, (lifecycle.LifecycleError, OSError)) \
+        message = str(error) if isinstance(
+            error, (lifecycle.LifecycleError, project_policy.ProjectPolicyError, OSError)) \
             else type(error).__name__
         output = {'ok': False, 'error': {'code': code, 'message': message}}
         if getattr(error, 'detail', None) is not None:

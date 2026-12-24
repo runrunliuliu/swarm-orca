@@ -14,9 +14,12 @@ host restart, and it never changes the scheduling state machine.
 import copy
 import fnmatch
 import json
+import os
+import tempfile
 from pathlib import Path
 
 SCHEMA_VERSION = 1
+STATE_POLICY_NAME = 'project-policy.json'
 
 # Legacy fallbacks. They keep unconfigured projects byte-for-byte compatible
 # with the pre-#506 behaviour; swarm-orca itself ships an explicit policy in
@@ -129,6 +132,7 @@ def normalize_policy(value):
         roots = _string_list(value['docsOnlyRoots'], 'project_policy_docs_only_roots')
         for root in roots:
             _relative_path(root, 'project_policy_docs_only_roots')
+            _require(root.endswith('/'), 'project_policy_docs_only_roots', root)
         base['docsOnlyRoots'] = roots
     if 'emptySelection' in value:
         selection = value['emptySelection']
@@ -252,15 +256,15 @@ def delivery_hint(changed_paths, policy=None):
     if not paths or docs_only([{'path': path} for path in paths], policy):
         return {**default, 'restartScopes': [default['restartScope']],
                 'ruleIds': [], 'offlineOnly': bool(paths)}
-    matched = []
-    seen = set()
+    matched_ids = set()
     for path in paths:
+        if docs_only_path(path, policy):
+            continue
         for rule in policy['restartRules']:
             if _rule_matches(rule, path):
-                if rule['id'] not in seen:
-                    seen.add(rule['id'])
-                    matched.append(rule)
+                matched_ids.add(rule['id'])
                 break
+    matched = [rule for rule in policy['restartRules'] if rule['id'] in matched_ids]
     if not matched:
         return {**default, 'restartScopes': [default['restartScope']],
                 'ruleIds': [], 'offlineOnly': False}
@@ -296,8 +300,25 @@ def startup_prompt_addendum(policy=None):
             '实机验证；仍不得自动合并、部署或重启宿主。')
 
 
+def for_host(state_dir, host_path):
+    """A host policy belongs only to its declared project."""
+    if not state_dir or not host_path or not Path(host_path).is_file():
+        return None
+    try:
+        document = json.loads(Path(host_path).read_text())
+    except (OSError, ValueError) as error:
+        raise ProjectPolicyError('project_policy_unreadable', type(error).__name__) from error
+    if not isinstance(document, dict) or 'projectPolicy' not in document:
+        return None
+    owner = document.get('stateDir')
+    if (not isinstance(owner, str) or not Path(owner).is_absolute()
+            or Path(owner).resolve() != Path(state_dir).resolve()):
+        return None
+    return from_document(document)
+
+
 def from_config_paths(*paths):
-    """Merge the first config file that declares `projectPolicy`.
+    """Return the policy from the first config file that declares `projectPolicy`.
 
     `launch.json` is preferred and `host.json` is the optional fallback.
     Missing files use the legacy defaults; a malformed policy raises.
@@ -316,3 +337,71 @@ def from_config_paths(*paths):
         if isinstance(document, dict) and 'projectPolicy' in document:
             return from_document(document)
     return default_policy()
+
+
+def state_policy_path(state_dir):
+    return Path(state_dir) / STATE_POLICY_NAME
+
+
+def configured_for_state_dir(state_dir, *fallback_paths, policy_file=None):
+    """Return the explicitly configured policy for one state directory, or None.
+
+    Precedence: explicit `policy_file` -> `<stateDir>/project-policy.json` ->
+    optional fallback config files declaring `projectPolicy` -> None.
+    Returning None lets callers preserve stored change-summary hints when no
+    project policy file is configured.
+    """
+    if policy_file:
+        return load_file(policy_file)
+    if state_dir:
+        candidate = state_policy_path(state_dir)
+        if candidate.is_file():
+            return load_file(candidate)
+    for path in fallback_paths:
+        if not path:
+            continue
+        config_path = Path(path)
+        if not config_path.is_file():
+            continue
+        try:
+            document = json.loads(config_path.read_text())
+        except (OSError, ValueError) as error:
+            raise ProjectPolicyError('project_policy_unreadable',
+                                     type(error).__name__) from error
+        if isinstance(document, dict) and 'projectPolicy' in document:
+            return from_document(document)
+    return None
+
+
+def for_state_dir(state_dir, *fallback_paths, policy_file=None):
+    """Resolve the policy isolated to one project's state directory.
+
+    Precedence: explicit `policy_file` -> `<stateDir>/project-policy.json` ->
+    optional fallback config files (`launch.json` / `host.json`) -> defaults.
+    """
+    configured = configured_for_state_dir(
+        state_dir, *fallback_paths, policy_file=policy_file)
+    return configured if configured is not None else default_policy()
+
+
+def save_for_state_dir(state_dir, policy):
+    """Atomically write `<stateDir>/project-policy.json` for downstream tools."""
+    normalized = normalize_policy(policy)
+    target = state_policy_path(state_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(normalized, ensure_ascii=False, indent=2) + '\n'
+    fd, tmp_name = tempfile.mkstemp(prefix='.project-policy-', suffix='.tmp',
+                                    dir=str(target.parent))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return target

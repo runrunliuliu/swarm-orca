@@ -256,6 +256,63 @@ class CenterTests(OpsCase):
         self.assertEqual(accepted['delivery']['deliveryHint']['checklist'],
                          ['运行隔离 E2E', '合并后重启 Orca GUI'])
 
+    def test_multi_project_center_isolates_custom_policy_per_state_dir(self):
+        import tempfile
+        from pathlib import Path
+        import auto_evolve_project_policy as project_policy
+
+        other_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(other_tmp.cleanup)
+        other = Path(other_tmp.name)
+        custom = {
+            'docsOnlyRoots': ['guides/'],
+            'emptySelection': {'exitCode': 5, 'commandContains': ['pytest', '--collect-only']},
+        }
+        project_policy.save_for_state_dir(self.root, custom)
+        # Non-swarm repo in self.root uses custom docsOnlyRoots + emptySelection.
+        ref_a = self.ledger_attempt('attempt-a', state='Running')
+        lifecycle.record_worktree(self.root, ref_a, {'result': {'worktree': {
+            'id': 'wt-a', 'path': '/tmp/wt-a', 'branch': 'b', 'head': 'd' * 40}}})
+        evidence.record_change(
+            self.root, ref_a,
+            change(attempt='attempt-a', risk='low', changedPaths=[{'path': 'guides/a.md'}]),
+            policy=custom)
+        evidence.record_verification(
+            self.root, ref_a,
+            verification(command='pytest --collect-only', exitCode=5, passed=False))
+        evidence.submit_for_review(self.root, ref_a, policy=custom)
+        # Second project in `other` has no custom policy: guides/a.md + pytest exit 5 must NOT pass.
+        saved_root = self.root
+        try:
+            self.root = other
+            ref_b = self.ledger_attempt('attempt-b', state='Running')
+        finally:
+            self.root = saved_root
+        lifecycle.record_worktree(other, ref_b, {'result': {'worktree': {
+            'id': 'wt-b', 'path': '/tmp/wt-b', 'branch': 'b', 'head': 'd' * 40}}})
+        evidence.record_change(
+            other, ref_b,
+            change(attempt='attempt-b', risk='low', changedPaths=[{'path': 'guides/a.md'}]),
+            policy=custom)
+        evidence.record_verification(
+            other, ref_b,
+            verification(command='pytest --collect-only', exitCode=5, passed=False))
+        evidence.submit_for_review(other, ref_b, policy=custom)
+
+        snap = center.execute([self.root, other], {'action': 'snapshot'}, now=lambda: self.at)
+        review_item = next(
+            i for i in snap['items']
+            if i['kind'] == 'review')
+        self.assertEqual(review_item['verificationCommand'], 'pytest --collect-only')
+        # Only one review item (self.root); other's item stays notification because
+        # custom policy did not bleed into `other`.
+        self.assertEqual(sum(1 for i in snap['items'] if i['kind'] == 'review'), 1)
+        after = center.execute(
+            [self.root, other],
+            {'action': 'review', 'id': review_item['id'], 'verdict': 'accepted'},
+            now=lambda: self.at)
+        self.assertEqual(sum(1 for i in after['items'] if i['kind'] == 'delivery'), 1)
+
     def test_ledger_only_review_accept_reaches_delivery(self):
         ref = self.ledger_review_ready(risk='low')
         item = self.call()['items'][0]

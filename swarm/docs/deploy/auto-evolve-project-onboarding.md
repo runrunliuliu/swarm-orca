@@ -144,10 +144,14 @@ chmod 700 "$PRIVATE_DIR" "$PRIVATE_DIR/state" "$PRIVATE_DIR/work" "$PRIVATE_DIR/
 
 Auto Evolve 的平台通用能力**不内置任何项目的路径或测试命令作为唯一实现**：通用模块
 `auto_evolve_evidence.py`、`auto_evolve_lifecycle.py`、`auto_evolve_completion.py`、
-`auto_evolve_ops.py`、`launch_mode.py` 都优先读取项目策略，缺省时回退安全默认值
-（保持旧行为）。项目特有规则写在 `launch.json` 的 `projectPolicy` 对象中；也可写在
-`auto-evolve-host.json` 顶层 `projectPolicy` 作为回退，`launch.json` 优先。新项目只需
-声明配置，不需要修改平台源码。
+`auto_evolve_ops.py`、`auto_evolve_center.py`、`auto_evolve_cli.py`、`auto_evolve_record.py`、
+`launch_mode.py` 都优先读取项目策略，缺省时回退安全默认值（保持旧行为）。项目特有规则按项目
+`stateDir` 隔离：可写在项目 `launch.json` 的 `projectPolicy` 字段（`tick --execute` 会同步到
+`<stateDir>/project-policy.json`），或直接放在 `<stateDir>/project-policy.json`；单项目场景下也可
+在 `auto-evolve-host.json` 顶层 `projectPolicy` 作为回退，仅当宿主配置中的绝对路径 `stateDir` 解析到当前项目时生效。多项目 Center 严格按各自
+`<stateDir>/project-policy.json` 解析，互不串味；CLI 与 Record 工具默认读取对应
+`<stateDir>/project-policy.json`，也支持 `--policy-file` 显式覆盖。新项目只需声明配置，不需要
+修改平台源码。
 
 ```json
 {
@@ -185,10 +189,10 @@ Auto Evolve 的平台通用能力**不内置任何项目的路径或测试命令
 
 | 字段 | 语义 |
 | --- | --- |
-| `docsOnlyRoots` | 纯文档根目录前缀列表；目录以 `/` 结尾，仓库根目录的 `*.md` 始终视为文档。纯文档改动允许 `not-applicable` 验证或空选择探针 |
+| `docsOnlyRoots` | 纯文档根目录前缀列表；每个目录前缀**必须以 `/` 结尾**，仓库根目录的 `*.md` 始终视为文档。纯文档改动允许 `not-applicable` 验证或空选择探针；混合改动中的单个文档路径也不会触发 `restartRules` |
 | `emptySelection` | 允许空选择的定向测试命令规则：`exitCode` 与命令必须同时包含的 `commandContains` 片段；设为 `null` 可禁用空选择放行。缺省保持历史 `run_blast.sh --range` 退出码 2 的规则 |
 | `coordinatorSkillPath` | swarm 模式首轮 prompt 要求先读取的 Coordinator 技能路径 |
-| `restartRules` | 按 `changedPaths` 匹配的验证/重启提示规则；`paths` 支持目录前缀（末尾 `/`）、glob 或精确路径，按声明顺序每路径取首个命中规则，多路径命中会聚合。字段：`restartScope`（交付提示标识）、`restartLevel`（`none`/`suggested`/`required`）、`e2eLevel`（`not-required`/`suggested`/`required`）、`afterMerge`、`targets`、`hint`、`checklist` |
+| `restartRules` | 按 `changedPaths` 匹配的验证/重启提示规则；`paths` 支持目录前缀（末尾 `/`）、glob 或精确路径，按声明顺序每路径取首个命中规则，多路径命中会聚合且主 `restartScope` 按规则声明顺序（优先级）确定，不依赖路径输入顺序。字段：`restartScope`（交付提示标识）、`restartLevel`（`none`/`suggested`/`required`）、`e2eLevel`（`not-required`/`suggested`/`required`）、`afterMerge`、`targets`、`hint`、`checklist` |
 | `defaultDelivery` | 未命中任何规则（含纯文档改动）时使用的交付提示 |
 
 纯文档改动始终使用 `defaultDelivery`，不会命中代码路径规则。结算与展示层会把派生结果写入
