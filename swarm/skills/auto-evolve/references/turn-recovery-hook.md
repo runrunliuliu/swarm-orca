@@ -2,7 +2,9 @@
 
 普通 Orca Trae CLI 工作终端可用用户级 Hook 观察网关 992/993 终态错误。默认 `observe`。
 `action` 使用 `Stop` 的原生阻断反馈继续当前会话。恢复提示要求先核验已发生的副作用，再做剩余工作。
-严格 Swarm Run 的恢复继续使用其既有 Coordinator 协议。
+严格 Swarm Coordinator 会话由自身协议恢复；Hook 检测到其提示后只记录 `ignored`，不会阻断或投递消息。
+
+识别只接受 992/993 与对应 `Model response ...` 文案的网关错误，其他错误不处理。
 
 ## 安装与信任
 
@@ -14,7 +16,7 @@ python3 -B trae_turn_recovery_hook.py --print-config
 python3 -B trae_turn_recovery_hook.py --install --mode observe
 ```
 
-安装器默认读写 `~/.trae/cli/hooks.json`。它保留已有的其他 Hook，按脚本名替换两条恢复 Hook，
+安装器默认读写 `~/.trae/cli/hooks.json`。它保留已有的其他 Hook，只替换命令正好是 `python3 [-B] <绝对路径>/trae_turn_recovery_hook.py` 的两条恢复 Hook，
 并以 0600 权限原子写入。操作者可用 `--hooks-path` 指定用户配置路径。项目级配置路径会被拒绝。
 在 Trae CLI 的 `/hooks` 中分别审查并信任同步 `Stop`（30 秒）和异步 `PostModelRequest`（10 秒）。
 这是用户级配置，对该用户在此主机上的 Trae 会话生效。安装、信任和启用 action 各自需要操作者授权。

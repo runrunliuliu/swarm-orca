@@ -20,6 +20,25 @@ def gateway_code(message):
     return None
 
 
+def gateway_failure(error):
+    """Only the documented 992/993 model failures, never an unrelated error."""
+    message = error if isinstance(error, str) else (
+        error.get("message") if isinstance(error, dict) else None)
+    if isinstance(message, str) and message.strip():
+        code = gateway_code(message)
+        if code is not None:
+            text = re.sub("^" + _GATEWAY_CODE + r"\s*", "", message.strip())
+            if _MODEL_RESPONSE[code].match(text):
+                return code
+        return None
+    if isinstance(error, dict):
+        reported = error.get("code", error.get("error_code"))
+        for code in GATEWAY_CODES:
+            if reported is not None and str(reported) == str(code):
+                return code
+    return None
+
+
 def error_fields(error):
     if not isinstance(error, dict):
         return {}
@@ -27,20 +46,7 @@ def error_fields(error):
               if isinstance(error.get(key), str) and error[key]}
     if not fields:
         return {}
-    result = {"error": fields}
-    message = fields.get("message", "").strip()
-    match = re.search(_GATEWAY_CODE + "$", message) or re.match(_GATEWAY_CODE, message)
-    if match:
-        result["error_code"] = int(match[1])
-    return result
-
-
-def gateway_failure(error):
-    fields = error_fields(error)
-    code = fields.get("error_code")
-    if code is not None:
-        message = fields["error"]["message"].strip()
-        message = re.sub("^" + _GATEWAY_CODE + r"\s*", "", message)
-        if _MODEL_RESPONSE[code].match(message):
-            return code
-    return None
+    code = gateway_failure(fields)
+    if code is None:
+        return {}
+    return {"error": fields, "error_code": code}

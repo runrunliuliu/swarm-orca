@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 
-from trae_turn_error import GATEWAY_CODES, gateway_code
+from trae_turn_error import gateway_failure
 
 
 MODES = ("off", "observe", "action")
@@ -30,6 +30,10 @@ DEFAULTS = {
 }
 TTL_S = 30 * 60
 TAIL_BYTES = 256 * 1024
+HEAD_BYTES = 256 * 1024
+# Strict Swarm Coordinator sessions own their own continuation protocol; a user-level
+# hook must never inject a Stop block or queue message into them.
+COORDINATOR_MARKERS = (b"Strict Coordinator bootstrap", b"Trae exec Coordinator")
 MARKER = "trae_turn_recovery_hook.py"
 REASON = (
     "上一轮因模型网关 ({code}) 瞬时错误中断。这是第 {attempt}/2 次自动续跑。"
@@ -238,17 +242,35 @@ def transcript_tail(path):
     return latest, success
 
 
-def hook_error_code(error):
-    if isinstance(error, dict):
-        reported = error.get("code", error.get("error_code"))
-        message_code = gateway_code(error.get("message"))
-        if reported is not None:
-            for code in GATEWAY_CODES:
-                if str(reported) == str(code) and message_code in (None, code):
-                    return code
-            return None
-        return message_code
-    return gateway_code(error)
+def coordinator_session(path):
+    """A strict Coordinator prompt is in the session head; never act on it."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                return False
+            head = source.read(HEAD_BYTES)
+    except OSError:
+        return False
+    for line in head.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        payload = row.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        if row.get("type") == "response_item" and payload.get("role") == "user":
+            text = json.dumps(payload.get("content"), ensure_ascii=False).encode()
+            if any(marker in text for marker in COORDINATOR_MARKERS):
+                return True
+        elif row.get("type") == "event_msg" and payload.get("type") == "user_message":
+            text = json.dumps(payload, ensure_ascii=False).encode()
+            if any(marker in text for marker in COORDINATOR_MARKERS):
+                return True
+    return False
 
 
 def finite_time(value):
@@ -310,9 +332,13 @@ def decide(root, event, settings, mode):
     transport = settings["transport"]
     post = name == "PostModelRequest"
     status = event.get("status")
-    reported = hook_error_code(event.get("error"))
+    reported = gateway_failure(event.get("error"))
     transcript = event.get("transcript_path")
     read_transcript = bool(identifier(transcript))
+    if read_transcript and coordinator_session(transcript):
+        event_log(root, name, mode, "ignored", session=session, turn=turn,
+                  code=reported, detail="strict_coordinator_session")
+        return None
     if post:
         # A failed model request can be retried within the same turn. Keep only
         # known field presence and the code, and require a terminal row for queue.
@@ -331,7 +357,7 @@ def decide(root, event, settings, mode):
     current = latest is not None and turn is not None and identifier(payload.get("turn_id")) == turn
     terminal = current and latest.kind == "task_complete"
     error = payload.get("error")
-    recorded = gateway_code(error.get("message")) if terminal and isinstance(error, dict) else None
+    recorded = gateway_failure(error) if terminal else None
     if post:
         code = recorded if status == "failed" and recorded == reported else None
     elif event.get("error") is not None:
@@ -486,6 +512,23 @@ def record_hook_error(root, name, mode):
         pass
 
 
+def own_handler(handler):
+    """Only this script's installed command; never a wrapper that mentions the name."""
+    command = handler.get("command") if isinstance(handler, dict) else None
+    if not isinstance(command, str):
+        return False
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+    if len(tokens) not in (2, 3) or Path(tokens[0]).name not in ("python3", "python"):
+        return False
+    if len(tokens) == 3 and tokens[1] != "-B":
+        return False
+    script = tokens[-1]
+    return script.startswith("/") and Path(script).name == MARKER
+
+
 def hook_config():
     command = shlex.join(["python3", "-B", str(Path(__file__).resolve())])
     stop = {"type": "command", "command": command, "timeout": 30}
@@ -508,7 +551,7 @@ def install(path):
             retained = []
             for group in hooks.get(name, []):
                 handlers = [handler for handler in group["hooks"]
-                            if MARKER not in str(handler.get("command", ""))]
+                            if not own_handler(handler)]
                 if handlers or not group["hooks"]:
                     retained.append({**group, "hooks": handlers})
             hooks[name] = retained + additions

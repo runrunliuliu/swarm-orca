@@ -85,7 +85,8 @@ class TurnRecoveryTests(unittest.TestCase):
     def test_structured_stop_only_accepts_gateway_error_codes(self):
         self.configure(mode="action")
         cases = [(ERRORS[993], 993), ({"code": "992"}, 992), (None, None),
-                 ({"message": "Model response failed (991)"}, None), ("another error", None)]
+                 ({"message": "Model response failed (991)"}, None),
+                 ({"message": "Unrelated error (993)"}, None), ("another error", None)]
         for index, (error, expected) in enumerate(cases):
             with self.subTest(error=error):
                 self.now += 11
@@ -94,6 +95,17 @@ class TurnRecoveryTests(unittest.TestCase):
                     self.assertIn(f"({expected})", result["reason"])
                 else:
                     self.assertEqual(result, {})
+
+    def test_strict_coordinator_transcript_is_never_acted_on(self):
+        self.configure(mode="action")
+        self.append({"type": "response_item", "payload": {"role": "user", "content": [
+            {"type": "input_text", "text": "Strict Coordinator bootstrap: short native prompt"}]}},
+            {"type": "turn_context", "payload": {"turn_id": "turn-1"}},
+            rollout(error=ERRORS[993]))
+        self.assertEqual(self.invoke(self.event()), {})
+        self.assertEqual(self.events()[-1]["decision"], "ignored")
+        self.assertEqual(self.events()[-1]["detail"], "strict_coordinator_session")
+        self.assertFalse((self.state / "claims").exists())
 
     def test_tail_checks_turn_identity_and_refuses_superseded_or_partial_completion(self):
         self.configure(mode="action")
@@ -266,7 +278,8 @@ class TurnRecoveryTests(unittest.TestCase):
         path = self.root / "hooks.json"
         hooks = {"Stop": [{"matcher": "external", "hooks": [
             {"type": "command", "command": "third-party-command"},
-            {"type": "command", "command": "old /" + hook.MARKER},
+            {"type": "command", "command": "sh -c 'python3 /old/" + hook.MARKER + "'"},
+            {"type": "command", "command": "python3 /old/" + hook.MARKER},
         ]}], "SessionStart": [{"hooks": [{"type": "command", "command": "external-start"}]}]}
         path.write_text(json.dumps({"description": "keep", "hooks": hooks}))
         fragment = self.invoke("", "--print-config")
@@ -278,7 +291,7 @@ class TurnRecoveryTests(unittest.TestCase):
         result = json.loads(before)
         self.assertEqual(result["description"], "keep")
         self.assertEqual(result["hooks"]["SessionStart"], hooks["SessionStart"])
-        self.assertEqual(result["hooks"]["Stop"][0]["hooks"], hooks["Stop"][0]["hooks"][:1])
+        self.assertEqual(result["hooks"]["Stop"][0]["hooks"], hooks["Stop"][0]["hooks"][:2])
         self.assertEqual(result["hooks"]["Stop"][1:], fragment["hooks"]["Stop"])
         self.assertEqual(result["hooks"]["PostModelRequest"], fragment["hooks"]["PostModelRequest"])
         stop = fragment["hooks"]["Stop"][0]["hooks"][0]
