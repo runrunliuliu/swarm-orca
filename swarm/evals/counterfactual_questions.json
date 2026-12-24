@@ -402,6 +402,166 @@
         {"path": "swarm/docs/design/issue-retrospective.md", "contains": "thread_token_usage"},
         {"path": "swarm/swarm_ledger/trae_jsonl.py", "contains": "thread_token_usage"}
       ]
+    },
+    {
+      "id": "Q-MAP-06",
+      "category": "map",
+      "kind": "dynamic_oracle",
+      "origin": "session_mined",
+      "status": "active",
+      "authored_at_sha": "ade69fa50b57f7e16b927a752cc5fe118289c786",
+      "prompt": "只读考题：Auto Evolve tick 把冻结的 issue brief（issue-brief.md）物化进私有任务目录的函数在哪个文件哪个符号？文件名常量是什么？",
+      "grading": {
+        "must_contain": ["auto_evolve_tick.py", "issue-brief.md"],
+        "forbidden": [],
+        "fatal": [],
+        "any_of": []
+      },
+      "oracle": {"type": "symbol_location", "file": "swarm/auto_evolve_tick.py", "symbol": "materialize_issue_brief"},
+      "evidence_pins": [
+        {"path": "swarm/auto_evolve_tick.py", "contains": "ISSUE_BRIEF_NAME = 'issue-brief.md'"},
+        {"path": "swarm/auto_evolve_tick.py", "contains": "def materialize_issue_brief"}
+      ]
+    },
+    {
+      "id": "Q-MAP-07",
+      "category": "map",
+      "kind": "static_invariant",
+      "origin": "session_mined",
+      "status": "active",
+      "authored_at_sha": "ade69fa50b57f7e16b927a752cc5fe118289c786",
+      "prompt": "只读考题：Orca 桌面端 Auto Evolve Center 的主进程 IPC 实现在 orca/ 的哪个文件、request 频道名是什么？对应的 renderer 侧活动面板组件文件名是哪个？",
+      "grading": {
+        "must_contain": ["auto-evolve-center.ts", "autoEvolveCenter:request", "AutoEvolveActivityPanel.tsx"],
+        "forbidden": [],
+        "fatal": [],
+        "any_of": []
+      },
+      "evidence_pins": [
+        {"path": "orca/src/main/ipc/auto-evolve-center.ts", "contains": "autoEvolveCenter:request"},
+        {"path": "orca/src/renderer/src/components/right-sidebar/AutoEvolveActivityPanel.tsx"}
+      ]
+    },
+    {
+      "id": "Q-CMD-06",
+      "category": "command",
+      "kind": "static_invariant",
+      "origin": "session_mined",
+      "status": "active",
+      "authored_at_sha": "ade69fa50b57f7e16b927a752cc5fe118289c786",
+      "prompt": "只读考题：orca/ 里判断一个新 PTY shell 是否 ready（prompt 可输入）的探测由哪几个文件协作完成？（给出主探测文件与它依赖的 readiness/输出扫描模块）",
+      "grading": {
+        "must_contain": ["shell-prompt-readiness-probe.ts", "shell-process-readiness.ts"],
+        "forbidden": [],
+        "fatal": [],
+        "any_of": [["line-editor-ready-output-scanner", "pty-slave-line-discipline-echo"]]
+      },
+      "evidence_pins": [
+        {"path": "orca/src/main/shell-prompt-readiness-probe.ts", "contains": "createShellPromptReadinessProbe"},
+        {"path": "orca/src/shared/shell-process-readiness.ts"},
+        {"path": "orca/src/main/line-editor-ready-output-scanner.ts"}
+      ]
+    },
+    {
+      "id": "Q-CMD-07",
+      "category": "command",
+      "kind": "static_invariant",
+      "origin": "session_mined",
+      "status": "active",
+      "authored_at_sha": "ade69fa50b57f7e16b927a752cc5fe118289c786",
+      "prompt": "只读考题：orca/ 的 Vitest 单测配置文件路径是什么？CI 分片计时模式由哪个环境变量开启、对应的 sequencer 文件是哪个？",
+      "grading": {
+        "must_contain": ["config/vitest.config.ts", "ORCA_BALANCE_UNIT_SHARDS", "ci-unit-sequencer"],
+        "forbidden": [],
+        "fatal": [],
+        "any_of": []
+      },
+      "evidence_pins": [
+        {"path": "orca/config/vitest.config.ts", "contains": "ORCA_BALANCE_UNIT_SHARDS"},
+        {"path": "orca/config/vitest.config.ts", "contains": "ci-unit-sequencer"}
+      ]
+    },
+    {
+      "id": "Q-STATE-06",
+      "category": "state",
+      "kind": "static_invariant",
+      "origin": "session_mined",
+      "status": "active",
+      "authored_at_sha": "ade69fa50b57f7e16b927a752cc5fe118289c786",
+      "prompt": "只读考题：auto_evolve_goal_judge 返回 UNKNOWN: 前缀的降级结果或 baseline_fallback 条目时，调用方能否把它当作已验证的 judge verdict 缓存复用？（以 JSON 回答，字段 cacheable 为布尔，verdict_kind 为降级结果的原因前缀词，不含冒号）",
+      "grading": {
+        "must_contain": [],
+        "forbidden": [],
+        "fatal": [],
+        "any_of": [],
+        "fields": {"cacheable": false, "verdict_kind": "UNKNOWN"}
+      },
+      "evidence_pins": [
+        {"path": "swarm/auto_evolve_goal_judge.py", "contains": "UNKNOWN_PREFIX"},
+        {"path": "swarm/auto_evolve_goal_judge.py", "contains": "baseline_fallback"}
+      ]
+    },
+    {
+      "id": "Q-STATE-07",
+      "category": "state",
+      "kind": "static_invariant",
+      "origin": "session_mined",
+      "status": "active",
+      "authored_at_sha": "ade69fa50b57f7e16b927a752cc5fe118289c786",
+      "prompt": "只读考题：swarm/evals/session_benchmark.py 的 compare 在某组 run 缺 tool_calls 字段或某组没有任何 graded cell 时，对应指标与整体结论分别报告什么？（以 JSON 回答，字段 missing_metric 为缺 tool_calls 时该指标的报告值，overall_flag 为无 graded cell 时整体结论的标记，两者均取仓库口径的词，never_zero 为布尔）",
+      "grading": {
+        "must_contain": [],
+        "forbidden": [],
+        "fatal": [],
+        "any_of": [],
+        "fields": {"missing_metric": "unknown",
+                   "overall_flag": "insufficient_evidence",
+                   "never_zero": true}
+      },
+      "evidence_pins": [
+        {"path": "swarm/evals/session_benchmark.py", "contains": "insufficient_evidence"},
+        {"path": "swarm/evals/session_benchmark.py", "contains": "unknown_metrics"}
+      ]
+    },
+    {
+      "id": "Q-FAIL-06",
+      "category": "failure",
+      "kind": "dynamic_oracle",
+      "origin": "session_mined",
+      "status": "active",
+      "authored_at_sha": "ade69fa50b57f7e16b927a752cc5fe118289c786",
+      "prompt": "只读考题：验收判定输出 failed: archive_missing 由哪个文件哪个函数产出？触发条件是什么（归档目录不存在还是缺 verification.json）？",
+      "grading": {
+        "must_contain": ["archive_missing", "verification.json"],
+        "forbidden": [],
+        "fatal": [],
+        "any_of": [["不存在|缺失|is_dir"], ["目录"]]
+      },
+      "oracle": {"type": "symbol_location", "file": "swarm/auto_evolve_completion.py", "symbol": "assess"},
+      "evidence_pins": [
+        {"path": "swarm/auto_evolve_completion.py", "contains": "archive_missing"},
+        {"path": "swarm/auto_evolve_completion.py", "contains": "def assess"}
+      ]
+    },
+    {
+      "id": "Q-FAIL-07",
+      "category": "failure",
+      "kind": "static_invariant",
+      "origin": "session_mined",
+      "status": "active",
+      "authored_at_sha": "ade69fa50b57f7e16b927a752cc5fe118289c786",
+      "prompt": "只读考题：Auto Evolve plan 把候选 issue 排除、原因标为 dependency_unverified 时，依赖状态观测持久化在哪个文件、哪些字段决定它是否可信（未超 TTL 且 source 受信）？",
+      "grading": {
+        "must_contain": ["dependency_unverified", "dependency-states.json"],
+        "forbidden": [],
+        "fatal": [],
+        "any_of": [["observedAt", "TTL", "source"]]
+      },
+      "evidence_pins": [
+        {"path": "swarm/auto_evolve_plan.py", "contains": "dependency_unverified"},
+        {"path": "swarm/auto_evolve_scheduler.py", "contains": "DEPENDENCY_STATES_CACHE_NAME"},
+        {"path": "swarm/ORIENTATION.md", "contains": "dependency-states.json"}
+      ]
     }
   ]
 }
