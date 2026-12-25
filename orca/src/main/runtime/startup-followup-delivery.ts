@@ -75,6 +75,11 @@ export type StartupFollowupDeliveryRecord = {
   ptyId: string | null
   processIncarnation: string | null
   generation: number | null
+  /** Read-side provenance: the runtime and app version that produced the record
+   *  (stamped on read or by the durable store), absent on a live in-flight record. */
+  runtimeId?: string
+  appVersion?: string
+  recordedAt?: number
 }
 
 const MAX_DELIVERIES = 256
@@ -154,6 +159,13 @@ export class StartupFollowupDeliveryRecords {
   private readonly byId = new Map<string, StartupFollowupDeliveryRecord>()
   private readonly latestIdByHandle = new Map<string, string>()
 
+  constructor(
+    private readonly options: {
+      /** Called once per finished record so a durable sink can persist it (issue #498). */
+      onFinish?: (record: StartupFollowupDeliveryRecord) => void
+    } = {}
+  ) {}
+
   begin(input: {
     deliveryId: string
     handle: string
@@ -191,6 +203,11 @@ export class StartupFollowupDeliveryRecords {
     this.byId.set(record.deliveryId, record)
     this.latestIdByHandle.set(record.handle, record.deliveryId)
     this.evict()
+    this.options.onFinish?.({
+      ...record,
+      waits: record.waits.map((wait) => ({ ...wait })),
+      write: record.write ? { ...record.write } : null
+    })
   }
 
   get(deliveryId: string): StartupFollowupDeliveryRecord | null {

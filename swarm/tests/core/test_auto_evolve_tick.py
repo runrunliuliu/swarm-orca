@@ -2180,6 +2180,60 @@ class TickTests(LifecycleCase):
         self.assertEqual(facts['completion']['reason'], 'worktree_unavailable')
         self.assertEqual(len(self.creates), 1)
 
+    def test_observe_gone_terminal_reads_startup_followup(self):
+        # issue #498: after a runtime restart the recorded terminal is absent
+        # from terminal.list, but the durable delivery record must still be
+        # read by the recorded handle instead of skipping the RPC entirely.
+        self.tree = self.bound_tree()
+        self.terminal_missing = True
+        self.startup_followup = {'deliveryId': 'd-1', 'handle': 'term-1',
+                                 'outcome': 'readiness_timeout', 'turnObserved': False}
+        observation = self.observe_round().observe(
+            self.observe_request(),
+            {'id': 'repo-test::/test', 'agentTerminalHandle': 'term-1'})
+        self.assertEqual(observation['terminal'], {'handle': 'term-1', 'gone': True})
+        self.assertEqual(observation['startupFollowup']['outcome'], 'readiness_timeout')
+        self.assertEqual(observation['startupFollowup']['deliveryId'], 'd-1')
+        self.assertIn('terminal.startupFollowup', self.calls)
+
+    def test_observe_gone_terminal_without_record_omits_startup_followup(self):
+        self.tree = self.bound_tree()
+        self.terminal_missing = True
+        observation = self.observe_round().observe(
+            self.observe_request(),
+            {'id': 'repo-test::/test', 'agentTerminalHandle': 'term-1'})
+        self.assertEqual(observation['terminal'], {'handle': 'term-1', 'gone': True})
+        self.assertNotIn('startupFollowup', observation)
+
+    def test_reconcile_blocked_evidence_carries_startup_followup(self):
+        # issue #498: the Blocked verdict keeps the host's delivery-phase
+        # record in both the scheduler settle event and the ledger transition,
+        # so the failed stage survives the restart that hid it.
+        self.authorize_wide(starts=1)
+        self.identity = {'status': 'pending'}
+        launched = self.run_tick('--execute')
+        self.assertEqual(launched['result']['state'], 'Unconfirmed')
+        self.run_tick('--execute')
+        self.check_state('Reconciling')
+        self.startup_followup = {'deliveryId': 'd-1', 'handle': 'term',
+                                 'outcome': 'readiness_timeout', 'turnObserved': False}
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Blocked')
+        self.assertEqual(entry['scheduler']['lastReason'], 'reconcile_blocked')
+        settled = [e for e in self.store.events()
+                   if e['kind'] == 'settled' and e['detail'].get('toState') == 'Blocked']
+        self.assertEqual(settled[-1]['detail']['evidence']['startupFollowup']['outcome'],
+                         'readiness_timeout')
+        ref = tick.ledger.attempt_ref(self.creates[0][0])
+        task_dir = self.state / 'ledger' / 'tasks' / ref['taskKey']
+        transitions = [e for e in tick.ledger._events(task_dir)
+                       if e['kind'] == 'transition' and e.get('to') == 'Blocked']
+        self.assertEqual(
+            transitions[-1]['evidence']['startupFollowup']['deliveryId'], 'd-1')
+
     # ------------------------------------------------------ reconcile-only & standalone
 
     def run_reconcile_only(self, *extra_flags):

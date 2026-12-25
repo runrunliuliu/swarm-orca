@@ -392,6 +392,238 @@ class PlanMultiAgentAutoSelectionTests(unittest.TestCase):
                       [reason['code'] for reason in blocked['reasons']])
 
 
+class PlanMentoredTests(unittest.TestCase):
+    """Issue #525: opt-in mentored launch mode over task_tier routing."""
+
+    POLICY = {'tiers': ['standard', 'heavy'], 'excludeLabels': ['documentation'],
+              'workerAgents': ['pi'], 'mentorAgents': ['codex']}
+
+    def mentored(self, **overrides):
+        policy = dict(self.POLICY)
+        policy.update(overrides)
+        return authorization(mentored=policy)
+
+    def test_opt_in_required_for_any_mentored_output(self):
+        # Without the policy key the plan is the pre-#525 shape: no launchMode,
+        # no taskTier, no worker/mentor — even when issues carry annotations.
+        snap = snapshot(issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})])
+        plan = planner.build_plan(snap)
+        self.assertNotIn('launchMode', plan['items'][0])
+        self.assertNotIn('taskTier', plan['items'][0])
+        self.assertNotIn('launchMode', plan['recommended'])
+        self.assertNotIn('worker', plan['recommended'])
+        normalized = planner.normalize_snapshot(snap)
+        self.assertNotIn('mentored', normalized['authorization'])
+
+    def test_matching_tier_pairs_worker_and_mentor(self):
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(),
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        recommended = plan['recommended']
+        self.assertEqual(recommended['launchMode'], 'mentored')
+        self.assertEqual(recommended['taskTier'], {'tier': 'heavy', 'source': 'label'})
+        self.assertEqual(recommended['worker']['candidateId'], 'a')
+        self.assertEqual(recommended['worker']['agent'], 'pi')
+        self.assertEqual(recommended['mentor']['candidateId'], 'b')
+        self.assertEqual(recommended['mentor']['agent'], 'codex')
+        self.assertEqual(recommended['mentor']['poolId'], 'pool2')
+        self.assertTrue(recommended['worker']['reason'])
+        self.assertTrue(recommended['mentor']['reason'])
+        row = item(plan, 1)
+        self.assertEqual(row['launchMode'], 'mentored')
+        self.assertEqual(row['taskTier']['tier'], 'heavy')
+        self.assertEqual(row['launchModeReason'], {'code': 'task_tier'})
+        self.assertEqual(row['worker']['candidateId'], 'a')
+        self.assertEqual(row['mentor']['candidateId'], 'b')
+
+    def test_item_reports_the_single_path_basis(self):
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(),
+            issues=[issue(1, taskTier={'tier': 'light', 'source': 'label'})]))
+        row = item(plan, 1)
+        self.assertEqual(row['launchMode'], 'single')
+        self.assertEqual(row['launchModeReason'], {'code': 'task_tier_not_mentored'})
+        excluded = planner.build_plan(snapshot(
+            authorization=self.mentored(tiers=['heavy']),
+            issues=[issue(1, labels=['agent-ready', 'documentation'],
+                          taskTier={'tier': 'heavy', 'source': 'label'})]))
+        self.assertEqual(item(excluded, 1)['launchModeReason'],
+                         {'code': 'excluded_label'})
+        overridden = planner.build_plan(snapshot(
+            authorization=self.mentored(),
+            issues=[issue(1, taskTier={'tier': 'light', 'source': 'label'},
+                          launchModeOverride='single')]))
+        self.assertEqual(item(overridden, 1)['launchModeReason'],
+                         {'code': 'explicit_override'})
+
+    def test_light_tier_and_excluded_label_stay_single(self):
+        for labels, tier in ((['agent-ready'], 'light'),
+                             (['agent-ready', 'documentation'], 'heavy')):
+            with self.subTest(labels=labels, tier=tier):
+                plan = planner.build_plan(snapshot(
+                    authorization=self.mentored(),
+                    issues=[issue(1, labels=labels,
+                                  taskTier={'tier': tier, 'source': 'label'})]))
+                self.assertEqual(plan['recommended']['launchMode'], 'single')
+                self.assertNotIn('worker', plan['recommended'])
+                self.assertNotIn('mentor', plan['recommended'])
+
+    def test_tier_outside_mentored_tiers_stays_single(self):
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(tiers=['heavy']),
+            issues=[issue(1, taskTier={'tier': 'standard', 'source': 'reclassify'})]))
+        self.assertEqual(plan['recommended']['launchMode'], 'single')
+        self.assertEqual(plan['recommended']['taskTier']['source'], 'reclassify')
+
+    def test_explicit_override_wins_in_both_directions(self):
+        mentored_on_light = planner.build_plan(snapshot(
+            authorization=self.mentored(),
+            issues=[issue(1, taskTier={'tier': 'light', 'source': 'label'},
+                          launchModeOverride='mentored')]))
+        self.assertEqual(mentored_on_light['recommended']['launchMode'], 'mentored')
+        single_on_heavy = planner.build_plan(snapshot(
+            authorization=self.mentored(),
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'},
+                          launchModeOverride='single')]))
+        self.assertEqual(single_on_heavy['recommended']['launchMode'], 'single')
+        self.assertNotIn('worker', single_on_heavy['recommended'])
+
+    def test_mentor_pool_held_falls_back_to_single_with_reason(self):
+        held = quota()
+        held['poolSnapshots']['pool2']['admission'] = {'status': 'held',
+                                                     'reason': 'pool_held'}
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(), quotaDecision=held,
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        recommended = plan['recommended']
+        self.assertEqual(recommended['launchMode'], 'single')
+        self.assertEqual(recommended['launchModeReason']['code'],
+                         'mentor_unavailable_fallback_single')
+        self.assertEqual(recommended['launchModeReason']['detail'], 'mentor')
+        self.assertEqual(item(plan, 1)['launchMode'], 'single')
+        self.assertEqual(item(plan, 1)['launchModeReason']['code'],
+                         'mentor_unavailable_fallback_single')
+        self.assertNotIn('worker', recommended)
+
+    def test_worker_role_without_candidate_falls_back(self):
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(workerAgents=['not-an-agent']),
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        self.assertEqual(plan['recommended']['launchMode'], 'single')
+        self.assertEqual(plan['recommended']['launchModeReason']['detail'], 'worker')
+
+    def test_pair_never_shares_one_pool(self):
+        shared = quota(rankedCandidates=[
+            {'candidateId': 'a', 'agent': 'pi', 'profile': 'default',
+             'modelId': 'model', 'poolId': 'pool', 'eligible': True,
+             'skipReasons': [], 'summary': 'best'},
+            {'candidateId': 'b', 'agent': 'codex', 'profile': 'default',
+             'modelId': 'model2', 'poolId': 'pool', 'eligible': True,
+             'skipReasons': [], 'summary': 'second'}])
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(), quotaDecision=shared,
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        self.assertEqual(plan['recommended']['launchMode'], 'single')
+        self.assertEqual(plan['recommended']['launchModeReason']['code'],
+                         'mentor_unavailable_fallback_single')
+
+    def test_pair_backtracks_past_a_worker_that_strands_the_mentor(self):
+        # Rank order puts the mentor-role candidate first. A greedy pairing
+        # would take it as worker and find no legal mentor; the planner must
+        # try the next admitted worker candidate instead.
+        pool_snapshot = {'poolId': 'p', 'observedAt': NOW - 1000,
+                         'source': 'live_quota', 'isStale': False,
+                         'activeInFlight': 0, 'admission': {'status': 'admitted'},
+                         'primaryWindow': None, 'secondaryWindow': None}
+        rows = [
+            {'candidateId': 'm', 'agent': 'claude', 'profile': 'default',
+             'modelId': 'strong', 'poolId': 'pm', 'eligible': True,
+             'skipReasons': [], 'summary': 'mentor-only'},
+            {'candidateId': 'w', 'agent': 'codex', 'profile': 'default',
+             'modelId': 'light', 'poolId': 'pw', 'eligible': True,
+             'skipReasons': [], 'summary': 'worker'},
+        ]
+        decision = quota(selected='m', rankedCandidates=rows,
+                         poolSnapshots={'pm': dict(pool_snapshot, poolId='pm'),
+                                        'pw': dict(pool_snapshot, poolId='pw')})
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(workerAgents=None,
+                                        mentorAgents=['claude'],
+                                        tiers=['heavy']),
+            quotaDecision=decision,
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        recommended = plan['recommended']
+        self.assertEqual(recommended['launchMode'], 'mentored')
+        self.assertEqual(recommended['worker']['candidateId'], 'w')
+        self.assertEqual(recommended['mentor']['candidateId'], 'm')
+        self.assertEqual(recommended['mentor']['agent'], 'claude')
+
+    def test_worker_role_selects_the_launch_candidate(self):
+        # The host selected 'a', but the worker role names 'codex': the
+        # recommendation launches through 'b' and mentors with 'a'.
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(workerAgents=['codex'],
+                                        mentorAgents=['pi']),
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        recommended = plan['recommended']
+        self.assertEqual(recommended['launchMode'], 'mentored')
+        self.assertEqual(recommended['candidateId'], 'b')
+        self.assertEqual(recommended['agent'], 'codex')
+        self.assertEqual(recommended['worker']['candidateId'], 'b')
+        self.assertEqual(recommended['mentor']['candidateId'], 'a')
+        self.assertEqual(recommended['mentor']['poolId'], 'pool')
+
+    def test_explicit_candidate_forces_single_without_overriding(self):
+        # explicitCandidate pins the launch candidate; mentored must fail
+        # closed to single rather than silently substituting the pair's
+        # worker for the operator's named candidate.
+        auth = self.mentored()
+        auth['explicitCandidate'] = dict(PlanExplicitCandidateTests.CANDIDATE_A)
+        decision = quota(autoEvolveCandidate=dict(PlanExplicitCandidateTests.CANDIDATE_A))
+        plan = planner.build_plan(snapshot(
+            authorization=auth, quotaDecision=decision,
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        recommended = plan['recommended']
+        self.assertEqual(recommended['launchMode'], 'single')
+        self.assertEqual(recommended['launchModeReason']['code'],
+                         'explicit_candidate_forces_single')
+        self.assertEqual(recommended['selection'], 'explicit')
+        self.assertEqual(recommended['candidateId'], 'a')
+        self.assertNotIn('worker', recommended)
+        self.assertNotIn('mentor', recommended)
+
+    def test_enabled_false_is_identical_to_unconfigured(self):
+        off = authorization(mentored={'enabled': False, 'tiers': ['heavy']})
+        normalized = planner.normalize_snapshot(snapshot(authorization=off))
+        self.assertNotIn('mentored', normalized['authorization'])
+        annotated = issue(1, taskTier={'tier': 'heavy', 'source': 'label'})
+        plan_off = planner.build_plan(snapshot(authorization=off,
+                                               issues=[annotated]))
+        plan_plain = planner.build_plan(snapshot(issues=[annotated]))
+        self.assertEqual(plan_off['planDigest'], plan_plain['planDigest'])
+        self.assertNotIn('launchMode', plan_off['recommended'])
+
+    def test_mentored_policy_is_validated(self):
+        for bad in ({'tiers': ['enormous']}, {'tiers': []},
+                    {'tiers': ['heavy'], 'workerAgents': 'pi'},
+                    {'enabled': 'yes', 'tiers': ['heavy']},
+                    'mentored'):
+            with self.subTest(bad=bad):
+                with self.assertRaises(planner.PlanError):
+                    planner.build_plan(snapshot(
+                        authorization=authorization(mentored=bad)))
+
+    def test_issue_annotations_are_validated(self):
+        for overrides in ({'taskTier': {'tier': 'enormous', 'source': 'label'}},
+                          {'taskTier': {'tier': 'heavy', 'source': 'guessed'}},
+                          {'launchModeOverride': 'swarm'}):
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(planner.PlanError):
+                    planner.build_plan(snapshot(
+                        authorization=self.mentored(),
+                        issues=[issue(1, **overrides)]))
+
+
 class PlanReplayTests(unittest.TestCase):
     def test_replay_is_deterministic(self):
         first = planner.build_plan(snapshot(issues=[issue(3), issue(1), issue(2)]))
@@ -1433,6 +1665,63 @@ class LiveEntryTests(unittest.TestCase):
                 '--authorization-file', str(self.root / 'missing.json')]), 1)
         self.assertIn('ok', json.loads(err.getvalue()))
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), [])
+
+    def test_mentored_collect_annotates_tier_and_override_for_replay(self):
+        # Issue #525: under a mentored authorization, collect resolves each
+        # issue's task tier through task_tier.resolve_dispatch and the
+        # launch file's per-issue facts override once, so the frozen
+        # snapshot — and any replay — carries the same routing inputs.
+        auth_path = self.root / 'auth-mentored.json'
+        auth_path.write_text(json.dumps(authorization(mentored=dict(
+            PlanMentoredTests.POLICY))))
+        launch = self.root / 'launch.json'
+        launch.write_text(json.dumps({
+            'facts': {'1': {'launchMode': 'mentored'}},
+            'taskTierVerdicts': {'1': {'tier': 'heavy', 'reason': 'broad scope',
+                                       'inputDigest': 'not-the-real-digest'}}}))
+        args = self.live_args(launch_file=str(launch),
+                              authorization_file=str(auth_path))
+        transport = FakeTransport()
+        collected = self.entry.collect_snapshot(
+            args, transport, clock=lambda: 1_700_000_001.0)
+        record = collected['issues'][0]
+        # No task-tier label and a stale verdict digest: dispatch falls back
+        # to standard, and the annotation records exactly that decision.
+        self.assertEqual(record['taskTier']['tier'], 'standard')
+        self.assertEqual(record['taskTier']['source'], 'default')
+        self.assertEqual(record['launchModeOverride'], 'mentored')
+        # The same frozen snapshot replays to the mentored plan with no
+        # second read of the launch file.
+        plan = planner.build_plan(collected)
+        self.assertEqual(plan['recommended']['launchMode'], 'mentored')
+        self.assertEqual(plan['recommended']['taskTier']['tier'], 'standard')
+        self.assertEqual(plan['recommended']['worker']['agent'], 'pi')
+        self.assertEqual(plan['recommended']['mentor']['agent'], 'codex')
+
+    def test_unconfigured_collect_leaves_issues_unannotated(self):
+        transport = FakeTransport()
+        collected = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_001.0)
+        self.assertNotIn('taskTier', collected['issues'][0])
+        self.assertNotIn('launchModeOverride', collected['issues'][0])
+        plan = planner.build_plan(collected)
+        self.assertNotIn('launchMode', plan['recommended'])
+
+    def test_plan_cli_accepts_launch_file_for_mentored_inputs(self):
+        # Issue #525: the read-only preview CLI can now take the private
+        # launch file so facts/taskTierVerdicts reach collect; replay of a
+        # frozen snapshot ignores it because the snapshot already carries
+        # the resolved annotations.
+        launch = self.root / 'launch.json'
+        launch.write_text(json.dumps({'facts': {'1': {'launchMode': 'single'}}}))
+        snapshot_path = self.root / 'snapshot.json'
+        snapshot_path.write_text(json.dumps(snapshot()))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(self.entry.main([
+                '--snapshot', str(snapshot_path),
+                '--launch-file', str(launch)]), 0)
+        self.assertEqual(json.loads(out.getvalue())['status'], 'ready')
 
 
 if __name__ == '__main__':
