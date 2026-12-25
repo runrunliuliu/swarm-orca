@@ -11,6 +11,13 @@
 - 运行在独立的全局专用目录（默认 `~/.orca/bot`，可配置），v1 仅依赖用户全局 skills（不耦合具体仓库路径）；
 - 切走再切回时保留所有运行中的 PTY Tab 会话，页内提供新建 Tab 与带防误触确认的“按最新推荐重启”操作。
 
+### 1.1 预期目标与验收标准
+
+1. **单 BOT 长期跨任务不污染、不爆窗**：同一个全局 BOT（即使长期使用同一模型）连续或穿插处理多个跨项目任务时，可通过原生 Bash / Python 原地裁剪已完成任务的中间排查噪声，只留精简结论与状态，不污染后续任务推理。
+2. **任务记忆与 PTY 进程解耦（可随时断点续传）**：在途任务总览（`SCOREBOARD.md`）与受保护目标/精简工作记忆（`CONTEXT.md`）沉淀在 `~/.orca/bot/` 文件中，不再绑死在某一次脆弱的 PTY 会话里；隔天重启同一模型、新开 Tab 或顺带切换推荐模型，都能直接续上而无需手工粘贴背景。
+3. **入口极简、切换零中断、防误触**：发起跨项目重型 Agent 从多步操作压缩为 1 次点击；项目 worktree ↔ BOT 来回切换 **0 进程重启、0 终端输出丢失**；运行中重启或关闭 Tab 必须经二次确认；推荐变更仅轻量提示、绝不打断当前对话。
+4. **安全隔离与不伤原生 Harness**：默认运行于 `~/.orca/bot`，`BOT_WORKTREE_ID` 不进入 `Projects` 列表、不触发 git 扫描；不修改各 Agent 私有 session 文件、不每轮拼入系统前缀（保住商用 API Prefix Cache）；关键节点自动留快照，防误删可 diff 回滚。
+
 ### 非目标（v1 不做）
 - 不新增独立的 `deepagents` CLI 适配（复用现有 `TuiAgent` 集合）。
 - 不做仓库级 skills 自动同步或跨仓库上下文注入（仅使用全局 skills 与用户可配置的 `cwd`）。
@@ -131,9 +138,11 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 - BOT 不自动扫描或软链特定仓库的私有 skills，避免 `orca/` 耦合仓库结构。
 - 若某个推荐 Agent（如 Claude Code / Codex）不直接读取 `~/.agents/skills/`，通过 Orca 现有 Skills 共享功能完成一次共享即可。
 
-### 4.8 外置活上下文管理与跨模型接力（吸收 CLM 上下文方法）
+### 4.8 外置活上下文管理：单 BOT 跨任务演进与断点续传（吸收 CLM 上下文方法）
 
-借鉴 *Context Language Models (CLMs, arXiv:2609.37725)* 的上下文管理方法，同时尊重第三方 TUI Agent 各自闭环 harness 与商用 API 仅支持 Prefix Caching 的现实约束，在 `~/.orca/bot/` 建立**外置分层活上下文体系**。
+单一全局 BOT 的核心挑战不仅是“切换推荐模型”，更在于**哪怕一直使用同一模型，也要长期、连续、穿插地处理多个跨项目任务**：传统 append-only 会话会迅速积累跨任务噪声并触发硬压缩，而频繁重开会话又会导致在途状态和历史结论丢失。
+
+借鉴 *Context Language Models (CLMs, arXiv:2609.37725)* 的上下文管理方法，同时尊重第三方 TUI Agent 各自闭环 harness 与商用 API 仅支持 Prefix Caching 的现实约束，在 `~/.orca/bot/` 建立**外置分层活上下文体系**（同时顺带解锁跨模型无损接力）。
 
 #### 目录布局与受保护区设计
 ```text
@@ -238,4 +247,4 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 1. **入口形态**：在左侧 `Projects` 区块正上方新增与“项目”同级风格的 `BOT` 独立区块（带 `+` 快捷新建）。
 2. **防误触保护**：运行中重启或关闭 Tab 需经过轻量二次确认；已退出 Tab 直接执行。
 3. **会话形态**：v1 即支持多 Tab 并行会话，复用 `BOT_WORKTREE_ID` 下的终端 Tab 管线。
-4. **外置活上下文与权责**：采用外置活上下文分层方案（`AGENTS.md` + `SCOREBOARD.md` + `sessions/<tab-id>/CONTEXT.md` + 快照审计）；Orca 只管容器、环境变量指针与快照护栏，TUI Agent 通过原生 Bash / Python 自主原地裁剪与维护内容，不侵入各 Agent 私有 harness 与商用 API Prefix Cache，支持跨模型重启接力。
+4. **外置活上下文与权责**：以“单 BOT 长期跨任务不污染、可断点续传”为核心目标（兼顾跨模型接力），采用外置活上下文分层方案（`AGENTS.md` + `SCOREBOARD.md` + `sessions/<tab-id>/CONTEXT.md` + 快照审计）；Orca 只管容器、环境变量指针与快照护栏，TUI Agent 通过原生 Bash / Python 自主原地裁剪与维护内容，不侵入各 Agent 私有 harness 与商用 API Prefix Cache。
