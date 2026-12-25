@@ -921,16 +921,6 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     for item in issues[args.details_limit:]:
         issue_records.append(_issue_record(item, None))
 
-    # Issue #525: tier routing and per-issue overrides are resolved once here
-    # so the frozen snapshot — and any replay of it — carries the same inputs
-    # build_plan needs; nothing is re-derived from the launch file later.
-    # `enabled: false` is the explicit opt-out and annotates nothing.
-    mentored_config = (plan_authorization or {}).get('mentored')
-    if mentored_config is not None and not (
-            isinstance(mentored_config, dict)
-            and mentored_config.get('enabled') is False):
-        _annotate_launch_modes(issue_records, _launch_config(args))
-
     # State reads are capped so one preview cannot fan out into unbounded live
     # GitHub calls; an unread PR keeps its own state (timeline rows start as
     # `unknown`, which still excludes the issue rather than hiding the link).
@@ -1014,6 +1004,17 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
             judge_config=resolved_judge,
             recommend_params=recommend_params, authorization=plan_authorization,
             round_start=round_start, write_cache=write_cache)
+    # Issue #525/#553: tier routing and per-issue overrides are resolved once
+    # here — after the goal judge has written goalJudgement, so
+    # task_tier.resolve_dispatch can consume the judge's taskTier hint — so
+    # the frozen snapshot — and any replay of it — carries the same inputs
+    # build_plan needs; nothing is re-derived from the launch file later.
+    # `enabled: false` is the explicit opt-out and annotates nothing.
+    mentored_config = (plan_authorization or {}).get('mentored')
+    if mentored_config is not None and not (
+            isinstance(mentored_config, dict)
+            and mentored_config.get('enabled') is False):
+        _annotate_launch_modes(issue_records, _launch_config(args))
     result = _with_dispatch_tier(args, transport, clock, snapshot,
                                authorization=plan_authorization,
                                goals=goals, goals_error=goals_error)
