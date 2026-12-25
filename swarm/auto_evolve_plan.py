@@ -25,6 +25,15 @@ import auto_evolve_capacity as occupancy
 import auto_evolve_issue_publish as publish
 import auto_evolve_lifecycle as lifecycle
 
+# task_tier lives in the auto-evolve skill scripts; reuse its tier/source
+# vocabulary rather than growing a second classifier contract (issue #525).
+_TASK_TIER_SCRIPTS = Path(__file__).resolve().parent / 'skills' / 'auto-evolve' / 'scripts'
+sys.path.insert(0, str(_TASK_TIER_SCRIPTS))
+try:
+    import task_tier
+finally:
+    sys.path.pop(0)
+
 SCHEMA_VERSION = 1
 PRIORITY_ORDER = ('P0', 'P1', 'P2', 'P3')
 RESOLVED_DEPENDENCY_STATES = frozenset({'closed', 'merged'})
@@ -38,6 +47,11 @@ CANDIDATE_KEYS = frozenset(CANDIDATE_FIELDS)
 DEPENDENCY = re.compile(
     r'(?:depends\s+on|blocked\s+by|requires|after|依赖(?:于)?)\s*:?\s*'
     r'(?:(?:[A-Za-z0-9_.-]+)/(?:[A-Za-z0-9_.-]+))?#(\d+)', re.IGNORECASE)
+# Issue #525: the only launch shapes the read-only plan may name. `swarm` and
+# `blocked` stay launch_mode.py's entry decision; the scheduler still accepts
+# `single` authorizations only — mentored is a plan annotation, not an
+# execution path.
+LAUNCH_MODES = ('single', 'mentored')
 PR_REFERENCE = re.compile(
     r'(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|ref(?:erence)?s?|part\s+of)'
     r'\s*:?\s*#(\d+)', re.IGNORECASE)
@@ -179,6 +193,44 @@ def concurrency_limits(value):
             for key in ('maxActive', 'currentActive') if key in concurrency}
 
 
+def _normalize_mentored(value):
+    """The opt-in mentored policy (issue #525); absent means fully ``single``.
+
+    ``tiers`` names which ``task_tier`` dispatch tiers may launch mentored;
+    ``excludeLabels`` opts labeled issues out; ``workerAgents`` /
+    ``mentorAgents`` optionally restrict which quota candidate agents may
+    fill each role (absent means unconstrained — the pairing still requires
+    two admitted candidates on different pools).
+    """
+    require(isinstance(value, dict), 'authorization_mentored_invalid')
+    enabled = value.get('enabled', True)
+    require(isinstance(enabled, bool), 'authorization_mentored_invalid')
+    if enabled is False:
+        # Explicit opt-out: equivalent to no mentored key at all, so the
+        # normalized authorization — and its inputDigest — stays untouched.
+        return None
+    tiers = value.get('tiers')
+    require(isinstance(tiers, list) and bool(tiers), 'authorization_mentored_invalid')
+    normalized_tiers = []
+    for tier in tiers:
+        require(isinstance(tier, str) and tier in task_tier.TIERS,
+                'authorization_mentored_invalid', tier)
+        if tier not in normalized_tiers:
+            normalized_tiers.append(tier)
+    result = {
+        'tiers': normalized_tiers,
+        'excludeLabels': _string_list(value.get('excludeLabels') or [],
+                                      'authorization_mentored_invalid'),
+        'workerAgents': (_string_list(value['workerAgents'],
+                                      'authorization_mentored_invalid')
+                         if value.get('workerAgents') is not None else None),
+        'mentorAgents': (_string_list(value['mentorAgents'],
+                                      'authorization_mentored_invalid')
+                         if value.get('mentorAgents') is not None else None),
+    }
+    return result
+
+
 def _normalize_authorization(value):
     require(isinstance(value, dict), 'authorization_object_required')
     concurrency = concurrency_limits(value)
@@ -227,6 +279,14 @@ def _normalize_authorization(value):
     explicit = explicit_candidate(value.get('explicitCandidate'))
     if explicit is not None:
         normalized['explicitCandidate'] = explicit
+    # Issue #525: like explicitCandidate, the key exists only when the
+    # operator opted in, so the default path keeps its normalized shape and
+    # inputDigest identical to the pre-mentored baseline. `enabled: false`
+    # normalizes away for the same reason.
+    if value.get('mentored') is not None:
+        mentored = _normalize_mentored(value['mentored'])
+        if mentored is not None:
+            normalized['mentored'] = mentored
     return normalized
 
 
@@ -296,6 +356,24 @@ def _normalize_goal_rank(value):
     return result
 
 
+def _normalize_task_tier(value):
+    """The collect-time ``task_tier.resolve_dispatch`` decision (issue #525).
+
+    Only the fields the plan needs travel in the snapshot: the tier, where it
+    came from, and the classifier's reason when it recorded one. The digest
+    stays out — staleness was already judged when collect resolved it.
+    """
+    require(isinstance(value, dict), 'issue_task_tier_invalid')
+    tier = _text(value.get('tier'), 'issue_task_tier_invalid')
+    require(tier in task_tier.TIERS, 'issue_task_tier_invalid', tier)
+    source = _text(value.get('source'), 'issue_task_tier_invalid')
+    require(source in task_tier.SOURCES, 'issue_task_tier_invalid', source)
+    result = {'tier': tier, 'source': source}
+    if value.get('reason') is not None:
+        result['reason'] = _text(value.get('reason'), 'issue_task_tier_invalid')
+    return result
+
+
 def _normalize_issue(value, index):
     require(isinstance(value, dict), 'issue_object_required')
     number = _integer(value.get('number'), 'issue_number_required', minimum=1)
@@ -325,6 +403,15 @@ def _normalize_issue(value, index):
     # their previous normalized shape and inputDigest.
     if value.get('goalJudgement') is not None:
         issue['goalJudgement'] = _normalize_goal_judgement(value['goalJudgement'])
+    # Issue #525: same optional-annotation rule — only snapshots collected
+    # under a mentored authorization carry these keys.
+    if value.get('taskTier') is not None:
+        issue['taskTier'] = _normalize_task_tier(value['taskTier'])
+    if value.get('launchModeOverride') is not None:
+        override = _text(value.get('launchModeOverride'),
+                         'issue_launch_mode_override_invalid')
+        require(override in LAUNCH_MODES, 'issue_launch_mode_override_invalid', override)
+        issue['launchModeOverride'] = override
     return issue
 
 
@@ -593,6 +680,63 @@ def _select_agent(quota, now, max_age):
     return evaluated, selected
 
 
+def _mentored_intent(issue, policy):
+    """The issue's launch-mode intent before candidate pairing (issue #525).
+
+    An explicit per-issue override (``launchModeOverride``, sourced from the
+    launch file's ``facts``) wins in both directions; ``excludeLabels`` then
+    opts labeled issues out; otherwise the collect-resolved ``taskTier``
+    decision — never a second classifier — decides. The returned basis names
+    which rule answered, for the plan's audit trail.
+    """
+    if issue.get('launchModeOverride') is not None:
+        return issue['launchModeOverride'], 'explicit_override'
+    labels = {label.casefold() for label in issue['labels']}
+    if any(label.casefold() in labels for label in policy['excludeLabels']):
+        return 'single', 'excluded_label'
+    tier = (issue.get('taskTier') or {}).get('tier')
+    if tier in policy['tiers']:
+        return 'mentored', 'task_tier'
+    return 'single', 'task_tier_not_mentored' if tier is not None else 'task_tier_unresolved'
+
+
+def _mentored_pair(agents, policy):
+    """Pick the worker/mentor pair from admitted quota candidates, or name the gap.
+
+    ``agents`` is the evaluated ``rankedCandidates`` list in host quota rank
+    order. Each admitted worker-role candidate is tried in rank order; the
+    mentor is the first admitted mentor-role candidate that is a different
+    candidate *and* a different pool — a shared or held pool can never stand
+    in for the mentor, and a worker that would consume the only legal mentor
+    pool does not block a later worker that pairs cleanly. Returns
+    ``(pair, None)``, ``(None, 'worker')`` when no admitted worker-role
+    candidate exists, or ``(None, 'mentor')`` when workers exist but none
+    pairs.
+    """
+    admitted = [row for row in agents if row['admitted']]
+
+    def allowed(row, names):
+        return names is None or row['agent'] in names
+
+    workers = [row for row in admitted if allowed(row, policy.get('workerAgents'))]
+    if not workers:
+        return None, 'worker'
+    for worker in workers:
+        mentor = next((row for row in admitted
+                       if row['candidateId'] != worker['candidateId']
+                       and row['poolId'] != worker['poolId']
+                       and allowed(row, policy.get('mentorAgents'))), None)
+        if mentor is not None:
+            return {'worker': worker, 'mentor': mentor}, None
+    return None, 'mentor'
+
+
+def _role_candidate(row, reason):
+    """The worker/mentor summary a mentored plan item reports."""
+    return {**{key: row[key] for key in CANDIDATE_FIELDS},
+            'summary': row.get('summary'), 'reason': reason}
+
+
 def _worktree_index(worktrees):
     by_issue = {}
     by_pr = {}
@@ -811,7 +955,46 @@ def build_plan(value, goals=None, goals_error=None):
 
     eligible = [item for item in items if item['state'] == 'eligible']
     agents, selected_agent = _select_agent(quota, at, authorization['maxSnapshotAgeMs'])
+
+    # Issue #525: mentored is an opt-in plan annotation. Without the policy
+    # key every item keeps the pre-mentored shape — no launchMode, no
+    # taskTier, byte-identical plan. With it, each item reports the mode its
+    # tier routing resolved to, the rule that decided it, and — for a
+    # mentored item — the worker/mentor pair. A mentored intent only survives
+    # when a legal pair exists among the admitted candidates, and an explicit
+    # launch candidate always wins: mentored then fails closed to single.
     explicit = authorization.get('explicitCandidate')
+    mentored = authorization.get('mentored')
+    mentored_modes = {}
+    mentored_pair = None
+    mentored_missing = None
+    if mentored is not None:
+        explicit_conflict = explicit is not None
+        for item in items:
+            mentored_modes[item['issue']] = (
+                ('single', 'explicit_candidate_forces_single') if explicit_conflict
+                else _mentored_intent(issues_by_number[item['issue']], mentored))
+        if not explicit_conflict and any(
+                mode == 'mentored' for mode, _basis in mentored_modes.values()):
+            mentored_pair, mentored_missing = _mentored_pair(agents, mentored)
+        for item in items:
+            issue_record = issues_by_number[item['issue']]
+            if issue_record.get('taskTier') is not None:
+                item['taskTier'] = dict(issue_record['taskTier'])
+            mode, basis = mentored_modes[item['issue']]
+            detail = None
+            if mode == 'mentored' and mentored_pair is None:
+                mode = 'single'
+                basis = 'mentor_unavailable_fallback_single'
+                detail = mentored_missing
+            item['launchMode'] = mode
+            item['launchModeReason'] = _reason(basis, detail)
+            if mode == 'mentored':
+                item['worker'] = _role_candidate(
+                    mentored_pair['worker'], 'first_admitted_worker_role_candidate')
+                item['mentor'] = _role_candidate(
+                    mentored_pair['mentor'],
+                    'first_admitted_mentor_role_candidate_distinct_pool')
     if explicit is not None:
         # The echo negotiates support; only the host can select an admitted row.
         echo = quota.get('autoEvolveCandidate')
@@ -880,22 +1063,35 @@ def build_plan(value, goals=None, goals_error=None):
                 baseline_index[item['issue']]))
         else:
             chosen = eligible[0]
+        # A mentored recommendation launches through its worker candidate;
+        # every other shape keeps the host's selected candidate.
+        launch_agent = selected_agent
+        if mentored is not None and chosen.get('launchMode') == 'mentored':
+            launch_agent = mentored_pair['worker']
         recommended = {
             'issue': chosen['issue'],
             'title': chosen['title'],
             'url': chosen['url'],
             'priority': chosen['priority'],
-            'candidateId': selected_agent['candidateId'],
-            'agent': selected_agent['agent'],
-            'profile': selected_agent['profile'],
-            'modelId': selected_agent['modelId'],
-            'poolId': selected_agent['poolId'],
+            'candidateId': launch_agent['candidateId'],
+            'agent': launch_agent['agent'],
+            'profile': launch_agent['profile'],
+            'modelId': launch_agent['modelId'],
+            'poolId': launch_agent['poolId'],
             'reason': {'agent': 'goal_ranking_agent',
                        'baseline_fallback': 'goal_ranking_baseline_fallback',
                        'baseline': 'highest_priority_fifo_with_admitted_agent'
                        }[selection_source],
             **({'selection': 'explicit'} if explicit else {}),
         }
+        if mentored is not None:
+            recommended['launchMode'] = chosen['launchMode']
+            recommended['launchModeReason'] = dict(chosen['launchModeReason'])
+            if chosen.get('taskTier') is not None:
+                recommended['taskTier'] = dict(chosen['taskTier'])
+            if chosen['launchMode'] == 'mentored':
+                recommended['worker'] = dict(chosen['worker'])
+                recommended['mentor'] = dict(chosen['mentor'])
 
     plan_reasons = blocking + waiting
     for item in items:

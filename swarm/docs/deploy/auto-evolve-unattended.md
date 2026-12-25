@@ -61,7 +61,27 @@ repo / issue ID、凭据或私有策略；私有配置文件一律落在**仓库
 `priorityLabels`、`priorityOrder`、`defaultPriority`、`excludeAssigned`、
 `maxSnapshotAgeMs`（默认 5 分钟）、`concurrency: {maxActive, currentActive}`、
 `dependencyStates`（issue 号 → 状态映射）、`explicitCandidate`（AE-15 五字段
-显式候选）。`dependencyStates` 之外的正文依赖声明不会被当成查询授权。
+显式候选）、`mentored`（issue #525 只读规划形态，见下）。
+`dependencyStates` 之外的正文依赖声明不会被当成查询授权。
+
+`mentored` 是显式 opt-in：缺省（或 `"enabled": false`，非 bool 值报
+`authorization_mentored_invalid`）时计划与派发行为与之前完全一致（一律 `single`，
+规范化后不保留该键，inputDigest 零变化）。
+配置形如 `{"tiers": ["standard", "heavy"], "excludeLabels": ["documentation"],
+"workerAgents": ["<agent>"], "mentorAgents": ["<agent>"]}`——`tiers` 必填且只能取
+`light`/`standard`/`heavy`，命中 `task_tier.resolve_dispatch` 分档且不在
+`excludeLabels` 的 issue 在计划中标注 `launchMode: "mentored"`；`workerAgents`/
+`mentorAgents` 可选，缺省不限制角色候选。collect 会把每个 issue 的分档决策
+（tier 与来源）和 `launch.json` `facts.<issue>.launchMode`（`single`/`mentored`，
+其他值 fail-closed 为 `single`）写进快照，`build_plan` 据此透出 `launchMode`、
+`taskTier` 与 worker/mentor 配对（按 admitted 候选配额序回溯选择，不同
+candidateId 且不同 poolId；同时配置 `explicitCandidate` 时 mentored fail-closed
+为 `single` 并记 `explicit_candidate_forces_single`）；任一角色无可用 admitted
+候选或无合法配对时按 `mentor_unavailable_fallback_single` 降级为 `single` 并在
+item/recommended 的 `launchModeReason` 记录原因（正常路径记录分流依据
+`explicit_override`/`excluded_label`/`task_tier`/`task_tier_not_mentored`/
+`task_tier_unresolved`）。该形态只出现在
+只读计划里，调度器授权仍只接受 `single`，执行路径不变。
 
 ### 1.2 启动交接 `launch.json`（`--launch-file`，仅 `--execute` 需要）
 
@@ -87,7 +107,7 @@ repo / issue ID、凭据或私有策略；私有配置文件一律落在**仓库
 | `baseRef` | 已注册 Git 远端的分支，格式 `<remote>/<branch>`。两个基线字段都省略时跟踪 `origin/main` |
 | `baseBranch` | 用 **固定 40 位小写 hex commit SHA** 锁定基线（`pinned_base_sha_required`）。与 `baseRef` 二选一，同时配置报 `base_config_conflict` |
 | `workDir` / `archiveDir` | 两个已批准的**互异绝对路径**（`distinct_absolute_directories_required`）；tick 在其下追加 `issue-<n>-<attemptId 前 12 位>` 任务子目录 |
-| `facts` | 可选，按 issue 号字符串索引的启动形态事实，供 `launch_mode` 判定；无人值守只允许 single，swarm/blocked 候选不会启动 |
+| `facts` | 可选，按 issue 号字符串索引的启动形态事实，供 `launch_mode` 判定；无人值守只允许 single，swarm/blocked 候选不会启动。配置 `mentored` 规划时其中 `launchMode: "single"|"mentored"` 是该 issue 的显式形态覆盖（其他值按 `single` 处理） |
 | `projectPolicy` | 可选，项目级验证/交付策略（`docsOnlyRoots`、`emptySelection`、`coordinatorSkillPath`、`restartRules`、`defaultDelivery`），字段与 `swarm-orca` 样例见 [onboarding §3.4](auto-evolve-project-onboarding.md#34-项目策略-projectpolicy平台通用能力-vs-项目特有策略)；省略时保持向后兼容默认值，仅派生交付提示，不授权自动合并/部署/重启 |
 
 跟踪分支时，每次准备创建 worktree 都在已校验的本地仓库中 fetch 指定远端分支，

@@ -786,6 +786,16 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     for item in issues[args.details_limit:]:
         issue_records.append(_issue_record(item, None))
 
+    # Issue #525: tier routing and per-issue overrides are resolved once here
+    # so the frozen snapshot — and any replay of it — carries the same inputs
+    # build_plan needs; nothing is re-derived from the launch file later.
+    # `enabled: false` is the explicit opt-out and annotates nothing.
+    mentored_config = (plan_authorization or {}).get('mentored')
+    if mentored_config is not None and not (
+            isinstance(mentored_config, dict)
+            and mentored_config.get('enabled') is False):
+        _annotate_launch_modes(issue_records, _launch_config(args))
+
     # State reads are capped so one preview cannot fan out into unbounded live
     # GitHub calls; an unread PR keeps its own state (timeline rows start as
     # `unknown`, which still excludes the issue rather than hiding the link).
@@ -868,6 +878,35 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     result['goalsDocument'] = goals
     result['goalsError'] = goals_error
     return result
+
+
+def _annotate_launch_modes(issues, config):
+    """Attach the resolved task tier and launch-mode override (issue #525).
+
+    Runs only when the authorization opts into ``mentored``. The tier comes
+    from ``task_tier.resolve_dispatch`` — label, then launch-file verdict,
+    then ``standard`` — exactly as the dispatch path resolves it, so the plan
+    never grows a second classifier. The per-issue override is the launch
+    file's ``facts.<issue>.launchMode``: ``single``/``mentored`` are honored,
+    any other present value fails closed to ``single``.
+    """
+    facts = config.get('facts')
+    facts = facts if isinstance(facts, dict) else {}
+    for record in issues:
+        if not isinstance(record, dict):
+            continue
+        decision = task_tier.resolve_dispatch(
+            record, task_tier.verdicts_entry(config, record))
+        tier_info = {'tier': decision['tier'], 'source': decision['source']}
+        if decision.get('reason'):
+            tier_info['reason'] = decision['reason']
+        record['taskTier'] = tier_info
+        fact = facts.get(str(record.get('number')))
+        override = fact.get('launchMode') if isinstance(fact, dict) else None
+        if override in planner.LAUNCH_MODES:
+            record['launchModeOverride'] = override
+        elif override is not None:
+            record['launchModeOverride'] = 'single'
 
 
 def _launch_config(args):
@@ -985,6 +1024,8 @@ def main(argv=None):
     parser.add_argument('--metadata', help='Explicit owner profile orca-runtime.json')
     parser.add_argument('--runtime-id', help='Runtime identity verified for this invocation')
     parser.add_argument('--authorization-file', help='Private JSON with repo/query and limits')
+    parser.add_argument('--launch-file', help='Private launch JSON; its facts/taskTierVerdicts '
+                        'feed mentored planning when the authorization opts in')
     parser.add_argument('--goals-file', help='AE-14 goals document JSON for the read-only comparison')
     parser.add_argument('--state-dir', help='Private state dir for the goal-judgement cache')
     parser.add_argument('--host-config', help='Host auto-evolve-host.json carrying live.goals.judge')
