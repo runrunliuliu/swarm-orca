@@ -1222,6 +1222,52 @@ class LiveEntryTests(unittest.TestCase):
         self.assertEqual(cached['goalJudge']['calls'], 0)
         self.assertEqual(cached['dispatchTier']['source'], 'judge')
 
+    def test_judge_task_tier_reaches_mentored_launch_mode(self):
+        # Issue #553: launch-mode annotation must run after the goal judge so
+        # resolve_dispatch sees goalJudgement.taskTier; a judge-heavy issue
+        # with no task-tier label launches mentored under tiers=['heavy'].
+        transport = FakeTransport(issues=self.issue_items(1))
+        goals = self.goals_doc()
+
+        def judge(payload):
+            if 'candidates' in payload:
+                return self._rank_answer(payload)
+            return {'goalId': 'g-speed', 'reason': 'serves speed',
+                    'taskTier': 'heavy', 'tierReason': 'broad refactor'}
+
+        args = self.live_args()
+        Path(args.authorization_file).write_text(json.dumps(
+            authorization(mentored={'tiers': ['heavy']})))
+        snapshot = self.entry.collect_snapshot(
+            args, transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root, judge_config=judge)
+        record = snapshot['issues'][0]
+        self.assertEqual(record['taskTier'], {
+            'tier': 'heavy', 'source': 'judge',
+            'reason': 'no_tier_label; judge: broad refactor'})
+        plan = planner.build_plan(snapshot, goals=goals)
+        self.assertEqual(item(plan, 1)['launchMode'], 'mentored')
+        self.assertEqual(plan['recommended']['launchMode'], 'mentored')
+        self.assertEqual(plan['recommended']['taskTier'], plan['taskTier'])
+        self.assertEqual(plan['taskTier']['tier'], 'heavy')
+        self.assertEqual(plan['taskTier']['source'], 'judge')
+
+        # Both opt-out branches annotate nothing even under a heavy verdict.
+        for mentored in (None, {'enabled': False, 'tiers': ['heavy']}):
+            with self.subTest(mentored=mentored):
+                off_args = self.live_args()
+                Path(off_args.authorization_file).write_text(json.dumps(
+                    authorization(**({'mentored': mentored}
+                                     if mentored is not None else {}))))
+                off = self.entry.collect_snapshot(
+                    off_args, transport, clock=lambda: 1_700_000_050.0,
+                    goals=goals, state_dir=self.root, judge_config=judge)
+                row = off['issues'][0]
+                self.assertNotIn('taskTier', row)
+                self.assertNotIn('launchModeOverride', row)
+                off_plan = planner.build_plan(off, goals=goals)
+                self.assertNotIn('launchMode', off_plan['recommended'])
+
     def test_old_cache_entry_without_tier_gets_one_budgeted_backfill(self):
         import auto_evolve_goal_judge as goal_judge
         transport = FakeTransport(issues=self.issue_items(1))
