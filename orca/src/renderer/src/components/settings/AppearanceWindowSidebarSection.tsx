@@ -311,6 +311,29 @@ export function AppearanceWindowSidebarSection({
                   </SearchableSetting>
 
                   <SearchableSetting
+                    title={translate(
+                      'auto.components.settings.AppearancePane.showBotSection',
+                      'Show BOT Section'
+                    )}
+                    description={translate(
+                      'auto.components.settings.AppearancePane.showBotSectionDescription',
+                      'Show the global BOT section above Projects in the sidebar.'
+                    )}
+                    keywords={['bot', 'sidebar', 'terminal']}
+                  >
+                    <SettingsSwitchRow
+                      label={translate(
+                        'auto.components.settings.AppearancePane.showBotSection',
+                        'Show BOT Section'
+                      )}
+                      checked={settings.showBotSection !== false}
+                      onChange={() =>
+                        updateSettings({ showBotSection: !(settings.showBotSection !== false) })
+                      }
+                    />
+                  </SearchableSetting>
+
+                  <SearchableSetting
                     title={getShowPinnedWorktreesInGroupsEntry().title}
                     description={getShowPinnedWorktreesInGroupsEntry().description}
                     keywords={getShowPinnedWorktreesInGroupsEntry().keywords}

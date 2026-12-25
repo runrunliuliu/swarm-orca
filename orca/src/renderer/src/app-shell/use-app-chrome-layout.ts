@@ -61,6 +61,10 @@ export function useAppChromeLayout() {
   if (canMountTerminalWorkbenchNow && !hasMountedTerminalWorkbench) {
     setHasMountedTerminalWorkbench(true)
   }
+  const [hasMountedBotView, setHasMountedBotView] = useState(false)
+  if (activeView === 'bot' && !hasMountedBotView) {
+    setHasMountedBotView(true)
+  }
   // Why: skip the terminal bundle on the landing path, but once mounted keep hidden panes alive through sleep/shutdown when activeWorktreeId briefly goes null.
   const shouldMountTerminalWorkbench = canMountTerminalWorkbenchNow || hasMountedTerminalWorkbench
   // Why: visible worktree creation owns its faux tab strip start to finish; keep the previous workspace mounted for retention without real chrome.
@@ -132,6 +136,7 @@ export function useAppChromeLayout() {
     rightSidebarOpen,
     rightSidebarTab,
     shouldMountTerminalWorkbench,
+    shouldMountBotView: activeView === 'bot' || hasMountedBotView,
     showSidebar,
     // Full-page navigation surfaces own the whole content area, so suppress right-sidebar controls.
     showRightSidebarControls: !creationLayoutActive && canShowRightSidebarForView(activeView),

@@ -245,6 +245,28 @@ describe('tab.close uses the unified active tab', () => {
     await vi.waitFor(() => expect(closeUnifiedTab).toHaveBeenCalledWith(tab.id))
   })
 
+  it('leaves the hidden project worktree untouched while BOT owns shortcuts', () => {
+    mocks.state = {
+      ...mocks.state,
+      activeView: 'bot',
+      activeWorktreeId: worktreeId,
+      openFiles: [],
+      browserTabsByWorktree: {},
+      tabsByWorktree: { [worktreeId]: [{ id: 'project-tab', worktreeId }] }
+    }
+    expect(close().defaultPrevented).toBe(false)
+    const newTab = new KeyboardEvent('keydown', {
+      key: 't',
+      metaKey: true,
+      cancelable: true
+    })
+    handleTerminalWorkspaceKeyDown(newTab, controller, 'darwin')
+    expect(newTab.defaultPrevented).toBe(false)
+    expect(controller.handleNewTab).not.toHaveBeenCalled()
+    expect(closeUnifiedTab).not.toHaveBeenCalled()
+    expect(mocks.closeTerminalTab).not.toHaveBeenCalled()
+  })
+
   it('does not close the main workspace tab while the floating panel owns focus', () => {
     mocks.floatingFocused = true
     expect(close().defaultPrevented).toBe(false)

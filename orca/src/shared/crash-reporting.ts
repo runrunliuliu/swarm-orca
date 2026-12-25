@@ -72,6 +72,7 @@ export type ReactErrorBoundarySurface =
   | 'workspace-shell'
   | 'sidebar'
   | 'terminal-workbench'
+  | 'bot'
   | 'right-sidebar'
   | 'page'
   | 'modal'

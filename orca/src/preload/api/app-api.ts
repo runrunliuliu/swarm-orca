@@ -8,7 +8,7 @@ import type {
 import type { MacCapturedDigitRowChord } from '../../shared/macos-symbolic-hotkeys'
 import type { MarkdownDocument } from '../../shared/filesystem-entry-types'
 import type { PersistedUIState } from '../../shared/persisted-ui-state-types'
-import type { FloatingTerminalCwdRequest } from '../../shared/ui-chrome-types'
+import type { BotWorkspaceDirectories, FloatingTerminalCwdRequest } from '../../shared/ui-chrome-types'
 import type { WorkspaceSessionState } from '../../shared/workspace-session-state-types'
 import type { KeyboardLayoutSnapshot } from '../../shared/keyboard-layout-snapshot'
 import type { KeyboardLayoutChangeEvent } from '../../shared/keyboard-layout-events'
@@ -66,6 +66,8 @@ export type AppApi = {
   /** Resolves Orca's app-owned directory for auto-created Floating Workspace
    *  markdown notes. */
   getFloatingMarkdownDirectory: () => Promise<string>
+  /** Resolves and initializes the global BOT memory and execution directories on the local host. */
+  getBotWorkspaceDirectories: () => Promise<BotWorkspaceDirectories>
   /** Resolves a per-draft scratch directory under app-owned userData. It is not
    *  a repository checkout and has no git worktree. */
   getTaskDraftDirectory: (args: { draftKey: string }) => Promise<string>

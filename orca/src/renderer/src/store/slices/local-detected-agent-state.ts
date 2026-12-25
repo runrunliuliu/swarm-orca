@@ -1,7 +1,7 @@
 import type { StateCreator } from 'zustand'
 import type { AppState } from '../types'
 import type { TuiAgent } from '../../../../shared/tui-agent'
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../shared/constants'
+import { BOT_WORKTREE_ID, FLOATING_TERMINAL_WORKTREE_ID } from '../../../../shared/constants'
 import {
   getLocalAgentPreflightContext,
   localPreflightContextKey
@@ -26,7 +26,7 @@ export const createLocalDetectedAgentState: LocalDetectedAgentStateCreator = (se
     ...createEmptyLocalDetectedAgentState(),
 
     ensureDetectedAgents: (worktreeId) => {
-      const isFloating = worktreeId === FLOATING_TERMINAL_WORKTREE_ID
+      const isFloating = worktreeId === FLOATING_TERMINAL_WORKTREE_ID || worktreeId === BOT_WORKTREE_ID
       const context = getLocalAgentPreflightContext(get(), undefined, undefined, worktreeId)
       const contextKey = localPreflightContextKey(context)
       const existing = get().localDetectedAgentIdsByContext[contextKey]
@@ -144,7 +144,7 @@ export const createLocalDetectedAgentState: LocalDetectedAgentStateCreator = (se
     },
 
     refreshDetectedAgents: (worktreeId) => {
-      const isFloating = worktreeId === FLOATING_TERMINAL_WORKTREE_ID
+      const isFloating = worktreeId === FLOATING_TERMINAL_WORKTREE_ID || worktreeId === BOT_WORKTREE_ID
       const context = getLocalAgentPreflightContext(get(), undefined, undefined, worktreeId)
       const contextKey = localPreflightContextKey(context)
       const cached = get().localDetectedAgentIdsByContext[contextKey]

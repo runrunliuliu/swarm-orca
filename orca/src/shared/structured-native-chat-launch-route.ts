@@ -25,6 +25,7 @@ export type StructuredNativeChatBlocker =
   | 'reused-terminal'
   | 'agent-without-structured-session'
   | 'floating-workspace'
+  | 'bot-workspace'
   /** The agent's launch command is overridden, or the launch names its own working directory:
    *  a process shape only a PTY can produce. The configured *arguments* are not read here —
    *  they are a terminal concern the structured transports do not share a vocabulary with. */
@@ -85,6 +86,9 @@ export function resolveStructuredNativeChatSupport(
   }
   if (input.workspaceKind === 'floating') {
     return { supported: false, blocker: 'floating-workspace' }
+  }
+  if (input.workspaceKind === 'bot') {
+    return { supported: false, blocker: 'bot-workspace' }
   }
   if (input.requiresTuiLaunchCommand === true) {
     return { supported: false, blocker: 'tui-launch-command' }

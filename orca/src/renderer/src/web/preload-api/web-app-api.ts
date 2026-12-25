@@ -48,6 +48,7 @@ export function createWebAppApi(): Partial<PreloadApi> {
       setUnreadDockBadgeCount: () => Promise.resolve(),
       getFloatingTerminalCwd: () => Promise.resolve(''),
       getFloatingMarkdownDirectory: () => Promise.resolve(''),
+      getBotWorkspaceDirectories: () => Promise.resolve({ botHome: '', botCwd: '' }),
       // Browser fallback has no app-owned data dir; reject rather than resolve '' so no draft can claim a scratch path.
       getTaskDraftDirectory: () =>
         Promise.reject(

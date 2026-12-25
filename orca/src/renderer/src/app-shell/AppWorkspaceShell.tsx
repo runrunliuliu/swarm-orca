@@ -28,6 +28,7 @@ const QuotaRoutingPage = lazy(() => import('../components/quota-routing/QuotaRou
 const WorkspaceSpacePage = lazy(() => import('../components/workspace-space/WorkspaceSpacePage'))
 const MobilePage = lazy(() => import('../components/mobile/MobilePage'))
 const Terminal = lazy(() => import('../components/Terminal'))
+const BotViewContainer = lazy(() => import('../components/bot/BotViewContainer'))
 
 type WorktreeSidebarScrollRefs = {
   scrollOffsetRef: React.MutableRefObject<number>
@@ -166,7 +167,8 @@ export function AppWorkspaceShell(props: {
               layout.activeView !== 'automations' &&
               layout.activeView !== 'artifacts' &&
               layout.activeView !== 'stats' &&
-              layout.activeView !== 'quota-routing' ? (
+              layout.activeView !== 'quota-routing' &&
+              layout.activeView !== 'bot' ? (
                 <div className="titlebar">{titlebarMainStrip}</div>
               ) : null}
               <div className="relative flex flex-1 min-w-0 min-h-0 overflow-hidden">
@@ -206,6 +208,22 @@ export function AppWorkspaceShell(props: {
                         </RecoverableRenderErrorBoundary>
                       </Suspense>
                     </TerminalWorkbenchContainer>
+                  ) : null}
+                  {layout.shouldMountBotView ? (
+                    <Suspense fallback={null}>
+                      <RecoverableRenderErrorBoundary
+                        boundaryId="page.bot"
+                        surface="bot"
+                        resetKey="bot"
+                        title={translate('auto.App.botViewError', 'The BOT view hit an error.')}
+                        description={translate(
+                          'auto.App.botViewErrorDescription',
+                          'Retry the BOT view or switch back to another surface.'
+                        )}
+                      >
+                        <BotViewContainer isActive={layout.activeView === 'bot'} />
+                      </RecoverableRenderErrorBoundary>
+                    </Suspense>
                   ) : null}
                   <Suspense fallback={null}>
                     <RecoverableRenderErrorBoundary

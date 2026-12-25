@@ -1,4 +1,4 @@
-import { FLOATING_TERMINAL_WORKTREE_ID } from './constants'
+import { BOT_WORKTREE_ID, FLOATING_TERMINAL_WORKTREE_ID } from './constants'
 import {
   isWslUncPathForCallerLinuxPath,
   normalizeRuntimePathForComparison,
@@ -59,6 +59,10 @@ export function resolveTerminalStartupCwdForWorkspace(args: {
     // resolved against the trusted-directory grants in resolveFloatingTerminalCwd.
     return args.requestedCwd
   }
+  if (args.workspaceId === BOT_WORKTREE_ID) {
+    // Why: the global BOT workspace has no worktree root; its configured botCwd is resolved on the local host.
+    return args.requestedCwd
+  }
   const workspacePath = resolveTerminalWorkspacePath(
     args.workspaceId,
     args.resolveFolderWorkspacePath
@@ -71,7 +75,7 @@ export function resolveTerminalStartupCwdForWorkspace(args: {
   return resolveTerminalStartupCwd(workspacePath, args.requestedCwd, args.missingDirFallback)
 }
 
-/** Root folder of a worktree, repo checkout or folder workspace id; null for floating terminals. */
+/** Root folder of a worktree, repo checkout or folder workspace id; null for synthetic local workspaces. */
 export function resolveTerminalWorkspacePath(
   workspaceId: string | undefined,
   resolveFolderWorkspacePath: ((folderWorkspaceId: string) => string | null | undefined) | undefined
@@ -133,7 +137,7 @@ export function requestsCwdOutsideWorkspaceRootForWorkspace(args: {
   if (!args.requestedCwd?.trim()) {
     return false
   }
-  if (args.workspaceId === FLOATING_TERMINAL_WORKTREE_ID) {
+  if (args.workspaceId === FLOATING_TERMINAL_WORKTREE_ID || args.workspaceId === BOT_WORKTREE_ID) {
     return true
   }
   const workspacePath =

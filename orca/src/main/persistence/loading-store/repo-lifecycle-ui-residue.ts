@@ -1,4 +1,5 @@
 import type { PersistedState } from '../../../shared/persisted-state-types'
+import { BOT_WORKTREE_ID } from '../../../shared/constants'
 import { getRepoIdFromWorktreeId } from '../../../shared/worktree/id'
 
 /** Mutates UI state to remove selections and preferences whose owning repositories were deregistered. */
@@ -7,7 +8,7 @@ export function pruneDeregisteredRepoUiResidue(
   orphanRepoIds: ReadonlySet<string>
 ): void {
   const isOrphanWorktree = (worktreeId: string): boolean =>
-    orphanRepoIds.has(getRepoIdFromWorktreeId(worktreeId))
+    worktreeId !== BOT_WORKTREE_ID && orphanRepoIds.has(getRepoIdFromWorktreeId(worktreeId))
   if (ui.lastActiveRepoId && orphanRepoIds.has(ui.lastActiveRepoId)) {
     ui.lastActiveRepoId = null
   }

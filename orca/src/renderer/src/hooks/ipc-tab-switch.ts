@@ -1,3 +1,4 @@
+import { BOT_WORKTREE_ID } from '../../../shared/constants'
 import { useAppStore } from '../store'
 import { getActiveTabNavOrder } from '@/components/tab-bar/group-tab-order'
 import {
@@ -22,9 +23,13 @@ type CycleContext = {
  * Returns null when there is no active worktree or the visible nav has at most
  * one tab (nothing to cycle).
  */
+function resolveTabCommandWorktreeId(store: AppStoreState): string | null {
+  return store.activeView === 'bot' ? BOT_WORKTREE_ID : store.activeWorktreeId
+}
+
 function resolveCycleContext(): CycleContext | null {
   const store = useAppStore.getState()
-  const worktreeId = store.activeWorktreeId
+  const worktreeId = resolveTabCommandWorktreeId(store)
   if (!worktreeId) {
     return null
   }
@@ -59,7 +64,7 @@ function resolveCycleContext(): CycleContext | null {
  * correct tab instance is focused.
  */
 export function activateCyclableTab(store: AppStoreState, next: TypeCyclableTab): void {
-  const worktreeId = store.activeWorktreeId
+  const worktreeId = resolveTabCommandWorktreeId(store)
   if (next.type === 'terminal') {
     store.setActiveTab(next.id)
     // Terminal entities can be open in multiple split groups. setActiveTab uses the legacy
@@ -109,13 +114,14 @@ export function handleSwitchTab(direction: number): boolean {
   if (!ctx) {
     return false
   }
-  const { store, allTabIds, groupTabIdInNav } = ctx
+  const { store, worktreeId, allTabIds, groupTabIdInNav } = ctx
+  const isBot = store.activeView === 'bot'
   const next = getNextTabWithinActiveType({
     tabs: allTabIds,
-    activeTabType: store.activeTabType,
-    activeTabId: store.activeTabId,
-    activeFileId: store.activeFileId,
-    activeBrowserTabId: store.activeBrowserTabId,
+    activeTabType: isBot ? 'terminal' : store.activeTabType,
+    activeTabId: isBot ? (store.activeTabIdByWorktree[worktreeId] ?? store.activeTabId) : store.activeTabId,
+    activeFileId: isBot ? null : store.activeFileId,
+    activeBrowserTabId: isBot ? null : store.activeBrowserTabId,
     activeGroupTabId: groupTabIdInNav,
     direction
   })
@@ -140,13 +146,14 @@ export function handleSwitchTabAcrossAllTypes(direction: number): boolean {
   if (!ctx) {
     return false
   }
-  const { store, allTabIds, groupTabIdInNav } = ctx
+  const { store, worktreeId, allTabIds, groupTabIdInNav } = ctx
+  const isBot = store.activeView === 'bot'
   const next = getNextTabAcrossAllTypes({
     tabs: allTabIds,
-    activeTabType: store.activeTabType,
-    activeTabId: store.activeTabId,
-    activeFileId: store.activeFileId,
-    activeBrowserTabId: store.activeBrowserTabId,
+    activeTabType: isBot ? 'terminal' : store.activeTabType,
+    activeTabId: isBot ? (store.activeTabIdByWorktree[worktreeId] ?? store.activeTabId) : store.activeTabId,
+    activeFileId: isBot ? null : store.activeFileId,
+    activeBrowserTabId: isBot ? null : store.activeBrowserTabId,
     activeGroupTabId: groupTabIdInNav,
     direction
   })
@@ -323,7 +330,7 @@ export function handleSwitchRecentTab(): boolean {
  */
 export function handleSwitchTerminalTab(direction: number): boolean {
   const store = useAppStore.getState()
-  const worktreeId = store.activeWorktreeId
+  const worktreeId = resolveTabCommandWorktreeId(store)
   if (!worktreeId) {
     return false
   }
@@ -347,12 +354,13 @@ export function handleSwitchTerminalTab(direction: number): boolean {
   // Why: this list is pre-filtered to terminals, so the index search below has no type check to
   // reject a stale terminal id — a structured tab must resolve to its own entity or the chord
   // cycles from whichever terminal was last active.
+  const isBot = store.activeView === 'bot'
   const activeTab = store.getActiveTab(worktreeId)
   const currentId = getActiveEntityIdForTabType(
-    store.activeTabType,
-    store.activeTabId,
-    store.activeFileId,
-    store.activeBrowserTabId,
+    isBot ? 'terminal' : store.activeTabType,
+    isBot ? (store.activeTabIdByWorktree[worktreeId] ?? store.activeTabId) : store.activeTabId,
+    isBot ? null : store.activeFileId,
+    isBot ? null : store.activeBrowserTabId,
     activeTab?.contentType === 'agent-session' ? activeTab.entityId : null
   )
   // Why: when an editor/browser/structured tab is active, jump to the first terminal on
@@ -371,7 +379,10 @@ export function handleSwitchTerminalTab(direction: number): boolean {
   // tab (e.g. single-terminal with that terminal focused but via a different
   // code path). Redundant setActiveTab calls trigger unnecessary subscriber
   // work in components that react to active-tab changes.
-  if (next.id === store.activeTabId && store.activeTabType === 'terminal') {
+  if (
+    next.id === (isBot ? store.activeTabIdByWorktree[worktreeId] : store.activeTabId) &&
+    (isBot ? true : store.activeTabType === 'terminal')
+  ) {
     return false
   }
   store.setActiveTab(next.id)

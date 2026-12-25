@@ -1,5 +1,5 @@
 import type { AppState } from '@/store/types'
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
+import { BOT_WORKTREE_ID, FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
 import { parseWslUncPath } from '../../../shared/wsl-paths'
 import {
   deriveGlobalWindowsRuntimeDefaultFromLegacySettings,
@@ -63,7 +63,7 @@ export function getLocalProjectExecutionRuntimeContext(
     return undefined
   }
 
-  if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID) {
+  if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID || worktreeId === BOT_WORKTREE_ID) {
     return undefined
   }
   const worktree = getLocalWorktree(state, worktreeId)
@@ -176,8 +176,8 @@ export function getLocalAgentPreflightContext(
   wslContext: LocalProjectRuntimeWslContext = getCachedLocalProjectRuntimeWslContext(),
   worktreeId?: string | null
 ): LocalPreflightContext {
-  // Why: Floating owns native host authority and must not inherit any agent runtime fallback.
-  if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID) {
+  // Why: Floating and BOT own local host authority and must not inherit any agent runtime fallback.
+  if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID || worktreeId === BOT_WORKTREE_ID) {
     return undefined
   }
   const projectRuntime = getLocalProjectExecutionRuntimeContext(

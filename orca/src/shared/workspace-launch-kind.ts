@@ -10,14 +10,17 @@
  * never take the answer from a caller, so it derives it here from the id it resolved itself.
  */
 
-import { FLOATING_TERMINAL_WORKTREE_ID } from './constants'
+import { BOT_WORKTREE_ID, FLOATING_TERMINAL_WORKTREE_ID } from './constants'
 import { parseWorkspaceKey } from './workspace-scope'
 
-export type WorkspaceLaunchKind = 'git-worktree' | 'folder' | 'floating'
+export type WorkspaceLaunchKind = 'git-worktree' | 'folder' | 'floating' | 'bot'
 
 export function workspaceKindForWorktreeId(worktreeId: string): WorkspaceLaunchKind {
   if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID) {
     return 'floating'
+  }
+  if (worktreeId === BOT_WORKTREE_ID) {
+    return 'bot'
   }
   return parseWorkspaceKey(worktreeId)?.type === 'folder' ? 'folder' : 'git-worktree'
 }

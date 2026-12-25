@@ -8,6 +8,7 @@ export function shouldShowWorktreeHistoryControls(activeView: UISlice['activeVie
     activeView === 'artifacts' ||
     activeView === 'skills' ||
     activeView === 'stats' ||
-    activeView === 'quota-routing'
+    activeView === 'quota-routing' ||
+    activeView === 'bot'
   )
 }

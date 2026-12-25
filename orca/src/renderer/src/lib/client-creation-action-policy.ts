@@ -1,4 +1,4 @@
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
+import { BOT_WORKTREE_ID, FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
 import { BROWSER_SCREENCAST_RUNTIME_CAPABILITY } from '../../../shared/protocol-version'
 import type { RuntimeStatus } from '../../../shared/runtime-types'
 import type { AppState } from '@/store/types'
@@ -63,7 +63,8 @@ export function getClientCreationActionPolicy(
   worktreeId: string | null
 ): ClientCreationActionPolicy {
   const floatingWorkspace = worktreeId === FLOATING_TERMINAL_WORKTREE_ID
-  const runtimeEnvironmentId = floatingWorkspace
+  const localOnlyWorkspace = floatingWorkspace || worktreeId === BOT_WORKTREE_ID
+  const runtimeEnvironmentId = localOnlyWorkspace
     ? null
     : worktreeId
       ? getRuntimeEnvironmentIdForWorktree(state, worktreeId)

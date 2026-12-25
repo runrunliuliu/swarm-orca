@@ -1,4 +1,5 @@
 import type { KeybindingContext } from '../../../shared/keybindings'
+import { BOT_WORKTREE_ID } from '../../../shared/constants'
 import { toVisibleTabType, type Tab } from '../../../shared/tab-types'
 import { useAppStore } from '@/store'
 import { guardPinnedTabClose, resolvePinnedTabLabel } from '@/store/pinned-tab-close-guard'
@@ -38,6 +39,10 @@ type TabState = ReturnType<typeof useAppStore.getState>
 function hasFocusedGroup(state: TabState, worktreeId: string): boolean {
   const groupId = state.activeGroupIdByWorktree?.[worktreeId]
   return (state.groupsByWorktree?.[worktreeId] ?? []).some((group) => group.id === groupId)
+}
+
+function resolveTabCommandWorktreeId(state: TabState): string | null {
+  return state.activeView === 'bot' ? BOT_WORKTREE_ID : state.activeWorktreeId
 }
 
 function resolveActiveTab(state: TabState, worktreeId: string): Tab | null {
@@ -83,15 +88,16 @@ function resolveCloseTarget(
     )
     return { worktreeId: owner.worktreeId, tab: tab ?? null, browserWorkspaceId: owner.workspaceId }
   }
-  if (!state.activeWorktreeId) {
+  const worktreeId = resolveTabCommandWorktreeId(state)
+  if (!worktreeId) {
     return null
   }
-  const tab = resolveActiveTab(state, state.activeWorktreeId)
+  const tab = resolveActiveTab(state, worktreeId)
   if (tab) {
-    return { worktreeId: state.activeWorktreeId, tab }
+    return { worktreeId, tab }
   }
   if (
-    !hasFocusedGroup(state, state.activeWorktreeId) &&
+    !hasFocusedGroup(state, worktreeId) &&
     state.activeTabType === 'browser' &&
     state.activeBrowserTabId
   ) {

@@ -1,3 +1,4 @@
+import { BOT_WORKTREE_ID } from '../../../../shared/constants'
 import type { Repo } from '../../../../shared/repo-types'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
 import type { WorktreeLineage } from '../../../../shared/worktree/lineage-types'
@@ -95,8 +96,8 @@ export function computeVisibleWorktrees(
 ): Worktree[] {
   let all: Worktree[] = getAllWorktreesFromState({ worktreesByRepo })
 
-  // Filter archived
-  all = all.filter((w) => !w.isArchived)
+  // Filter archived and synthetic BOT identity (never a project worktree row).
+  all = all.filter((w) => !w.isArchived && w.id !== BOT_WORKTREE_ID)
 
   // Why: sidebar lineage is structural. Archived workspaces stay hidden, but
   // every other valid ancestor can bypass filters so children never orphan.
@@ -268,7 +269,9 @@ export function getVisibleWorktreeIds(): string[] {
   }
 
   const state = useAppStore.getState()
-  const allWorktrees = getAllWorktreesFromState(state).filter((w) => !w.isArchived)
+  const allWorktrees = getAllWorktreesFromState(state).filter(
+    (w) => !w.isArchived && w.id !== BOT_WORKTREE_ID
+  )
 
   // Hoist repoMap so it's built once and reused across all branches below.
   const repoMap = getRepoMapFromState(state)

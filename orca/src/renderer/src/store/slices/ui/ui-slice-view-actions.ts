@@ -143,6 +143,18 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
       set((state) => ({
         activeView: state.previousViewBeforeMobile
       })),
+    openBotPage: () => {
+      get().recordViewVisit('bot')
+      set((state) => ({
+        activeView: 'bot',
+        previousViewBeforeBot: state.activeView === 'bot' ? state.previousViewBeforeBot : state.activeView
+      }))
+    },
+    closeBotPage: () =>
+      set((state) => ({
+        activeView: state.previousViewBeforeBot,
+        worktreeNavHistoryIndex: rewindHistoryIndexPastView(state, 'bot')
+      })),
     setNewWorkspaceDraft: (draft) => set({ newWorkspaceDraft: draft }),
     clearNewWorkspaceDraft: () => set({ newWorkspaceDraft: null })
   }

@@ -86,6 +86,9 @@ export const ORPHAN_WORKTREE_ID = '__orphan__'
 // Why: synthetic local workspace; persistence pruning must classify it without the repo catalog.
 export const FLOATING_TERMINAL_WORKTREE_ID = 'global-floating-terminal'
 
+// Why: one global BOT workspace, local-only and separate from project worktrees and the floating panel.
+export const BOT_WORKTREE_ID = '__orca_bot__'
+
 export const REPO_COLORS = [
   '#737373', // neutral
   '#ef4444', // red
