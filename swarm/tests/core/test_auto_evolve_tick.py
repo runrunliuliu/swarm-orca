@@ -13,7 +13,7 @@ from unittest.mock import patch
 import auto_evolve_center as center
 import auto_evolve_cli as cli
 import auto_evolve_tick as tick
-from auto_evolve_fixture import LifecycleCase
+from auto_evolve_fixture import LifecycleCase, window
 from auto_evolve_plan_fixture import NOW, issue, quota
 from core.test_auto_evolve_plan import FakeTransport
 from core.test_auto_evolve_scheduler import queue
@@ -2598,3 +2598,238 @@ class TickTests(LifecycleCase):
                          {'code': 'decision_pending'})
         self.assertEqual(report['reconciliation'][1]['decisionRequest'],
                          {'ok': True, 'state': 'NeedsDecision', 'duplicate': False})
+
+
+class MentoredTickTests(TickTests):
+    """Issue #526: an explicit mentored grant drives the paired launch lifecycle."""
+
+    MENTOR = 'term-mentor'
+    RUN = 'run-mentor-1'
+
+    def setUp(self):
+        super().setUp()
+        self.mentor_agent_status = 'idle'
+        self.run_create_ok = True
+        self.mentor_create_ok = True
+        self.mentor_send_ok = True
+        self.worker_send_ok = True
+        self.close_ok = True
+        self.unbind_ok = True
+        self.pair_calls = []
+
+    def enable_mentored(self):
+        """Opt the authorization and quota snapshot into the mentored pair."""
+        self.auth['mentored'] = {'tiers': ['standard']}
+        pool2 = self.fake.quota['poolSnapshots']['pool2']
+        pool2.update(observedAt=NOW,
+                     primaryWindow=window(20, 300, NOW + 3_600_000, NOW),
+                     secondaryWindow=window(60, 10080, NOW + 86_400_000, NOW))
+        self.config['allowedAgents'] = ['pi', 'codex']
+
+    def authorize(self, starts=2, scope=None, launch_mode='single'):
+        self.store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
+        self.store.authorize(repo=self.auth['repo'], runtime_id='rt', max_starts=starts,
+                             deadline_at=NOW + 60000,
+                             provider_identity=self.auth['providerIdentity'],
+                             scope=scope, launch_mode=launch_mode)
+
+    def transport(self, metadata, runtime, method, params, timeout):
+        if method == 'orchestration.runCreate':
+            self.calls.append(method)
+            self.pair_calls.append(('runCreate', params))
+            if not self.run_create_ok:
+                return {'ok': False, 'error': {'code': 'run_refused'}}
+            return {'ok': True, 'result': {'run': {'id': self.RUN}}}
+        if method == 'terminal.create' and params.get('title') == 'Mentor':
+            self.calls.append(method)
+            self.pair_calls.append(('mentorCreate', params))
+            if not self.mentor_create_ok:
+                return {'ok': False, 'error': {'code': 'create_refused'}}
+            return {'ok': True, 'result': {'terminal': {
+                'handle': self.MENTOR,
+                'worktreeId': params['worktree'].removeprefix('id:')}}}
+        if method == 'terminal.send':
+            self.calls.append(method)
+            self.pair_calls.append(('send', params))
+            accepted = (params['terminal'] == self.MENTOR and self.mentor_send_ok) \
+                or (params['terminal'] != self.MENTOR and self.worker_send_ok)
+            return {'ok': True, 'result': {'send': {
+                'handle': params['terminal'], 'accepted': accepted}}}
+        if method == 'terminal.agentStatus' and params.get('terminal') == self.MENTOR:
+            self.calls.append(method)
+            return {'ok': True, 'result': {'agentStatus': {
+                'handle': self.MENTOR, 'isRunningAgent': True,
+                'status': self.mentor_agent_status}}}
+        if method == 'terminal.close':
+            self.calls.append(method)
+            self.pair_calls.append(('close', params))
+            if not self.close_ok:
+                return {'ok': False, 'error': {'code': 'close_refused'}}
+            return {'ok': True, 'result': {'close': {'handle': params['terminal']}}}
+        if method == 'orchestration.runUnbind':
+            self.calls.append(method)
+            self.pair_calls.append(('unbind', params))
+            if not self.unbind_ok:
+                return {'ok': False, 'error': {'code': 'unbind_refused'}}
+            return {'ok': True, 'result': {}}
+        return super().transport(metadata, runtime, method, params, timeout)
+
+    def mentored_launch(self, starts=1):
+        self.enable_mentored()
+        self.authorize(starts=starts, launch_mode='mentored')
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        params, _ = self.creates[0]
+        return report['result'], params
+
+    def mentor_receipt(self, attempt_id):
+        worktree = self.store.attempt(attempt_id)['worktree']
+        return worktree['mentor'], worktree
+
+    def kinds(self):
+        return [kind for kind, _ in self.pair_calls]
+
+    def test_mentored_launch_pairs_terminals_and_delivers_contracts(self):
+        result, params = self.mentored_launch()
+        # The create carried only the bootstrap; real prompts went via send.
+        self.assertEqual(params['startupPrompt'], tick.MENTORED_BOOTSTRAP_PROMPT)
+        self.assertNotIn('verification.json', params['startupPrompt'])
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'send', 'send'])
+        run_params = self.pair_calls[0][1]
+        self.assertEqual(run_params['objective'],
+                         'Mentored pair: ' + params['name'])
+        self.assertEqual(run_params['from'], 'term')
+        create_params = self.pair_calls[1][1]
+        self.assertEqual(create_params['worktree'], 'id:repo-test::/test')
+        self.assertEqual(create_params['startupAgent'], 'codex')
+        self.assertTrue(create_params['orchestrate'])
+        self.assertEqual(create_params['clientMutationId'],
+                         result['attemptId'] + '-mentor')
+        mentor_send, worker_send = (p for _, p in self.pair_calls[2:4])
+        self.assertEqual(mentor_send['terminal'], self.MENTOR)
+        self.assertIn(self.RUN, mentor_send['text'])
+        self.assertIn('term', mentor_send['text'])
+        self.assertIn(tick.MENTOR_MODE_SKILL_PATH, mentor_send['text'])
+        self.assertEqual(worker_send['terminal'], 'term')
+        self.assertIn(self.RUN, worker_send['text'])
+        self.assertIn(self.MENTOR, worker_send['text'])
+        self.assertIn('verification.json', worker_send['text'])
+        self.assertIn(tick.MENTOR_MODE_CHECKPOINT_PATH, worker_send['text'])
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'active')
+        self.assertEqual((mentor['runId'], mentor['mentorHandle'],
+                          mentor['workerHandle']), (self.RUN, self.MENTOR, 'term'))
+        self.assertEqual(mentor['mentorAgent'], 'codex')
+        self.assertEqual(mentor['mentorPoolId'], 'pool2')
+
+    def test_run_create_failure_degrades_to_single_without_orphans(self):
+        self.run_create_ok = False
+        result, _ = self.mentored_launch()
+        self.assertEqual(self.kinds(), ['runCreate', 'send'])
+        send = self.pair_calls[1][1]
+        self.assertEqual(send['terminal'], 'term')
+        self.assertIn('single writer', send['text'])
+        self.assertIn('verification.json', send['text'])
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'degraded')
+        self.assertEqual(mentor['reason'], 'run_create_refused')
+        self.assertEqual(mentor['workerPrompt'], 'degraded_single')
+        self.assertIsNone(mentor['runId'])
+        self.assertIsNone(mentor['mentorHandle'])
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_mentor_terminal_failure_cleans_run_and_degrades(self):
+        self.mentor_create_ok = False
+        result, _ = self.mentored_launch()
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'unbind', 'send'])
+        self.assertEqual(self.pair_calls[2][1], {'run': self.RUN, 'from': 'term'})
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'degraded')
+        self.assertEqual(mentor['reason'], 'mentor_terminal_refused')
+        self.assertTrue(mentor['runUnbound'])
+        self.assertIsNone(mentor['mentorHandle'])
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_mentor_prompt_failure_closes_pair_and_degrades(self):
+        self.mentor_send_ok = False
+        result, _ = self.mentored_launch()
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'send', 'close',
+                          'unbind', 'send'])
+        self.assertEqual(self.pair_calls[3][1], {'terminal': self.MENTOR})
+        self.assertLess(self.kinds().index('close'), self.kinds().index('unbind'))
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'degraded')
+        self.assertTrue(mentor['mentorClosed'])
+        self.assertTrue(mentor['runUnbound'])
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_worker_prompt_failure_is_unconfirmed_and_cleans_pair(self):
+        self.worker_send_ok = False
+        self.enable_mentored()
+        self.authorize(launch_mode='mentored')
+        self.run_tick('--execute')
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'send', 'send',
+                          'close', 'unbind', 'send'])
+        self.assertLess(self.kinds().index('close'), self.kinds().index('unbind'))
+        self.assertEqual(self.entry()['schedulerState'], 'Unconfirmed')
+
+    def mentored_settle(self, starts=1):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        result, params = self.mentored_launch(starts=starts)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.status = 'idle'
+        return result['attemptId'], wt, head
+
+    def test_settlement_recycles_mentor_terminal_and_run(self):
+        aid, _, _ = self.mentored_settle()
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
+        self.assertEqual(self.pair_calls[-2][1], {'terminal': self.MENTOR})
+        self.assertEqual(self.pair_calls[-1][1], {'run': self.RUN, 'from': 'term'})
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+        # A later round finds nothing left to recycle: no pair RPCs at all.
+        self.pair_calls.clear()
+        self.run_tick('--execute')
+        self.assertFalse(self.pair_calls)
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+
+    def test_recycle_close_failure_stays_pending_without_unbind(self):
+        aid, _, _ = self.mentored_settle()
+        self.close_ok = False
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        self.assertNotIn('unbind', self.kinds())
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertFalse(recycle['closed'])
+        self.assertFalse(recycle['unbound'])
+        # Next round retries only the recycle — no observe, no settle.
+        self.close_ok = True
+        self.calls.clear()
+        self.pair_calls.clear()
+        self.run_tick('--execute')
+        self.assertEqual(self.kinds(), ['close', 'unbind'])
+        self.assertNotIn('terminal.agentStatus', self.calls)
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+
+    def test_degraded_pair_settles_without_recycle_calls(self):
+        self.run_create_ok = False
+        aid, _, _ = self.mentored_settle()
+        self.pair_calls.clear()
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        self.assertFalse(self.pair_calls)
+        recycle = (self.store.attempt(aid)['worktree'].get('mentorRecycle') or {})
+        self.assertNotEqual(recycle.get('closed'), False)
+        self.assertNotEqual(recycle.get('unbound'), False)

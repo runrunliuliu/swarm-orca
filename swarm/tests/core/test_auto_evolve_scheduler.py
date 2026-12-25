@@ -1739,3 +1739,179 @@ class PoolConcurrencyTests(LifecycleCase):
                         self.assertEqual(migrated.attempt('a'), source.attempt('a'))
                         self.assertEqual(migrated.authorization(), source.authorization())
                         self.assertEqual(migrated.events(), source.events())
+
+
+class MentoredSchedulerTests(SchedulerTests):
+    """Issue #526: an explicit mentored grant plus the plan's per-item mode."""
+
+    def setUp(self):
+        LifecycleCase.setUp(self)
+        self.calls = []
+        self.at = NOW
+        self.data = queue(1, 2)
+        self.grant = dict(repo='id:repo-test', runtime_id='runtime-test',
+                          deadline_at=NOW + 12 * 3_600_000,
+                          provider_identity=self.data['authorization']['providerIdentity'])
+        self.store().authorize(**{**self.grant, 'launch_mode': 'mentored'})
+
+    def mentored_data(self, *numbers, at=NOW):
+        data = queue(*numbers, at=at)
+        data['authorization']['mentored'] = {'tiers': ['standard']}
+        data['issues'] = [issue(n, taskTier={'tier': 'standard', 'source': 'label'})
+                          for n in numbers]
+        pool2 = data['quotaDecision']['poolSnapshots']['pool2']
+        pool2.update(observedAt=at,
+                     primaryWindow=window(20, 300, at + 3_600_000, at),
+                     secondaryWindow=window(60, 10080, at + 86_400_000, at))
+        return data
+
+    def test_mentored_plan_launches_paired_request(self):
+        data = self.mentored_data(1)
+        result = self.store().tick(lambda: data, runtime_id='runtime-test',
+                                   launch=self.launch)
+        self.assertEqual(result['action'], 'launched')
+        request, = self.calls
+        self.assertEqual(request['launchMode'], 'mentored')
+        self.assertEqual((request['agent'], request['poolId']), ('pi', 'pool'))
+        self.assertEqual(request['mentor'], {
+            'candidateId': 'b', 'agent': 'codex', 'profile': 'default',
+            'modelId': 'model2', 'poolId': 'pool2'})
+
+    def test_mentored_grant_keeps_unmarked_item_single(self):
+        result = self.tick()
+        self.assertEqual(result['action'], 'launched')
+        request, = self.calls
+        self.assertEqual(request['launchMode'], 'single')
+        self.assertNotIn('mentor', request)
+
+    def test_single_grant_degrades_mentored_plan_to_single(self):
+        store = scheduler.open_store(self.root / 'single', clock=lambda: self.at)
+        store.authorize(**self.grant)
+        data = self.mentored_data(1)
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': 'pool'},
+                    'delivery': {'verdict': 'development_started'}}
+
+        result = store.tick(lambda: data, runtime_id='runtime-test', launch=launch)
+        self.assertEqual(result['action'], 'launched')
+        request, = calls
+        self.assertEqual(request['launchMode'], 'single')
+        self.assertNotIn('mentor', request)
+
+    def test_mentor_pool_window_failure_pauses_before_reserve(self):
+        data = self.mentored_data(1)
+        pool2 = data['quotaDecision']['poolSnapshots']['pool2']
+        pool2['primaryWindow'] = window(99, 300, self.at + 3_600_000, self.at)
+        result = self.store().tick(lambda: data, runtime_id='runtime-test',
+                                   launch=self.launch)
+        self.assertEqual(result['action'], 'paused')
+        self.assertEqual(result['reason'], 'window_below_reserve')
+        self.assertEqual(result['stop']['target'], 'pool2')
+        self.assertFalse(self.calls)
+
+    def test_mentor_pool_in_flight_pauses_before_reserve(self):
+        data = self.mentored_data(1)
+        data['quotaDecision']['poolSnapshots']['pool2']['activeInFlight'] = 3
+        result = self.store().tick(lambda: data, runtime_id='runtime-test',
+                                   launch=self.launch)
+        self.assertEqual(result['action'], 'paused')
+        self.assertEqual(result['reason'], 'in_flight_unattributed')
+        self.assertFalse(self.calls)
+
+    def test_mentor_pool_stop_blocks_round(self):
+        self.store().pause(scope='pool', target='pool2', code='user_pause',
+                           reason='mentor pool paused')
+        data = self.mentored_data(1)
+        result = self.store().tick(lambda: data, runtime_id='runtime-test',
+                                   launch=self.launch)
+        self.assertEqual(result['action'], 'no_launch')
+        self.assertEqual(result['reason'], 'scheduler_paused')
+        self.assertFalse(self.calls)
+
+    def test_mentor_pool_held_falls_back_to_single(self):
+        data = self.mentored_data(1)
+        data['quotaDecision']['poolSnapshots']['pool2']['admission'] = {
+            'status': 'held', 'reason': 'operator_hold'}
+        result = self.store().tick(lambda: data, runtime_id='runtime-test',
+                                   launch=self.launch)
+        self.assertEqual(result['action'], 'launched')
+        request, = self.calls
+        self.assertEqual(request['launchMode'], 'single')
+        self.assertNotIn('mentor', request)
+
+    def _reserve(self, store, request, **kwargs):
+        data = self.mentored_data(1)
+        pools = data['quotaDecision']['poolSnapshots']
+        return store.reserve(
+            attempt_id=request['attemptId'], request=request, issue=1,
+            task_key=lifecycle.task_key('id:repo-test',
+                                        self.grant['provider_identity'], 1),
+            pool_id='pool', pool_snapshot=pools['pool'],
+            mentor_pool_snapshot=pools['pool2'], **kwargs)
+
+    def _request(self, **overrides):
+        request = {'attemptId': 'mentor-reserve', 'repo': 'id:repo-test',
+                   'providerIdentity': self.grant['provider_identity'],
+                   'runtimeId': 'runtime-test', 'issue': 1, 'agent': 'pi',
+                   'profile': 'default', 'modelId': 'model', 'poolId': 'pool',
+                   'launchMode': 'mentored',
+                   'mentor': {'candidateId': 'b', 'agent': 'codex',
+                              'profile': 'default', 'modelId': 'model2',
+                              'poolId': 'pool2'}}
+        request.update(overrides)
+        return request
+
+    def test_reserve_accepts_valid_mentored_request(self):
+        row = self._reserve(self.store(), self._request())
+        self.assertEqual(row['state'], 'Reserved')
+        self.assertEqual(row['request']['launchMode'], 'mentored')
+
+    def test_reserve_requires_mentor_pool_snapshot(self):
+        data = self.mentored_data(1)
+        pools = data['quotaDecision']['poolSnapshots']
+        request = self._request()
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            self.store().reserve(
+                attempt_id=request['attemptId'], request=request, issue=1,
+                task_key=lifecycle.task_key('id:repo-test',
+                                            self.grant['provider_identity'], 1),
+                pool_id='pool', pool_snapshot=pools['pool'])
+        self.assertEqual(caught.exception.code, 'pool_snapshot_missing')
+
+    def test_reserve_rejects_shared_mentor_pool(self):
+        request = self._request(mentor={**self._request()['mentor'], 'poolId': 'pool'})
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            self._reserve(self.store(), request)
+        self.assertEqual(caught.exception.code, 'mentor_pool_shared')
+
+    def test_reserve_rejects_mentor_on_single_request(self):
+        request = self._request(launchMode='single')
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            self._reserve(self.store(), request)
+        self.assertEqual(caught.exception.code, 'mentor_candidate_unexpected')
+
+    def test_reserve_rejects_mentored_without_mentor(self):
+        request = self._request()
+        del request['mentor']
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            self._reserve(self.store(), request)
+        self.assertEqual(caught.exception.code, 'mentor_candidate_invalid')
+
+    def test_reserve_rejects_held_mentor_pool(self):
+        data = self.mentored_data(1)
+        data['quotaDecision']['poolSnapshots']['pool2']['admission'] = {
+            'status': 'held', 'reason': 'operator_hold'}
+        pools = data['quotaDecision']['poolSnapshots']
+        request = self._request()
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            self.store().reserve(
+                attempt_id=request['attemptId'], request=request, issue=1,
+                task_key=lifecycle.task_key('id:repo-test',
+                                            self.grant['provider_identity'], 1),
+                pool_id='pool', pool_snapshot=pools['pool'],
+                mentor_pool_snapshot=pools['pool2'])
+        self.assertEqual(caught.exception.code, 'pool_held')
