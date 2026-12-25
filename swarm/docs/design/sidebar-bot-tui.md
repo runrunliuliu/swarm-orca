@@ -131,30 +131,53 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 - BOT 不自动扫描或软链特定仓库的私有 skills，避免 `orca/` 耦合仓库结构。
 - 若某个推荐 Agent（如 Claude Code / Codex）不直接读取 `~/.agents/skills/`，通过 Orca 现有 Skills 共享功能完成一次共享即可。
 
-### 4.8 外置活上下文文件与跨模型接力（借鉴 Context-as-a-File 思想）
+### 4.8 外置活上下文管理与跨模型接力（吸收 CLM 上下文方法）
 
-借鉴 *Context Language Models (CLMs)* “将工作上下文抽象为可编辑文件”的思想，但**不侵入、不改写各第三方 TUI Agent 自身的私有 harness 上下文**，而是在 `~/.orca/bot/` 目录下建立**外置分层工作记忆**：
+借鉴 *Context Language Models (CLMs, arXiv:2609.37725)* 的上下文管理方法，同时尊重第三方 TUI Agent 各自闭环 harness 与商用 API 仅支持 Prefix Caching 的现实约束，在 `~/.orca/bot/` 建立**外置分层活上下文体系**。
 
-#### 目录布局
+#### 目录布局与受保护区设计
 ```text
 ~/.orca/bot/
-├── AGENTS.md                         # 受保护静态规则（只读约定、全局 skills 与上下文文件协议）
-├── SCOREBOARD.md                     # 多 Tab / 多子 worktree 共享任务记分板（可选，v2 增强）
+├── AGENTS.md                         # 静态受保护规则（全局 skills 约定、上下文维护策略，可按 Skill Evolution 迭代）
+├── SCOREBOARD.md                     # 多 Tab / 多子 worktree 共享结构化记分板（替代在主对话堆砌子任务日志）
 └── sessions/
     └── <tab-id>/
-        ├── CONTEXT.md                # 该 Tab 的唯一活工作记忆（受保护目标区 + 可自由裁剪工作区）
-        └── snapshots/                # 轻量快照 / 本地 git 审计（防误删、可 diff 回滚）
+        ├── CONTEXT.md                # 该 Tab 的唯一活工作记忆（顶部受保护目标区 + 下方可自由裁剪工作区）
+        └── snapshots/                # 变更 / 重启前自动快照（对应 context_snapshots，防误删、支持 diff 回滚）
 ```
 
-#### 与各 Agent 原生 Harness 的隔离原则
-1. **不碰私有会话存储**：Claude Code / Codex / Gemini CLI 各自的 session 文件、compaction 和 tool-call 状态机保持原样，Agent 内部对话作为“短期执行缓冲”。
-2. **保住商用 API Prefix Cache**：`AGENTS.md` 保持静态稳定；动态的 `CONTEXT.md` **不每轮自动拼入系统提示前缀**，只在会话启动或切模型接力时告知路径，运行期间由模型通过 Bash / 文件工具按需读取、精简和重写。
-3. **单一事实源**：在 `AGENTS.md` 中约定跨重启、跨 Tab 的任务结论与状态以 `CONTEXT.md` 为准，避免与各 Agent 自带的 auto-memory 产生双写漂移。
-4. **防误删与可审计**：`CONTEXT.md` 划分为“受保护目标 / 约束区”与“可自由裁剪工作区”，并保留本地轻量快照或 git 历史，防止模型改写时误删关键约束。
+`CONTEXT.md` 默认模板显式划分受保护区与可编辑区：
+```markdown
+## Protected: Goal & Constraints
+<!-- 模型只读不可删除：由用户或初始任务确立的核心目标与硬约束 -->
 
-#### 分阶段落地
-- **v1（预留骨架与轻量接力）**：首次初始化 `~/.orca/bot/` 时生成默认 `AGENTS.md` 与 `sessions/<tab-id>/CONTEXT.md` 模板；点“按最新推荐重启”时，可选保留同一 `tab-id` 的 `CONTEXT.md` 路径，让新拉起的推荐 Agent（如从 `claude · opus` 切到 `codex · o3`）在首轮直接读取接力。
-- **v2（体验增强）**：在 `BotHeaderBar` 提供“整理上下文 → 切模型接力”一键流程，并补充多 Tab 共享的 `SCOREBOARD.md` 面板/快捷查看。
+## Working Context
+<!-- 模型通过原生 Bash / Python 原地裁剪、合并与重写，禁止写成 append-only 流水账 -->
+```
+
+#### 核心方法借鉴（5 条可落地做法）
+1. **原生 Bash / Python 程序化维护（不造专用 Memory API / MCP）**：重型 TUI Agent 天生具备 Bash / Python 执行能力，直接通过通用命令行/脚本对 `CONTEXT.md`、`SCOREBOARD.md` 执行切片、正则提取、批量去重与原地覆盖，零样本即可工作。
+2. **原地裁剪而非只追加（Edit-in-Place）**：鼓励模型把冗长的排查过程浓缩为结论、删除已完成或过时步骤，避免记忆文件退化为只增不减的日志。
+3. **受保护区 + 自由编辑区**：锁死核心目标与约束，防止模型在积极裁剪上下文时误删红线条件。
+4. **结构化记分板（`SCOREBOARD.md`）解耦多任务日志**：BOT 并行调度多个 worktree 或多 Tab 时，只把 `Task / Repo / Worktree / Status / Next` 回写到记分板，避免把大段子 Agent 终端输出灌进主对话窗口。
+5. **Skill Evolution 持续优化策略**：将“何时更新、如何精简、何时归档”写在静态 `AGENTS.md`（或全局 skill）中，通过实际使用反馈直接迭代自然语言指令，无需改动 Orca 代码或模型权重。
+
+#### 三方权责分工（明确谁管什么）
+
+| 角色 | 负责什么 | 明确不做 |
+| --- | --- | --- |
+| **Orca（宿主机 / 护栏）** | 初始化 `~/.orca/bot/` 与默认模板；启动/重启 PTY 时通过环境变量（`ORCA_BOT_CONTEXT_FILE`、`ORCA_BOT_SCOREBOARD_FILE`）与首轮指针传路径；在变更、重启前、关闭前自动留快照；Tab 销毁后归档或清理过期目录 | **不**调用额外 LLM 替 Agent 做外部硬压缩；**不**触碰各 Agent 私有 session 文件；**不**每轮把 `CONTEXT.md` 拼入系统提示前缀 |
+| **运行中的 TUI Agent（唯一内容作者）** | 使用原生 Bash / Python 自主决定记什么、何时原地裁剪 `CONTEXT.md`、何时更新 `SCOREBOARD.md`；收到交接提示时收口整理最新进展 | 不删改 `AGENTS.md` 及 `CONTEXT.md` 的 `Protected` 区；不往各家私有 auto-memory 重复双写任务状态 |
+| **用户（最终审阅者）** | 随时直接打开 Markdown 手改、增删硬约束；模型改坏时通过快照 diff 回滚；决定何时切模型接力或新开 Tab | 无需手工维护繁琐格式 |
+
+#### 与各 Agent 原生 Harness 及 Prefix Cache 的隔离边界
+- **不侵入私有会话**：Claude Code / Codex / Gemini CLI 各自的 session 存储、compaction 与 tool-call 状态机完全原样运行，作为“短期执行缓冲”。
+- **保住商用 API Prefix Cache**：`AGENTS.md` 保持静态稳定；动态的 `CONTEXT.md` 仅在**启动或切模型接力时**指明路径，对话中途由模型按需用 Bash / Python 读写，不破坏前缀缓存。
+
+#### 分阶段演进
+- **v1（骨架 + 快照 + 跨模型轻量接力）**：初始化 `~/.orca/bot/` 目录骨架、默认 `AGENTS.md` 与 `CONTEXT.md` 模板；启动 PTY 时注入 `ORCA_BOT_CONTEXT_FILE` / `ORCA_BOT_SCOREBOARD_FILE`；关键节点自动留快照；点“按最新推荐重启”时默认复用同一 `tab-id` 的 `CONTEXT.md` 路径，让新拉起的推荐模型（如 `claude · opus` → `codex · o3`）直接读取接力。
+- **v2（自整理接力流 + 可视化审计）**：在 `BotHeaderBar` 提供“整理上下文 → 切模型接力”一键流程（先向当前运行中的 TUI 发送自整理指令，等当前模型自己把最新状态收口写入 `CONTEXT.md` 后再停旧 PTY 起新模型），并增加 `CONTEXT.md` / `SCOREBOARD.md` 快捷查看与快照 diff 回滚入口。
+- **远期预留**：若未来接入自托管开源模型 + CLM Harness（如 SGLang + Suffix Cache Reuse），可直接作为新 `TuiAgent` 接入 BOT，无缝演进至原生单层 CLM。
 
 ---
 
@@ -166,7 +189,10 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 - `global-settings-types.ts`：新增 `showBotSection?: boolean`、`botCwd?: string`。
 
 ### Main / Preload (`orca/src/main/`, `orca/src/preload/`)
-- 新增极简 IPC（如 `bot:ensureCwd`）用于解析默认 `~/.orca/bot` 路径并在首次启动时创建目录。
+- 新增 `bot-context-store.ts` 及对应 IPC（如 `bot:ensureSessionContext`、`bot:snapshotSessionContext`）：
+  - 解析默认 `~/.orca/bot`（或自定义 `botCwd`），首次初始化 `AGENTS.md`、`SCOREBOARD.md` 与 `sessions/<tab-id>/CONTEXT.md` 模板；
+  - 在变更 / 重启前 / 关闭前自动写入 `snapshots/` 轻量快照。
+- 启动 BOT PTY 时注入环境变量 `ORCA_BOT_CONTEXT_FILE` 与 `ORCA_BOT_SCOREBOARD_FILE`。
 - 检查主进程中基于 `FLOATING_TERMINAL_WORKTREE_ID` 的保护分支，确保 `BOT_WORKTREE_ID` 不被当作 git worktree 扫描或持久化进 repo 列表。
 
 ### Renderer (`orca/src/renderer/src/`)
@@ -195,13 +221,15 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
    - 新建 Tab 使用当下最新推荐，不影响其他运行中的 Tab；
    - 运行中重启 / 关闭触发防误触确认，已退出 Tab 直接执行；
    - `heavy` 推荐变更时仅显示提示 pill，不自动杀死当前会话。
-3. **合成 worktree 隔离测试**：
-   - `BOT_WORKTREE_ID` 不出现在 `WorktreeList` 且不触发 git preflight / repo 扫描。
+3. **合成 worktree 隔离与上下文存储测试**（`bot-context-store.test.ts`）：
+   - `BOT_WORKTREE_ID` 不出现在 `WorktreeList` 且不触发 git preflight / repo 扫描；
+   - 首次初始化创建 `AGENTS.md` 与 `sessions/<tab-id>/CONTEXT.md`（不覆盖已有文件）；
+   - 重启前自动落盘 `snapshots/` 快照，且重启后同一 Tab 复用原 `ORCA_BOT_CONTEXT_FILE` 路径。
 4. **手工 / E2E 冒烟验证**：
-   - 冷启动首次点击 BOT → 自动创建 `~/.orca/bot` → 启动 `heavy` 推荐 TUI；
-   - 通过 `+` 再开第二个 BOT Tab → 两个会话并行独立运行；
+   - 冷启动首次点击 BOT → 自动创建 `~/.orca/bot` 与默认模板 → 启动 `heavy` 推荐 TUI；
+   - 通过 `+` 再开第二个 BOT Tab → 两个会话并行独立运行且拥有各自 `CONTEXT.md`；
    - 切到某个项目 worktree 操作后再点 BOT → 所有 Tab 与终端输出完整保留；
-   - 运行中点重启/关闭触发确认 → 确认后干净退出旧进程并按最新推荐重拉起。
+   - 运行中点重启/关闭触发确认 → 确认后先留快照、干净退出旧进程，并按最新推荐重拉起接力同一 `CONTEXT.md`。
 
 ---
 
@@ -210,4 +238,4 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 1. **入口形态**：在左侧 `Projects` 区块正上方新增与“项目”同级风格的 `BOT` 独立区块（带 `+` 快捷新建）。
 2. **防误触保护**：运行中重启或关闭 Tab 需经过轻量二次确认；已退出 Tab 直接执行。
 3. **会话形态**：v1 即支持多 Tab 并行会话，复用 `BOT_WORKTREE_ID` 下的终端 Tab 管线。
-4. **上下文管理**：采用外置活上下文文件分层方案（`~/.orca/bot/AGENTS.md` + `sessions/<tab-id>/CONTEXT.md` + 快照审计），不侵入各 Agent 原生 harness 与 Prefix Cache，支持跨模型重启接力。
+4. **外置活上下文与权责**：采用外置活上下文分层方案（`AGENTS.md` + `SCOREBOARD.md` + `sessions/<tab-id>/CONTEXT.md` + 快照审计）；Orca 只管容器、环境变量指针与快照护栏，TUI Agent 通过原生 Bash / Python 自主原地裁剪与维护内容，不侵入各 Agent 私有 harness 与商用 API Prefix Cache，支持跨模型重启接力。
