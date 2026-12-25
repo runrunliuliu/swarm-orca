@@ -35,19 +35,26 @@ TIERS = ('light', 'standard', 'heavy')
 DEFAULT_TIER = 'standard'
 TIER_LABEL_PREFIX = 'task-tier:'
 # Where a dispatch tier came from: the issue's own label, a fresh
-# classification for this dispatch (temporary scope included), or the
-# documented fallback. `manual` is the operator override accepted by rpc.py.
-SOURCES = ('label', 'reclassify', 'default', 'manual')
+# classification for this dispatch (temporary scope included), the
+# goals.judge relevance cache hint (#528), or the documented fallback.
+# `manual` is the operator override accepted by rpc.py.
+SOURCES = ('label', 'reclassify', 'judge', 'default', 'manual')
+
+# The one place the three tier meanings are written down; the standalone
+# classifier schema and the goals.judge relevance prompt both embed this text.
+TIER_MEANINGS = (
+    'Tier meanings: light = small, single-surface change with clear acceptance;\n'
+    'standard = ordinary feature/fix touching one environment; heavy = broad\n'
+    'scope, cross-environment impact (e.g. local + SSH + WSL), migration or\n'
+    'protocol work, or acceptance that needs extended verification.'
+)
 
 VERDICT_SCHEMA = (
     'Reply with exactly one JSON object and nothing else:\n'
     '{"tier": "light" | "standard" | "heavy", "reason": "<one short sentence>"}\n'
     'or, when the material cannot support a tier:\n'
     '{"insufficient": true, "reason": "<what is missing>"}\n'
-    'Tier meanings: light = small, single-surface change with clear acceptance;\n'
-    'standard = ordinary feature/fix touching one environment; heavy = broad\n'
-    'scope, cross-environment impact (e.g. local + SSH + WSL), migration or\n'
-    'protocol work, or acceptance that needs extended verification.'
+    + TIER_MEANINGS
 )
 
 CLASSIFICATION_PROMPT_TEMPLATE = """\
@@ -245,6 +252,25 @@ def resolve_tier(labels, *, verdict=None, scope_changed=False):
     return decision
 
 
+def judge_tier(issue):
+    """The ``goals.judge`` taskTier hint on a snapshot issue, or None.
+
+    The relevance judge may annotate an eligible issue's ``goalJudgement``
+    with ``taskTier``/``tierReason`` (issue #528). Only a whitelisted tier
+    counts; a missing, null or out-of-contract value is no hint at all, so a
+    corrupt annotation can never leak into a dispatch decision.
+    """
+    judgement = issue.get('goalJudgement') if isinstance(issue, dict) else None
+    if not isinstance(judgement, dict):
+        return None
+    tier = judgement.get('taskTier')
+    if not isinstance(tier, str) or tier.strip().lower() not in TIERS:
+        return None
+    reason = judgement.get('tierReason')
+    return (tier.strip().lower(),
+            reason.strip() if isinstance(reason, str) and reason.strip() else None)
+
+
 def resolve_dispatch(issue, entry):
     """Resolve the tier for one dispatch from its issue record and verdict entry.
 
@@ -256,6 +282,16 @@ def resolve_dispatch(issue, entry):
     depended on that verdict. A unique valid ``task-tier:*`` label is
     authoritative on its own and is never polluted by an unrelated stale
     verdict.
+
+    Source priority (issue #528): label > ``taskTierVerdicts`` verdict >
+    ``goals.judge`` cache ``taskTier`` > ``standard``. The judge hint is read
+    from the issue's ``goalJudgement`` annotation and applies only when the
+    label/verdict chain produced no tier (decision source ``default``); the
+    resulting decision names ``source: 'judge'``. An explicit
+    ``scopeChanged`` verdict invalidates every issue-derived tier for this
+    dispatch — label, stale verdict and the judge hint alike — because the
+    cached annotation only describes the original issue, so the judge source
+    is skipped too and the dispatch falls back to ``standard``.
     """
     verdict = None
     scope_changed = False
@@ -275,6 +311,16 @@ def resolve_dispatch(issue, entry):
     if stale and decision['source'] != 'label':
         decision['source'] = 'default'
         decision['reason'] = 'stale_verdict: %s' % (decision.get('reason') or 'digest_mismatch')
+    if decision['source'] == 'default' and not scope_changed:
+        hint = judge_tier(issue)
+        if hint is not None:
+            tier, reason = hint
+            prior = decision.get('reason')
+            decision['tier'] = tier
+            decision['source'] = 'judge'
+            if reason:
+                decision['reason'] = ('%s; judge: %s' % (prior, reason)
+                                      if prior else 'judge: %s' % reason)
     return decision
 
 

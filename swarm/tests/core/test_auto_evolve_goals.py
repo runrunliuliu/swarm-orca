@@ -453,6 +453,41 @@ class GoalsPlanTests(unittest.TestCase):
         self.assertNotIn('judgementVersion',
                          ranking_row(plan, 1)['matchedGoals'][0])
 
+    def test_judge_task_tier_normalizes_and_reaches_plan(self):
+        # #528: the judge's optional taskTier/tierReason survive snapshot
+        # normalization; the dispatch-tier decision reaches plan.taskTier.
+        snap = snapshot(
+            issues=[issue(1, goalJudgement={
+                'goalId': 'g-real', 'reason': 'serves it',
+                'taskTier': 'light', 'tierReason': 'single-file fix',
+                'judgedAt': NOW, 'goalsVersion': 7})],
+            dispatchTier={'tier': 'light', 'source': 'judge',
+                          'reason': 'no_tier_label; judge: single-file fix',
+                          'inputDigest': 'x', 'labelTiers': []})
+        normalized = planner.normalize_snapshot(snap)
+        self.assertEqual(normalized['issues'][0]['goalJudgement']['taskTier'],
+                         'light')
+        self.assertEqual(normalized['issues'][0]['goalJudgement']['tierReason'],
+                         'single-file fix')
+        self.assertEqual(normalized['dispatchTier']['source'], 'judge')
+        plan = planner.build_plan(snap)
+        self.assertEqual(plan['taskTier'], {
+            'tier': 'light', 'source': 'judge',
+            'reason': 'no_tier_label; judge: single-file fix'})
+
+    def test_judge_task_tier_is_structural_only(self):
+        # Normalization keeps the raw string; task_tier.resolve_dispatch
+        # whitelists it, so an unknown tier degrades to default there.
+        snap = snapshot(issues=[issue(1, goalJudgement={
+            'goalId': None, 'reason': 'x', 'taskTier': 'enormous',
+            'judgedAt': NOW, 'goalsVersion': 7})])
+        normalized = planner.normalize_snapshot(snap)
+        self.assertEqual(normalized['issues'][0]['goalJudgement']['taskTier'],
+                         'enormous')
+        snap['issues'][0]['goalJudgement']['taskTier'] = 3
+        with self.assertRaises(planner.PlanError):
+            planner.normalize_snapshot(snap)
+
     def authoritative_doc(self, entries):
         return goals.normalize_document({
             'version': 7, 'at': NOW, 'updatedBy': 'test',
