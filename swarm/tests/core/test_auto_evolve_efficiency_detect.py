@@ -465,6 +465,20 @@ def span_doc(attempts):
                       'detail': detail}
             steps.append(fields)
             seq += 1
+        for retry in spec.get('retries') or []:
+            start, end = retry['exec']
+            detail = {'phase': 'provider_retry_wait',
+                      'evidence': 'explicit_retry_event',
+                      'reason': retry.get('reason', 'rate_limit'),
+                      'statusCode': retry.get('status_code', 429),
+                      'sourceLine': retry.get('line'),
+                      'exec': {'start': start, 'end': end,
+                               'clockSource': 'epoch_ms'}}
+            detail.update(retry.get('detail') or {})
+            steps.append({'seq': seq, 'at': start, 'kind': 'note',
+                          'clockSource': 'epoch_ms', 'missing': [],
+                          'detail': detail})
+            seq += 1
         if spec.get('last_at') is not None:
             steps.append({'seq': seq, 'at': spec['last_at'], 'kind': 'note',
                           'clockSource': 'epoch_ms', 'missing': [],
@@ -588,6 +602,73 @@ class LongSessionSpanTests(unittest.TestCase):
         result = self._result(doc)
         causes = {seg['cause'] for seg in result['candidates'][0]['segments']}
         self.assertEqual(causes, {'explicit_sleep_wait', 'long_low_output'})
+
+    def test_provider_retry_wait_from_explicit_event(self):
+        doc = span_doc([{
+            'attempt_id': 'att-1', 'session_id': 'S1', 'last_at': 130_000,
+            'turns': [(0, 130_000)],
+            'retries': [{'exec': (60_000, 120_000), 'reason': 'rate_limit',
+                         'status_code': 429, 'line': 7}],
+        }])
+        result = self._result(doc)
+        self.assertEqual(result['status'], 'observed')
+        self.assertNotEqual(result['status'], 'hit')
+        row = result['candidates'][0]
+        retry = next(seg for seg in row['segments']
+                     if seg['cause'] == 'provider_retry_wait')
+        self.assertEqual((retry['start'], retry['end']), (60_000, 120_000))
+        self.assertEqual(retry['statusCodes'], [429])
+        self.assertEqual(retry['reasons'], ['rate_limit'])
+        self.assertEqual(retry['sourceLines'], [7])
+        self.assertEqual(row['byCause']['provider_retry_wait'], 1)
+        self.assertEqual(row['byCause']['model_or_unattributed'], 1)
+        self.assertEqual(result['counts']['providerRetryWaitSegments'], 1)
+
+    def test_long_interval_without_retry_evidence_stays_model_or_unattributed(self):
+        # Three hours in one turn gap with no retry/429 event: duration alone
+        # never proves provider throttling.
+        doc = span_doc([{
+            'attempt_id': 'att-1', 'session_id': 'S1',
+            'last_at': 10_800_000, 'turns': [(0, 10_800_000)], 'tools': [],
+        }])
+        result = self._result(doc)
+        causes = {seg['cause'] for seg in result['candidates'][0]['segments']}
+        self.assertEqual(causes, {'model_or_unattributed'})
+        self.assertNotIn('provider_retry_wait', result['counts']['byCause'])
+        self.assertEqual(result['counts']['providerRetryWaitSegments'], 0)
+
+    def test_provider_retry_without_explicit_signal_fails_closed(self):
+        for extra in ({'status_code': None, 'reason': None},
+                      {'status_code': 503, 'reason': 'mystery'},
+                      {'status_code': 429, 'detail': {'evidence': None}}):
+            with self.subTest(extra=extra):
+                retry = {'exec': (30_000, 90_000), 'status_code': 429,
+                         'reason': 'rate_limit'}
+                retry.update(extra)
+                doc = span_doc([{
+                    'attempt_id': 'att-1', 'session_id': 'S1',
+                    'turns': [(0, 120_000)], 'tools': [],
+                    'retries': [retry],
+                }])
+                result = self._result(doc)
+                row = result['candidates'][0]
+                self.assertTrue(all(seg['cause'] == 'model_or_unattributed'
+                                    for seg in row['segments']))
+                self.assertEqual(result['counts']['providerRetryWaitSegments'],
+                                 0)
+
+    def test_provider_retry_overlap_with_tool_call_not_double_counted(self):
+        doc = span_doc([{
+            'attempt_id': 'att-1', 'session_id': 'S1',
+            'turns': [(0, 120_000)],
+            'tools': [{'exec': (0, 20_000),
+                       'detail': {'command': 'sleep 20'}}],
+            'retries': [{'exec': (10_000, 80_000)}],
+        }])
+        result = self._result(doc)
+        retry = next(seg for seg in result['candidates'][0]['segments']
+                     if seg['cause'] == 'provider_retry_wait')
+        self.assertEqual((retry['start'], retry['end']), (20_000, 80_000))
 
     def test_no_measured_intervals_is_insufficient(self):
         doc = span_doc([{'attempt_id': 'att-1', 'session_id': 'S1',

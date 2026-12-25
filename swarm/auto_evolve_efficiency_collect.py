@@ -56,6 +56,92 @@ def _digest_of(value):
     return lifecycle.digest(lifecycle.canonical(value))
 
 
+PROVIDER_RETRY_PHASE = 'provider_retry_wait'
+PROVIDER_RETRY_EVIDENCE = 'explicit_retry_event'
+PROVIDER_RETRY_REASONS = frozenset({
+    'rate_limit', 'rate_limit_exceeded', 'too_many_requests',
+    'retry', 'backoff', 'server_overloaded', 'overloaded',
+})
+
+
+def _normalize_retry_reason(value):
+    if not isinstance(value, str):
+        return None
+    key = value.strip().lower().replace('-', '_').replace(' ', '_')
+    return key if key in PROVIDER_RETRY_REASONS else None
+
+
+def _positive_ms(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value <= 0:
+        return None
+    return int(value)
+
+
+def _provider_retry_interval(event):
+    """Explicit retry event -> (start_ms, end_ms, detail), else None.
+
+    Requires a recorded retry signal (HTTP 429, a retry/rate-limit/backoff
+    reason, or a recorded retry delay) and both interval endpoints: either
+    ``started_at`` + ``ended_at`` or ``timestamp``/``started_at`` plus a
+    positive ``retry_after_ms``. A lone error timestamp is not a wait
+    estimate — when the source records no deterministic interval the event is
+    skipped and stays fail-closed rather than becoming guessed wait time.
+    """
+    if not isinstance(event, dict):
+        return None
+    status = event.get('status_code', event.get('statusCode'))
+    if isinstance(status, str) and status.strip().isdigit():
+        status = int(status.strip())
+    if isinstance(status, bool) or not isinstance(status, int):
+        status = None
+    reason = (_normalize_retry_reason(event.get('reason'))
+              or _normalize_retry_reason(event.get('retry_reason')))
+    retry_after = _positive_ms(
+        event['retry_after_ms'] if 'retry_after_ms' in event
+        else event.get('retryAfterMs'))
+    if status != 429 and reason is None and retry_after is None:
+        return None
+    start = iso_to_ms(event.get('started_at') or event.get('startedAt')
+                      or event.get('timestamp'))
+    end = iso_to_ms(event.get('ended_at') or event.get('endedAt')
+                    or event.get('resumed_at'))
+    if end is None and start is not None and retry_after is not None:
+        end = start + retry_after
+    if start is None or end is None or end <= start:
+        return None
+    if reason is None and status == 429:
+        reason = 'rate_limit'
+    if reason is None and retry_after is not None:
+        reason = 'backoff'
+    detail = {
+        'phase': PROVIDER_RETRY_PHASE,
+        'evidence': PROVIDER_RETRY_EVIDENCE,
+        'reason': reason,
+        'statusCode': status,
+        'retryAfterMs': retry_after,
+        'durationMs': end - start,
+        'sourceLine': event.get('line'),
+        'exec': {'start': start, 'end': end, 'clockSource': 'epoch_ms'},
+    }
+    return start, end, detail
+
+
+def _provider_retry_step(event, seq):
+    parsed = _provider_retry_interval(event)
+    if parsed is None:
+        return None
+    start, _end, detail = parsed
+    return {
+        'seq': seq, 'at': start, 'kind': 'note',
+        'tool': None, 'object': None, 'readScope': None,
+        'contentDigest': None, 'writes': None, 'progressDigest': None,
+        'tokens': None, 'clockSource': 'epoch_ms', 'missing': [],
+        'comparable': False, 'evidenceRef': None, 'detail': detail,
+    }
+
+
 def _call_seconds(call):
     """Paired-result duration when both timestamps exist and order holds."""
     start = iso_to_ms(call.get('timestamp'))
@@ -309,6 +395,11 @@ def session_to_attempt(session, index=1, *, attempt_id=None):
     for turn in session.get('turns') or []:
         steps.append(_turn_step(turn, seq))
         seq += 1
+    for event in session.get('provider_retry_waits') or []:
+        step = _provider_retry_step(event, seq)
+        if step is not None:
+            steps.append(step)
+            seq += 1
     for call in session.get('tool_calls') or []:
         steps.append(_tool_step(call, writes_covered, seq))
         seq += 1
@@ -439,6 +530,11 @@ def collect_facts(facts, *, task_key=None, evidence_ref=None):
                           'comparable': False, 'evidenceRef': None,
                           'detail': detail})
             seq += 1
+        for event in session.get('provider_retry_waits') or []:
+            step = _provider_retry_step(event, seq)
+            if step is not None:
+                steps.append(step)
+                seq += 1
         usage = session.get('usage') or {}
         known = usage.get('known') is True
         at = iso_to_ms(session.get('last_at'))

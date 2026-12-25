@@ -583,6 +583,101 @@ def _is_turn_step(step):
 _SLEEP_NAME = re.compile(r'^(wait|sleep|await|poll|check|status|watch)$')
 _SLEEP_COMMAND = re.compile(r'\b(?:sleep|wait)\b', re.I)
 
+_PROVIDER_RETRY_REASONS = frozenset({
+    'rate_limit', 'rate_limit_exceeded', 'too_many_requests',
+    'retry', 'backoff', 'server_overloaded', 'overloaded',
+})
+
+
+def _provider_retry_interval(step):
+    """Deterministic retry-wait interval from an explicit retry event step.
+
+    Only a note step whose detail declares ``phase == 'provider_retry_wait'``
+    with ``evidence == 'explicit_retry_event'`` and a recorded retry signal
+    (HTTP 429, a whitelisted retry/rate-limit/backoff reason or a positive
+    ``retryAfterMs``) plus a measured exec interval qualifies. Anything else
+    fails closed: duration alone never proves a provider throttle, so the
+    interval stays unattributed.
+    """
+    if step.get('kind') != 'note':
+        return None
+    detail = step.get('detail') or {}
+    if detail.get('phase') != 'provider_retry_wait':
+        return None
+    if detail.get('evidence') != 'explicit_retry_event':
+        return None
+    status = detail.get('statusCode', detail.get('status_code'))
+    if isinstance(status, str) and status.strip().isdigit():
+        status = int(status.strip())
+    if isinstance(status, bool) or not isinstance(status, int):
+        status = None
+    reason = detail.get('reason')
+    reason_key = (reason.strip().lower().replace('-', '_').replace(' ', '_')
+                  if isinstance(reason, str) else None)
+    retry_after = detail.get('retryAfterMs', detail.get('retry_after_ms'))
+    if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)):
+        retry_after = None
+    if retry_after is not None and retry_after <= 0:
+        retry_after = None
+    if not (status == 429 or reason_key in _PROVIDER_RETRY_REASONS
+            or retry_after is not None):
+        return None
+    return efficiency._interval(step)
+
+
+def _intersect_segments(covered_a, covered_b):
+    """The ``a ∩ b`` segments of two sorted disjoint covers."""
+    segments = []
+    for alo, ahi in covered_a:
+        for blo, bhi in covered_b:
+            lo, hi = max(alo, blo), min(ahi, bhi)
+            if lo < hi:
+                segments.append((lo, hi))
+    return segments
+
+
+def _merge_retry_entries(entries):
+    """Merge overlapping explicit retry intervals, keeping evidence fields."""
+    merged = []
+    for entry in sorted(entries, key=lambda e: (
+            e['interval']['start'], e['interval']['end'],
+            e['step'].get('seq') or 0)):
+        detail = entry['step'].get('detail') or {}
+        start = entry['interval']['start']
+        end = entry['interval']['end']
+        seq = entry['step'].get('seq')
+        reasons, statuses, lines = set(), set(), set()
+        if isinstance(detail.get('reason'), str) and detail['reason']:
+            reasons.add(detail['reason'])
+        status = detail.get('statusCode', detail.get('status_code'))
+        if isinstance(status, int) and not isinstance(status, bool):
+            statuses.add(status)
+        source_line = detail.get('sourceLine', detail.get('line'))
+        if isinstance(source_line, int) and not isinstance(source_line, bool):
+            lines.add(source_line)
+        if merged and start <= merged[-1]['end']:
+            row = merged[-1]
+            row['end'] = max(row['end'], end)
+            row['events'] += 1
+            if seq is not None:
+                row['lastSeq'] = seq
+            row['reasons'].update(reasons)
+            row['statusCodes'].update(statuses)
+            row['sourceLines'].update(lines)
+        else:
+            merged.append({'start': start, 'end': end, 'events': 1,
+                           'firstSeq': seq, 'lastSeq': seq,
+                           'reasons': reasons, 'statusCodes': statuses,
+                           'sourceLines': lines})
+    for row in merged:
+        row['reasons'] = sorted(row['reasons'])
+        row['statusCodes'] = sorted(row['statusCodes'])
+        row['sourceLines'] = sorted(row['sourceLines'])
+        for key in ('statusCodes', 'sourceLines'):
+            if not row[key]:
+                row.pop(key)
+    return merged
+
 
 def _poll_step(step):
     """A recorded status/wait query: the same signals long_wait grades as
@@ -625,12 +720,14 @@ def _detect_long_session_span(document, policy):
     Per attempt, the recorded timeline is split into measured segments:
     long tool calls (graded with the ``long_wait_or_sleep`` evidence tiers),
     consecutive sleep/check poll series (``poll_series``), and the
-    turn-coverage remainder no tool call explains. A remainder segment is
+    turn-coverage remainder no tool call explains. An explicit retry event
+    with recorded 429/retry/backoff timestamps carves its interval out of
+    that remainder as ``provider_retry_wait``; a remainder segment is
     ``delegated_agent_wait`` only when a *recorded* ``parentThreadId`` link
     ties a child attempt whose exec intervals overlap it; time overlap alone
-    never proves parentage, so everything else stays
-    ``model_or_unattributed``. Pure observation: ``observed`` or
-    ``insufficient_evidence``, never ``hit``.
+    never proves parentage, and no duration threshold infers throttling, so
+    everything else stays ``model_or_unattributed``. Pure observation:
+    ``observed`` or ``insufficient_evidence``, never ``hit``.
     """
     version = 'v1'
     mechanism = MECHANISMS[LONG_SESSION_SPAN]
@@ -662,11 +759,18 @@ def _detect_long_session_span(document, policy):
             key = _clock_key(interval)
             entry = {'step': step, 'interval': interval}
             if step.get('kind') == 'tool':
-                groups.setdefault(key, {'tool': [], 'turn': []})
+                groups.setdefault(key, {'tool': [], 'turn': [], 'retry': []})
                 groups[key]['tool'].append(entry)
             elif _is_turn_step(step):
-                groups.setdefault(key, {'tool': [], 'turn': []})
+                groups.setdefault(key, {'tool': [], 'turn': [], 'retry': []})
                 groups[key]['turn'].append(entry)
+            else:
+                retry_interval = _provider_retry_interval(step)
+                if retry_interval is not None:
+                    groups.setdefault(key, {'tool': [], 'turn': [],
+                                            'retry': []})
+                    groups[key]['retry'].append(
+                        {'step': step, 'interval': retry_interval})
         attempt_rows.append({
             'attempt': attempt, 'open': open_detail,
             'groups': groups,
@@ -674,7 +778,8 @@ def _detect_long_session_span(document, policy):
         })
 
     counts = {'attempts': len(attempt_rows), 'segments': 0,
-              'pollSeries': 0, 'delegatedWaitSegments': 0, 'byCause': {}}
+              'pollSeries': 0, 'delegatedWaitSegments': 0,
+              'providerRetryWaitSegments': 0, 'byCause': {}}
     candidates = []
     for index, row in enumerate(attempt_rows):
         session_id = row['open'].get('sessionId')
@@ -759,6 +864,34 @@ def _detect_long_session_span(document, policy):
             covered_calls = efficiency._covered(call_intervals + poll_spans)
             remainder = _subtract_segments(
                 efficiency._covered(turn_intervals), covered_calls)
+            # Explicit provider retry/rate-limit events carve their measured
+            # interval out of the remainder before any attribution guess.
+            retry_rows = _merge_retry_entries(group.get('retry') or [])
+            if retry_rows:
+                retry_cover = efficiency._covered(
+                    [(item['start'], item['end']) for item in retry_rows])
+                for retry_row in retry_rows:
+                    for lo, hi in _intersect_segments(
+                            remainder,
+                            [(retry_row['start'], retry_row['end'])]):
+                        if hi - lo < min_segment:
+                            continue
+                        segment = {
+                            'start': lo, 'end': hi, 'durationMs': hi - lo,
+                            'clockSource': label,
+                            'cause': 'provider_retry_wait',
+                            'events': retry_row['events'],
+                            'reasons': retry_row['reasons'],
+                            'firstSeq': retry_row['firstSeq'],
+                            'lastSeq': retry_row['lastSeq'],
+                        }
+                        if 'statusCodes' in retry_row:
+                            segment['statusCodes'] = retry_row['statusCodes']
+                        if 'sourceLines' in retry_row:
+                            segment['sourceLines'] = retry_row['sourceLines']
+                        segments.append(segment)
+                        counts['providerRetryWaitSegments'] += 1
+                remainder = _subtract_segments(remainder, retry_cover)
             # Exec intervals of every other attempt, kept for the overlap
             # check; the parentThreadId equality below is the only link.
             child_exec = []
