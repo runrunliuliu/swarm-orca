@@ -172,10 +172,11 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 
 #### 关键设计约束（补齐长期运行脆弱点）
 1. **普通问答默认不建任务**：临时查询、一次性脚本或闲聊直接在新 Tab 对话，**不创建 `tasks/<task-id>/`**；只有值得延续的多阶段工作才由用户或 Agent 显式建立/绑定任务，避免长期积累数百个无意义目录。
-2. **显式任务绑定而非仅靠启动环境变量**：环境变量在 PTY 启动后不可变，同一 Tab 从任务 A 切到任务 B 时会失真；改为由 `sessions/<tab-id>.json` 记录当前绑定关系，Orca 与用户都能准确知道当前 Tab 正在推进哪个任务。
-3. **`SCOREBOARD.md` 作为可重建派生索引**：彻底消除多 Tab 并发写 `SCOREBOARD.md` 互相覆盖的竞态；同任务被多 Tab 同时修改 `CONTEXT.md` 时，通过文件 mtime / hash 检测做冲突提示。
-4. **`GOAL.md` 与 `CONTEXT.md` 物理分离**：比单文件内的 Markdown 注释约束更可靠，Agent 可以放手用 Bash / Python 原地重写 `CONTEXT.md` 而不易误伤核心目标与红线约束。
-5. **不依赖“Agent 永远记得主动写”**：应对额度耗尽、崩溃、突然退出等情况，Orca 提供显式检查点（重启/切任务/关闭前留快照）与 UI 可见状态（当前绑定任务、上次保存时间），而不是完全寄望于隐式自觉。
+2. **`<task-id>` 确定性生成与展示名解耦**：`<task-id>` 由 Orca 在显式建任务时生成不可变 ASCII 目录名（如 `20261225-auth-migration-a3f9`），避免中文/空格在 Bash / Python 脚本中引发转义问题；可读标题存在 `task.json.title`，重命名任务不搬移目录；关联仓库、Issue 或 worktree 记在 `task.json` 的关联字段，不硬绑为主键。
+3. **显式绑定优先 + 首轮轻量匹配兜底**：已绑定任务的 Tab 记在 `sessions/<tab-id>.json`，对话期间**不每条消息重扫历史**；未绑定的新 Tab 仅在冷启动首轮轻扫一次热索引 `SCOREBOARD.md`（不扫 `archive/`），明显续做某项时自动加载对应 `GOAL.md` + `CONTEXT.md`，临时问答直接回答零打扰。
+4. **`SCOREBOARD.md` 作为可重建派生索引**：彻底消除多 Tab 并发写 `SCOREBOARD.md` 互相覆盖的竞态；同任务被多 Tab 同时修改 `CONTEXT.md` 时，通过文件 mtime / hash 检测做冲突提示。
+5. **`GOAL.md` 与 `CONTEXT.md` 物理分离**：比单文件内的 Markdown 注释约束更可靠，Agent 可以放手用 Bash / Python 原地重写 `CONTEXT.md` 而不易误伤核心目标与红线约束。
+6. **不依赖“Agent 永远记得主动写”**：应对额度耗尽、崩溃、突然退出等情况，Orca 提供显式检查点（重启/切任务/关闭前留快照）与 UI 可见状态（当前绑定任务、上次保存时间），而不是完全寄望于隐式自觉。
 
 #### 三方权责分工（确定性 vs 语义）
 
@@ -185,8 +186,12 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 | **运行中的 TUI Agent（语义作者）** | 理解任务、通过原生 Bash / Python 自主整理与原地裁剪 `CONTEXT.md`、记录关键决策与下一步、判断哪些知识值得保留；新会话冷启动读取绑定任务的 `GOAL.md` + `CONTEXT.md` 或 `SCOREBOARD.md` | 不绕过 Orca 破坏 `task.json` / `sessions/` 一致性；不擅自删改 `GOAL.md` 与 `AGENTS.md`；不往各家私有 auto-memory 重复双写 |
 | **用户（最终审阅者）** | 决定哪些工作值得建任务、随时手改 `GOAL.md` / `CONTEXT.md` / `PROFILE.md`、通过轻量任务入口切换或归档、必要时按快照 diff 回滚 | 无需手工维护索引格式 |
 
-#### 与各 Agent 原生 Harness 及 Prefix Cache 的隔离边界
-- **不侵入私有会话**：Claude Code / Codex / Gemini CLI 各自的 session 存储、compaction 与 tool-call 状态机完全原样运行，作为可随时丢弃/重开的执行缓冲。
+#### 与各 Agent 原生 Harness、Hook 能力及 Prefix Cache 的演进边界
+- **会话内 CLM（Intra-session）归各家 TUI，跨 TUI 持久层（Inter-session）归 Orca**：
+  - 未来各主流 TUI（Claude Code / Codex / Gemini CLI 等）很可能在各自 harness 内原生实现类似 CLM 的实时上下文编辑与服务端 Suffix Cache Reuse；Orca **不通过本地 API Proxy 篡改各家的 `messages[]`**（避免协议校验失败、双脑状态分裂和上游更新脆弱性），从而零冲突地享受各家 TUI 未来的内建能力。
+  - **对已开放 `context(raw)` 深度钩子的 Runtime（如 Pi）**：可直接配合开源扩展 `@lolipopshock/pi-clm` 实现会话内实时 CLM（并将 `~/.orca/bot/AGENTS.md` / 任务约束挂接至其 `steering`，配合 `reserve` / 紧凑 `budget` 与阶段性批量清理策略）。
+  - **对仅开放旁路生命周期钩子的 TUI（如 Claude Code / Codex）**：可选利用 `SessionStart` / `PreCompact` / `Stop` 等外围 Hook 自动提示绑定任务路径或触发快照留痕，而不触碰其内部 `messages[]`。
+  - **跨会话 / 跨 TUI / 跨模型的长期任务连续性**天然只能由站在所有 TUI 之上的 Orca 承接——这正是 `botHome` 外置任务层的长期护城河。
 - **保住商用 API Prefix Cache**：`AGENTS.md` 与 `PROFILE.md` 保持静态/低频稳定；动态的 `GOAL.md` / `CONTEXT.md` / `SCOREBOARD.md` 仅在**启动、切换任务或接力时**按需读取，不每轮拼入系统提示前缀。
 
 #### 分阶段落地路线（拆分为可独立验收的阶段）
