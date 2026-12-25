@@ -11,6 +11,10 @@ import type { AgentStatusState } from '../../../../shared/agent-status-types'
 import type { FolderWorkspace } from '../../../../shared/folder-workspace-types'
 import { folderWorkspaceToWorktree } from '../../../../shared/folder-workspace-worktree'
 import type { Worktree } from '../../../../shared/worktree/types'
+import type {
+  AutoEvolveDeliveryReceipt,
+  PendingAutoEvolveDeliveryLookup
+} from '@/components/auto-evolve-center/use-auto-evolve-delivery-receipt'
 import { getHostedReviewCacheKey } from '@/store/slices/hosted-review-cache-identity'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import WorktreeContextMenu from './WorktreeContextMenu'
@@ -58,6 +62,21 @@ const agentRowsModule = vi.hoisted(() => {
 })
 vi.mock('./useWorktreeAgentRows', () => ({
   useWorktreeAgentRows: (): DashboardAgentRow[] => agentRowsModule.rows
+}))
+
+// Issue #538: the Auto Evolve receipt lookup is a data edge (feed + store), so
+// the host test drives it through the same mocked seam; the lookup's own
+// matching rules are covered in
+// `auto-evolve-center/use-auto-evolve-delivery-receipt.test.ts`.
+const aeReceiptModule = vi.hoisted(() => {
+  const state: { lookup: PendingAutoEvolveDeliveryLookup } = { lookup: { status: 'none' } }
+  return { state, resolve: vi.fn() }
+})
+vi.mock('@/components/auto-evolve-center/use-auto-evolve-delivery-receipt', () => ({
+  useAutoEvolveDeliveryReceipt: () => ({
+    lookup: aeReceiptModule.state.lookup,
+    resolve: aeReceiptModule.resolve
+  })
 }))
 
 const WORKING_REASON = 'A working agent already owns this workspace; delivery waits for one writer.'
@@ -165,6 +184,9 @@ beforeEach(() => {
   state.prCache = {}
   agentRowsModule.rows = []
   allWorktreesModule.rows = []
+  aeReceiptModule.state.lookup = { status: 'none' }
+  aeReceiptModule.resolve.mockReset()
+  aeReceiptModule.resolve.mockReturnValue({ status: 'none' })
   Object.defineProperty(window, 'api', {
     configurable: true,
     value: { ui: { writeClipboardText: vi.fn() }, runtime: { call: vi.fn() } }
@@ -742,6 +764,127 @@ describe('sidebar deliver entry — submit re-projects before launching', () => 
 
     expect(launchModule.launchTaskWorkbenchDeliver).not.toHaveBeenCalled()
     expect(launchModule.revealTaskWorkbenchDeliverTab).toHaveBeenCalledWith(WORKTREE_ID)
+    expect(screen.queryByTestId('task-workbench-deliver-confirm')).toBeNull()
+  })
+})
+
+describe('sidebar deliver entry — Auto Evolve receipt (issue #538)', () => {
+  const RECEIPT: AutoEvolveDeliveryReceipt = {
+    taskKey: 'repo:431',
+    attemptId: 'att-1',
+    reviewedHead: 'aaaa111122223333444455556666777788889999'
+  }
+  const DRIFTED_HEAD = 'bbbb222233334444555566667777888899990000'
+
+  function readyLookup(
+    headDrift?: { reviewedHead: string; liveHead: string }
+  ): PendingAutoEvolveDeliveryLookup {
+    return {
+      status: 'ready',
+      delivery: {
+        taskKey: RECEIPT.taskKey,
+        attemptId: RECEIPT.attemptId,
+        worktreeId: WORKTREE_ID,
+        reviewedHead: RECEIPT.reviewedHead
+      },
+      receipt: headDrift ? { ...RECEIPT, liveHead: headDrift.liveHead } : RECEIPT,
+      ...(headDrift === undefined ? {} : { headDrift })
+    }
+  }
+
+  it('passes the resolved deliveryReceipt through to the launcher', async () => {
+    launchModule.launchTaskWorkbenchDeliver.mockReturnValue({ ok: true, tabId: 'tab-deliver' })
+    allWorktreesModule.rows = [mainWorktreeFixture(), worktreeFixture()]
+    const lookup = readyLookup()
+    aeReceiptModule.state.lookup = lookup
+    aeReceiptModule.resolve.mockReturnValue(lookup)
+    openMenu()
+
+    clickMenuItem(DELIVER_LABEL)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    })
+
+    expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledTimes(1)
+    expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worktreeId: WORKTREE_ID,
+        source: 'sidebar',
+        deliveryReceipt: RECEIPT
+      })
+    )
+  })
+
+  it('shows the HEAD-drift section and requires its confirmation before delivering', async () => {
+    launchModule.launchTaskWorkbenchDeliver.mockReturnValue({ ok: true, tabId: 'tab-deliver' })
+    allWorktreesModule.rows = [mainWorktreeFixture(), worktreeFixture()]
+    const lookup = readyLookup({ reviewedHead: RECEIPT.reviewedHead, liveHead: DRIFTED_HEAD })
+    aeReceiptModule.state.lookup = lookup
+    aeReceiptModule.resolve.mockReturnValue(lookup)
+    openMenu()
+
+    clickMenuItem(DELIVER_LABEL)
+
+    const driftBox = screen.getByTestId('task-workbench-deliver-head-drift')
+    expect(driftBox).toHaveTextContent(RECEIPT.reviewedHead.slice(0, 8))
+    expect(driftBox).toHaveTextContent(DRIFTED_HEAD.slice(0, 8))
+    expect(screen.getByTestId('task-workbench-deliver-submit')).toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-head-drift-confirm'))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    })
+
+    expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledTimes(1)
+    expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deliveryReceipt: { ...RECEIPT, liveHead: DRIFTED_HEAD }
+      })
+    )
+  })
+
+  it('refuses when the HEAD drifts again after the confirm opened', async () => {
+    launchModule.launchTaskWorkbenchDeliver.mockReturnValue({ ok: true, tabId: 'tab-deliver' })
+    allWorktreesModule.rows = [mainWorktreeFixture(), worktreeFixture()]
+    const REMOTE_HEAD = 'cccc333344445555666677778888999900001111'
+    // The panel rendered against DRIFTED_HEAD; by submit time the HEAD moved
+    // again, so the resolve sees a drift the operator never confirmed.
+    aeReceiptModule.state.lookup = readyLookup({
+      reviewedHead: RECEIPT.reviewedHead,
+      liveHead: DRIFTED_HEAD
+    })
+    aeReceiptModule.resolve.mockReturnValue(
+      readyLookup({ reviewedHead: RECEIPT.reviewedHead, liveHead: REMOTE_HEAD })
+    )
+    openMenu()
+
+    clickMenuItem(DELIVER_LABEL)
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-head-drift-confirm'))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    })
+
+    expect(toastModule.error).toHaveBeenCalledWith(
+      'The workspace HEAD changed after the review; confirm delivering from the current HEAD.'
+    )
+    expect(launchModule.launchTaskWorkbenchDeliver).not.toHaveBeenCalled()
+  })
+
+  it('refuses with the shared sentence when the live HEAD cannot be read', async () => {
+    launchModule.launchTaskWorkbenchDeliver.mockReturnValue({ ok: true, tabId: 'tab-deliver' })
+    allWorktreesModule.rows = [mainWorktreeFixture(), worktreeFixture()]
+    aeReceiptModule.resolve.mockReturnValue({ status: 'head-unknown' })
+    openMenu()
+
+    clickMenuItem(DELIVER_LABEL)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    })
+
+    expect(toastModule.error).toHaveBeenCalledWith(
+      'This workspace has no readable HEAD; delivery is refused.'
+    )
+    expect(launchModule.launchTaskWorkbenchDeliver).not.toHaveBeenCalled()
     expect(screen.queryByTestId('task-workbench-deliver-confirm')).toBeNull()
   })
 })
