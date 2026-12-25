@@ -483,9 +483,20 @@ class Round:
                 # already verified above; report the absence explicitly so
                 # reconciliation can use deterministic completion evidence
                 # instead of treating a lost handle as an identity mismatch.
-                return {'workspace': {'id': wid, 'path': tree.get('path'),
-                                      'head': tree.get('head')},
-                        'terminal': {'handle': expected, 'gone': True}}
+                observation = {'workspace': {'id': wid, 'path': tree.get('path'),
+                                             'head': tree.get('head')},
+                               'terminal': {'handle': expected, 'gone': True}}
+                # A gone terminal is exactly the post-restart case where the
+                # durable startup-followup record matters (issue #498): the new
+                # runtime may still answer by the recorded handle.
+                try:
+                    followup = self.read('terminal.startupFollowup',
+                                         {'terminal': expected}).get('startupFollowup')
+                except (OSError, ValueError, KeyError, TypeError):
+                    followup = None
+                if isinstance(followup, dict):
+                    observation['startupFollowup'] = followup
+                return observation
         handles = [t['handle'] for t in entries if t.get('worktreeId') == wid
                    and (not expected or t.get('handle') == expected)]
         rpc.require(len(handles) == 1 and handles[0], 'terminal_not_unique')
@@ -777,8 +788,11 @@ class Round:
             ledger.record_delivery(self.root, ref, facts['delivery'])
         if ledger.attempt_state(self.root, ref) == 'Reconciling' and result['state'] in (
                 'Running', 'Blocked'):
+            evidence = {'source': 'original attempt', 'identity': facts.get('identity')}
+            if isinstance(facts.get('startupFollowup'), dict):
+                evidence['startupFollowup'] = facts['startupFollowup']
             ledger.transition(self.root, ref, result['state'], reason=result['lastReason'],
-                              evidence={'source': 'original attempt', 'identity': facts.get('identity')})
+                              evidence=evidence)
         if result['state'] in ('Running', 'Validating'):
             self._settle_completion(row, attempt, facts)
 

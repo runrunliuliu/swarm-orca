@@ -30,6 +30,7 @@ import {
 } from './runtime-worktree-startup-readiness'
 import { isExpectedAgentProcess } from '../../shared/agent-process-recognition'
 import { StartupFollowupDeliveryRecords } from './startup-followup-delivery'
+import { StartupFollowupDeliveryJournal } from './startup-followup-delivery-store'
 import { runStartupFollowupDelivery } from './startup-followup-delivery-runner'
 import type { StartupFollowupDeliveryRecord } from './startup-followup-delivery'
 import type { CreateWorktreeResult } from '../../shared/worktree/create-types'
@@ -37,11 +38,19 @@ import { provisionWorktreeTerminals } from './runtime-worktree-terminal-provisio
 import { waitForTraeStartupComposer } from './runtime-trae-startup-composer'
 
 export class OrcaRuntimeWithActivateManagedWorktree extends OrcaRuntimeWithListManagedWorktrees {
-  private readonly startupFollowupDeliveries = new StartupFollowupDeliveryRecords()
+  private readonly startupFollowupJournal = new StartupFollowupDeliveryJournal(this.runtimeId)
+  private readonly startupFollowupDeliveries = new StartupFollowupDeliveryRecords({
+    onFinish: (record) => this.startupFollowupJournal.persist(record)
+  })
 
-  /** Latest startup follow-up delivery record for a handle, or null. Read-only. */
+  /** Latest startup follow-up delivery record for a handle, or null. Read-only.
+   *  Falls back to the durable store so a record survives a runtime restart
+   *  (issue #498); persisted entries carry the producing runtimeId/appVersion. */
   getStartupFollowupDelivery(handle: string): StartupFollowupDeliveryRecord | null {
-    return this.startupFollowupDeliveries.latestForHandle(handle)
+    const memory = this.startupFollowupDeliveries.latestForHandle(handle)
+    return memory
+      ? this.startupFollowupJournal.stamp(memory)
+      : this.startupFollowupJournal.latestForHandle(handle)
   }
 
   async activateManagedWorktree(
