@@ -354,6 +354,18 @@ class LiveRunnerCase(unittest.TestCase):
         self.assertEqual(len(tools), 1)
         self.assertEqual(tools[0]['tool'], 'exec')
 
+    def test_report_carries_launch_mode_summary(self):
+        report = self.run_batch()
+        summary = report['summary']['launchModeSummary']
+        self.assertIn('launchModeSummary', report)
+        self.assertIsInstance(summary, dict)
+        self.assertEqual(report['summary']['launchModeSummary'],
+                         report['launchModeSummary'])
+        unknown = summary.get('unknown')
+        self.assertIsNotNone(unknown)
+        self.assertIsNone(unknown['tokens']['worker']['total'])
+        self.assertEqual(unknown['tokens']['worker']['status'], 'unknown')
+
     def test_default_and_missing_policy_are_read_only(self):
         self.assertEqual(self.run_batch()['draftWorthy'], 1)
         del self.config['efficiency']['policy']
@@ -546,6 +558,155 @@ class LongSessionsReportTests(unittest.TestCase):
         self.assertEqual(live._long_sessions([{'task': {},
                                                'efficiencyDetections': {}}]),
                          [])
+
+
+class LaunchModeSummaryTests(unittest.TestCase):
+    """#527: live report groups duration, first acceptance and tokens by launchMode."""
+
+    def _row(self, task_key, attempts):
+        return {'task': {'taskKey': task_key},
+                'analysis': {'attempts': attempts}}
+
+    def _attempt(self, aid, mode, final_state, *, duration=None, tokens=None,
+                 origin='pi', role=None, worker=None, mentor=None):
+        dimensions = {}
+        if tokens is not None:
+            dimensions['tokens_cost'] = tokens
+        return {
+            'attemptId': aid, 'launchMode': mode, 'finalState': final_state,
+            'origin': origin, 'role': role, 'workerAgent': worker,
+            'mentorAgent': mentor, 'developmentDurationMs': duration,
+            'dimensions': dimensions,
+        }
+
+    def test_grouped_duration_acceptance_and_role_tokens(self):
+        rows = [
+            self._row('task-a', [
+                self._attempt('a1', 'single', 'Accepted', duration=1000,
+                              tokens={'status': 'observed',
+                                      'totals': {'recorded': 100, 'estimated': 0,
+                                                 'unattributed': 0, 'unrecorded': 0}}),
+                self._attempt('a2', 'single', 'Rejected', duration=3000,
+                              tokens={'status': 'unknown', 'totals': {}}),
+            ]),
+            self._row('task-b', [
+                self._attempt('b1', 'mentored', 'Accepted', duration=2000,
+                              tokens={'status': 'observed',
+                                      'totals': {'recorded': 50, 'estimated': 0,
+                                                 'unattributed': 0, 'unrecorded': 0}},
+                              origin='pi', role='worker', worker='pi', mentor='codex'),
+                self._attempt('b2', 'mentored', None, origin='codex', role='mentor',
+                              tokens={'status': 'observed',
+                                      'totals': {'recorded': 70, 'estimated': 0,
+                                                 'unattributed': 0, 'unrecorded': 0}},
+                              worker='pi', mentor='codex'),
+            ]),
+            self._row('task-c', [
+                self._attempt('c1', 'unknown', 'Failed',
+                              tokens={'status': 'unknown', 'totals': {}}),
+            ]),
+        ]
+        summary = live._launch_mode_summary(rows)
+        single = summary['single']
+        self.assertEqual(single['attemptCount'], 2)
+        self.assertEqual(single['taskCount'], 1)
+        self.assertEqual(single['pureDevelopment']['totalMs'], 4000)
+        self.assertEqual(single['pureDevelopment']['averageMs'], 2000.0)
+        # Per-task first acceptance: task-a's first attempt was Accepted.
+        self.assertEqual(single['firstAcceptanceRate'], 1.0)
+        self.assertEqual(single['firstAcceptance']['accepted'], 1)
+        self.assertEqual(single['firstAcceptance']['rejected'], 0)
+        self.assertEqual(single['degradedCount'], 0)
+        self.assertEqual(single['tokens']['worker']['recorded'], 100)
+        self.assertEqual(single['tokens']['worker']['total'], 100)
+        self.assertEqual(single['tokens']['status'], 'partial')
+        self.assertEqual(single['tokens']['mentor']['status'], 'unknown')
+        self.assertIsNone(single['tokens']['mentor']['total'])
+        self.assertIsNone(single['tokens']['mentor']['recorded'])
+
+        mentored = summary['mentored']
+        self.assertEqual(mentored['firstAcceptanceRate'], 1.0)
+        self.assertEqual(mentored['pureDevelopmentMs'], 2000)
+        self.assertEqual(mentored['degradedCount'], 0)
+        self.assertEqual(mentored['tokens']['worker']['recorded'], 50)
+        self.assertEqual(mentored['tokens']['mentor']['recorded'], 70)
+
+        unknown = summary['unknown']
+        self.assertEqual(unknown['firstAcceptance']['failed'], 1)
+        self.assertIsNone(unknown['firstAcceptanceRate'])
+        self.assertIsNone(unknown['pureDevelopmentMs'])
+        self.assertEqual(unknown['pureDevelopment']['status'], 'unknown')
+        self.assertIsNone(unknown['tokens']['worker']['recorded'])
+        self.assertIsNone(unknown['tokens']['worker']['total'])
+        self.assertEqual(unknown['tokens']['status'], 'unknown')
+
+    def test_first_acceptance_is_per_task_and_degraded_count_is_explicit(self):
+        rows = [
+            self._row('task-a', [
+                self._attempt('a1', 'single', 'Rejected', duration=1000),
+                self._attempt('a2', 'single', 'Accepted', duration=2000),
+            ]),
+            self._row('task-b', [
+                {'attemptId': 'b1', 'launchMode': 'single',
+                 'finalState': 'Accepted', 'degradedToSingle': True,
+                 'origin': 'pi', 'developmentDurationMs': 3000,
+                 'dimensions': {}},
+            ]),
+            self._row('task-c', [
+                {'attemptId': 'c1', 'launchMode': 'mentored',
+                 'finalState': 'Accepted', 'degradedToSingle': True,
+                 'origin': 'pi', 'dimensions': {}},
+            ]),
+        ]
+        summary = live._launch_mode_summary(rows)
+        single = summary['single']
+        # task-a's first attempt was Rejected (retry Accepted must not count);
+        # task-b's first attempt was Accepted, so 1 accepted / 2 reviewed.
+        self.assertEqual(single['firstAcceptance']['reviewed'], 2)
+        self.assertEqual(single['firstAcceptance']['accepted'], 1)
+        self.assertEqual(single['firstAcceptance']['rejected'], 1)
+        self.assertEqual(single['firstAcceptanceRate'], 0.5)
+        self.assertEqual(single['degradedCount'], 1)
+        self.assertEqual(single['attemptCount'], 3)
+        mentored = summary['mentored']
+        self.assertEqual(mentored['firstAcceptanceRate'], 1.0)
+        self.assertEqual(mentored['degradedCount'], 1)
+
+    def test_single_token_status_observed_only_when_all_attempts_observed(self):
+        observed_tokens = {'status': 'observed', 'totals': {
+            'recorded': 40, 'estimated': 0, 'unattributed': 0, 'unrecorded': 0}}
+        rows = [self._row('task-s', [
+            self._attempt('s1', 'single', 'Accepted', duration=1000,
+                          tokens=observed_tokens),
+            self._attempt('s2', 'single', 'Accepted', duration=2000,
+                          tokens=observed_tokens),
+        ])]
+        summary = live._launch_mode_summary(rows)
+        single = summary['single']
+        self.assertEqual(single['tokens']['status'], 'observed')
+        self.assertEqual(single['tokens']['worker']['status'], 'observed')
+        self.assertEqual(single['tokens']['worker']['total'], 80)
+        # One missing usage attempt makes the single-mode status partial.
+        rows[0]['analysis']['attempts'].append(
+            self._attempt('s3', 'single', 'Accepted', duration=3000,
+                          tokens={'status': 'unknown', 'totals': {}}))
+        partial = live._launch_mode_summary(rows)['single']
+        self.assertEqual(partial['tokens']['status'], 'partial')
+        self.assertEqual(partial['tokens']['worker']['status'], 'partial')
+
+    def test_unrecorded_tokens_never_become_zero(self):
+        rows = [self._row('task-d', [
+            self._attempt('d1', 'mentored', 'ReadyForReview', duration=500,
+                          tokens={'status': 'unknown', 'totals': {
+                              'recorded': 0, 'estimated': 0,
+                              'unattributed': 0, 'unrecorded': 0}}),
+        ])]
+        summary = live._launch_mode_summary(rows)
+        mentored = summary['mentored']
+        self.assertEqual(mentored['firstAcceptance']['pending'], 1)
+        self.assertEqual(mentored['tokens']['status'], 'unknown')
+        self.assertIsNone(mentored['tokens']['worker']['total'])
+        self.assertIsNone(mentored['tokens']['mentor']['total'])
 
 
 class LongSessionAggregationTests(unittest.TestCase):

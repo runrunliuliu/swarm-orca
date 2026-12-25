@@ -122,6 +122,19 @@ LAUNCH_STATUSES = frozenset({'started', 'unconfirmed', 'unknown', 'failed',
 # operator grant that additionally permits paired Worker/Mentor launches.
 LAUNCH_MODES = frozenset({'single', 'mentored'})
 
+# Issue #527: after this many consecutive mentored launch/communication
+# failures the policy falls back to single instead of consuming more starts
+# on a broken pair. Configurable via authorization scope
+# ``mentoredFailureThreshold`` or plan authorization ``mentored.failureThreshold``.
+DEFAULT_MENTORED_FAILURE_THRESHOLD = 2
+MENTORED_FALLBACK_REASON = 'mentored_circuit_open'
+MENTORED_DEGRADATION_REASONS = frozenset({
+    MENTORED_FALLBACK_REASON,
+    'mentor_unavailable_fallback_single',
+    'explicit_candidate_forces_single',
+    'authorization_single_grant',
+})
+
 
 class SchedulerError(ValueError):
     """A refused scheduler operation; ``code`` is the stable refusal name."""
@@ -221,6 +234,9 @@ def _normalize_scope(value):
                     'authorization_scope_invalid', pool_id)
             _integer(limit, 'authorization_scope_invalid', minimum=1)
         normalized['poolConcurrency'] = dict(concurrency)
+    if 'mentoredFailureThreshold' in value:
+        normalized['mentoredFailureThreshold'] = _integer(
+            value['mentoredFailureThreshold'], 'authorization_scope_invalid', minimum=1)
     return normalized
 
 
@@ -331,7 +347,8 @@ def build_launch_request(authorization, recommended, issue, attempt_id):
     # anything else degrades to the single launch the worker candidate already
     # describes, never to an unauthorized pair. A grant alone never promotes
     # an item the plan left unmarked.
-    launch_mode = ('mentored' if recommended.get('launchMode') == 'mentored'
+    planned_mode = recommended.get('launchMode')
+    launch_mode = ('mentored' if planned_mode == 'mentored'
                    and authorization['launchMode'] == 'mentored' else 'single')
     mentor = recommended.get('mentor')
     if launch_mode == 'mentored':
@@ -339,6 +356,23 @@ def build_launch_request(authorization, recommended, issue, attempt_id):
                 and all(isinstance(mentor.get(key), str) and mentor[key].strip()
                         for key in planner.CANDIDATE_FIELDS),
                 'mentor_candidate_invalid')
+    # Issue #527: keep the planned/actual shape, dual pools and any explicit
+    # degradation decision on the request so both stores can record it.
+    degraded = False
+    degradation_reason = None
+    if planned_mode == 'mentored' and authorization['launchMode'] != 'mentored':
+        degraded = True
+        degradation_reason = 'authorization_single_grant'
+    elif planned_mode == 'single':
+        reason_code = ((recommended.get('launchModeReason') or {})
+                       .get('code') if isinstance(recommended.get('launchModeReason'), dict)
+                       else None)
+        if reason_code in MENTORED_DEGRADATION_REASONS:
+            degraded = True
+            degradation_reason = reason_code
+    planned_mentor = mentor if isinstance(mentor, dict) \
+        else (recommended.get('plannedMentor')
+              if isinstance(recommended.get('plannedMentor'), dict) else None)
     return {
         'attemptId': attempt_id,
         'taskKey': lifecycle.task_key(authorization['repo'],
@@ -360,6 +394,12 @@ def build_launch_request(authorization, recommended, issue, attempt_id):
         **({'goal': recommended['goal']}
            if isinstance(recommended.get('goal'), dict) else {}),
         'launchMode': launch_mode,
+        'workerPool': recommended.get('poolId'),
+        'mentorPool': (planned_mentor or {}).get('poolId'),
+        'degradedToSingle': degraded,
+        'degradationReason': degradation_reason,
+        'workerAgent': recommended.get('agent'),
+        'mentorAgent': (planned_mentor or {}).get('agent'),
         **({'mentor': {key: mentor[key] for key in planner.CANDIDATE_FIELDS}}
            if launch_mode == 'mentored' and isinstance(mentor, dict) else {}),
         'authorizationVersion': authorization.get('version'),
@@ -418,6 +458,25 @@ def _plan_summary(plan):
     return {'status': plan.get('status'), 'launchable': plan.get('launchable'),
             'recommended': plan.get('recommended'),
             'reasons': plan.get('reasons'), 'concurrency': plan.get('concurrency')}
+
+
+def _mentored_failure_threshold(snapshot_auth, scope):
+    """Configured consecutive-failure threshold for mentored fallback."""
+    values = []
+    if isinstance(scope, dict):
+        values.append(scope.get('mentoredFailureThreshold'))
+        values.append(scope.get('mentoredFailureLimit'))
+    if isinstance(snapshot_auth, dict):
+        values.append(snapshot_auth.get('mentoredFailureThreshold'))
+        values.append(snapshot_auth.get('mentoredFailureLimit'))
+        mentored = snapshot_auth.get('mentored')
+        if isinstance(mentored, dict):
+            values.append(mentored.get('failureThreshold'))
+            values.append(mentored.get('maxConsecutiveFailures'))
+    for value in values:
+        if type(value) is int and value >= 1:
+            return value
+    return DEFAULT_MENTORED_FAILURE_THRESHOLD
 
 
 def _pool_scope(scope, pool, pool_id=None):
@@ -1168,6 +1227,76 @@ class SchedulerStore:
             launches.append({'clientMutationId': row['attemptId'], 'terminalHandle': handle})
         return {'poolId': pool_id, 'launches': launches}
 
+    def _mentored_failure_streak(self, connection, auth_id=None):
+        """Consecutive latest mentored attempts that failed launch/pair setup.
+
+        Counted failures are a degraded mentor receipt or a startup-stage
+        failure (Unconfirmed/Failed with ever_started == 0). Rejected means
+        the pair ran through review and resets the streak; Cancelled is a
+        manual stop and is ignored. Scoped to the current authorization's
+        auth_id, so a fresh explicit mentored grant starts from a clean streak.
+        """
+        if auth_id is None:
+            return 0, None
+        count = 0
+        last_reason = None
+        for row in connection.execute(
+                'SELECT * FROM attempts WHERE auth_id = ? ORDER BY rowid DESC',
+                (auth_id,)):
+            request = _load(row['request']) or {}
+            if request.get('launchMode') != 'mentored':
+                continue
+            state = row['state']
+            if state == 'Cancelled':
+                # Manual cancellation is not a mentored startup/comm failure.
+                continue
+            if state == 'Rejected':
+                # The pair ran through review; a rejection is not a launch
+                # failure and breaks the consecutive-launch-failure streak.
+                break
+            worktree = _load(row['worktree']) or {}
+            mentor = worktree.get('mentor') if isinstance(worktree, dict) else None
+            mentor_status = mentor.get('status') if isinstance(mentor, dict) else None
+            if mentor_status == 'degraded':
+                count += 1
+                last_reason = mentor.get('reason') or row['last_reason'] \
+                    or 'mentor_degraded'
+                continue
+            if mentor_status == 'active':
+                break
+            if state in ('Unconfirmed', 'Failed'):
+                if not bool(row['ever_started']):
+                    count += 1
+                    last_reason = row['last_reason'] or row['launch_reason'] or state
+                    continue
+                break
+            if state in ('Running', 'Validating', 'ReadyForReview', 'Accepted'):
+                break
+            # Reserved/Starting/Reconciling/Blocked/ManualTakeover: neither a
+            # proven launch/communication failure nor proof the pair works.
+        return count, last_reason
+
+    def _record_mentored_fallback(self, auth, fallback, *, at):
+        if not isinstance(fallback, dict) or fallback.get('active') is not True:
+            return None
+        with self._transaction(write=True) as connection:
+            for row in connection.execute(
+                    "SELECT detail FROM events WHERE kind = 'mentored-fallback' "
+                    'ORDER BY seq DESC LIMIT 20'):
+                detail = _load(row['detail']) or {}
+                if (detail.get('authId') == auth['authId']
+                        and detail.get('reason') == fallback.get('reason')
+                        and detail.get('consecutiveFailures')
+                        == fallback.get('consecutiveFailures')):
+                    return None
+            self._event(connection, 'mentored-fallback', at=at,
+                        authId=auth['authId'], reason=fallback.get('reason'),
+                        consecutiveFailures=fallback.get('consecutiveFailures'),
+                        threshold=fallback.get('threshold'),
+                        lastReason=fallback.get('lastReason'),
+                        detail=fallback.get('detail'))
+            return fallback
+
     def planning_policy(self, snapshot_auth, *, blocked=False, retry_authorized=False,
                         runtime_id=None):
         with self._transaction() as connection:
@@ -1200,7 +1329,24 @@ class SchedulerStore:
                     capacity['reason'] = 'in_flight_unattributed'
             policy = authorization_policy(snapshot_auth, attempts, repo=snapshot_auth.get('repo'),
                                           retry_authorized=retry_authorized)
-            return {**policy, 'schedulerCapacity': capacity, 'parallelConstraint': constraint}
+            policy.pop('mentoredFallback', None)
+            fallback = None
+            if auth is not None and isinstance(snapshot_auth.get('mentored'), dict):
+                threshold = _mentored_failure_threshold(snapshot_auth, scope)
+                streak, last_reason = self._mentored_failure_streak(
+                    connection, auth_id=auth['auth_id'])
+                if streak >= threshold:
+                    fallback = {
+                        'active': True, 'reason': MENTORED_FALLBACK_REASON,
+                        'consecutiveFailures': streak, 'threshold': threshold,
+                        'lastReason': last_reason,
+                        'detail': {'consecutiveFailures': streak,
+                                   'threshold': threshold,
+                                   'lastReason': last_reason},
+                    }
+            return {**policy, 'schedulerCapacity': capacity,
+                    'parallelConstraint': constraint,
+                    **({'mentoredFallback': fallback} if fallback else {})}
 
     def _check_capacity(self, connection, auth, pool_id, limits, at, *,
                         pool_snapshot=None, max_age=None):
@@ -1953,12 +2099,22 @@ class SchedulerStore:
              if key in recommended}
             if recommended.get('poolId') else None
         )
+        mentor = recommended.get('mentor') if isinstance(recommended.get('mentor'), dict) else {}
+        reason_code = ((recommended.get('launchModeReason') or {}).get('code')
+                       if isinstance(recommended.get('launchModeReason'), dict) else None)
         lifecycle.ensure_task_attempt(
             self.state_dir, ref, task, {
                 'origin': 'auto_refill',
                 'runtimeId': auth['runtimeId'],
                 'recommendation': recommendation,
                 'explicitCandidate': recommended.get('selection') == 'explicit',
+                'launchMode': recommended.get('launchMode') or auth.get('launchMode') or 'unknown',
+                'workerPool': recommended.get('poolId'),
+                'mentorPool': mentor.get('poolId'),
+                'degradedToSingle': reason_code in MENTORED_DEGRADATION_REASONS,
+                'degradationReason': reason_code if reason_code in MENTORED_DEGRADATION_REASONS else None,
+                'workerAgent': recommended.get('agent'),
+                'mentorAgent': mentor.get('agent'),
             }, at=at)
         return lifecycle.record_snapshot(
             self.state_dir, ref, phase, pool_snapshot, at=at, if_absent=if_absent)
@@ -2246,6 +2402,9 @@ class SchedulerStore:
                 fresh.get('dependencyStates'), cached_states)
         plan = planner.build_plan(plan_snapshot,
                                   goals=goals_doc, goals_error=goals_error)
+        fallback = policy.get('mentoredFallback')
+        if isinstance(fallback, dict) and fallback.get('active') is True:
+            self._record_mentored_fallback(auth, fallback, at=at)
         self._evaluate_plan_stops(plan, at=at)
         recommended = plan.get('recommended')
         pool_id = (recommended['poolId'] if isinstance(recommended, dict)

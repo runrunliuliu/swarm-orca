@@ -415,6 +415,28 @@ def _attempt_signature(attempt):
     return lifecycle.digest(lifecycle.canonical(body))
 
 
+def _development_duration_ms(steps):
+    """Pure development span: Starting -> development completion (Validating).
+
+    Review/validation waits outside that interval are excluded; missing either
+    transition stays None rather than inventing a duration.
+    """
+    started = completed = None
+    for step in steps:
+        if step.get('kind') != 'transition':
+            continue
+        at = step.get('at')
+        if not _number(at):
+            continue
+        if step.get('to') == 'Starting' and started is None:
+            started = at
+        elif step.get('to') == 'Validating' and completed is None:
+            completed = at
+    if started is None or completed is None or completed < started:
+        return None
+    return int(completed - started)
+
+
 def analyze_attempt(attempt):
     """One attempt's dimension report; facts and inference stay separate."""
     attempt_id = attempt.get('attemptId')
@@ -476,10 +498,29 @@ def analyze_attempt(attempt):
     gaps.extend({'kind': 'token_gap', 'attemptId': attempt_id, 'detail': row}
                 for row in tokens_report['gaps'])
 
+    role = attempt.get('role')
+    if role not in ('worker', 'mentor'):
+        role = None
+        for step in steps:
+            detail = step.get('detail') or {}
+            candidate = detail.get('role') or detail.get('agentRole')
+            if candidate in ('worker', 'mentor'):
+                role = candidate
+                break
     return {
         'attemptId': attempt_id,
         'origin': attempt.get('origin'),
         'finalState': attempt.get('finalState'),
+        'launchMode': attempt.get('launchMode'),
+        'workerPool': attempt.get('workerPool'),
+        'mentorPool': attempt.get('mentorPool'),
+        'degradedToSingle': attempt.get('degradedToSingle') is True,
+        'degradationReason': attempt.get('degradationReason'),
+        'workerAgent': attempt.get('workerAgent'),
+        'mentorAgent': attempt.get('mentorAgent'),
+        'role': role or ('worker' if attempt.get('launchMode') in ('single', 'mentored')
+                         else None),
+        'developmentDurationMs': _development_duration_ms(steps),
         'stepCount': len(steps),
         'dimensions': {
             'time': time_report,

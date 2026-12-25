@@ -143,12 +143,26 @@ def normalize_step(value, index):
 
 def normalize_attempt(value, index):
     require(isinstance(value, dict), 'trace_attempt_invalid', index)
+    launch_mode = _text_or_none(value.get('launchMode'))
+    if launch_mode not in ('single', 'mentored', 'unknown'):
+        launch_mode = None
+    degraded = value.get('degradedToSingle')
     attempt = {
         'attemptId': value.get('attemptId'),
         'origin': _text_or_none(value.get('origin')),
         'runtimeId': _text_or_none(value.get('runtimeId')),
         'baselineSha': _text_or_none(value.get('baselineSha')),
         'finalState': _text_or_none(value.get('finalState')),
+        # Issue #527: launch shape and dual-pool/degradation metadata. Older
+        # traces without these keys normalize to honest None/False defaults.
+        'launchMode': launch_mode,
+        'workerPool': _text_or_none(value.get('workerPool')),
+        'mentorPool': _text_or_none(value.get('mentorPool')),
+        'degradedToSingle': degraded if isinstance(degraded, bool) else False,
+        'degradationReason': _text_or_none(value.get('degradationReason')),
+        'workerAgent': _text_or_none(value.get('workerAgent')),
+        'mentorAgent': _text_or_none(value.get('mentorAgent')),
+        'role': _text_or_none(value.get('role')),
         'steps': [],
         'recovery': [],
         'humanInterventions': value.get('humanInterventions'),

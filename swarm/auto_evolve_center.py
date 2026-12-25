@@ -819,12 +819,14 @@ def _item_display(entry):
     if not isinstance(duration, (int, float)) and isinstance(started, (int, float)) \
             and isinstance(ended, (int, float)):
         duration = (ended - started) / 1000
+    launch = ops.launch_fields(entry)
     return {
         'project': _project_label(entry.get('repo'), entry.get('providerIdentity')),
         'issueUrl': entry.get('issueUrl') or '',
         'poolId': row.get('poolId') or recommendation.get('poolId') or '',
         'agent': request.get('agent') or recommendation.get('agent') or '',
         'modelId': request.get('modelId') or recommendation.get('modelId') or '',
+        **launch,
         'startedAt': started if isinstance(started, (int, float)) else None,
         'activityAt': max(activity) if activity else None,
         'durationMs': int(duration * 1000) if isinstance(duration, (int, float)) else None,
@@ -976,6 +978,7 @@ def _run_summary(auth, status, project, pool_admissions, document):
     paused = run_stop or (available == 0 and bool(stopped_pools.intersection(pool_admissions)))
     run = {
         **{key: auth[key] for key in ('repo', 'grantedAt', 'startsUsed', 'maxStarts', 'deadlineAt')},
+        'launchMode': auth.get('launchMode') or 'unknown',
         'project': project,
         'paused': paused,
         'policyBlocked': bool(stops),
