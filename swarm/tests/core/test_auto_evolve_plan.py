@@ -766,6 +766,7 @@ class LiveEntryTests(unittest.TestCase):
         self.assertEqual(calls[0]['goalsVersion'], 7)
         self.assertEqual(snapshot['issues'][0]['goalJudgement'], {
             'goalId': None, 'reason': 'no material goal',
+            'taskTier': None, 'tierReason': None,
             'judgedAt': NOW + 1000, 'goalsVersion': 7})
         self.assertEqual(snapshot['issues'][1]['goalJudgement']['goalId'], 'g-speed')
         for row in snapshot['issues'][2:]:
@@ -924,6 +925,170 @@ class LiveEntryTests(unittest.TestCase):
         self.assertEqual(budgeted['goalJudge']['calls'], 1)
         self.assertTrue(budgeted['goalJudge']['budgetExhausted'])
         self.assertEqual(budgeted['issues'][1]['goalJudgeSkipped'], 'budget_exhausted')
+
+    def _rank_answer(self, payload):
+        return {'order': [{'issue': row['issue'], 'reason': 'r'}
+                          for row in payload['candidates']]}
+
+    def _issue1_record(self):
+        return {'title': 'Issue 1', 'body': 'Acceptance:\n- done',
+                'labels': ['agent-ready']}
+
+    def _seed_old_judgement(self, record, *, goal_id='g-speed',
+                            reason='cached goal hit', goals_version=7,
+                            repo='id:repo-test'):
+        """A pre-#528 cache entry: valid goal hit, no taskTier key at all."""
+        import auto_evolve_goal_judge as goal_judge
+        key = goal_judge.content_key(record)
+        goal_judge.save_cache(self.root, {key: {
+            'goalId': goal_id, 'reason': reason,
+            'goalsVersion': goals_version, 'repo': repo,
+            'judgedAt': NOW - 5000}})
+        return key
+
+    def test_judge_task_tier_is_cached_and_reaches_dispatch_tier(self):
+        import auto_evolve_goal_judge as goal_judge
+        transport = FakeTransport(issues=self.issue_items(1))
+        goals = self.goals_doc()
+
+        def judge(payload):
+            if 'candidates' in payload:
+                return self._rank_answer(payload)
+            return {'goalId': 'g-speed', 'reason': 'serves speed',
+                    'taskTier': 'light', 'tierReason': 'single-file fix'}
+
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root, judge_config=judge)
+        judgement = snapshot['issues'][0]['goalJudgement']
+        self.assertEqual((judgement['taskTier'], judgement['tierReason']),
+                         ('light', 'single-file fix'))
+        key = goal_judge.content_key(self._issue1_record())
+        entry = goal_judge.load_cache(self.root)[key]
+        self.assertEqual((entry['taskTier'], entry['tierReason']),
+                         ('light', 'single-file fix'))
+        # The judge hint won the dispatch tier; the tiered quota re-read ran.
+        self.assertEqual(snapshot['dispatchTier']['tier'], 'light')
+        self.assertEqual(snapshot['dispatchTier']['source'], 'judge')
+        recommends = [params for method, params in transport.calls
+                      if method == 'agent.quota.recommend']
+        self.assertEqual(recommends[-1].get('taskTier'), 'light')
+        plan = planner.build_plan(snapshot, goals=goals)
+        self.assertEqual(plan['taskTier'], {
+            'tier': 'light', 'source': 'judge',
+            'reason': 'no_tier_label; judge: single-file fix'})
+
+        # A recorded tier means the next round reuses the cache, zero calls.
+        def must_not_run(payload):
+            raise AssertionError('tiered cache entry must be reused')
+
+        cached = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_050.0,
+            goals=goals, state_dir=self.root, judge_config=must_not_run)
+        self.assertEqual(cached['issues'][0]['goalJudgement']['taskTier'], 'light')
+        self.assertEqual(cached['goalJudge']['cached'], 1)
+        self.assertEqual(cached['goalJudge']['calls'], 0)
+        self.assertEqual(cached['dispatchTier']['source'], 'judge')
+
+    def test_old_cache_entry_without_tier_gets_one_budgeted_backfill(self):
+        import auto_evolve_goal_judge as goal_judge
+        transport = FakeTransport(issues=self.issue_items(1))
+        goals = self.goals_doc()
+        key = self._seed_old_judgement(self._issue1_record())
+        calls = []
+
+        def judge(payload):
+            calls.append(payload)
+            if 'candidates' in payload:
+                return self._rank_answer(payload)
+            return {'goalId': 'g-speed', 'reason': 'cached goal hit',
+                    'taskTier': 'standard', 'tierReason': 'ordinary fix'}
+
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root, judge_config=judge)
+        relevance = [payload for payload in calls if 'issue' in payload]
+        self.assertEqual(len(relevance), 1)
+        self.assertEqual(snapshot['goalJudge']['cached'], 1)
+        self.assertEqual(snapshot['goalJudge']['tierBackfill'],
+                         {'filled': 1, 'failed': 0, 'skipped': 0})
+        judgement = snapshot['issues'][0]['goalJudgement']
+        self.assertEqual(judgement['goalId'], 'g-speed')
+        self.assertEqual(judgement['taskTier'], 'standard')
+        entry = goal_judge.load_cache(self.root)[key]
+        self.assertIn('taskTier', entry)
+        self.assertEqual(entry['taskTier'], 'standard')
+        self.assertEqual(snapshot['dispatchTier']['source'], 'judge')
+
+        # A recorded tier decision — even standard — never re-judges.
+        def must_not_run(payload):
+            raise AssertionError('recorded tier must not re-judge')
+
+        again = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_050.0,
+            goals=goals, state_dir=self.root, judge_config=must_not_run)
+        self.assertEqual(again['goalJudge']['calls'], 0)
+        self.assertEqual(again['goalJudge']['tierBackfill']['filled'], 0)
+
+    def test_failed_backfill_keeps_cached_goal_judgement(self):
+        import auto_evolve_goal_judge as goal_judge
+        transport = FakeTransport(issues=self.issue_items(1))
+        goals = self.goals_doc()
+        key = self._seed_old_judgement(self._issue1_record())
+
+        def judge(payload):
+            if 'candidates' in payload:
+                return self._rank_answer(payload)
+            return {'goalId': None, 'reason': 'UNKNOWN: timeout'}
+
+        snapshot = self.entry.collect_snapshot(
+            self.live_args(), transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root, judge_config=judge)
+        self.assertEqual(snapshot['goalJudge']['tierBackfill']['failed'], 1)
+        row = snapshot['issues'][0]
+        # The cached goal answer survives; only the tier fill failed.
+        self.assertEqual(row['goalJudgement']['goalId'], 'g-speed')
+        self.assertEqual(row['goalJudgement']['reason'], 'cached goal hit')
+        self.assertIsNone(row['goalJudgement']['taskTier'])
+        self.assertNotIn('goalJudgeError', row)
+        self.assertIn('timeout', row['goalTierBackfill'])
+        # The old-format entry is untouched, so a later round may retry.
+        self.assertNotIn('taskTier', goal_judge.load_cache(self.root)[key])
+        self.assertEqual(snapshot['dispatchTier']['source'], 'default')
+
+    def test_backfill_respects_max_issues_budget(self):
+        import auto_evolve_goal_judge as goal_judge
+        transport = FakeTransport(issues=self.issue_items(1, 2))
+        goals = self.goals_doc()
+        record2 = {'title': 'Issue 2', 'body': 'Acceptance:\n- done',
+                   'labels': ['agent-ready']}
+        self._seed_old_judgement(record2)
+        script = (
+            'import json,sys; '
+            'p=json.load(sys.stdin); '
+            'print(json.dumps({"order": [{"issue": r["issue"], '
+            '"reason": "r"} for r in p["candidates"]]} '
+            'if "candidates" in p else '
+            '{"goalId": None, "reason": "no material goal", '
+            '"taskTier": "light", "tierReason": "small"}))'
+        )
+        args = self.live_args(
+            judge_command=[sys.executable, '-c', script],
+            judge_max_issues=1, judge_timeout_seconds=5,
+            judge_budget_seconds=60)
+        snapshot = self.entry.collect_snapshot(
+            args, transport, clock=lambda: 1_700_000_001.0,
+            goals=goals, state_dir=self.root)
+        self.assertEqual(snapshot['goalJudge']['calls'], 1)
+        self.assertEqual(snapshot['goalJudge']['tierBackfill']['skipped'], 1)
+        row2 = snapshot['issues'][1]
+        self.assertEqual(row2['goalJudgement']['reason'], 'cached goal hit')
+        self.assertIsNone(row2['goalJudgement']['taskTier'])
+        self.assertEqual(row2['goalTierBackfill'], 'max_issues')
+        self.assertNotIn('goalJudgeSkipped', row2)
+        # Issue 2's cache entry is still old-format for a later retry.
+        key2 = goal_judge.content_key(record2)
+        self.assertNotIn('taskTier', goal_judge.load_cache(self.root)[key2])
 
     def test_slow_judge_refreshes_time_and_stale_quota(self):
         first_quota = quota(decidedAt=NOW - 1000)

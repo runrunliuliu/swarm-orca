@@ -353,6 +353,70 @@ class ResolveDispatchTests(unittest.TestCase):
         self.assertEqual((decision['tier'], decision['source']), ('heavy', 'reclassify'))
 
 
+class JudgeTierTests(unittest.TestCase):
+    """resolve_dispatch judge-cache tier source and priority (issue #528)."""
+
+    ISSUE = {'number': 528, 'title': 't', 'body': 'b', 'labels': []}
+
+    def judgement(self, tier='light', reason='small fix'):
+        return {'goalId': None, 'reason': 'no goal', 'taskTier': tier,
+                'tierReason': reason, 'judgedAt': 1, 'goalsVersion': 3}
+
+    def verdict_entry(self, **overrides):
+        base = {'tier': 'heavy', 'reason': 'r',
+                'inputDigest': task_tier.classification_digest(self.ISSUE)}
+        base.update(overrides)
+        return base
+
+    def test_judge_tier_is_the_source_after_label_and_verdict(self):
+        issue = dict(self.ISSUE, goalJudgement=self.judgement())
+        decision = task_tier.resolve_dispatch(issue, None)
+        self.assertEqual((decision['tier'], decision['source']),
+                         ('light', 'judge'))
+        self.assertIn('judge: small fix', decision['reason'])
+
+    def test_label_and_fresh_verdict_beat_judge(self):
+        labeled = dict(self.ISSUE, labels=['task-tier:heavy'],
+                       goalJudgement=self.judgement('light'))
+        decision = task_tier.resolve_dispatch(labeled, None)
+        self.assertEqual((decision['tier'], decision['source']),
+                         ('heavy', 'label'))
+        issue = dict(self.ISSUE, goalJudgement=self.judgement('light'))
+        decision = task_tier.resolve_dispatch(issue, self.verdict_entry())
+        self.assertEqual((decision['tier'], decision['source']),
+                         ('heavy', 'reclassify'))
+
+    def test_stale_verdict_and_insufficient_fall_through_to_judge(self):
+        issue = dict(self.ISSUE, goalJudgement=self.judgement('heavy'))
+        decision = task_tier.resolve_dispatch(
+            issue, self.verdict_entry(inputDigest='bogus'))
+        self.assertEqual((decision['tier'], decision['source']),
+                         ('heavy', 'judge'))
+        self.assertIn('stale_verdict', decision['reason'])
+        decision = task_tier.resolve_dispatch(
+            issue, self.verdict_entry(insufficient=True, tier=None))
+        self.assertEqual((decision['tier'], decision['source']),
+                         ('heavy', 'judge'))
+
+    def test_invalid_or_missing_judge_tier_stays_default(self):
+        for judgement in (None, 'x', {'taskTier': 'enormous'},
+                          {'taskTier': None}, {'taskTier': 3}):
+            with self.subTest(judgement=judgement):
+                issue = dict(self.ISSUE)
+                if judgement is not None:
+                    issue['goalJudgement'] = judgement
+                decision = task_tier.resolve_dispatch(issue, None)
+                self.assertEqual((decision['tier'], decision['source']),
+                                 ('standard', 'default'))
+
+    def test_bad_tier_reason_does_not_void_a_valid_tier(self):
+        issue = dict(self.ISSUE, goalJudgement={
+            'taskTier': 'light', 'tierReason': 9})
+        decision = task_tier.resolve_dispatch(issue, None)
+        self.assertEqual((decision['tier'], decision['source']),
+                         ('light', 'judge'))
+
+
 class PhaseOneSamplesTests(unittest.TestCase):
     """Fixed #257-style samples: same issue, different dispatch scope (#260)."""
 

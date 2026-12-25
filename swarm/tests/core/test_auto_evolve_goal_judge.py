@@ -74,7 +74,42 @@ class RelevanceAdapterProtocolTests(unittest.TestCase):
         with mock.patch.object(goal_judge.subprocess, 'run', side_effect=fake_run):
             result = goal_judge.judge_payload(PAYLOAD, args())
         self.assertEqual(result, {'goalId': 'g-speed',
-                                  'reason': 'Speeds up the scheduler'})
+                                  'reason': 'Speeds up the scheduler',
+                                  'taskTier': None, 'tierReason': None})
+
+    def test_task_tier_side_output_is_parsed_and_fail_closed(self):
+        # Issue #528: a valid tier rides the same answer; a missing or
+        # out-of-contract one degrades to None without failing the goal hit.
+        answers = (
+            ({'goalId': 'g-speed', 'reason': 'speeds ticks',
+              'taskTier': ' Heavy ', 'tierReason': 'cross-env migration'},
+             {'goalId': 'g-speed', 'reason': 'speeds ticks',
+              'taskTier': 'heavy', 'tierReason': 'cross-env migration'}),
+            ({'goalId': 'g-speed', 'reason': 'speeds ticks',
+              'taskTier': 'enormous', 'tierReason': 'bad tier'},
+             {'goalId': 'g-speed', 'reason': 'speeds ticks',
+              'taskTier': None, 'tierReason': None}),
+            ({'goalId': 'g-speed', 'reason': 'speeds ticks',
+              'taskTier': 'light', 'tierReason': 42},
+             {'goalId': 'g-speed', 'reason': 'speeds ticks',
+              'taskTier': 'light', 'tierReason': None}),
+            ({'goalId': 'g-speed', 'reason': 'speeds ticks'},
+             {'goalId': 'g-speed', 'reason': 'speeds ticks',
+              'taskTier': None, 'tierReason': None}),
+        )
+        for answer, expected in answers:
+            with self.subTest(answer=answer):
+                text = json.dumps(answer)
+
+                def fake_run(argv, **kwargs):
+                    Path(kwargs['cwd'], 'judgement.json').write_text(text)
+                    return subprocess.CompletedProcess(argv, 0, stdout='', stderr='')
+
+                with mock.patch.object(goal_judge.subprocess, 'run',
+                                       side_effect=fake_run):
+                    result = goal_judge.judge_payload(PAYLOAD, args())
+                self.assertEqual(result, expected)
+                self.assertFalse(goal_judge.is_unknown(result))
 
     def test_agy_uses_read_only_print_error_before_model_call(self):
         captured = {}
@@ -88,7 +123,8 @@ class RelevanceAdapterProtocolTests(unittest.TestCase):
 
         with mock.patch.object(goal_judge.subprocess, 'run', side_effect=fake_run):
             result = goal_judge.judge_payload(PAYLOAD, args(agent='agy'))
-        self.assertEqual(result, {'goalId': None, 'reason': 'no material goal'})
+        self.assertEqual(result, {'goalId': None, 'reason': 'no material goal',
+                                  'taskTier': None, 'tierReason': None})
         self.assertIn('--sandbox', captured['argv'])
         self.assertIn('--print', captured['argv'])
 
@@ -148,7 +184,8 @@ class RelevanceAdapterProtocolTests(unittest.TestCase):
             self.assertEqual(goal_judge.main(['relevance', '--live']), 0)
         result = json.loads(out.getvalue())
         self.assertEqual(result, {'goalId': 'g-docs',
-                                  'reason': 'Advances docs goal'})
+                                  'reason': 'Advances docs goal',
+                                  'taskTier': None, 'tierReason': None})
         self.assertFalse(goal_judge.is_unknown(result))
 
 

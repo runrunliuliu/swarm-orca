@@ -243,7 +243,9 @@ def task_tier_decision(issue_record, config):
     recorded digest no longer matches the frozen issue is stale and ignored:
     the dispatch then falls back to ``standard`` with the reason recorded —
     unless the issue's own label already decided, which a stale verdict can
-    never override.
+    never override. When neither label nor verdict yields a tier, the
+    ``goals.judge`` ``taskTier`` annotation cached on the snapshot issue is
+    the next source (issue #528), recorded as ``source: 'judge'``.
     """
     return task_tier.resolve_dispatch(issue_record, task_tier.verdicts_entry(config, issue_record))
 

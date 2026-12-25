@@ -506,6 +506,37 @@ class TickTests(LifecycleCase):
         self.assertEqual(attempt['request']['goal']['rankingSource'], 'agent')
         self.assertEqual(attempt['request']['goal']['version'], 1)
 
+    def test_judge_task_tier_binds_dispatch_and_ledger(self):
+        # #528: the judge's optional taskTier rides the cached goalJudgement
+        # into the dispatch-tier decision (source 'judge') with no extra
+        # LLM call — one relevance call covers goalId and tier.
+        self.authorize(starts=1)
+        tick.goals_module.save(
+            self.state,
+            [{'id': 'g1', 'title': 'Speed', 'priority': 'P0', 'match': {}}],
+            at=self.at, repo=self.auth['repo'])
+        self.fake.quota['taskTier'] = 'heavy'
+        judge_calls = []
+
+        def judge(payload):
+            if 'candidates' in payload:
+                return {'order': [{'issue': row['issue'], 'reason': 'r'}
+                                  for row in payload['candidates']]}
+            judge_calls.append(payload)
+            return {'goalId': 'g1', 'reason': 'serves speed',
+                    'taskTier': 'heavy', 'tierReason': 'broad migration'}
+
+        with patch.object(tick, 'goal_judge_config', return_value=judge):
+            report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.assertEqual(len(judge_calls), 1)
+        entry = self.check_state('Running')
+        task_tier = entry['ledger']['taskTier']
+        self.assertEqual(task_tier['tier'], 'heavy')
+        self.assertEqual(task_tier['source'], 'judge')
+        params, = self._dispatch_recommend_params()
+        self.assertEqual(params['taskTier'], 'heavy')
+
     def test_project_policy_adds_restart_checklist_requirement_to_prompt(self):
         self.authorize()
         self.config['projectPolicy'] = {'restartRules': [{

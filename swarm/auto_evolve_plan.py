@@ -243,6 +243,24 @@ def _normalize_goal_judgement(value):
     if value.get('goalsVersion') is not None:
         result['goalsVersion'] = _integer(value.get('goalsVersion'),
                                           'issue_goal_judgement_invalid', minimum=0)
+    # Issue #528: the relevance judge's optional tier side output. Kept raw;
+    # task_tier.resolve_dispatch whitelists the value at consumption time.
+    if 'taskTier' in value:
+        result['taskTier'] = _optional_text(value.get('taskTier'),
+                                            'issue_goal_judgement_invalid')
+    if 'tierReason' in value:
+        result['tierReason'] = _optional_text(value.get('tierReason'),
+                                              'issue_goal_judgement_invalid')
+    return result
+
+
+def _normalize_dispatch_tier(value):
+    """The collect-time dispatch-tier decision echoed into plan output (#528)."""
+    require(isinstance(value, dict), 'dispatch_tier_invalid')
+    result = {'tier': _text(value.get('tier'), 'dispatch_tier_invalid'),
+              'source': _text(value.get('source'), 'dispatch_tier_invalid')}
+    if value.get('reason') is not None:
+        result['reason'] = _text(value.get('reason'), 'dispatch_tier_invalid')
     return result
 
 
@@ -514,6 +532,10 @@ def normalize_snapshot(value):
         snapshot['goalRanking'] = _normalize_goal_ranking(value['goalRanking'])
     if value.get('goalRank') is not None:
         snapshot['goalRank'] = _normalize_goal_rank(value['goalRank'])
+    # Issue #528: the dispatch-tier decision collect resolved for the target
+    # issue; absent on pre-#528 snapshots, which keep their old digest.
+    if value.get('dispatchTier') is not None:
+        snapshot['dispatchTier'] = _normalize_dispatch_tier(value['dispatchTier'])
     return snapshot
 
 
@@ -1005,6 +1027,10 @@ def build_plan(value, goals=None, goals_error=None):
             recommended['goal'] = {'version': None, 'fallback': goals_error,
                                    'authoritative': False}
 
+    # Issue #528: surface the resolved dispatch tier and where it came from
+    # (label / reclassify / judge / default / manual) for the dry-run reader.
+    if snapshot.get('dispatchTier') is not None:
+        output['taskTier'] = snapshot['dispatchTier']
     output['planDigest'] = digest(canonical(output))
     return output
 

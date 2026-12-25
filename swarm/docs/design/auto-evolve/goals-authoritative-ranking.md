@@ -213,15 +213,27 @@ stdout 出结构化 verdict，超时/非法输出一律 UNKNOWN。
 
 - **输入**（stdin JSON）：`{issue: {number,title,labels,body(截断~4000)},
   goals: [{id,title,priority,deferred,reason}], goalsVersion}`；
-- **输出**：`{goalId: <id>|null, reason: <短句>}`，goalId 白名单校验；
+- **输出**：`{goalId: <id>|null, reason: <短句>, taskTier?: <档>|null,
+  tierReason?: <短句>|null}`，goalId 白名单校验；`taskTier`/`tierReason`
+  是 issue #528 加的可选侧输出——缺失或越契约的档值降级为 null，
+  绝不让档位问题拖垮 goalId 判定；
 - **时机**：`collect_snapshot` 详情读取完成后、组装 snapshot 前调用；
-  结果标注 `goalJudgement: {goalId, reason, judgedAt, goalsVersion}`
-  进 snapshot，`build_plan` 保持纯函数消费标注；
+  结果标注 `goalJudgement: {goalId, reason, taskTier, tierReason,
+  judgedAt, goalsVersion}` 进 snapshot，`build_plan` 保持纯函数消费标注；
 - **缓存**：`goal-judgements.json`（state-dir，key-value），
   key = `sha256(title + body + labels)`，value 绑定 `goalsVersion`；
-  issue 未变且版本未升级即复用，版本升级自然失效；
+  issue 未变且版本未升级即复用，版本升级自然失效。#528 起缓存值额外
+  记录 `taskTier`/`tierReason`（含显式 null，表示 judge 已判过且未给档）；
+  **旧格式条目**（无 `taskTier` 键）在同一轮预算内补判一次——复用
+  maxIssues/整轮预算，成功则写入新格式条目，失败保留原 goalId 判定、
+  仅标记 `goalTierBackfill`，下轮可再试；
+- **档位消费**：`taskTier` 经 `resolve_dispatch` 进入派发分档优先级
+  label > `taskTierVerdicts` > judge 缓存 > `standard`，来源记
+  `judge`；collect 同时把决议写进 snapshot `dispatchTier`，plan 输出
+  `taskTier` 字段。全程零额外模型调用、零 GitHub 写入；
 - **预算**：每次 collect 最多判 N 个 issue（默认 20），超出按未判处理
-  并在 snapshot 计数；串行执行、单 issue 超时约 60s。
+  并在 snapshot 计数；tier 回填计入同一预算；串行执行、单 issue
+  超时约 60s。
 
 prompt 模板（`{ISSUE_JSON}`/`{GOALS_JSON}` 由 adapter 注入）：
 
@@ -238,7 +250,19 @@ Project goals (id, title, priority, deferred, reason):
 {GOALS_JSON}
 
 Answer with exactly one JSON object and nothing else:
-{"goalId": "<goal id>" | null, "reason": "<one sentence>"}
+{"goalId": "<goal id>" | null, "reason": "<one sentence>",
+ "taskTier": "light" | "standard" | "heavy" | null,
+ "tierReason": "<one short sentence>" | null}
+
+"taskTier" and "tierReason" are optional: include "taskTier" only when the
+issue's implementation difficulty is clear from the material, and
+"tierReason" as one short sentence justifying it. Use null (or omit both)
+when the material cannot support a tier.
+
+Tier meanings: light = small, single-surface change with clear acceptance;
+standard = ordinary feature/fix touching one environment; heavy = broad
+scope, cross-environment impact (e.g. local + SSH + WSL), migration or
+protocol work, or acceptance that needs extended verification.
 
 Rules:
 - goalId must be one of the supplied goal ids, or null when no goal is

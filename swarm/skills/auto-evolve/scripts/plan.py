@@ -274,8 +274,33 @@ def _cached_judgement(entry, version, repo, allowed):
     if goal_judge.is_unknown({'reason': reason}):
         return None
     judged_at = entry.get('judgedAt')
-    return ({'goalId': goal_id, 'reason': reason},
+    result = {'goalId': goal_id, 'reason': reason}
+    # Issue #528: entries written before the tier side output have no
+    # taskTier key at all; a recorded null means the judge already declined.
+    tier = entry.get('taskTier')
+    if isinstance(tier, str) and tier in goal_judge.TASK_TIERS:
+        result['taskTier'] = tier
+        tier_reason = entry.get('tierReason')
+        result['tierReason'] = (tier_reason.strip()
+                                if isinstance(tier_reason, str)
+                                and tier_reason.strip() else None)
+    return (result,
             judged_at if type(judged_at) is int and judged_at >= 0 else None)
+
+
+def _tier_recorded(entry):
+    """True when a cache entry already carries a tier decision (null included)."""
+    if not isinstance(entry, dict) or 'taskTier' not in entry:
+        return False
+    value = entry.get('taskTier')
+    return value is None or value in goal_judge.TASK_TIERS
+
+
+def _judgement_annotation(result, judged_at, version):
+    return {'goalId': result['goalId'], 'reason': result['reason'],
+            'taskTier': result.get('taskTier'),
+            'tierReason': result.get('tierReason'),
+            'judgedAt': judged_at, 'goalsVersion': version}
 
 
 def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
@@ -288,6 +313,8 @@ def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
         'status': 'ok', 'goalsVersion': version, 'eligible': 0, 'calls': 0,
         'judged': 0, 'cached': 0, 'failed': 0, 'skipped': 0,
         'budgetExhausted': False, 'errors': [], 'skippedItems': [],
+        # Issue #528: budgeted backfill of taskTier onto old-format cache hits.
+        'tierBackfill': {'filled': 0, 'failed': 0, 'skipped': 0},
     }
 
     def finish(status, reason=None):
@@ -358,40 +385,46 @@ def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
     valid = 0
     for issue in ordered:
         key = goal_judge.content_key(issue)
-        cached = _cached_judgement(entries.get(key), version, repo, allowed)
+        entry = entries.get(key)
+        cached = _cached_judgement(entry, version, repo, allowed)
+        backfill = False
         if cached is not None:
             result, judged_at = cached
             if judged_at is None:
                 judged_at = int(clock() * 1000)
-            issue['goalJudgement'] = {
-                'goalId': result['goalId'], 'reason': result['reason'],
-                'judgedAt': judged_at, 'goalsVersion': version,
-            }
+            issue['goalJudgement'] = _judgement_annotation(
+                result, judged_at, version)
             summary['cached'] += 1
             valid += 1
-            continue
+            if _tier_recorded(entry):
+                continue
+            # Old-format cache entry without a recorded taskTier: one budgeted
+            # judge call below fills it. The cached goal result stays
+            # authoritative unless that call succeeds.
+            backfill = True
+        skip_reason = None
         if budget_exhausted:
-            summary['skipped'] += 1
-            summary['skippedItems'].append({'issue': issue.get('number'),
-                                            'reason': 'budget_exhausted'})
-            issue['goalJudgeSkipped'] = 'budget_exhausted'
+            skip_reason = 'budget_exhausted'
+        elif calls >= max_issues:
+            skip_reason = 'max_issues'
+        else:
+            elapsed = max(0.0, last_s - start_s)
+            if elapsed >= budget:
+                budget_exhausted = True
+                summary['budgetExhausted'] = True
+                skip_reason = 'budget_exhausted'
+        if skip_reason is not None:
+            if backfill:
+                summary['tierBackfill']['skipped'] += 1
+                issue['goalTierBackfill'] = skip_reason
+            else:
+                summary['skipped'] += 1
+                summary['skippedItems'].append({'issue': issue.get('number'),
+                                                'reason': skip_reason})
+                issue['goalJudgeSkipped'] = skip_reason
             continue
-        if calls >= max_issues:
-            summary['skipped'] += 1
-            summary['skippedItems'].append({'issue': issue.get('number'),
-                                            'reason': 'max_issues'})
-            issue['goalJudgeSkipped'] = 'max_issues'
-            continue
-        elapsed = max(0.0, last_s - start_s)
-        if elapsed >= budget:
-            budget_exhausted = True
-            summary['budgetExhausted'] = True
-            summary['skipped'] += 1
-            summary['skippedItems'].append({'issue': issue.get('number'),
-                                            'reason': 'budget_exhausted'})
-            issue['goalJudgeSkipped'] = 'budget_exhausted'
-            continue
-        timeout = min(float(per_issue_timeout), float(budget) - elapsed)
+        timeout = min(float(per_issue_timeout),
+                      float(budget) - max(0.0, last_s - start_s))
         payload = {'issue': _judge_issue(issue), 'goals': payload_goals,
                    'goalsVersion': version}
         attempted = True
@@ -403,18 +436,30 @@ def _run_goal_judge(snapshot, *, args, transport, clock, goals, goals_error,
         last_s = after_s
         if goal_judge.is_unknown(result):
             summary['failed'] += 1
-            summary['errors'].append({'issue': issue.get('number'),
-                                      'reason': result['reason']})
-            issue['goalJudgeError'] = result['reason']
+            if backfill:
+                # A failed backfill keeps the cached goal judgement untouched;
+                # only the tier fill failed, never the relevance answer.
+                summary['tierBackfill']['failed'] += 1
+                summary['errors'].append({'issue': issue.get('number'),
+                                          'reason': result['reason'],
+                                          'tierBackfill': True})
+                issue['goalTierBackfill'] = result['reason']
+            else:
+                summary['errors'].append({'issue': issue.get('number'),
+                                          'reason': result['reason']})
+                issue['goalJudgeError'] = result['reason']
         else:
-            issue['goalJudgement'] = {
-                'goalId': result['goalId'], 'reason': result['reason'],
-                'judgedAt': judged_at, 'goalsVersion': version,
-            }
-            valid += 1
+            issue['goalJudgement'] = _judgement_annotation(
+                result, judged_at, version)
+            if backfill:
+                summary['tierBackfill']['filled'] += 1
+            else:
+                valid += 1
             if root is not None:
                 entries[key] = {
                     'goalId': result['goalId'], 'reason': result['reason'],
+                    'taskTier': result.get('taskTier'),
+                    'tierReason': result.get('tierReason'),
                     'goalsVersion': version, 'repo': repo, 'judgedAt': judged_at,
                 }
                 new_entries = True
@@ -928,13 +973,16 @@ def _with_dispatch_tier(args, transport, clock, snapshot, authorization=None,
         return snapshot
     decision = task_tier.resolve_dispatch(target, task_tier.verdicts_entry(
         _launch_config(args), target))
+    # Issue #528: the resolved tier and its source travel inside the frozen
+    # snapshot so the plan output, replay and ledger all show the same answer.
+    annotated = {**snapshot, 'dispatchTier': decision}
     if decision['tier'] == task_tier.DEFAULT_TIER:
-        return snapshot
+        return annotated
     recommend_params = quota_params(authorization or snapshot['authorization'],
                                     snapshot['capabilities'])
     recommend_params['taskTier'] = decision['tier']
     quota = _read(transport, args, 'agent.quota.recommend', recommend_params)
-    return {**snapshot, 'quotaDecision': quota, 'at': int(clock() * 1000)}
+    return {**annotated, 'quotaDecision': quota, 'at': int(clock() * 1000)}
 
 
 def _goals_document(path):

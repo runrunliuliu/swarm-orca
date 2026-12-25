@@ -4,7 +4,11 @@
 Two subcommands share one stdin/stdout JSON protocol:
 
 - ``relevance``: ``{"issue": {...}, "goals": [...], "goalsVersion": <int>}``
-  in, ``{"goalId": <goal id>|null, "reason": <short sentence>}`` out.
+  in, ``{"goalId": <goal id>|null, "reason": <short sentence>,
+  "taskTier": <"light"|"standard"|"heavy">|null,
+  "tierReason": <short sentence>|null}`` out. The tier fields are optional
+  side outputs (issue #528): a missing or out-of-contract ``taskTier``
+  degrades to null and never fails the goal judgement itself.
 - ``rank``: ``{"candidates": [feature rows], "goals": [...],
   "goalsVersion": <int>, "baselineOrder": [issue numbers]}`` in,
   ``{"order": [{"issue": <number>, "reason": <sentence>}, ...]}`` out.
@@ -32,6 +36,21 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+# task_tier lives in the auto-evolve skill scripts — one level below this
+# module's directory in both the source checkout and the published artifact.
+# The tier whitelist and the tier meanings text are reused, never copied.
+_SCRIPTS = Path(__file__).resolve().parent / 'skills' / 'auto-evolve' / 'scripts'
+_PATH_ADDED = str(_SCRIPTS) not in sys.path
+if _PATH_ADDED:
+    sys.path.insert(0, str(_SCRIPTS))
+try:
+    import task_tier
+finally:
+    if _PATH_ADDED:
+        sys.path.pop(0)
+
+TASK_TIERS = task_tier.TIERS
+
 UNKNOWN_PREFIX = 'UNKNOWN:'
 CACHE_NAME = 'goal-judgements.json'
 RANK_CACHE_NAME = 'goal-rankings.json'
@@ -52,7 +71,16 @@ Project goals (id, title, priority, deferred, reason) [version {version}]:
 {goals_json}
 
 Answer with exactly one JSON object and nothing else:
-{{"goalId": "<goal id>" | null, "reason": "<one sentence>"}}
+{{"goalId": "<goal id>" | null, "reason": "<one sentence>",
+ "taskTier": "light" | "standard" | "heavy" | null,
+ "tierReason": "<one short sentence>" | null}}
+
+"taskTier" and "tierReason" are optional: include "taskTier" only when the
+issue's implementation difficulty is clear from the material, and
+"tierReason" as one short sentence justifying it. Use null (or omit both)
+when the material cannot support a tier.
+
+{tier_meanings}
 
 Rules:
 - goalId must be one of the supplied goal ids, or null when no goal is
@@ -153,11 +181,20 @@ def validate_payload(payload):
     return None
 
 
+_JUDGE_ANSWER_KEYS = frozenset({'goalId', 'reason', 'taskTier', 'tierReason'})
+
+
 def validate_answer(value, allowed):
-    """Normalize one model answer; raise ValueError(code) when not valid."""
+    """Normalize one model answer; raise ValueError(code) when not valid.
+
+    ``taskTier``/``tierReason`` are optional side outputs (issue #528): a
+    missing or out-of-contract tier — including an invalid ``tierReason`` —
+    degrades to None and never fails the goal judgement itself.
+    """
     if not isinstance(value, dict):
         raise ValueError('invalid_output')
-    if set(value) != {'goalId', 'reason'}:
+    keys = set(value)
+    if not {'goalId', 'reason'} <= keys or not keys <= _JUDGE_ANSWER_KEYS:
         raise ValueError('invalid_output')
     goal_id = value.get('goalId')
     reason = value.get('reason')
@@ -166,7 +203,18 @@ def validate_answer(value, allowed):
     if goal_id is not None:
         if not isinstance(goal_id, str) or goal_id not in allowed:
             raise ValueError('goal_id_not_allowed')
-    return {'goalId': goal_id, 'reason': reason.strip()}
+    tier = value.get('taskTier')
+    normalized_tier = tier.strip().lower() if isinstance(tier, str) else None
+    if normalized_tier not in TASK_TIERS:
+        normalized_tier = None
+        tier_reason = None
+    else:
+        raw_reason = value.get('tierReason')
+        tier_reason = (raw_reason.strip()
+                       if isinstance(raw_reason, str) and raw_reason.strip()
+                       else None)
+    return {'goalId': goal_id, 'reason': reason.strip(),
+            'taskTier': normalized_tier, 'tierReason': tier_reason}
 
 
 def parse_model_text(text, allowed):
@@ -216,7 +264,8 @@ def _relevance_prompt(payload):
     return _RELEVANCE_PROMPT.format(
         issue_json=json.dumps(issue, ensure_ascii=False, sort_keys=True),
         goals_json=json.dumps(goals, ensure_ascii=False, sort_keys=True),
-        version=payload['goalsVersion'])
+        version=payload['goalsVersion'],
+        tier_meanings=task_tier.TIER_MEANINGS)
 
 
 def _rank_prompt(payload):
