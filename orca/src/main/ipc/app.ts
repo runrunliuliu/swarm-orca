@@ -326,7 +326,9 @@ export function registerAppHandlers(store: Store, options: RegisterAppHandlersOp
 
   ipcMain.handle('app:getFloatingMarkdownDirectory', () => ensureDefaultFloatingWorkspacePath())
 
-  ipcMain.handle('app:getBotWorkspaceDirectories', () => resolveBotWorkspaceDirectories(store))
+  ipcMain.handle('app:getBotWorkspaceDirectories', (_event, configuredBotCwd?: string | null) =>
+    resolveBotWorkspaceDirectories(store, configuredBotCwd)
+  )
 
   ipcMain.handle('app:getTaskDraftDirectory', (_event, args: { draftKey: string }) =>
     ensureTaskDraftDirectory(args?.draftKey)

@@ -14,6 +14,9 @@ export type BotSessionRestartDeps = {
   snapshot: (tab: TerminalTab | undefined) => void
   stopTab: (tabId: string) => void
   launch: (target: BotLaunchTarget) => Promise<TerminalTab | null>
+  /** Releases the pool reservation a resolved recommended target holds when the
+   *  restart aborts before the launch completes. */
+  releaseTarget?: (target: BotLaunchTarget) => void
 }
 
 /**
@@ -31,11 +34,16 @@ export async function runBotSessionRestart(args: {
   if (target.kind === 'unavailable') {
     return { status: 'unavailable', target }
   }
-  deps.snapshot(tab)
-  deps.stopTab(tabId)
-  const launched = await deps.launch(target)
-  if (!launched) {
-    return { status: 'failed' }
+  try {
+    deps.snapshot(tab)
+    deps.stopTab(tabId)
+    const launched = await deps.launch(target)
+    if (!launched) {
+      return { status: 'failed' }
+    }
+    return { status: 'restarted', tab: launched }
+  } catch (error) {
+    deps.releaseTarget?.(target)
+    throw error
   }
-  return { status: 'restarted', tab: launched }
 }

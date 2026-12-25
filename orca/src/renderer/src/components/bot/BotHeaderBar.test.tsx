@@ -110,6 +110,7 @@ afterEach(() => {
   root = null
   container?.remove()
   container = null
+  Reflect.deleteProperty(window, 'api')
 })
 
 describe('BotHeaderBar', () => {
@@ -200,5 +201,49 @@ describe('BotHeaderBar', () => {
       confirm.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
     expect(onConfirmRestart).toHaveBeenCalledWith('t1')
+  })
+
+  it('does not show the update pill for a tab without launch metadata', () => {
+    mocks.launchInfo.current = null
+    mocks.quota.current = quotaWith('codex:deep', 'codex')
+    render()
+    const bar = container!.querySelector('[data-bot-header-bar]')!
+    expect(bar.textContent).not.toContain('Updated:')
+  })
+
+  it('disables the pill restart action while a restart is in flight', () => {
+    mocks.launchInfo.current = {
+      agent: 'claude',
+      model: null,
+      tier: 'default',
+      poolId: null,
+      candidateId: null,
+      candidate: null,
+      pool: null,
+      degradedReason: null
+    }
+    mocks.quota.current = quotaWith('codex:deep', 'codex')
+    render({ restartingTabId: 't1' })
+
+    const bar = container!.querySelector('[data-bot-header-bar]')!
+    const restartButton = Array.from(bar.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('restart')
+    )!
+    expect(restartButton.disabled).toBe(true)
+  })
+
+  it('keeps the Quota Routing entry visible when routing is configured but no candidate is live', async () => {
+    Reflect.set(window, 'api', {
+      quotaRouting: {
+        getStatus: vi.fn(async () => ({ configLoaded: true, configError: null }))
+      }
+    })
+    mocks.quota.current = null
+    render()
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const button = container!.querySelector('button[aria-label="Open Quota Routing"]')
+    expect(button).not.toBeNull()
   })
 })

@@ -84,6 +84,19 @@ describe('bot-workspace', () => {
     expect(directories.botCwdFallback).toBe('not-directory')
   })
 
+  it('prefers the caller-supplied botCwd over live settings so the cache key cannot go stale', async () => {
+    const settingsDir = mkdtempSync(path.join(tmpdir(), 'orca-bot-settings-'))
+    const callerDir = mkdtempSync(path.join(tmpdir(), 'orca-bot-caller-'))
+    // Settings still say settingsDir, but the caller asks for callerDir — the
+    // resolution must match the value the renderer keyed its cache on.
+    const directories = await resolveBotWorkspaceDirectories(
+      storeWithBotCwd(settingsDir),
+      callerDir
+    )
+    expect(directories.botCwd).toBe(realpathSync(callerDir))
+    expect(directories.configuredBotCwd).toBe(callerDir)
+  })
+
   it('expands ~ in a configured botCwd against the user home', async () => {
     const relative = path.join('.orca', 'bot-cwd-relative')
     const absolute = path.join(HOME_DIR, relative)

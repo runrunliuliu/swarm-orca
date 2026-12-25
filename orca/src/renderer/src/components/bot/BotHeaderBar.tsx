@@ -116,6 +116,35 @@ export function BotHeaderBar({
   const quota = useQuotaRoutingRecommendation({ enabled: isActive, taskTier: 'heavy' })
   const openQuotaRoutingPage = useAppStore((state) => state.openQuotaRoutingPage)
   const openSettingsPage = useAppStore((state) => state.openSettingsPage)
+  // The recommendation goes null while a decision refreshes or every pool is
+  // down; the settings entry must not flicker with it, so it keys off the
+  // routing service being configured, not off the current candidate list.
+  const [quotaRoutingConfigured, setQuotaRoutingConfigured] = useState(false)
+  useEffect(() => {
+    if (!isActive) {
+      return
+    }
+    const getStatus = window.api?.quotaRouting?.getStatus
+    if (!getStatus) {
+      setQuotaRoutingConfigured(false)
+      return
+    }
+    let cancelled = false
+    void getStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setQuotaRoutingConfigured(status.configLoaded && status.configError === null)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setQuotaRoutingConfigured(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isActive])
 
   if (!activeTab) {
     return null
@@ -123,9 +152,12 @@ export function BotHeaderBar({
 
   const topCandidate = quota?.topCandidate ?? null
   // The pill only compares identity: same candidateId means the running tab is
-  // already on the freshest heavy recommendation.
+  // already on the freshest heavy recommendation. Tabs without launch metadata
+  // (restored sessions) have nothing to compare against.
   const recommendationChanged =
-    topCandidate !== null && topCandidate.candidateId !== launchInfo?.candidateId
+    launchInfo !== null &&
+    topCandidate !== null &&
+    topCandidate.candidateId !== launchInfo.candidateId
   const pendingRestartTab = pendingRestartTabId
     ? (tabs.find((tab) => tab.id === pendingRestartTabId) ?? null)
     : null
@@ -168,7 +200,8 @@ export function BotHeaderBar({
             </button>
             <button
               type="button"
-              className="shrink-0 rounded-sm px-1 text-[10px] underline-offset-2 hover:underline"
+              disabled={restarting}
+              className="shrink-0 rounded-sm px-1 text-[10px] underline-offset-2 hover:underline disabled:opacity-50"
               onClick={() => onRequestRestart(activeTab.id)}
             >
               {translate('auto.components.bot.BotHeaderBar.restartForUpdate', 'restart')}
@@ -187,7 +220,7 @@ export function BotHeaderBar({
         >
           <RotateCcw className={cn('size-3.5', restarting && 'animate-spin')} />
         </button>
-        {quota !== null ? (
+        {quotaRoutingConfigured ? (
           <button
             type="button"
             aria-label={translate(

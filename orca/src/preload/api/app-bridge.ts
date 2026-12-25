@@ -71,8 +71,8 @@ export const appApi = {
     ipcRenderer.invoke('app:getFloatingTerminalCwd', args),
   getFloatingMarkdownDirectory: (): Promise<string> =>
     ipcRenderer.invoke('app:getFloatingMarkdownDirectory'),
-  getBotWorkspaceDirectories: (): Promise<BotWorkspaceDirectories> =>
-    ipcRenderer.invoke('app:getBotWorkspaceDirectories'),
+  getBotWorkspaceDirectories: (configuredBotCwd?: string | null): Promise<BotWorkspaceDirectories> =>
+    ipcRenderer.invoke('app:getBotWorkspaceDirectories', configuredBotCwd),
   getTaskDraftDirectory: (args: { draftKey: string }): Promise<string> =>
     ipcRenderer.invoke('app:getTaskDraftDirectory', args),
   pickFloatingMarkdownDocument: (): Promise<MarkdownDocument | null> =>

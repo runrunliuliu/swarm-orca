@@ -18,6 +18,7 @@ import {
 } from './bot-launch-target'
 import {
   captureBotTabSnapshot,
+  clearBotTabLaunchInfo,
   launchInfoForTarget,
   recordBotTabLaunchInfo
 } from './bot-tab-launch-info'
@@ -86,6 +87,7 @@ export function activateBotTab(tabId: string): void {
 }
 
 export function closeBotTabNow(tabId: string): void {
+  clearBotTabLaunchInfo(tabId)
   closeTerminalTab(tabId, { skipRunningProcessConfirm: true })
 }
 
@@ -217,7 +219,8 @@ export async function restartBotTab(tabId: string): Promise<BotSessionRestartRes
       launch: async (target) => {
         const context = await resolveBotDirectoriesAndContext()
         return launchResolvedBotTarget(target, { cwd: context.cwd })
-      }
+      },
+      releaseTarget: (target) => releaseBotLaunchReservation(target)
     }
   })
 }

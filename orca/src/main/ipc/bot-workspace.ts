@@ -1,4 +1,4 @@
-import { mkdir, realpath, stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { app } from 'electron'
 import type { BotWorkspaceDirectories } from '../../shared/ui-chrome-types'
@@ -31,7 +31,6 @@ export function getDefaultBotHomePath(): string {
 
 export async function ensureBotHomeDirectory(): Promise<string> {
   const botHome = getDefaultBotHomePath()
-  await mkdir(botHome, { recursive: true })
   await ensureBotHomeTemplates(botHome)
   authorizeExternalPath(botHome)
   return botHome
@@ -56,10 +55,18 @@ async function resolveAccessibleDirectory(
 }
 
 export async function resolveBotWorkspaceDirectories(
-  store: Pick<Store, 'getSettings'>
+  store: Pick<Store, 'getSettings'>,
+  configuredBotCwdOverride?: string | null
 ): Promise<BotWorkspaceDirectories> {
   const botHome = await ensureBotHomeDirectory()
-  const configured = store.getSettings().botCwd?.trim() ?? ''
+  // The renderer passes the same value it keyed its directory cache on, so a
+  // settings write landing mid-flight cannot pin a stale resolution under the
+  // new key. `undefined` keeps the live-settings behaviour for other callers.
+  const configured = (
+    configuredBotCwdOverride !== undefined
+      ? configuredBotCwdOverride
+      : store.getSettings().botCwd
+  )?.trim() ?? ''
   if (!configured) {
     return { botHome, botCwd: botHome }
   }

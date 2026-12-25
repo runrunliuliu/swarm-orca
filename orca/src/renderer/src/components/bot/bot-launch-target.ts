@@ -91,7 +91,10 @@ function resolveDefaultAgent(args: {
 }): TuiAgent | null {
   const preferred = args.defaultTuiAgent
   if (preferred && preferred !== 'blank' && isTuiAgent(preferred)) {
-    if (isTuiAgentEnabled(preferred, args.disabledTuiAgents)) {
+    if (
+      detectedAllows(preferred, args.detectedAgents) &&
+      isTuiAgentEnabled(preferred, args.disabledTuiAgents)
+    ) {
       return preferred
     }
   }
@@ -141,44 +144,75 @@ async function attemptTier(args: {
     return { ok: false, reason: `${tier}-decision-expired`, decision }
   }
   const indexed = indexQuotaRecommendations(decision)
-  const candidate = indexed?.topCandidate ?? null
-  if (!candidate) {
+  // Walk the ranked list in order with the selected candidate first: a top
+  // pick that is not installed locally or is disabled must not sink the whole
+  // tier when a lower-ranked candidate can launch.
+  const ordered: RankedCandidate[] = []
+  const seenCandidateIds = new Set<string>()
+  for (const candidate of [indexed?.topCandidate ?? null, ...decision.rankedCandidates]) {
+    if (!candidate || seenCandidateIds.has(candidate.candidateId)) {
+      continue
+    }
+    seenCandidateIds.add(candidate.candidateId)
+    ordered.push(candidate)
+  }
+  if (ordered.length === 0) {
     return { ok: false, reason: `${tier}-no-eligible-candidate`, decision }
   }
-  if (!detectedAllows(candidate.agent, detectedAgents)) {
-    return { ok: false, reason: `${tier}-agent-unavailable`, decision }
+  let sawEligible = false
+  let reserveFailed = false
+  for (const candidate of ordered) {
+    if (!candidate.eligible) {
+      continue
+    }
+    sawEligible = true
+    if (
+      !detectedAllows(candidate.agent, detectedAgents) ||
+      !isTuiAgentEnabled(candidate.agent, disabledTuiAgents)
+    ) {
+      continue
+    }
+    const agent = candidate.agent
+    const launchModel = quotaRoutingCandidateLaunchModel(agent, candidate)
+    const trimmed = launchModel.trim()
+    const reservationId = `bot_${createBrowserUuid()}`
+    try {
+      await qr.reserveLaunch(candidate.poolId, reservationId)
+    } catch {
+      reserveFailed = true
+      continue
+    }
+    return {
+      ok: true,
+      target: {
+        kind: 'recommended',
+        tier,
+        agent,
+        model: trimmed.length > 0 && trimmed !== 'default' ? trimmed : null,
+        launchModel,
+        poolId: candidate.poolId,
+        candidateId: candidate.candidateId,
+        candidate,
+        pool: decision.poolSnapshots[candidate.poolId] ?? null,
+        degradedReason,
+        reservationId
+      }
+    }
   }
-  if (!isTuiAgentEnabled(candidate.agent, disabledTuiAgents)) {
-    return { ok: false, reason: `${tier}-agent-unavailable`, decision }
-  }
-  const agent = candidate.agent
-  const launchModel = quotaRoutingCandidateLaunchModel(agent, candidate)
-  const trimmed = launchModel.trim()
-  const reservationId = `bot_${createBrowserUuid()}`
-  try {
-    await qr.reserveLaunch(candidate.poolId, reservationId)
-  } catch {
-    return { ok: false, reason: `${tier}-reserve-failed`, decision }
+  if (!sawEligible) {
+    return { ok: false, reason: `${tier}-no-eligible-candidate`, decision }
   }
   return {
-    ok: true,
-    target: {
-      kind: 'recommended',
-      tier,
-      agent,
-      model: trimmed.length > 0 && trimmed !== 'default' ? trimmed : null,
-      launchModel,
-      poolId: candidate.poolId,
-      candidateId: candidate.candidateId,
-      candidate,
-      pool: indexed?.topPool ?? decision.poolSnapshots[candidate.poolId] ?? null,
-      degradedReason,
-      reservationId
-    }
+    ok: false,
+    reason: reserveFailed ? `${tier}-reserve-failed` : `${tier}-agent-unavailable`,
+    decision
   }
 }
 
-function collectRoutingBlocks(decisions: (RoutingDecisionSnapshot | null)[]): {
+function collectRoutingBlocks(
+  decisions: (RoutingDecisionSnapshot | null)[],
+  now: () => number
+): {
   allUnavailable: boolean
   blockedAgents: Set<string>
   detail: string | null
@@ -199,7 +233,7 @@ function collectRoutingBlocks(decisions: (RoutingDecisionSnapshot | null)[]): {
   const blocked = candidates.filter(isAvailabilityBlocked)
   const blockedAgents = new Set<string>()
   const poolNotes = new Map<string, string>()
-  const now = Date.now()
+  const nowMs = now()
   // An agent counts as routing-blocked only when every one of its candidates
   // is availability-blocked; a mixed verdict is not proof its pools are down.
   const byAgent = new Map<string, RankedCandidate[]>()
@@ -225,18 +259,26 @@ function collectRoutingBlocks(decisions: (RoutingDecisionSnapshot | null)[]): {
   const allUnavailable = candidates.every(isAvailabilityBlocked)
   let detail: string | null = null
   if (blocked.length > 0) {
-    const parts: string[] = []
+    // One note per pool: heavy and standard decisions can repeat the same pool.
+    const cooldownRemainingByPool = new Map<string, number>()
     for (const decision of decisions) {
       for (const [poolId, snapshot] of Object.entries(decision?.poolSnapshots ?? {})) {
         if (
           snapshot.cooldownUntil !== null &&
-          snapshot.cooldownUntil > now &&
+          snapshot.cooldownUntil > nowMs &&
           blocked.some((c) => c.poolId === poolId)
         ) {
-          const remainingSec = Math.max(1, Math.ceil((snapshot.cooldownUntil - now) / 1000))
-          parts.push(`${poolId} cooldown ${remainingSec}s`)
+          const remainingSec = Math.max(1, Math.ceil((snapshot.cooldownUntil - nowMs) / 1000))
+          cooldownRemainingByPool.set(
+            poolId,
+            Math.max(cooldownRemainingByPool.get(poolId) ?? 0, remainingSec)
+          )
         }
       }
+    }
+    const parts: string[] = []
+    for (const [poolId, remainingSec] of cooldownRemainingByPool) {
+      parts.push(`${poolId} cooldown ${remainingSec}s`)
     }
     if (parts.length === 0) {
       for (const [poolId, note] of poolNotes) {
@@ -315,7 +357,7 @@ export async function resolveBotLaunchTarget(args: {
     return agent ? { kind: 'agent', agent } : unavailable('no-local-agent')
   }
 
-  const blocks = collectRoutingBlocks([heavy.decision, standard.decision])
+  const blocks = collectRoutingBlocks([heavy.decision, standard.decision], now)
   if (agent && !blocks.blockedAgents.has(agent)) {
     return { kind: 'agent', agent }
   }

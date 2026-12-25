@@ -15,6 +15,9 @@ import type { BotSessionRestartResult } from './bot-session-restart'
 import type { BotUnavailableTarget } from './bot-launch-target'
 import { describeBotTabLifecycle, type BotTabLifecycle } from './bot-tab-lifecycle'
 
+/** A fresh object is stored per episode so UIs can key dismissal on identity. */
+export type BotSessionLaunchNotice = BotUnavailableTarget | { kind: 'restart-failed' }
+
 export function useBotSessions(isActive: boolean) {
   const tabs = useAppStore((state) => state.tabsByWorktree[BOT_WORKTREE_ID] ?? EMPTY_BOT_TABS)
   const activeTabId = useAppStore(resolveBotActiveTabId)
@@ -27,14 +30,15 @@ export function useBotSessions(isActive: boolean) {
   const [pendingCloseTabId, setPendingCloseTabId] = useState<string | null>(null)
   const [pendingRestartTabId, setPendingRestartTabId] = useState<string | null>(null)
   const [restartingTabId, setRestartingTabId] = useState<string | null>(null)
-  const [launchUnavailable, setLaunchUnavailable] = useState<BotUnavailableTarget | null>(null)
+  const [launchNotice, setLaunchNotice] = useState<BotSessionLaunchNotice | null>(null)
   const autoCreatedRef = useRef(false)
+  const restartInFlightRef = useRef(false)
 
   const createTab = useCallback(async () => {
-    setLaunchUnavailable(null)
+    setLaunchNotice(null)
     const result = await createBotTab()
     if (result.status === 'unavailable') {
-      setLaunchUnavailable(result.target)
+      setLaunchNotice(result.target)
     }
   }, [])
 
@@ -85,13 +89,23 @@ export function useBotSessions(isActive: boolean) {
   }, [])
 
   const runRestart = useCallback(async (tabId: string) => {
+    if (restartInFlightRef.current) {
+      return
+    }
+    restartInFlightRef.current = true
     setRestartingTabId(tabId)
+    setLaunchNotice(null)
     try {
       const result: BotSessionRestartResult = await restartBotTab(tabId)
       if (result.status === 'unavailable') {
-        setLaunchUnavailable(result.target)
+        setLaunchNotice(result.target)
+      } else if (result.status === 'failed') {
+        setLaunchNotice({ kind: 'restart-failed' })
       }
+    } catch {
+      setLaunchNotice({ kind: 'restart-failed' })
     } finally {
+      restartInFlightRef.current = false
       setRestartingTabId(null)
     }
   }, [])
@@ -151,7 +165,7 @@ export function useBotSessions(isActive: boolean) {
     pendingCloseTabId,
     pendingRestartTabId,
     restartingTabId,
-    launchUnavailable,
+    launchNotice,
     createTab,
     activateTab,
     switchTab: switchBotTab,

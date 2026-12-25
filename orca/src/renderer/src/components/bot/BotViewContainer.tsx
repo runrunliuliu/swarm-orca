@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Gauge, Plus, Settings, TriangleAlert } from 'lucide-react'
+import { Gauge, Plus, Settings, TriangleAlert, X } from 'lucide-react'
 import { SYNC_FIT_PANES_EVENT } from '@/constants/terminal'
 import {
   BOT_REQUEST_CLOSE_TAB_EVENT,
@@ -21,7 +21,7 @@ import TerminalPane from '../terminal-pane/TerminalPane'
 import { resolveBotActiveTabId } from './bot-tab-actions'
 import { BotHeaderBar } from './BotHeaderBar'
 import { BotTabBar } from './BotTabBar'
-import { useBotSessions } from './use-bot-sessions'
+import { useBotSessions, type BotSessionLaunchNotice } from './use-bot-sessions'
 
 export default function BotViewContainer({
   isActive
@@ -35,7 +35,7 @@ export default function BotViewContainer({
     pendingCloseTabId,
     pendingRestartTabId,
     restartingTabId,
-    launchUnavailable,
+    launchNotice,
     createTab,
     activateTab,
     switchTab,
@@ -51,6 +51,9 @@ export default function BotViewContainer({
   const openQuotaRoutingPage = useAppStore((state) => state.openQuotaRoutingPage)
   const openSettingsPage = useAppStore((state) => state.openSettingsPage)
   const [botDirectories, setBotDirectories] = useState<BotWorkspaceDirectories | null>(null)
+  const [dismissedNotice, setDismissedNotice] = useState<BotSessionLaunchNotice | null>(null)
+  const showLaunchNotice =
+    tabs.length > 0 && launchNotice !== null && launchNotice !== dismissedNotice
 
   useEffect(() => {
     if (!isActive) {
@@ -225,6 +228,61 @@ export default function BotViewContainer({
           onCancelRestart={cancelRestart}
         />
       ) : null}
+      {showLaunchNotice && launchNotice ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-status-warning-border bg-status-warning-background px-3 py-1.5 text-xs text-status-warning">
+          <TriangleAlert className="size-3.5 shrink-0" />
+          {launchNotice.kind === 'unavailable' ? (
+            <>
+              <span className="min-w-0 flex-1 truncate">
+                {launchNotice.reason === 'routing-unavailable'
+                  ? translate(
+                      'auto.components.bot.BotViewContainer.routingUnavailable',
+                      'No BOT agent can launch right now — every quota pool is cooling down or at capacity.'
+                    )
+                  : translate(
+                      'auto.components.bot.BotViewContainer.noAgent',
+                      'No local TUI agent is available for BOT sessions.'
+                    )}
+                {launchNotice.detail ? ` — ${launchNotice.detail}` : ''}
+              </span>
+              <button
+                type="button"
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 font-medium hover:bg-accent"
+                onClick={openSettingsPage}
+              >
+                <Settings className="size-3" />
+                {translate('auto.components.bot.BotViewContainer.openSettings', 'Settings')}
+              </button>
+              <button
+                type="button"
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 font-medium hover:bg-accent"
+                onClick={openQuotaRoutingPage}
+              >
+                <Gauge className="size-3" />
+                {translate(
+                  'auto.components.bot.BotViewContainer.openQuotaRouting',
+                  'Quota Routing'
+                )}
+              </button>
+            </>
+          ) : (
+            <span className="min-w-0 flex-1 truncate">
+              {translate(
+                'auto.components.bot.BotViewContainer.restartFailed',
+                'The BOT session could not be restarted.'
+              )}
+            </span>
+          )}
+          <button
+            type="button"
+            aria-label={translate('auto.components.bot.BotViewContainer.dismiss', 'Dismiss')}
+            className="flex size-5 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+            onClick={() => setDismissedNotice(launchNotice)}
+          >
+            <X className="size-3" />
+          </button>
+        </div>
+      ) : null}
       {botDirectories?.botCwdFallback ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-status-warning-border bg-status-warning-background px-3 py-1.5 text-xs text-status-warning">
           <TriangleAlert className="size-3.5 shrink-0" />
@@ -277,11 +335,11 @@ export default function BotViewContainer({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-          {launchUnavailable ? (
+          {launchNotice?.kind === 'unavailable' ? (
             <>
               <TriangleAlert className="size-5 text-status-warning" />
               <p className="max-w-md text-sm text-muted-foreground">
-                {launchUnavailable.reason === 'routing-unavailable'
+                {launchNotice.reason === 'routing-unavailable'
                   ? translate(
                       'auto.components.bot.BotViewContainer.routingUnavailable',
                       'No BOT agent can launch right now — every quota pool is cooling down or at capacity.'
@@ -291,9 +349,9 @@ export default function BotViewContainer({
                       'No local TUI agent is available for BOT sessions.'
                     )}
               </p>
-              {launchUnavailable.detail ? (
+              {launchNotice.detail ? (
                 <p className="max-w-md text-xs text-muted-foreground/80">
-                  {launchUnavailable.detail}
+                  {launchNotice.detail}
                 </p>
               ) : null}
               <div className="flex items-center gap-2">

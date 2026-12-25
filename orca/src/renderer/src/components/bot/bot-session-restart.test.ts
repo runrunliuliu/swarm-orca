@@ -89,4 +89,29 @@ describe('runBotSessionRestart', () => {
     // The target validated, so the old PTY was already stopped per the safe order.
     expect(calls).toEqual(['resolve', 'snapshot', 'stop', 'launch'])
   })
+
+  it('releases the target reservation when a post-resolve step throws', async () => {
+    const releaseTarget = vi.fn()
+    const { deps: d } = deps({
+      stopTab: vi.fn(() => {
+        throw new Error('pty kill failed')
+      }),
+      releaseTarget
+    })
+    await expect(runBotSessionRestart({ tabId: 't1', tab: TAB, deps: d })).rejects.toThrow(
+      'pty kill failed'
+    )
+    expect(releaseTarget).toHaveBeenCalledWith(AGENT_TARGET)
+  })
+
+  it('does not release anything when the target is unavailable', async () => {
+    const releaseTarget = vi.fn()
+    const { deps: d } = deps({
+      resolveTarget: vi.fn(async () => UNAVAILABLE_TARGET),
+      releaseTarget
+    })
+    const result = await runBotSessionRestart({ tabId: 't1', tab: TAB, deps: d })
+    expect(result.status).toBe('unavailable')
+    expect(releaseTarget).not.toHaveBeenCalled()
+  })
 })
