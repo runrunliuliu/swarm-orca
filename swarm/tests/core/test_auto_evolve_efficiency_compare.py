@@ -99,6 +99,45 @@ class CompareTests(unittest.TestCase):
         self.assertFalse(report['clockSourcesComparable'])
         self.assertTrue(any('clock_sources_incomparable' in g
                             for g in report['gaps']))
+        # Timed deltas must not be fabricated across incomparable clocks;
+        # only clock-independent counts/rates may still delta.
+        delta = report['delta'] or {}
+        self.assertNotIn('sessionSpanMs', delta)
+        self.assertNotIn('attributionShare', delta)
+        self.assertIn('measuredSteps', delta)
+
+    def test_mixed_or_missing_clock_roots_are_not_comparable(self):
+        mixed = (side([100_000] * 2, clock='epoch_ms')
+                 + side([100_000] * 2, clock='monotonic'))
+        report = compare.compare(mixed, side([50_000] * 4), min_samples=2)
+        self.assertFalse(report['clockSourcesComparable'])
+        self.assertEqual(report['status'], 'insufficient_evidence')
+        no_clock = [{'sessionSpanMs': 100_000, 'measuredSteps': 5,
+                     'segments': []} for _ in range(4)]
+        report2 = compare.compare(no_clock, side([50_000] * 4),
+                                  min_samples=2)
+        self.assertFalse(report2['clockSourcesComparable'])
+        self.assertEqual(report2['status'], 'insufficient_evidence')
+
+    def test_attribution_keys_normalize_into_buckets(self):
+        # Raw detector causes and the 'long_wait' bucket name must merge into
+        # ALL_BUCKETS; shares always sum to 1 over recorded durations.
+        attribution = {'long_wait': 5_000, 'explicit_sleep_wait': 3_000,
+                       'poll_series': 2_000}
+        items = []
+        for _ in range(4):
+            record = sess(100_000, segments=())
+            record.pop('segments')
+            record['attribution'] = dict(attribution)
+            items.append(record)
+        report = compare.compare(items, items, min_samples=2)
+        attr = report['before']['metrics']['attribution']
+        self.assertEqual(attr['status'], 'ok')
+        self.assertEqual(attr['bucketMs']['long_wait'], 32_000)
+        self.assertEqual(attr['bucketMs']['poll_series'], 8_000)
+        self.assertNotIn('explicit_sleep_wait', attr['bucketMs'])
+        self.assertAlmostEqual(sum(attr['share'].values()), 1.0)
+        self.assertEqual(report['status'], 'compared')
 
     def test_multi_clock_session_is_excluded_not_pooled(self):
         record = sess(100_000)
@@ -136,6 +175,10 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(acc['status'], 'insufficient_evidence')
         self.assertEqual(acc['unrecognizedOutcomes'], 4)
         self.assertIsNone(acc['rate'])
+        # Provided-but-unverifiable outcomes are a real gap, not 'compared'.
+        self.assertEqual(report['status'], 'insufficient_evidence')
+        self.assertTrue(any(g.startswith('before.firstAcceptance')
+                            for g in report['gaps']))
 
     def test_unrecognized_item_raises(self):
         with self.assertRaises(Exception):

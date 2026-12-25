@@ -68,7 +68,7 @@ def _number(value):
 
 
 def _bucket(cause):
-    if cause in ('poll_series', 'delegated_agent_wait',
+    if cause in ('poll_series', 'delegated_agent_wait', 'long_wait',
                  'model_or_unattributed'):
         return cause
     if cause in LONG_WAIT_CAUSES:
@@ -154,8 +154,14 @@ def _session_from_normalized(item):
     attribution = None
     truncated = False
     if 'attribution' in item and isinstance(item['attribution'], dict):
-        attribution = {bucket: ms for bucket, ms in item['attribution'].items()
-                       if _number(ms)}
+        # Keys may be raw detector causes (``explicit_sleep_wait``) or bucket
+        # names (``long_wait``); both normalize into ALL_BUCKETS so the share
+        # denominator stays exact.
+        attribution = {}
+        for key, ms in item['attribution'].items():
+            if _number(ms):
+                bucket = _bucket(key)
+                attribution[bucket] = attribution.get(bucket, 0) + ms
     elif 'segments' in item and isinstance(item['segments'], list):
         labels = set()
         buckets = {}
@@ -346,9 +352,14 @@ def _metric_ok(side, name):
     return side['metrics'][name].get('status') == 'ok'
 
 
-def _delta(before, after):
+def _delta(before, after, *, timed_comparable=True):
     out = {}
+    # Wall-clock-derived deltas (span quantiles, attribution shares) are only
+    # meaningful when both sides resolved to the same single clock source;
+    # counts and rates stay comparable regardless.
     for key in ('sessionSpanMs', 'measuredSteps'):
+        if key == 'sessionSpanMs' and not timed_comparable:
+            continue
         if not (_metric_ok(before, key) and _metric_ok(after, key)):
             continue
         names = ('p50', 'p90') if key == 'sessionSpanMs' else ('p50',)
@@ -363,8 +374,8 @@ def _delta(before, after):
                 }
         if entry:
             out[key] = entry
-    if (_metric_ok(before, 'attribution')
-            and _metric_ok(after, 'attribution')):
+    if timed_comparable and _metric_ok(before, 'attribution') \
+            and _metric_ok(after, 'attribution'):
         b_share = before['metrics']['attribution'].get('share')
         a_share = after['metrics']['attribution'].get('share')
         if isinstance(b_share, dict) and isinstance(a_share, dict):
@@ -398,13 +409,24 @@ def compare(before_doc, after_doc, *, min_samples=DEFAULT_MIN_SAMPLES,
             block = side['metrics'][metric]
             if block['status'] == 'insufficient_evidence':
                 gaps.append('%s.%s:%s' % (name, metric, block['reason']))
+        acceptance = side['metrics']['firstAcceptance']
+        # 'not_provided' is optional evidence and never blocks; provided but
+        # unverifiable outcomes are a real gap.
+        if acceptance['status'] == 'insufficient_evidence':
+            gaps.append('%s.firstAcceptance:%s'
+                        % (name, acceptance['reason']))
     b_roots = set(before['clockSources'])
     a_roots = set(after['clockSources'])
-    clocks_incomparable = bool(b_roots and a_roots and not (b_roots & a_roots))
-    if clocks_incomparable:
-        gaps.append('clock_sources_incomparable:%s!=%s'
-                    % (sorted(b_roots), sorted(a_roots)))
-    delta = _delta(before, after)
+    # Comparable only when each side resolved to exactly one clock-source
+    # root and the roots intersect: an empty or mixed root set cannot prove
+    # the two sides measured wall time the same way.
+    timed_comparable = (len(b_roots) == 1 and len(a_roots) == 1
+                        and bool(b_roots & a_roots))
+    if not timed_comparable:
+        gaps.append('clock_sources_incomparable:before=%s after=%s'
+                    % (sorted(b_roots) or 'none',
+                       sorted(a_roots) or 'none'))
+    delta = _delta(before, after, timed_comparable=timed_comparable)
     status = 'insufficient_evidence' if gaps else 'compared'
     return {
         'schemaVersion': COMPARE_SCHEMA_VERSION,
@@ -412,7 +434,7 @@ def compare(before_doc, after_doc, *, min_samples=DEFAULT_MIN_SAMPLES,
         'minSamples': min_samples,
         'before': dict({'label': before_label}, **before),
         'after': dict({'label': after_label}, **after),
-        'clockSourcesComparable': not clocks_incomparable,
+        'clockSourcesComparable': timed_comparable,
         'delta': delta or None,
         'gaps': gaps,
     }
