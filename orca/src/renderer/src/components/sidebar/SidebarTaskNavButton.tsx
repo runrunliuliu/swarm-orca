@@ -1,5 +1,5 @@
 import React from 'react'
-import { EyeOff, Github, Gitlab, List } from 'lucide-react'
+import { EyeOff, Github, Gitlab, GitPullRequestArrow, List } from 'lucide-react'
 import { JiraIcon } from '@/components/icons/JiraIcon'
 import { LinearIcon } from '@/components/icons/LinearIcon'
 import {
@@ -204,6 +204,17 @@ export function SidebarTaskNavButton(): React.JSX.Element | null {
                 onOpen={() => openTaskPage({ taskSource: 'gitlab' })}
               >
                 <Gitlab className="size-3.5" aria-hidden />
+              </TaskProviderShortcut>
+            ) : null}
+            {visibleTaskProviders.includes('gitea') ? (
+              <TaskProviderShortcut
+                label={translate(
+                  'auto.components.sidebar.SidebarNav.giteaTasks',
+                  'Open Gitea / Forgejo tasks'
+                )}
+                onOpen={() => openTaskPage({ taskSource: 'gitea' })}
+              >
+                <GitPullRequestArrow className="size-3.5" aria-hidden />
               </TaskProviderShortcut>
             ) : null}
             {visibleTaskProviders.includes('linear') ? (

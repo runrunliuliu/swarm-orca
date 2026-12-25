@@ -13,5 +13,12 @@ export const giteaApi = {
   updatePR: (args) => ipcRenderer.invoke('gitea:updatePR', args),
   closePR: (args) => ipcRenderer.invoke('gitea:closePR', args),
   reopenPR: (args) => ipcRenderer.invoke('gitea:reopenPR', args),
-  mergePR: (args) => ipcRenderer.invoke('gitea:mergePR', args)
+  mergePR: (args) => ipcRenderer.invoke('gitea:mergePR', args),
+  listIssues: (args) => ipcRenderer.invoke('gitea:listIssues', args),
+  issueDetails: (args) => ipcRenderer.invoke('gitea:issueDetails', args),
+  createIssue: (args) => ipcRenderer.invoke('gitea:createIssue', args),
+  updateIssue: (args) => ipcRenderer.invoke('gitea:updateIssue', args),
+  addIssueComment: (args) => ipcRenderer.invoke('gitea:addIssueComment', args),
+  listLabels: (args) => ipcRenderer.invoke('gitea:listLabels', args),
+  listAssignableUsers: (args) => ipcRenderer.invoke('gitea:listAssignableUsers', args)
 } satisfies PreloadApi['gitea']

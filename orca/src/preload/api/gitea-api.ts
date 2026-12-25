@@ -5,11 +5,19 @@ import type {
   GiteaConnectionStatus
 } from '../../shared/gitea-credentials'
 import type {
+  GiteaAssignableUser,
   GiteaCommentMutationResult,
+  GiteaCreateIssueInput,
+  GiteaIssueCreateResult,
+  GiteaIssueDetail,
+  GiteaIssueListQuery,
+  GiteaIssueListResult,
+  GiteaLabel,
   GiteaMutationResult,
   GiteaPRMergeInput,
   GiteaPRUpdateInput,
-  GiteaPullRequestDetail
+  GiteaPullRequestDetail,
+  GiteaUpdateIssueInput
 } from '../../shared/gitea-types'
 
 export type GiteaRepoSelectorArgs = {
@@ -43,4 +51,21 @@ export type GiteaApi = {
   mergePR: (
     args: GiteaRepoSelectorArgs & { prNumber: number } & GiteaPRMergeInput
   ) => Promise<GiteaMutationResult>
+  listIssues: (
+    args: GiteaRepoSelectorArgs & GiteaIssueListQuery
+  ) => Promise<GiteaIssueListResult>
+  issueDetails: (
+    args: GiteaRepoSelectorArgs & { issueNumber: number }
+  ) => Promise<GiteaIssueDetail | null>
+  createIssue: (
+    args: GiteaRepoSelectorArgs & GiteaCreateIssueInput
+  ) => Promise<GiteaIssueCreateResult>
+  updateIssue: (
+    args: GiteaRepoSelectorArgs & { issueNumber: number; updates: GiteaUpdateIssueInput }
+  ) => Promise<GiteaMutationResult>
+  addIssueComment: (
+    args: GiteaRepoSelectorArgs & { issueNumber: number; body: string }
+  ) => Promise<GiteaCommentMutationResult>
+  listLabels: (args: GiteaRepoSelectorArgs) => Promise<GiteaLabel[]>
+  listAssignableUsers: (args: GiteaRepoSelectorArgs) => Promise<GiteaAssignableUser[]>
 }

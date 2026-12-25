@@ -40,3 +40,71 @@ export type GiteaMutationResult = { ok: true } | { ok: false; error: string }
 export type GiteaCommentMutationResult =
   | { ok: true; comment: PRComment }
   | { ok: false; error: string }
+
+export type GiteaLabel = {
+  id: number
+  name: string
+  color: string
+  description?: string
+}
+
+export type GiteaAssignableUser = {
+  id: number
+  login: string
+  fullName: string
+  avatarUrl: string
+}
+
+export type GiteaIssueItem = {
+  id: number
+  number: number
+  title: string
+  state: 'open' | 'closed'
+  url: string
+  updatedAt: string
+  createdAt: string
+  author: string
+  labels: GiteaLabel[]
+  assignees: string[]
+  repoId?: string
+}
+
+export type GiteaIssueDetail = GiteaIssueItem & {
+  body: string
+  comments: PRComment[]
+}
+
+export type GiteaIssueListQuery = {
+  state?: 'open' | 'closed' | 'all'
+  query?: string
+  labels?: string
+  page?: number
+  limit?: number
+}
+
+export type GiteaIssueListResult = {
+  items: GiteaIssueItem[]
+  error?: {
+    type: 'not_found' | 'auth' | 'network' | 'unknown'
+    message: string
+  }
+}
+
+export type GiteaCreateIssueInput = {
+  title: string
+  body?: string
+  labels?: number[]
+  assignees?: string[]
+}
+
+export type GiteaUpdateIssueInput = {
+  title?: string
+  body?: string
+  state?: 'open' | 'closed'
+  assignees?: string[]
+  labelIds?: number[]
+}
+
+export type GiteaIssueCreateResult =
+  | { ok: true; issue: GiteaIssueItem }
+  | { ok: false; error: string }

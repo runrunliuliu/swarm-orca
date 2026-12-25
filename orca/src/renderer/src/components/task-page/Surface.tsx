@@ -5,6 +5,8 @@ import { TaskPageLinearProjectDialog } from './linear/ProjectDialog'
 import { TaskPageLinearIssueDialog } from './linear/IssueDialog'
 import { TaskPageJiraIssueDialog } from './jira/IssueDialog'
 import { TaskPageGitLabDialog } from './gitlab/Dialog'
+import { TaskPageGiteaIssueDialog } from './gitea/IssueDialog'
+import { TaskPageGiteaCreateIssueDialog } from './gitea/CreateIssueDialog'
 import { TaskPageLinearConnectDialog } from './linear/ConnectDialog'
 import { TaskPageJiraConnectDialog } from './jira/ConnectDialog'
 export function TaskPageSurface({ model }: { model: TaskPageComposerActionsModel }): React.JSX.Element {
@@ -21,6 +23,10 @@ export function TaskPageSurface({ model }: { model: TaskPageComposerActionsModel
       <TaskPageJiraIssueDialog model={model} />
 
       <TaskPageGitLabDialog model={model} />
+
+      <TaskPageGiteaIssueDialog model={model} />
+
+      <TaskPageGiteaCreateIssueDialog model={model} />
 
       <TaskPageLinearConnectDialog model={model} />
 

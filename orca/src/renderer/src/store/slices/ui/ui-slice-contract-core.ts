@@ -103,7 +103,7 @@ export type NewWorkspaceDraft = {
   note: string
   attachments: string[]
   linkedWorkItem: {
-    provider?: 'github' | 'gitlab' | 'linear' | 'jira'
+    provider?: 'github' | 'gitlab' | 'gitea' | 'linear' | 'jira'
     type: 'issue' | 'pr' | 'mr'
     number: number
     title: string

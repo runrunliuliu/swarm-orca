@@ -10,6 +10,7 @@ import {
 } from '../gitea/credential-connection'
 import { _resetPreflightCache } from './preflight'
 import { registerGiteaPullRequestHandlers } from './gitea-pull-request-handlers'
+import { registerGiteaIssueHandlers } from './gitea-issue-handlers'
 
 function optionalString(value: unknown): string | null {
   return typeof value === 'string' ? value : null
@@ -54,4 +55,5 @@ export function registerGiteaHandlers(store: Store): void {
   })
 
   registerGiteaPullRequestHandlers(store)
+  registerGiteaIssueHandlers(store)
 }

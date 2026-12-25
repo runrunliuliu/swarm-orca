@@ -3,6 +3,7 @@ import { useRef, useState, useEffect, useMemo } from 'react'
 import { resolveVisibleTaskProvider } from '../../../shared/task-providers'
 import type { GitLabTaskFilter, GitLabIssueFilter } from '@/components/task-page-localized-options'
 import type { GitLabWorkItem, GitLabTodo } from '../../../shared/gitlab-types'
+import type { GiteaIssueItem } from '../../../shared/gitea-types'
 import { getRepoBackedTaskEmptyState } from '@/components/task-page-empty-state'
 import { isGitLabIssueFilter, isGitLabMRFilter } from './task-page-source-context'
 export function useTaskPageProviderState(model: TaskPageSourceAvailabilityModel) {
@@ -70,6 +71,14 @@ export function useTaskPageProviderState(model: TaskPageSourceAvailabilityModel)
   const [gitlabView, setGitlabView] = useState<'issues' | 'mrs' | 'todos'>('mrs')
   const [gitlabTodos, setGitlabTodos] = useState<GitLabTodo[]>([])
   const [gitlabTodosLoading, setGitlabTodosLoading] = useState(false)
+  const [giteaStateFilter, setGiteaStateFilter] = useState<'open' | 'closed' | 'all'>('open')
+  const [giteaSearchQuery, setGiteaSearchQuery] = useState('')
+  const [giteaItems, setGiteaItems] = useState<GiteaIssueItem[]>([])
+  const [giteaLoading, setGiteaLoading] = useState(false)
+  const [giteaError, setGiteaError] = useState<string | null>(null)
+  const [giteaRefreshNonce, setGiteaRefreshNonce] = useState(0)
+  const [giteaDialogItem, setGiteaDialogItem] = useState<GiteaIssueItem | null>(null)
+  const [giteaCreateOpen, setGiteaCreateOpen] = useState(false)
   const gitlabEmptyState = useMemo(
     () =>
       getRepoBackedTaskEmptyState({
@@ -134,6 +143,22 @@ export function useTaskPageProviderState(model: TaskPageSourceAvailabilityModel)
     gitlabFilterIsValid: typeof gitlabFilterIsValid
     activeGitlabFilter: typeof activeGitlabFilter
     displayedGitLabItems: typeof displayedGitLabItems
+    giteaStateFilter: typeof giteaStateFilter
+    setGiteaStateFilter: typeof setGiteaStateFilter
+    giteaSearchQuery: typeof giteaSearchQuery
+    setGiteaSearchQuery: typeof setGiteaSearchQuery
+    giteaItems: typeof giteaItems
+    setGiteaItems: typeof setGiteaItems
+    giteaLoading: typeof giteaLoading
+    setGiteaLoading: typeof setGiteaLoading
+    giteaError: typeof giteaError
+    setGiteaError: typeof setGiteaError
+    giteaRefreshNonce: typeof giteaRefreshNonce
+    setGiteaRefreshNonce: typeof setGiteaRefreshNonce
+    giteaDialogItem: typeof giteaDialogItem
+    setGiteaDialogItem: typeof setGiteaDialogItem
+    giteaCreateOpen: typeof giteaCreateOpen
+    setGiteaCreateOpen: typeof setGiteaCreateOpen
   }
   nextModel.taskSourceManuallyChangedRef = taskSourceManuallyChangedRef
   nextModel.lastPageTaskSourceRef = lastPageTaskSourceRef
@@ -158,6 +183,22 @@ export function useTaskPageProviderState(model: TaskPageSourceAvailabilityModel)
   nextModel.gitlabRefreshNonce = gitlabRefreshNonce
   nextModel.setGitlabRefreshNonce = setGitlabRefreshNonce
   nextModel.gitlabDialogItem = gitlabDialogItem
+  nextModel.giteaStateFilter = giteaStateFilter
+  nextModel.setGiteaStateFilter = setGiteaStateFilter
+  nextModel.giteaSearchQuery = giteaSearchQuery
+  nextModel.setGiteaSearchQuery = setGiteaSearchQuery
+  nextModel.giteaItems = giteaItems
+  nextModel.setGiteaItems = setGiteaItems
+  nextModel.giteaLoading = giteaLoading
+  nextModel.setGiteaLoading = setGiteaLoading
+  nextModel.giteaError = giteaError
+  nextModel.setGiteaError = setGiteaError
+  nextModel.giteaRefreshNonce = giteaRefreshNonce
+  nextModel.setGiteaRefreshNonce = setGiteaRefreshNonce
+  nextModel.giteaDialogItem = giteaDialogItem
+  nextModel.setGiteaDialogItem = setGiteaDialogItem
+  nextModel.giteaCreateOpen = giteaCreateOpen
+  nextModel.setGiteaCreateOpen = setGiteaCreateOpen
   nextModel.setGitlabDialogItem = setGitlabDialogItem
   nextModel.gitlabView = gitlabView
   nextModel.setGitlabView = setGitlabView

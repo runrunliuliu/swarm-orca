@@ -33,6 +33,18 @@ export function taskTrackers(model: TaskPageComposerActionsModel): TaskTracker[]
         open: () => model.openGitLabDetailPage(item),
         create: () => model.handleUseGitLabItem(item)
       }))
+    case 'gitea':
+      return model.giteaItems.map((item) => ({
+        provider: 'gitea',
+        context: getTaskPageRepoSourceContext(model.repoMap.get(item.repoId ?? ''), 'gitea'),
+        repoId: item.repoId ?? '',
+        type: 'issue',
+        number: item.number,
+        title: item.title,
+        closed: item.state === 'closed',
+        open: () => model.setGiteaDialogItem(item),
+        create: () => model.handleUseGiteaItem(item)
+      }))
     case 'linear':
       return model.pagedLinearIssues.map((item) => ({
         provider: 'linear',

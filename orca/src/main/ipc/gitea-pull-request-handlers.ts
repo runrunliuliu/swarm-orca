@@ -26,7 +26,7 @@ export type GiteaRepoSelectorArgs = {
   repoOwnerExecutionHostId?: string
 }
 
-function assertRegisteredGiteaRepo(args: GiteaRepoSelectorArgs, store: Store): Repo {
+export function assertRegisteredGiteaRepo(args: GiteaRepoSelectorArgs, store: Store): Repo {
   const repoId = args.repoId?.trim() || null
   if (args.repoOwnerExecutionHostId) {
     const resolvedRepoPath = resolve(args.repoPath)
@@ -57,7 +57,7 @@ function assertRegisteredGiteaRepo(args: GiteaRepoSelectorArgs, store: Store): R
   return repo
 }
 
-function repoExecutionOptions(store: Store, repo: Repo): HostedReviewExecutionOptions {
+export function repoExecutionOptions(store: Store, repo: Repo): HostedReviewExecutionOptions {
   const localGitOptions = getLocalProjectWorktreeGitOptions(store, repo)
   return localGitOptions.wslDistro
     ? { localGitExecOptions: { wslDistro: localGitOptions.wslDistro } }
