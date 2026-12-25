@@ -1619,7 +1619,13 @@ class SchedulerStore:
                    evidence={'source': 'original attempt', 'identity': identity})
             elif state == 'Reconciling' and (facts.get('unresolved') is True or
                                              at - row['updated_at'] >= RECONCILE_BLOCK_AFTER_MS):
-                go('Blocked', 'reconcile_blocked')
+                if isinstance(facts.get('startupFollowup'), dict):
+                    # The host's delivery-phase record names which stage failed
+                    # (issue #498), including records persisted across restarts.
+                    go('Blocked', 'reconcile_blocked',
+                       evidence={'startupFollowup': facts['startupFollowup']})
+                else:
+                    go('Blocked', 'reconcile_blocked')
             result = _attempt_row(self._attempt_locked(connection, attempt_id))
             outcome = {**result, 'actions': actions}
         observed = facts.get('issueState')

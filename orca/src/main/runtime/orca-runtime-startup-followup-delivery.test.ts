@@ -6,6 +6,10 @@ import type { RuntimeTerminalSend, RuntimeTerminalWait } from '../../shared/runt
 class FollowupRuntime extends OrcaRuntimeService {
   processActive = true
 
+  get runtimeIdForTest(): string {
+    return this.runtimeId
+  }
+
   protected override async isStartupFollowupProcessActive(): Promise<boolean> {
     return this.processActive
   }
@@ -258,5 +262,30 @@ describe('worktree startup follow-up prompt delivery', () => {
       expect.objectContaining({ requestId: record.deliveryId })
     )
     expect(JSON.stringify(record)).not.toContain('secret task text')
+  })
+
+  it('keeps the finished record readable after a runtime restart (issue #498)', async () => {
+    const first = new FollowupRuntime()
+    vi.spyOn(first, 'waitForTerminal').mockResolvedValue(waitResult('handle-restart', true))
+    vi.spyOn(first, 'sendTerminalAgentPrompt').mockResolvedValue(sendResult('handle-restart'))
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+
+    first.deliver('handle-restart', 'do the task')
+    const before = await deliveryRecord(first, 'handle-restart')
+    expect(before.outcome).toBe('input_accepted')
+
+    // A fresh runtime has empty memory; the durable store answers instead and
+    // still attributes the record to the runtime that produced it.
+    const restarted = new FollowupRuntime()
+    const after = restarted.getStartupFollowupDelivery('handle-restart')
+
+    expect(after).not.toBeNull()
+    expect(after?.outcome).toBe('input_accepted')
+    expect(after?.deliveryId).toBe(before.deliveryId)
+    expect(after?.waits.length).toBeGreaterThan(0)
+    expect(after?.runtimeId).toBe(first.runtimeIdForTest)
+    expect(after?.runtimeId).not.toBe(restarted.runtimeIdForTest)
+    expect(after?.appVersion).toBe('0.0.0-test')
+    expect(JSON.stringify(after)).not.toContain('do the task')
   })
 })
