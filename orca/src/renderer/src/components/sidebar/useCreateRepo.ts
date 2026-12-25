@@ -9,6 +9,7 @@ import { markOnboardingProjectAdded } from '@/lib/onboarding-project-checklist'
 import { callRuntimeRpc, getActiveRuntimeTarget } from '@/runtime/runtime-rpc-client'
 import { isGitRepoKind } from '../../../../shared/repo-kind'
 import type { Repo } from '../../../../shared/repo-types'
+import type { GiteaCreatedRepo } from '../../../../shared/gitea-types'
 import { translate } from '@/i18n/i18n'
 import { extractIpcErrorMessage } from '@/lib/ipc-error'
 import { upsertAddedRepoWithProjectHostSetup } from './add-repo-store-upsert'
@@ -32,6 +33,15 @@ export function useCreateRepo(
   const [createParent, setCreateParent] = useState('')
   const [createError, setCreateError] = useState<string | null>(null)
   const [isCreating, setIsCreating] = useState(false)
+  // Why: the forge target is local-only (it clones into a local parent). Remote
+  // hosts keep using createRemote/create on their own path.
+  const [createTarget, setCreateTarget] = useState<'local' | 'forge'>('local')
+  const [createOwner, setCreateOwner] = useState('')
+  const [createPrivate, setCreatePrivate] = useState(false)
+  const [createAutoInit, setCreateAutoInit] = useState(true)
+  // Why: when the server-side create succeeds but the clone fails, keep the
+  // created repo so the dialog can name it and the URL for a manual retry.
+  const [forgeCreatedRepo, setForgeCreatedRepo] = useState<GiteaCreatedRepo | null>(null)
   const mountedRef = useMountedRef()
   const hostToken = options.hostId ?? options.sshTargetId ?? ''
   const hostTokenRef = useRef(hostToken)
@@ -48,6 +58,13 @@ export function useCreateRepo(
     setCreateParent('')
     setCreateError(null)
     setIsCreating(false)
+    // Why: a host change must drop a forge target so a remote host can never
+    // route into the local-only repos:clone path.
+    setCreateTarget('local')
+    setCreateOwner('')
+    setCreatePrivate(false)
+    setCreateAutoInit(true)
+    setForgeCreatedRepo(null)
   }, [])
 
   const handlePickParent = useCallback(async (): Promise<string | null> => {
@@ -94,6 +111,79 @@ export function useCreateRepo(
     setIsCreating(true)
     setCreateError(null)
     try {
+      // Why: forge create is local-only — it creates the server repo, then reuses
+      // the ordinary local clone + registration path. Remote hosts never enter here.
+      if (createTarget === 'forge' && !options.sshTargetId && !options.runtimeEnvironmentId) {
+        const created = await window.api.repos.createOnForge({
+          name,
+          owner: createOwner.trim() || null,
+          private: createPrivate,
+          autoInit: createAutoInit
+        })
+        if (
+          gen !== createGenRef.current ||
+          requestHostToken !== hostTokenRef.current ||
+          !mountedRef.current
+        ) {
+          return
+        }
+        if (!created.ok) {
+          setCreateError(created.error)
+          return
+        }
+        let cloned: Repo
+        try {
+          cloned = await window.api.repos.clone({
+            url: created.repo.cloneUrl,
+            destination: parentPath
+          })
+        } catch (cloneErr) {
+          if (
+            gen !== createGenRef.current ||
+            requestHostToken !== hostTokenRef.current ||
+            !mountedRef.current
+          ) {
+            return
+          }
+          const message = created.repo.owner
+            ? `${created.repo.owner}/${created.repo.name}`
+            : created.repo.name
+          setForgeCreatedRepo(created.repo)
+          setCreateError(
+            `Created ${message} on the forge, but cloning it failed: ${extractIpcErrorMessage(
+              cloneErr,
+              String(cloneErr)
+            )}. Clone ${created.repo.htmlUrl} to continue.`
+          )
+          return
+        }
+        if (
+          gen !== createGenRef.current ||
+          requestHostToken !== hostTokenRef.current ||
+          !mountedRef.current
+        ) {
+          return
+        }
+        const { repo } = upsertAddedRepoWithProjectHostSetup(cloned, {
+          runtimeEnvironmentId: options.runtimeEnvironmentId,
+          sshConnectionId: options.sshTargetId
+        })
+        toast.success(
+          translate('auto.components.sidebar.AddRepoCreateStep.5e97f0c4b9', 'Project created'),
+          { description: repo.displayName }
+        )
+        await fetchWorktrees(repo.id)
+        if (
+          gen !== createGenRef.current ||
+          requestHostToken !== hostTokenRef.current ||
+          !mountedRef.current
+        ) {
+          return
+        }
+        await onGitRepoReady?.(repo.id)
+        return
+      }
+
       const target = options.runtimeEnvironmentId?.trim()
         ? { kind: 'environment' as const, environmentId: options.runtimeEnvironmentId.trim() }
         : getActiveRuntimeTarget({
@@ -245,6 +335,10 @@ export function useCreateRepo(
   }, [
     createName,
     createParent,
+    createTarget,
+    createOwner,
+    createPrivate,
+    createAutoInit,
     fetchWorktrees,
     mountedRef,
     closeModal,
@@ -258,9 +352,18 @@ export function useCreateRepo(
     createParent,
     createError,
     isCreating,
+    createTarget,
+    createOwner,
+    createPrivate,
+    createAutoInit,
+    forgeCreatedRepo,
     setCreateName,
     setCreateParent,
     setCreateError,
+    setCreateTarget,
+    setCreateOwner,
+    setCreatePrivate,
+    setCreateAutoInit,
     resetCreateState,
     handlePickParent,
     handleCreate

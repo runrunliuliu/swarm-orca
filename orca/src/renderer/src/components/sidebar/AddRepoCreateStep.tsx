@@ -32,10 +32,22 @@ type CreateStepProps = {
   manualParentEntry?: boolean
   runtimeEnvironmentId?: string | null
   sshTargetId?: string | null
+  createTarget?: 'local' | 'forge'
+  showForgeTarget?: boolean
+  forgeEnabled?: boolean
+  forgeAccount?: string | null
+  createOwner?: string
+  createPrivate?: boolean
+  createAutoInit?: boolean
   onNameChange: (value: string) => void
   onParentChange: (value: string) => void
   onPickParent: () => void
   onCreate: () => void
+  onCreateTargetChange?: (target: 'local' | 'forge') => void
+  onCreateOwnerChange?: (value: string) => void
+  onCreatePrivateChange?: (value: boolean) => void
+  onCreateAutoInitChange?: (value: boolean) => void
+  onOpenIntegrationsSettings?: () => void
 }
 
 export function CreateStep({
@@ -50,10 +62,22 @@ export function CreateStep({
   manualParentEntry = false,
   runtimeEnvironmentId,
   sshTargetId,
+  createTarget = 'local',
+  showForgeTarget = false,
+  forgeEnabled = false,
+  forgeAccount = null,
+  createOwner = '',
+  createPrivate = false,
+  createAutoInit = true,
   onNameChange,
   onParentChange,
   onPickParent,
-  onCreate
+  onCreate,
+  onCreateTargetChange,
+  onCreateOwnerChange,
+  onCreatePrivateChange,
+  onCreateAutoInitChange,
+  onOpenIntegrationsSettings
 }: CreateStepProps): React.JSX.Element {
   const [browsingParent, setBrowsingParent] = useState(false)
   // Why: SSH hosts need a typed remote path; hiding that field behind the
@@ -168,6 +192,116 @@ export function CreateStep({
             spellCheck={false}
           />
         </div>
+
+        {/* Create target. Forge is local-only and gated on a configured token. */}
+        {showForgeTarget && (
+          <div className="space-y-1">
+            <span className="text-[11px] font-medium text-muted-foreground block">
+              {translate('auto.components.sidebar.AddRepoCreateStep.forgeTarget', 'Target')}
+            </span>
+            <div className="flex gap-2" role="group" aria-label="Create target">
+              <button
+                type="button"
+                onClick={() => onCreateTargetChange?.('local')}
+                aria-pressed={createTarget === 'local'}
+                disabled={isCreating}
+                className={cn(
+                  'inline-flex h-8 flex-1 items-center justify-center rounded-md border text-xs transition-colors',
+                  createTarget === 'local'
+                    ? 'border-primary bg-primary/10 font-medium'
+                    : 'border-border hover:bg-accent/50'
+                )}
+              >
+                {translate('auto.components.sidebar.AddRepoCreateStep.forgeTargetLocal', 'Local')}
+              </button>
+              <button
+                type="button"
+                onClick={() => onCreateTargetChange?.('forge')}
+                aria-pressed={createTarget === 'forge'}
+                disabled={isCreating || !forgeEnabled}
+                className={cn(
+                  'inline-flex h-8 flex-1 items-center justify-center rounded-md border text-xs transition-colors',
+                  createTarget === 'forge'
+                    ? 'border-primary bg-primary/10 font-medium'
+                    : 'border-border hover:bg-accent/50',
+                  !forgeEnabled && 'cursor-not-allowed opacity-50'
+                )}
+              >
+                {translate(
+                  'auto.components.sidebar.AddRepoCreateStep.forgeTargetForge',
+                  'Forgejo / Gitea'
+                )}
+              </button>
+            </div>
+            {!forgeEnabled && (
+              <p className="text-[11px] text-muted-foreground">
+                {translate(
+                  'auto.components.sidebar.AddRepoCreateStep.forgeNotConfigured',
+                  'Connect Gitea to create repos on your forge.'
+                )}{' '}
+                {onOpenIntegrationsSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenIntegrationsSettings}
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    {translate(
+                      'auto.components.sidebar.AddRepoCreateStep.forgeSettingsLink',
+                      'Settings → Integrations'
+                    )}
+                  </button>
+                )}
+              </p>
+            )}
+          </div>
+        )}
+
+        {showForgeTarget && createTarget === 'forge' && forgeEnabled && (
+          <div className="space-y-2.5 rounded-md border border-border bg-muted/30 px-3 py-2.5">
+            <div className="space-y-1">
+              <label
+                htmlFor="create-project-owner"
+                className="text-[11px] font-medium text-muted-foreground block"
+              >
+                {translate('auto.components.sidebar.AddRepoCreateStep.forgeOwner', 'Owner')}
+              </label>
+              <Input
+                id="create-project-owner"
+                value={createOwner}
+                onChange={(e) => onCreateOwnerChange?.(e.target.value)}
+                placeholder={forgeAccount ?? 'your account'}
+                className="h-9 text-sm font-mono"
+                disabled={isCreating}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={createPrivate}
+                onChange={(e) => onCreatePrivateChange?.(e.target.checked)}
+                disabled={isCreating}
+              />
+              {translate(
+                'auto.components.sidebar.AddRepoCreateStep.forgePrivate',
+                'Private repository'
+              )}
+            </label>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={createAutoInit}
+                onChange={(e) => onCreateAutoInitChange?.(e.target.checked)}
+                disabled={isCreating}
+              />
+              {translate(
+                'auto.components.sidebar.AddRepoCreateStep.forgeAutoInit',
+                'Initialize with a README (recommended for worktrees)'
+              )}
+            </label>
+          </div>
+        )}
 
         {/* Summary card doubles as the disclosure for the uncommon settings, so the
           defaults and the controls to change them live in one place. */}

@@ -20,6 +20,8 @@ import { notifyReposChanged } from './repos-changed-notification'
 import { addLocalRepoFromPath } from './local-repo-registration'
 import { addRemoteRepoFromPath } from './remote-repo-registration'
 import { createRemoteRepo } from './remote-repo-creation'
+import { createForgeRepository } from '../../gitea/repo-create'
+import type { GiteaCreateRepoInput, GiteaCreateRepoResult } from '../../../shared/gitea-types'
 
 const GIT_AVAILABILITY_TIMEOUT_MS = 1500
 
@@ -29,6 +31,14 @@ export async function probeLocalGitAvailability(): Promise<boolean> {
     cwd: process.cwd(),
     timeout: GIT_AVAILABILITY_TIMEOUT_MS
   })
+}
+
+// Why: forge creation only creates the server-side repo. The caller clones it via
+// the ordinary repos:clone path, so registration and worktree prep stay unchanged.
+export async function createRepoOnForge(
+  input: GiteaCreateRepoInput
+): Promise<GiteaCreateRepoResult> {
+  return createForgeRepository({ provider: 'gitea', ...input })
 }
 
 /**
@@ -290,5 +300,14 @@ export function registerRepoCreationHandlers(mainWindow: BrowserWindow, store: S
       emitRepoAdded('folder_picker', false, repoKind === 'git')
       return { repo }
     }
+  )
+
+  // Why: sibling to repos:create — creates the repo on the configured forge only.
+  // The renderer clones the returned cloneUrl through repos:clone, so local
+  // filesystem ownership semantics of repos:create stay untouched.
+  ipcMain.handle(
+    'repos:createOnForge',
+    async (_event, args: GiteaCreateRepoInput): Promise<GiteaCreateRepoResult> =>
+      createRepoOnForge(args)
   )
 }

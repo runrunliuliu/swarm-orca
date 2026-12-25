@@ -24,6 +24,7 @@ import type {
   ProjectUpdateArgs
 } from '../../shared/project-types'
 import type { BaseRefDefaultResult, BaseRefSearchResult, Repo } from '../../shared/repo-types'
+import type { GiteaCreateRepoInput, GiteaCreateRepoResult } from '../../shared/gitea-types'
 
 export type RepositoryApi = {
   list: () => Promise<Repo[]>
@@ -99,6 +100,7 @@ export type RepositoryApi = {
     name: string
     kind: 'git' | 'folder'
   }) => Promise<{ repo: Repo } | { error: string }>
+  createOnForge: (args: GiteaCreateRepoInput) => Promise<GiteaCreateRepoResult>
   isGitAvailable: () => Promise<boolean>
   getDefaultCreateProjectParent: () => Promise<string>
   onCloneProgress: (callback: (data: { phase: string; percent: number }) => void) => () => void

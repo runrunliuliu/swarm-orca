@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   },
   createRepo: vi.fn(),
   createRemoteRepo: vi.fn(),
+  createOnForge: vi.fn(),
+  cloneRepo: vi.fn(),
   callRuntimeRpc: vi.fn(),
   fetchWorktrees: vi.fn(),
   onGitRepoReady: vi.fn(),
@@ -85,6 +87,7 @@ const STATE_NAME = 0
 const STATE_PARENT_PATH = 1
 const STATE_ERROR_MESSAGE = 2
 const STATE_IS_CREATING = 3
+const STATE_CREATE_TARGET = 4
 
 function makeRepo(overrides: Partial<Repo> = {}): Repo {
   return {
@@ -114,6 +117,8 @@ describe('useCreateRepo default-checkout handoff', () => {
     mocks.storeState.worktreesByRepo = {}
     mocks.createRepo.mockReset()
     mocks.createRemoteRepo.mockReset()
+    mocks.createOnForge.mockReset()
+    mocks.cloneRepo.mockReset()
     mocks.storeState.settings.activeRuntimeEnvironmentId = null
     vi.stubGlobal('window', {
       api: {
@@ -283,5 +288,79 @@ describe('useCreateRepo default-checkout handoff', () => {
       executionHostId: 'runtime:env-1'
     })
     expect(mocks.onGitRepoReady).toHaveBeenCalledWith(repo.id, 'runtime:env-1')
+  })
+
+  function stubForgeWindow(): void {
+    vi.stubGlobal('window', {
+      api: {
+        repos: {
+          createOnForge: mocks.createOnForge,
+          clone: mocks.cloneRepo,
+          pickDirectory: vi.fn()
+        }
+      }
+    })
+  }
+
+  it('creates on the forge then clones and registers through the local path', async () => {
+    mocks.stateValues[STATE_CREATE_TARGET] = 'forge'
+    stubForgeWindow()
+    const repo = makeRepo()
+    mocks.createOnForge.mockResolvedValue({
+      ok: true,
+      repo: {
+        owner: 'alice',
+        name: 'created',
+        cloneUrl: 'http://forge/alice/created.git',
+        htmlUrl: 'http://forge/alice/created'
+      }
+    })
+    mocks.cloneRepo.mockResolvedValue(repo)
+    mocks.fetchWorktrees.mockResolvedValue(true)
+    const { useCreateRepo } = await import('./useCreateRepo')
+
+    const result = useCreateRepo(mocks.fetchWorktrees, vi.fn(), mocks.onGitRepoReady)
+    await result.handleCreate()
+
+    expect(mocks.createOnForge).toHaveBeenCalledWith({
+      name: 'created',
+      owner: null,
+      private: false,
+      autoInit: true
+    })
+    expect(mocks.cloneRepo).toHaveBeenCalledWith({
+      url: 'http://forge/alice/created.git',
+      destination: '/projects'
+    })
+    expect(mocks.createRepo).not.toHaveBeenCalled()
+    expect(mocks.fetchWorktrees).toHaveBeenCalledWith(repo.id)
+    expect(mocks.onGitRepoReady).toHaveBeenCalledWith(repo.id)
+  })
+
+  it('surfaces the created forge repo when the clone fails', async () => {
+    mocks.stateValues[STATE_CREATE_TARGET] = 'forge'
+    stubForgeWindow()
+    mocks.createOnForge.mockResolvedValue({
+      ok: true,
+      repo: {
+        owner: 'alice',
+        name: 'created',
+        cloneUrl: 'http://forge/alice/created.git',
+        htmlUrl: 'http://forge/alice/created'
+      }
+    })
+    mocks.cloneRepo.mockRejectedValue(new Error('clone boom'))
+    const { useCreateRepo } = await import('./useCreateRepo')
+
+    const result = useCreateRepo(mocks.fetchWorktrees, vi.fn(), mocks.onGitRepoReady)
+    await result.handleCreate()
+
+    expect(mocks.onGitRepoReady).not.toHaveBeenCalled()
+    expect(mocks.stateSetters[STATE_ERROR_MESSAGE]).toHaveBeenCalledWith(
+      expect.stringContaining('alice/created')
+    )
+    expect(mocks.stateSetters[STATE_ERROR_MESSAGE]).toHaveBeenCalledWith(
+      expect.stringContaining('http://forge/alice/created')
+    )
   })
 })

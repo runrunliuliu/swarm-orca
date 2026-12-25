@@ -43,6 +43,12 @@ type AddRepoDialogStepContentProps = {
   createParent: string
   createError: string | null
   isCreating: boolean
+  createTarget?: 'local' | 'forge'
+  forgeEnabled?: boolean
+  forgeAccount?: string | null
+  createOwner?: string
+  createPrivate?: boolean
+  createAutoInit?: boolean
   hostSelector?: ReactNode
   showRemoteAction?: boolean
   canCreateProject?: boolean
@@ -78,6 +84,11 @@ type AddRepoDialogStepContentProps = {
   onCreateParentChange: (parent: string) => void
   onPickCreateParent: () => void
   onCreate: () => void
+  onCreateTargetChange?: (target: 'local' | 'forge') => void
+  onCreateOwnerChange?: (owner: string) => void
+  onCreatePrivateChange?: (value: boolean) => void
+  onCreateAutoInitChange?: (value: boolean) => void
+  onOpenIntegrationsSettings?: () => void
 }
 
 export function AddRepoDialogStepContent({
@@ -147,7 +158,18 @@ export function AddRepoDialogStepContent({
   onCreateNameChange,
   onCreateParentChange,
   onPickCreateParent,
-  onCreate
+  onCreate,
+  createTarget,
+  forgeEnabled,
+  forgeAccount,
+  createOwner,
+  createPrivate,
+  createAutoInit,
+  onCreateTargetChange,
+  onCreateOwnerChange,
+  onCreatePrivateChange,
+  onCreateAutoInitChange,
+  onOpenIntegrationsSettings
 }: AddRepoDialogStepContentProps): React.JSX.Element | null {
   if (step === 'add') {
     return (
@@ -262,10 +284,22 @@ export function AddRepoDialogStepContent({
         manualParentEntry={manualCreateParentEntry}
         runtimeEnvironmentId={activeRuntimeEnvironmentId}
         sshTargetId={selectedSshTargetId}
+        createTarget={createTarget}
+        showForgeTarget={!activeRuntimeEnvironmentId && !selectedSshTargetId}
+        forgeEnabled={forgeEnabled}
+        forgeAccount={forgeAccount}
+        createOwner={createOwner}
+        createPrivate={createPrivate}
+        createAutoInit={createAutoInit}
         onNameChange={onCreateNameChange}
         onParentChange={onCreateParentChange}
         onPickParent={onPickCreateParent}
         onCreate={onCreate}
+        onCreateTargetChange={onCreateTargetChange}
+        onCreateOwnerChange={onCreateOwnerChange}
+        onCreatePrivateChange={onCreatePrivateChange}
+        onCreateAutoInitChange={onCreateAutoInitChange}
+        onOpenIntegrationsSettings={onOpenIntegrationsSettings}
       />
     )
   }
