@@ -940,11 +940,83 @@ def collect_status(state_dir, *, policy=None):
             **({'deliveryHint': hint, 'restartScope': hint['restartScope']}
                if hint else {}),
         })
+        entries[-1].update(launch_fields(entries[-1]))
     return {'schemaVersion': SCHEMA_VERSION, 'stateDir': str(root),
             'scheduler': {'present': scheduler_status is not None,
                           'status': scheduler_status},
             'ledger': {'present': bool(reports), 'tasks': reports},
             'tasks': entries, 'diagnostics': diagnostics}
+
+
+def launch_fields(entry):
+    """Merged launchMode/pools/degradation facts for one status entry.
+
+    The ledger attempt metadata wins; a scheduler request/mentor receipt fills
+    missing fields for older ledgers, and unknown values stay unknown/None.
+    """
+    entry = entry if isinstance(entry, dict) else {}
+    ledger = entry.get('ledger') if isinstance(entry.get('ledger'), dict) else {}
+    row = entry.get('scheduler') if isinstance(entry.get('scheduler'), dict) else {}
+    request = row.get('request') if isinstance(row.get('request'), dict) else {}
+    recommendation = (ledger.get('recommendation')
+                      if isinstance(ledger.get('recommendation'), dict) else {})
+    worktree = ledger.get('worktree') if isinstance(ledger.get('worktree'), dict) else {}
+    if not worktree and isinstance(row.get('worktree'), dict):
+        worktree = row.get('worktree')
+    mentor = worktree.get('mentor') if isinstance(worktree.get('mentor'), dict) else {}
+    request_mentor = request.get('mentor') if isinstance(request.get('mentor'), dict) else {}
+
+    mode = ledger.get('launchMode')
+    if mode not in ('single', 'mentored'):
+        mode = request.get('launchMode')
+    if mode not in ('single', 'mentored'):
+        auth = ledger.get('authorization') if isinstance(ledger.get('authorization'), dict) else {}
+        mode = auth.get('launchMode')
+    if mode not in ('single', 'mentored'):
+        mode = 'unknown'
+
+    def _text(value):
+        return value if isinstance(value, str) and value.strip() else None
+
+    worker_pool = (_text(ledger.get('workerPool'))
+                   or _text(request.get('workerPool'))
+                   or _text(request.get('poolId'))
+                   or _text(row.get('poolId'))
+                   or _text(recommendation.get('poolId')))
+    mentor_pool = (_text(ledger.get('mentorPool'))
+                   or _text(request.get('mentorPool'))
+                   or _text(request_mentor.get('poolId'))
+                   or _text(mentor.get('mentorPoolId')))
+    degraded = (ledger.get('degradedToSingle') is True
+                or request.get('degradedToSingle') is True
+                or mentor.get('status') == 'degraded')
+    reason = (_text(ledger.get('degradationReason'))
+              or _text(request.get('degradationReason'))
+              or (_text(mentor.get('reason')) if mentor.get('status') == 'degraded' else None))
+    return {
+        'launchMode': mode,
+        'workerPool': worker_pool,
+        'mentorPool': mentor_pool,
+        'degradedToSingle': bool(degraded),
+        'degradationReason': reason if degraded else None,
+    }
+
+
+def _launch_text(entry):
+    fields = launch_fields(entry)
+    parts = ['launchMode=%s' % fields['launchMode']]
+    if fields['workerPool']:
+        parts.append('workerPool=`%s`' % fields['workerPool'])
+    if fields['mentorPool']:
+        parts.append('mentorPool=`%s`' % fields['mentorPool'])
+    if fields['degradedToSingle']:
+        parts.append('degradedToSingle=true')
+        if fields['degradationReason']:
+            parts.append('原因 `%s`' % fields['degradationReason'])
+    if fields['launchMode'] == 'unknown' and not fields['workerPool'] \
+            and not fields['mentorPool'] and not fields['degradedToSingle']:
+        return None
+    return '（%s）' % ' · '.join(parts)
 
 
 def occupied_task_keys(status):
@@ -1067,6 +1139,9 @@ def _entry_lines(entry, prs, at):
     ledger = entry.get('ledger') or {}
     scheduler_row = entry.get('scheduler') or {}
     head = [_issue_text(entry), _attempt_id(entry)]
+    launch_text = _launch_text(entry)
+    if launch_text:
+        head.append(launch_text)
     worktree = _worktree_text(ledger) or _worktree_text(scheduler_row)
     if worktree:
         head.append('工作区 %s' % worktree)

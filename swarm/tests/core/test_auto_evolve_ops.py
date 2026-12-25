@@ -557,6 +557,14 @@ class PauseResumeTests(OpsCase):
 
 
 class StatusReportTests(OpsCase):
+    def test_launch_fields_drops_stale_reason_when_not_degraded(self):
+        fields = ops.launch_fields({'ledger': {
+            'launchMode': 'single', 'degradedToSingle': False,
+            'degradationReason': 'stale_reason'}})
+        self.assertEqual(fields['launchMode'], 'single')
+        self.assertIs(fields['degradedToSingle'], False)
+        self.assertIsNone(fields['degradationReason'])
+
     def test_status_merges_both_stores_and_reports_mismatch(self):
         ref = self.paired()
         status = ops.collect_status(self.root)

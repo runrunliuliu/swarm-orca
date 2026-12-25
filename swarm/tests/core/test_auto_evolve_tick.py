@@ -2723,6 +2723,27 @@ class MentoredTickTests(TickTests):
         self.assertEqual(mentor['mentorAgent'], 'codex')
         self.assertEqual(mentor['mentorPoolId'], 'pool2')
 
+    def test_mentored_launch_records_ledger_and_center_launch_metadata(self):
+        result, _ = self.mentored_launch()
+        entry = self.entry()
+        attempt = entry['ledger']
+        self.assertEqual(attempt['launchMode'], 'mentored')
+        self.assertEqual(attempt['workerPool'], 'pool')
+        self.assertEqual(attempt['mentorPool'], 'pool2')
+        self.assertIs(attempt['degradedToSingle'], False)
+        self.assertIsNone(attempt['degradationReason'])
+        view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
+        item = view['items'][0]
+        self.assertEqual(item['launchMode'], 'mentored')
+        self.assertEqual(item['workerPool'], 'pool')
+        self.assertEqual(item['mentorPool'], 'pool2')
+        self.assertIs(item['degradedToSingle'], False)
+        self.assertIsNone(item['degradationReason'])
+        report = tick.ops.morning_report(self.state, at=self.at)
+        self.assertIn('launchMode=mentored', report)
+        self.assertIn('workerPool=`pool`', report)
+        self.assertIn('mentorPool=`pool2`', report)
+
     def test_run_create_failure_degrades_to_single_without_orphans(self):
         self.run_create_ok = False
         result, _ = self.mentored_launch()
@@ -2738,6 +2759,26 @@ class MentoredTickTests(TickTests):
         self.assertIsNone(mentor['runId'])
         self.assertIsNone(mentor['mentorHandle'])
         self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_degraded_mentor_launch_records_reason_in_ledger_center_and_report(self):
+        self.run_create_ok = False
+        result, _ = self.mentored_launch()
+        entry = self.entry()
+        attempt = entry['ledger']
+        self.assertEqual(attempt['launchMode'], 'mentored')
+        self.assertEqual(attempt['workerPool'], 'pool')
+        self.assertEqual(attempt['mentorPool'], 'pool2')
+        self.assertIs(attempt['degradedToSingle'], True)
+        self.assertEqual(attempt['degradationReason'], 'run_create_refused')
+        view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
+        item = view['items'][0]
+        self.assertEqual(item['launchMode'], 'mentored')
+        self.assertIs(item['degradedToSingle'], True)
+        self.assertEqual(item['degradationReason'], 'run_create_refused')
+        self.assertEqual(item['mentorPool'], 'pool2')
+        report = tick.ops.morning_report(self.state, at=self.at)
+        self.assertIn('degradedToSingle=true', report)
+        self.assertIn('run_create_refused', report)
 
     def test_mentor_terminal_failure_cleans_run_and_degrades(self):
         self.mentor_create_ok = False

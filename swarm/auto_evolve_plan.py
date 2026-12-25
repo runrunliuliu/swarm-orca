@@ -228,6 +228,14 @@ def _normalize_mentored(value):
                                       'authorization_mentored_invalid')
                          if value.get('mentorAgents') is not None else None),
     }
+    # Issue #527: consecutive mentored launch/communication failures open the
+    # fallback breaker. Only carried when explicitly configured so the default
+    # normalized shape/inputDigest stays unchanged.
+    threshold = value.get('failureThreshold')
+    if threshold is not None:
+        require(type(threshold) is int and threshold >= 1,
+                'authorization_mentored_invalid', threshold)
+        result['failureThreshold'] = threshold
     return result
 
 
@@ -287,6 +295,10 @@ def _normalize_authorization(value):
         mentored = _normalize_mentored(value['mentored'])
         if mentored is not None:
             normalized['mentored'] = mentored
+    # Issue #527: scheduler-side fallback breaker marker. Preserved only when
+    # present, so replay keeps the exact decision context.
+    if isinstance(value.get('mentoredFallback'), dict):
+        normalized['mentoredFallback'] = dict(value['mentoredFallback'])
     return normalized
 
 
@@ -999,13 +1011,25 @@ def build_plan(value, goals=None, goals_error=None):
         if not explicit_conflict and any(
                 mode == 'mentored' for mode, _basis in mentored_modes.values()):
             mentored_pair, mentored_missing = _mentored_pair(agents, mentored)
+        fallback = authorization.get('mentoredFallback')
+        fallback_active = isinstance(fallback, dict) and fallback.get('active') is True
         for item in items:
             issue_record = issues_by_number[item['issue']]
             if issue_record.get('taskTier') is not None:
                 item['taskTier'] = dict(issue_record['taskTier'])
             mode, basis = mentored_modes[item['issue']]
             detail = None
-            if mode == 'mentored' and mentored_pair is None:
+            if mode == 'mentored' and fallback_active:
+                if mentored_pair is not None:
+                    item['plannedWorker'] = _role_candidate(
+                        mentored_pair['worker'], 'first_admitted_worker_role_candidate')
+                    item['plannedMentor'] = _role_candidate(
+                        mentored_pair['mentor'],
+                        'first_admitted_mentor_role_candidate_distinct_pool')
+                mode = 'single'
+                basis = fallback.get('reason') or 'mentored_circuit_open'
+                detail = fallback.get('detail')
+            elif mode == 'mentored' and mentored_pair is None:
                 mode = 'single'
                 basis = 'mentor_unavailable_fallback_single'
                 detail = mentored_missing
@@ -1114,6 +1138,9 @@ def build_plan(value, goals=None, goals_error=None):
             if chosen['launchMode'] == 'mentored':
                 recommended['worker'] = dict(chosen['worker'])
                 recommended['mentor'] = dict(chosen['mentor'])
+            elif 'plannedMentor' in chosen:
+                recommended['plannedWorker'] = dict(chosen['plannedWorker'])
+                recommended['plannedMentor'] = dict(chosen['plannedMentor'])
 
     plan_reasons = blocking + waiting
     for item in items:
