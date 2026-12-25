@@ -25,6 +25,7 @@ export function useAddRepoHostedController(hosted: AddRepoDialogHostedController
   closeForFolderHandoff: () => void
   finishProjectAdd: ((repoId: string) => Promise<void>) | undefined
   handleOpenSshSettings: () => void
+  handleOpenIntegrationsSettings: () => void
 } {
   const storeCloseModal = useAppStore((s) => s.closeModal)
   const openSettingsPage = useAppStore((s) => s.openSettingsPage)
@@ -68,5 +69,21 @@ export function useAddRepoHostedController(hosted: AddRepoDialogHostedController
     openSettingsTarget({ pane: 'ssh', repoId: null, sectionId: 'ssh' })
     openSettingsPage()
   }, [closeModal, hostedOnOpenChange, openSettingsPage, openSettingsTarget, storeCloseModal])
-  return { closeModal, closeForFolderHandoff, finishProjectAdd, handleOpenSshSettings }
+  const handleOpenIntegrationsSettings = useCallback((): void => {
+    closeModal()
+    if (hostedOnOpenChange) {
+      storeCloseModal()
+    }
+    // Why: the integrations pane is the verified landing target; there is no
+    // dedicated section id for the Gitea card, so land on the pane itself.
+    openSettingsTarget({ pane: 'integrations', repoId: null })
+    openSettingsPage()
+  }, [closeModal, hostedOnOpenChange, openSettingsPage, openSettingsTarget, storeCloseModal])
+  return {
+    closeModal,
+    closeForFolderHandoff,
+    finishProjectAdd,
+    handleOpenSshSettings,
+    handleOpenIntegrationsSettings
+  }
 }

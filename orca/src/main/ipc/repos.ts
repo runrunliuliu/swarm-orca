@@ -64,6 +64,7 @@ export function registerRepoHandlers(
   ipcMain.removeHandler('repos:addRemote')
   ipcMain.removeHandler('repos:create')
   ipcMain.removeHandler('repos:createRemote')
+  ipcMain.removeHandler('repos:createOnForge')
   ipcMain.removeHandler('sparsePresets:list')
   ipcMain.removeHandler('sparsePresets:save')
   ipcMain.removeHandler('sparsePresets:remove')

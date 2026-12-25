@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { useAppStore } from '@/store'
 import { useRemoteRepo } from './AddRepoSteps'
 import { useCreateRepo } from './useCreateRepo'
@@ -39,11 +39,43 @@ export default React.memo(function AddRepoDialog({
   const fetchWorktrees = useAppStore((s) => s.fetchWorktrees)
   const setHideDefaultBranchWorkspace = useAppStore((s) => s.setHideDefaultBranchWorkspace)
   const settings = useAppStore((s) => s.settings)
-  const { closeModal, closeForFolderHandoff, finishProjectAdd, handleOpenSshSettings } =
+  const { closeModal, closeForFolderHandoff, finishProjectAdd, handleOpenSshSettings, handleOpenIntegrationsSettings } =
     useAddRepoHostedController(hosted)
   const [step, setStep] = useState<AddRepoDialogStep>('add')
   const [isAdding, setIsAdding] = useState(false)
   const [addProjectBusyLabel, setAddProjectBusyLabel] = useState<string | null>(null)
+  const [giteaConfigured, setGiteaConfigured] = useState(false)
+  const [giteaAccount, setGiteaAccount] = useState<string | null>(null)
+  // Why: the forge create target is only offered when a Gitea token is
+  // configured; refresh on open so a Settings change is picked up next time.
+  useEffect(() => {
+    if (!isOpen) {
+      return
+    }
+    let cancelled = false
+    // Why: paired web/test surfaces may carry a reduced preload api; a missing
+    // gitea bridge just means the forge target stays unavailable.
+    try {
+      void window.api.gitea
+        .status()
+        .then((status) => {
+          if (!cancelled) {
+            setGiteaConfigured(status.configured)
+            setGiteaAccount(status.account)
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setGiteaConfigured(false)
+          }
+        })
+    } catch {
+      setGiteaConfigured(false)
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [isOpen])
   const completeGitRepoAdd = useCompleteGitRepoAdd({
     closeModal,
     setHideDefaultBranchWorkspace,
@@ -115,9 +147,17 @@ export default React.memo(function AddRepoDialog({
     createParent,
     createError,
     isCreating,
+    createTarget,
+    createOwner,
+    createPrivate,
+    createAutoInit,
     setCreateName,
     setCreateParent,
     setCreateError,
+    setCreateTarget,
+    setCreateOwner,
+    setCreatePrivate,
+    setCreateAutoInit,
     resetCreateState,
     handlePickParent,
     handleCreate
@@ -323,6 +363,12 @@ export default React.memo(function AddRepoDialog({
         createParent={createParent}
         createError={createError}
         isCreating={isCreating}
+        createTarget={createTarget}
+        forgeEnabled={giteaConfigured}
+        forgeAccount={giteaAccount}
+        createOwner={createOwner}
+        createPrivate={createPrivate}
+        createAutoInit={createAutoInit}
         hostSelector={<AddRepoHostSelectorSlot hostSelection={hostSelection} />}
         showRemoteAction={false}
         actionsDisabled={!hostSelection.selectedHostId}
@@ -400,6 +446,11 @@ export default React.memo(function AddRepoDialog({
           })
         }}
         onCreate={handleCreate}
+        onCreateTargetChange={setCreateTarget}
+        onCreateOwnerChange={setCreateOwner}
+        onCreatePrivateChange={setCreatePrivate}
+        onCreateAutoInitChange={setCreateAutoInit}
+        onOpenIntegrationsSettings={handleOpenIntegrationsSettings}
       />
     </AddRepoDialogChrome>
   )

@@ -94,6 +94,10 @@ export function createReposApi(): NonNullable<Partial<PreloadApi>['repos']> {
       )
       return withRuntimeRepoMutationOwner(owned.result, owned.hostId)
     },
+    createOnForge: async () => {
+      // Why: forge repo creation runs in the desktop main process over local IPC; a paired web client cannot reach it.
+      throw new Error('Creating repositories on a forge is unavailable in paired web clients.')
+    },
     isGitAvailable: async () =>
       (await callRuntimeResult<{ available: boolean }>('repo.gitAvailable')).available,
     getDefaultCreateProjectParent: async () => {

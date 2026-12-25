@@ -121,3 +121,28 @@ export type GiteaReviewResolveInput = {
   resolved: boolean
   message?: string
 }
+
+export type GiteaCreateRepoInput = {
+  name: string
+  owner?: string | null
+  private?: boolean
+  autoInit?: boolean
+}
+
+export type GiteaCreatedRepo = {
+  owner: string
+  name: string
+  cloneUrl: string
+  htmlUrl: string
+}
+
+export type GiteaCreateRepoErrorCode =
+  | 'unsupported_provider'
+  | 'auth_required'
+  | 'already_exists'
+  | 'validation'
+  | 'unknown'
+
+export type GiteaCreateRepoResult =
+  | { ok: true; repo: GiteaCreatedRepo }
+  | { ok: false; code: GiteaCreateRepoErrorCode; error: string }

@@ -19,6 +19,8 @@ export const reposApi = {
 
   create: (args) => ipcRenderer.invoke('repos:create', args),
 
+  createOnForge: (args) => ipcRenderer.invoke('repos:createOnForge', args),
+
   isGitAvailable: (): Promise<boolean> => ipcRenderer.invoke('repos:isGitAvailable'),
 
   getDefaultCreateProjectParent: (): Promise<string> =>
