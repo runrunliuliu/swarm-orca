@@ -171,8 +171,7 @@ class SessionCollectionTests(unittest.TestCase):
             task_key='t' * 64)
         detail = delivery['attempts'][0]['steps'][0]['detail']
         self.assertEqual(detail['sessionPhase'], 'delivery')
-        self.assertEqual(detail['entryMarkers'],
-                         ['delivery_instruction', 'worktree_delivery_marker'])
+        self.assertEqual(detail['entryMarkers'], ['delivery_instruction'])
         result = detect.detect('long_session_span', delivery)
         self.assertEqual(result['candidates'][0]['phase'], 'delivery')
 
@@ -188,6 +187,51 @@ class SessionCollectionTests(unittest.TestCase):
         detail = unknown['attempts'][0]['steps'][0]['detail']
         self.assertEqual(detail['sessionPhase'], 'unknown')
         self.assertEqual(detail['entryMarkers'], [])
+
+    def test_phase_isolates_injected_background_before_length_bound(self):
+        agents = ("# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\n"
+                  + ("repository guidance " * 500)
+                  + "\nRead swarm/skills/worktree-delivery/SKILL.md\n"
+                  "</INSTRUCTIONS>\n"
+                  "<environment_context>worktree-delivery SKILL.md</environment_context>\n")
+        cases = (
+            ("please fix the typo", 'unknown'),
+            ("# Frozen issue brief: #509", 'development'),
+            ("Run the worktree-delivery flow for this workspace. Treat this "
+             "as the operator's delivery request.", 'delivery'),
+        )
+        for task, expected in cases:
+            with self.subTest(task=task):
+                document = collect.collect_sessions(
+                    [session(user_text=agents + task)], task_key='t' * 64)
+                detail = document['attempts'][0]['steps'][0]['detail']
+                self.assertEqual(detail['sessionPhase'], expected)
+        # Mentioning the skill path alone is not a delivery entry.
+        mention = collect.collect_sessions(
+            [session(user_text='Please read swarm/skills/worktree-delivery/'
+                              'SKILL.md before reviewing this change.')],
+            task_key='t' * 64)
+        self.assertEqual(
+            mention['attempts'][0]['steps'][0]['detail']['sessionPhase'],
+            'unknown')
+
+    def test_phase_uses_first_entry_not_later_turns(self):
+        records = pi_transcript([])
+        records.append({
+            "type": "message", "id": "u2", "parentId": "u1",
+            "timestamp": iso(1090),
+            "message": {"role": "user", "content": [
+                {"type": "text", "text": "Run the worktree-delivery flow for "
+                                         "this workspace. Treat this as the "
+                                         "operator's delivery request."}]}})
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_jsonl(Path(directory) / 'pi' / 'turns.jsonl', records)
+            parsed = adapters.parse_pi(str(path))
+        self.assertEqual(parsed['entry_text'], 'do the task')
+        document = collect.collect_sessions([parsed], task_key='t' * 64)
+        self.assertEqual(
+            document['attempts'][0]['steps'][0]['detail']['sessionPhase'],
+            'unknown')
 
     def test_turn_interval_and_tool_duration_recorded(self):
         document = collect.collect_sessions(

@@ -28,6 +28,7 @@ import re
 import auto_evolve_efficiency as efficiency
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_trace as trace
+from session_records import isolate_entry_text
 
 DETECT_SCHEMA_VERSION = 1
 
@@ -73,12 +74,12 @@ WRITE_KINDS = efficiency.WRITE_KINDS
 # Missing or conflicting markers stay 'unknown' — a phase is never guessed.
 SESSION_PHASES = frozenset({'delivery', 'development', 'unknown'})
 ENTRY_SCAN_LIMIT = 8192
+# The delivery entry is the fixed Task Workbench instruction; it must open
+# the isolated entry. A bare skill-path mention anywhere never qualifies.
 _DELIVERY_ENTRY_PATTERNS = (
-    re.compile(r"Run the worktree-delivery flow for this workspace", re.I),
-    re.compile(r"Treat this as the operator['\u2019]s delivery request", re.I),
-    re.compile(r"Read swarm/skills/worktree-delivery/SKILL\.md in full before acting", re.I),
+    re.compile(r"^\s*Run the worktree-delivery flow for this workspace\b", re.I),
+    re.compile(r"^\s*Treat this as the operator['\u2019]s delivery request\b", re.I),
 )
-_WORKTREE_DELIVERY_MARKER = re.compile(r"\bworktree-delivery\b", re.I)
 _DEVELOPMENT_ENTRY_PATTERNS = (
     re.compile(r"#\s*Frozen issue brief:", re.I),
     re.compile(r"\bFrozen issue brief\b", re.I),
@@ -92,16 +93,20 @@ _DEV_ARCHIVE = re.compile(r"\barchive directory\s*:", re.I)
 
 
 def entry_phase_markers(texts):
-    """Deterministic entry-marker ids found in recorded session entry text."""
+    """Deterministic entry-marker ids from actual entry text.
+
+    Injected harness background (AGENTS.md instructions, environment blocks)
+    is isolated before the length bound so repository prose cannot spend the
+    scan budget or supply skill-path markers for the real entry.
+    """
     markers = set()
     for text in texts or []:
-        if not isinstance(text, str) or not text:
+        cleaned = isolate_entry_text(text)
+        if not cleaned:
             continue
-        sample = text[:ENTRY_SCAN_LIMIT]
+        sample = cleaned[:ENTRY_SCAN_LIMIT]
         if any(pattern.search(sample) for pattern in _DELIVERY_ENTRY_PATTERNS):
             markers.add('delivery_instruction')
-        if _WORKTREE_DELIVERY_MARKER.search(sample):
-            markers.add('worktree_delivery_marker')
         development = any(pattern.search(sample)
                           for pattern in _DEVELOPMENT_ENTRY_PATTERNS)
         if (_DEV_WORKING.search(sample) and _DEV_ARCHIVE.search(sample)):
@@ -114,14 +119,11 @@ def entry_phase_markers(texts):
 def phase_from_markers(markers):
     """Delivery/development/unknown from marker ids; conflicts fail closed."""
     values = set(markers or [])
-    strong_delivery = 'delivery_instruction' in values
-    worktree_marker = 'worktree_delivery_marker' in values
+    delivery = 'delivery_instruction' in values
     development = 'development_attempt' in values
-    if strong_delivery and development:
-        return 'unknown'
-    if strong_delivery or (worktree_marker and not development):
+    if delivery and not development:
         return 'delivery'
-    if development:
+    if development and not delivery:
         return 'development'
     return 'unknown'
 
@@ -129,16 +131,28 @@ def phase_from_markers(markers):
 def session_entry_phase(session):
     """The recorded session entry → ``(phase, marker_ids)``.
 
-    Only recorded user text and Dispatch inbox text count as entry evidence;
-    a source that records neither yields ``unknown`` with no markers.
+    Adapter records keep the first non-background user message in
+    ``entry_text``; sessions without it fall back to the isolated
+    ``user_text``. Dispatch inbox text counts only when it carries the first
+    non-empty entry, so later turns cannot flip the phase.
     """
     texts = []
-    user_text = session.get('user_text') if isinstance(session, dict) else None
-    if isinstance(user_text, str) and user_text:
-        texts.append(user_text)
-    for item in (session.get('dispatch_text') or []) if isinstance(session, dict) else []:
-        if isinstance(item, dict) and isinstance(item.get('text'), str):
-            texts.append(item['text'])
+    if isinstance(session, dict):
+        if 'entry_text' in session:
+            entry = session.get('entry_text')
+            if isinstance(entry, str) and entry.strip():
+                texts.append(entry)
+        else:
+            user_text = session.get('user_text')
+            if isinstance(user_text, str) and user_text:
+                isolated = isolate_entry_text(user_text)
+                if isolated:
+                    texts.append(isolated)
+        for item in session.get('dispatch_text') or []:
+            if isinstance(item, dict) and isinstance(item.get('text'), str):
+                if isolate_entry_text(item['text']):
+                    texts.append(item['text'])
+                    break
     markers = entry_phase_markers(texts)
     return phase_from_markers(markers), markers
 
