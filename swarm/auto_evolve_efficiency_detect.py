@@ -583,10 +583,17 @@ def _is_turn_step(step):
 _SLEEP_NAME = re.compile(r'^(wait|sleep|await|poll|check|status|watch)$')
 _SLEEP_COMMAND = re.compile(r'\b(?:sleep|wait)\b', re.I)
 
-_PROVIDER_RETRY_REASONS = frozenset({
-    'rate_limit', 'rate_limit_exceeded', 'too_many_requests',
-    'retry', 'backoff', 'server_overloaded', 'overloaded',
-})
+_PROVIDER_RETRY_REASONS = efficiency.PROVIDER_RETRY_REASONS
+
+
+def _retry_status_code(detail):
+    """Normalize a recorded HTTP status code (int or numeric string)."""
+    status = detail.get('statusCode', detail.get('status_code'))
+    if isinstance(status, str) and status.strip().isdigit():
+        status = int(status.strip())
+    if isinstance(status, bool) or not isinstance(status, int):
+        return None
+    return status
 
 
 def _provider_retry_interval(step):
@@ -606,11 +613,7 @@ def _provider_retry_interval(step):
         return None
     if detail.get('evidence') != 'explicit_retry_event':
         return None
-    status = detail.get('statusCode', detail.get('status_code'))
-    if isinstance(status, str) and status.strip().isdigit():
-        status = int(status.strip())
-    if isinstance(status, bool) or not isinstance(status, int):
-        status = None
+    status = _retry_status_code(detail)
     reason = detail.get('reason')
     reason_key = (reason.strip().lower().replace('-', '_').replace(' ', '_')
                   if isinstance(reason, str) else None)
@@ -649,8 +652,8 @@ def _merge_retry_entries(entries):
         reasons, statuses, lines = set(), set(), set()
         if isinstance(detail.get('reason'), str) and detail['reason']:
             reasons.add(detail['reason'])
-        status = detail.get('statusCode', detail.get('status_code'))
-        if isinstance(status, int) and not isinstance(status, bool):
+        status = _retry_status_code(detail)
+        if status is not None:
             statuses.add(status)
         source_line = detail.get('sourceLine', detail.get('line'))
         if isinstance(source_line, int) and not isinstance(source_line, bool):

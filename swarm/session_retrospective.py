@@ -1588,6 +1588,7 @@ def _public_session(session):
         "bytes": session.get("bytes"),
         "first_at": session.get("first_at"),
         "last_at": session.get("last_at"),
+        "provider_retry_waits": session.get("provider_retry_waits") or [],
         "intent_match": session.get("intent_match"),
         "intent_source": session.get("intent_source"),
         "turns": session.get("turns") or [],

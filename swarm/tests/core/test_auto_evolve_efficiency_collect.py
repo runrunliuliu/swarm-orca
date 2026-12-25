@@ -11,7 +11,7 @@ import auto_evolve_efficiency_detect as detect
 import auto_evolve_trace as trace
 import session_adapters as adapters
 from session_adapters import parse_agy
-from session_fixtures import WORKTREE, iso, write_jsonl
+from session_fixtures import WORKTREE, iso, pi_session, write_jsonl
 
 
 def pi_transcript(tool_calls, *, extra_records=()):
@@ -550,6 +550,32 @@ class ProviderRetryTranscriptTests(unittest.TestCase):
         path = write_jsonl(self.root / 'cx' / 'lone.jsonl', records)
         parsed = adapters.parse_codex_rollout(str(path), 'codex')
         self.assertEqual(parsed['provider_retry_waits'], [])
+
+    def test_retrospective_facts_passthrough_reaches_collect_facts(self):
+        import session_retrospective as retrospective
+        records = pi_session(session_id='pi-retry')
+        records.insert(2, {
+            'type': 'custom', 'customType': 'provider_retry_wait',
+            'timestamp': iso(1020),
+            'data': {'status_code': 429, 'started_at': iso(1020),
+                     'ended_at': iso(1050)}})
+        root = self.root / 'pi'
+        write_jsonl(root / retrospective.pi_slug(WORKTREE) / 'retry.jsonl',
+                    records)
+        facts = retrospective.build_facts(
+            WORKTREE, issue=None, roots={'pi': str(root)}, agents=('pi',))
+        self.assertEqual(len(facts['sessions']), 1)
+        self.assertEqual(
+            len(facts['sessions'][0]['provider_retry_waits']), 1)
+        document = collect.collect_facts(facts, task_key='t' * 64)
+        retry_steps = [
+            step for step in document['attempts'][0]['steps']
+            if (step.get('detail') or {}).get('phase') == 'provider_retry_wait']
+        self.assertEqual(len(retry_steps), 1)
+        result = detect.detect('long_session_span', document)
+        causes = {seg['cause'] for candidate in result['candidates']
+                  for seg in candidate['segments']}
+        self.assertIn('provider_retry_wait', causes)
 
     def test_pi_custom_retry_event_is_extracted(self):
         records = pi_transcript([], extra_records=[{

@@ -608,7 +608,7 @@ class LongSessionSpanTests(unittest.TestCase):
             'attempt_id': 'att-1', 'session_id': 'S1', 'last_at': 130_000,
             'turns': [(0, 130_000)],
             'retries': [{'exec': (60_000, 120_000), 'reason': 'rate_limit',
-                         'status_code': 429, 'line': 7}],
+                         'status_code': '429', 'line': 7}],
         }])
         result = self._result(doc)
         self.assertEqual(result['status'], 'observed')

@@ -33,6 +33,22 @@ finally:
 SH = shutil.which('sh')
 
 
+def sh_emits_bash_only_noise():
+    """True when `sh` rejects the bash-only constructs the fixture sources.
+
+    On hosts where /bin/sh is bash in POSIX mode (stock macOS) both `shopt`
+    and `${!var}` succeed, the fixture prints nothing, and there is no noise
+    to reproduce — the launch-output classification itself stays covered by
+    LaunchOutputClassificationTests.
+    """
+    if not SH:
+        return False
+    probes = ('shopt -s nullglob', 'v=PATH; printf %s "${!v}" >/dev/null')
+    results = [subprocess.run([SH, '-c', probe], capture_output=True).returncode
+               for probe in probes]
+    return all(code != 0 for code in results)
+
+
 class FakeClock:
     """Monotonic time that only moves when the observation sleeps."""
 
@@ -210,6 +226,8 @@ class WrapperContractFixtureTests(unittest.TestCase):
         return self.argv_file.read_text().splitlines()
 
     def test_bash_only_environment_reproduces_the_reported_noise(self):
+        if not sh_emits_bash_only_noise():
+            self.skipTest('sh accepts the bash-only constructs; no noise to reproduce')
         finished = self.run_wrapper('bash-only-env-wrapper.sh', '--yolo', 'deliver issue 88')
         # The agent still starts: the noise is the wrapper's defect, not a failed launch.
         self.assertEqual(finished.returncode, 0, finished.stderr)

@@ -52,58 +52,77 @@ def _retry_wait_event(*sources, line, default_timestamp=None):
     Requires a recorded retry signal (HTTP 429 status, a retry/rate-limit/
     backoff marker or reason, or a positive retry delay) plus both interval
     endpoints: ``started_at`` + ``ended_at`` or a timestamp plus
-    ``retry_after_ms`` / ``retry_after`` seconds. Anything missing stays None.
+    ``retry_after_ms`` / ``retry_after`` seconds. Signals and interval fields
+    may live on different layers of the same record (outer ``customType`` with
+    inner ``data`` timestamps). Anything missing stays None.
     """
     candidates = [source for source in sources if isinstance(source, dict)]
+
+    def first_present(keys):
+        for source in candidates:
+            for key in keys:
+                value = source.get(key)
+                if value is not None:
+                    return value
+        return None
+
+    statuses = []
+    for key in ("status_code", "statusCode", "http_status", "httpStatus"):
+        for source in candidates:
+            raw_status = source.get(key)
+            if isinstance(raw_status, str) and raw_status.strip().isdigit():
+                raw_status = int(raw_status.strip())
+            if isinstance(raw_status, int) and not isinstance(raw_status, bool):
+                statuses.append(raw_status)
+    status = 429 if 429 in statuses else (statuses[0] if statuses else None)
+    marker = None
     for source in candidates:
-        status = source.get("status_code", source.get("statusCode",
-                   source.get("http_status", source.get("httpStatus"))))
-        if isinstance(status, str) and status.strip().isdigit():
-            status = int(status.strip())
-        if isinstance(status, bool) or not isinstance(status, int):
-            status = None
         marker = _provider_retry_marker(source)
-        retry_ms = source.get("retry_after_ms", source.get("retryAfterMs"))
-        if (isinstance(retry_ms, bool)
-                or not isinstance(retry_ms, (int, float)) or retry_ms <= 0):
-            retry_ms = None
-        if retry_ms is None:
-            seconds = source.get("retry_after", source.get("retryAfter"))
-            if (isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
-                    and seconds > 0):
-                retry_ms = seconds * 1000
-        if status != 429 and marker is None and retry_ms is None:
-            continue
-        start_raw = source.get("started_at", source.get("startedAt",
-                    source.get("timestamp", default_timestamp)))
-        end_raw = source.get("ended_at", source.get("endedAt",
-                  source.get("resumed_at", source.get("resumedAt"))))
-        start = _iso(start_raw)
-        end = _iso(end_raw)
-        if start is not None and end is None and retry_ms is not None:
-            try:
-                moment = datetime.fromisoformat(start.replace("Z", "+00:00"))
-                end = (moment + timedelta(milliseconds=retry_ms)
-                       ).isoformat().replace("+00:00", "Z")
-            except (ValueError, OverflowError):
-                end = None
-        if start is None or end is None:
-            continue
-        elapsed = _seconds(end, start)
-        if elapsed is None or elapsed <= 0:
-            continue
-        reason = marker or ("rate_limit" if status == 429 else "backoff")
-        if reason == "provider_retry_wait":
-            reason = "retry"
-        return {
-            "line": line,
-            "started_at": start,
-            "ended_at": end,
-            "reason": reason,
-            "status_code": status,
-            "retry_after_ms": int(retry_ms) if retry_ms is not None else None,
-        }
-    return None
+        if marker is not None:
+            break
+    retry_ms = None
+    raw_ms = first_present(("retry_after_ms", "retryAfterMs"))
+    if (isinstance(raw_ms, (int, float)) and not isinstance(raw_ms, bool)
+            and raw_ms > 0):
+        retry_ms = raw_ms
+    if retry_ms is None:
+        seconds = first_present(("retry_after", "retryAfter"))
+        if (isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
+                and seconds > 0):
+            retry_ms = seconds * 1000
+    if status != 429 and marker is None and retry_ms is None:
+        return None
+    start_raw = first_present(("started_at", "startedAt"))
+    if start_raw is None:
+        start_raw = first_present(("timestamp",))
+    if start_raw is None:
+        start_raw = default_timestamp
+    end_raw = first_present(("ended_at", "endedAt", "resumed_at", "resumedAt"))
+    start = _iso(start_raw)
+    end = _iso(end_raw)
+    if start is not None and end is None and retry_ms is not None:
+        try:
+            moment = datetime.fromisoformat(start.replace("Z", "+00:00"))
+            end = (moment + timedelta(milliseconds=retry_ms)
+                   ).isoformat().replace("+00:00", "Z")
+        except (ValueError, OverflowError):
+            end = None
+    if start is None or end is None:
+        return None
+    elapsed = _seconds(end, start)
+    if elapsed is None or elapsed <= 0:
+        return None
+    reason = marker or ("rate_limit" if status == 429 else "backoff")
+    if reason == "provider_retry_wait":
+        reason = "retry"
+    return {
+        "line": line,
+        "started_at": start,
+        "ended_at": end,
+        "reason": reason,
+        "status_code": status,
+        "retry_after_ms": int(retry_ms) if retry_ms is not None else None,
+    }
 
 
 KNOWN_PI_RECORDS = frozenset({"session", "model_change", "thinking_level_change", "custom",
@@ -439,9 +458,10 @@ def parse_pi(path, issue=None):
             default_timestamp=record.get("timestamp"))
         if retry_event is not None:
             retries.append(retry_event)
-            continue
         if kind not in KNOWN_PI_RECORDS:
-            unknown_records[kind or "<missing>"] = unknown_records.get(kind or "<missing>", 0) + 1
+            if retry_event is None:
+                unknown_records[kind or "<missing>"] = \
+                    unknown_records.get(kind or "<missing>", 0) + 1
             continue
         if kind != "message":
             continue
@@ -614,13 +634,13 @@ def parse_codex_rollout(path, agent, issue=None):
             if record.get("timestamp"):
                 last_at = _iso(record["timestamp"])
             retries.append(retry_event)
-            continue
         known = (stream[0] in KNOWN_ROLLOUT_RECORDS and
                  (stream[0] != "response_item" or stream[1] in KNOWN_RESPONSE_ITEMS) and
                  (stream[0] != "event_msg" or stream[1] in KNOWN_EVENT_MESSAGES))
         if not known:
-            key = f"{stream[0]}/{stream[1]}"
-            unknown_records[key] = unknown_records.get(key, 0) + 1
+            if retry_event is None:
+                key = f"{stream[0]}/{stream[1]}"
+                unknown_records[key] = unknown_records.get(key, 0) + 1
             continue
         if record.get("timestamp"):
             last_at = _iso(record["timestamp"])
@@ -1219,10 +1239,10 @@ def parse_agy(path, workspace=None, issue=None):
             if record.get("created_at"):
                 last_at = _iso(record["created_at"])
             retries.append(retry_event)
-            continue
         if kind not in KNOWN_AGY_RECORDS:
-            session["gaps"].append({"kind": "unknown_record_type", "record_type": kind,
-                                    "count": 1, "line": index})
+            if retry_event is None:
+                session["gaps"].append({"kind": "unknown_record_type", "record_type": kind,
+                                        "count": 1, "line": index})
             continue
         if record.get("created_at"):
             last_at = _iso(record["created_at"])
@@ -1591,7 +1611,6 @@ def parse_codebuddy(path, issue=None):
             default_timestamp=record.get("timestamp"))
         if retry_event is not None:
             retries.append(retry_event)
-            continue
         if session["session_id"] is None and record.get("sessionId"):
             session["session_id"] = record.get("sessionId")
         if (session["cwd"] is None and isinstance(record.get("cwd"), str)
@@ -1610,8 +1629,9 @@ def parse_codebuddy(path, issue=None):
                 raw_usage_events.append(raw_usage)
         kind = record.get("type")
         if kind not in KNOWN_CODEBUDDY_RECORDS:
-            key = kind or "<missing>"
-            unknown_records[key] = unknown_records.get(key, 0) + 1
+            if retry_event is None:
+                key = kind or "<missing>"
+                unknown_records[key] = unknown_records.get(key, 0) + 1
             continue
         if kind == "message":
             raw_message = record.get("message")

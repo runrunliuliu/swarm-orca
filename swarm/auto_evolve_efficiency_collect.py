@@ -25,6 +25,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+import auto_evolve_efficiency as efficiency
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_trace as trace
 
@@ -58,10 +59,7 @@ def _digest_of(value):
 
 PROVIDER_RETRY_PHASE = 'provider_retry_wait'
 PROVIDER_RETRY_EVIDENCE = 'explicit_retry_event'
-PROVIDER_RETRY_REASONS = frozenset({
-    'rate_limit', 'rate_limit_exceeded', 'too_many_requests',
-    'retry', 'backoff', 'server_overloaded', 'overloaded',
-})
+PROVIDER_RETRY_REASONS = efficiency.PROVIDER_RETRY_REASONS
 
 
 def _normalize_retry_reason(value):
