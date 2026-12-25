@@ -20,6 +20,8 @@ type ChecksPanelReviewDataInput = Pick<
     | 'gitLabProjectRefRef'
     | 'isPanelVisible'
     | 'repo'
+    | 'setChecks'
+    | 'setChecksLoading'
     | 'settings'
     | 'setComments'
     | 'setCommentsLoading'
@@ -40,6 +42,8 @@ export function useChecksPanelReviewData(model: ChecksPanelReviewDataInput) {
     prCacheKey,
     prNumber,
     repo,
+    setChecks,
+    setChecksLoading,
     settings,
     setComments,
     setCommentsLoading
@@ -128,6 +132,15 @@ export function useChecksPanelReviewData(model: ChecksPanelReviewDataInput) {
           projectRef: gitLabProjectRefRef.current
         })
       }
+      if (check.giteaJobId) {
+        return window.api.gitea.jobLogDetails({
+          repoPath: repo.path,
+          repoId: repo.id,
+          jobId: check.giteaJobId,
+          checkName: check.name,
+          url: check.url
+        })
+      }
       return fetchPRCheckDetails(
         repo.path,
         {
@@ -153,30 +166,47 @@ export function useChecksPanelReviewData(model: ChecksPanelReviewDataInput) {
     if (activeGiteaReview) {
       if (!repo || !isPanelVisible) {
         setComments([])
+        setChecks([])
         return
       }
       let cancelled = false
       setCommentsLoading(true)
-      void window.api.gitea
-        .prComments({
+      setChecksLoading(true)
+      void Promise.all([
+        window.api.gitea.prComments({
           repoPath: repo.path,
           repoId: repo.id,
           prNumber: activeGiteaReview.number
+        }),
+        window.api.gitea.prReviewComments({
+          repoPath: repo.path,
+          repoId: repo.id,
+          prNumber: activeGiteaReview.number
+        }),
+        window.api.gitea.prChecks({
+          repoPath: repo.path,
+          repoId: repo.id,
+          prNumber: activeGiteaReview.number,
+          headSha: activeGiteaReview.headSha ?? null
         })
-        .then(
-          (result) => {
-            if (!cancelled) {
-              setComments(result)
-              setCommentsLoading(false)
-            }
-          },
-          () => {
-            if (!cancelled) {
-              setComments([])
-              setCommentsLoading(false)
-            }
+      ]).then(
+        ([issueComments, reviewComments, giteaChecks]) => {
+          if (!cancelled) {
+            setComments([...issueComments, ...reviewComments])
+            setChecks(giteaChecks)
+            setCommentsLoading(false)
+            setChecksLoading(false)
           }
-        )
+        },
+        () => {
+          if (!cancelled) {
+            setComments([])
+            setChecks([])
+            setCommentsLoading(false)
+            setChecksLoading(false)
+          }
+        }
+      )
       return () => {
         cancelled = true
       }
@@ -223,6 +253,8 @@ export function useChecksPanelReviewData(model: ChecksPanelReviewDataInput) {
     isPanelVisible,
     fetchPRComments,
     isCurrentAsyncResult,
+    setChecks,
+    setChecksLoading,
     setComments,
     setCommentsLoading
   ])

@@ -2,7 +2,12 @@ import { resolve } from 'node:path'
 import { ipcMain } from 'electron'
 import type { Repo } from '../../shared/repo-types'
 import { getRepoExecutionHostId } from '../../shared/execution-host'
-import type { GiteaPRMergeInput, GiteaPRUpdateInput } from '../../shared/gitea-types'
+import type {
+  GiteaPRInlineCommentInput,
+  GiteaPRMergeInput,
+  GiteaPRUpdateInput,
+  GiteaReviewResolveInput
+} from '../../shared/gitea-types'
 import type { Store } from '../persistence'
 import { getLocalProjectWorktreeGitOptions } from '../project-runtime-git-options'
 import type { HostedReviewExecutionOptions } from '../source-control/hosted-review-git-options'
@@ -19,6 +24,12 @@ import {
   reopenGiteaPullRequest,
   updateGiteaPullRequest
 } from '../gitea/pull-request-mutations'
+import {
+  addGiteaPullRequestInlineComment,
+  listGiteaPullRequestReviewComments,
+  resolveGiteaPullRequestReview
+} from '../gitea/pull-request-reviews'
+import { getGiteaActionJobLogDetails, listGiteaPullRequestChecks } from '../gitea/actions-checks'
 
 export type GiteaRepoSelectorArgs = {
   repoPath: string
@@ -185,6 +196,85 @@ export function registerGiteaPullRequestHandlers(store: Store): void {
           title: args.title,
           message: args.message
         },
+        repo.connectionId ?? null,
+        repoExecutionOptions(store, repo)
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'gitea:prReviewComments',
+    async (_event, args: GiteaRepoSelectorArgs & { prNumber: number }) => {
+      const repo = assertRegisteredGiteaRepo(args, store)
+      return listGiteaPullRequestReviewComments(
+        repo.path,
+        args.prNumber,
+        repo.connectionId ?? null,
+        repoExecutionOptions(store, repo)
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'gitea:addPRInlineComment',
+    async (
+      _event,
+      args: GiteaRepoSelectorArgs & { prNumber: number; input: GiteaPRInlineCommentInput }
+    ) => {
+      const repo = assertRegisteredGiteaRepo(args, store)
+      return addGiteaPullRequestInlineComment(
+        repo.path,
+        args.prNumber,
+        args.input,
+        repo.connectionId ?? null,
+        repoExecutionOptions(store, repo)
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'gitea:resolvePRReview',
+    async (
+      _event,
+      args: GiteaRepoSelectorArgs & { prNumber: number; input: GiteaReviewResolveInput }
+    ) => {
+      const repo = assertRegisteredGiteaRepo(args, store)
+      return resolveGiteaPullRequestReview(
+        repo.path,
+        args.prNumber,
+        args.input,
+        repo.connectionId ?? null,
+        repoExecutionOptions(store, repo)
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'gitea:prChecks',
+    async (_event, args: GiteaRepoSelectorArgs & { prNumber: number; headSha?: string | null }) => {
+      const repo = assertRegisteredGiteaRepo(args, store)
+      return listGiteaPullRequestChecks(
+        repo.path,
+        args.prNumber,
+        args.headSha,
+        repo.connectionId ?? null,
+        repoExecutionOptions(store, repo)
+      )
+    }
+  )
+
+  ipcMain.handle(
+    'gitea:jobLogDetails',
+    async (
+      _event,
+      args: GiteaRepoSelectorArgs & { jobId: number; checkName?: string; url?: string | null }
+    ) => {
+      const repo = assertRegisteredGiteaRepo(args, store)
+      return getGiteaActionJobLogDetails(
+        repo.path,
+        args.jobId,
+        args.checkName,
+        args.url,
         repo.connectionId ?? null,
         repoExecutionOptions(store, repo)
       )

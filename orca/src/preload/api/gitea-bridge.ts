@@ -20,5 +20,10 @@ export const giteaApi = {
   updateIssue: (args) => ipcRenderer.invoke('gitea:updateIssue', args),
   addIssueComment: (args) => ipcRenderer.invoke('gitea:addIssueComment', args),
   listLabels: (args) => ipcRenderer.invoke('gitea:listLabels', args),
-  listAssignableUsers: (args) => ipcRenderer.invoke('gitea:listAssignableUsers', args)
+  listAssignableUsers: (args) => ipcRenderer.invoke('gitea:listAssignableUsers', args),
+  prReviewComments: (args) => ipcRenderer.invoke('gitea:prReviewComments', args),
+  addPRInlineComment: (args) => ipcRenderer.invoke('gitea:addPRInlineComment', args),
+  resolvePRReview: (args) => ipcRenderer.invoke('gitea:resolvePRReview', args),
+  prChecks: (args) => ipcRenderer.invoke('gitea:prChecks', args),
+  jobLogDetails: (args) => ipcRenderer.invoke('gitea:jobLogDetails', args)
 } satisfies PreloadApi['gitea']

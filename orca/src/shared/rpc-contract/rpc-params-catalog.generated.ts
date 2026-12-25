@@ -218,6 +218,21 @@ import {
   GitTargetedRemote,
   WorktreeSelector as WorktreeSelectorOfGitParams
 } from './git-params'
+import {
+  GiteaAddCommentParams,
+  GiteaAddInlineCommentParams,
+  GiteaCreateIssueParams,
+  GiteaEmptyParams,
+  GiteaIssueDetailsParams,
+  GiteaIssuesListParams,
+  GiteaJobLogParams,
+  GiteaMergePRParams,
+  GiteaPRSelectorParams,
+  GiteaRepoSelector,
+  GiteaResolveReviewParams,
+  GiteaUpdateIssueParams,
+  GiteaUpdatePRParams
+} from './gitea-params'
 import { BindableAccounts, ValidateAccountBinding } from './github-account-binding-params'
 import { CreateIssue, Issue, IssueComment, UpdateIssue } from './github-issue-params'
 import {
@@ -861,6 +876,23 @@ export const RPC_PARAMS_BY_METHOD = {
   'git.submoduleStatus': GitSubmoduleStatus,
   'git.unstage': GitFilePath,
   'git.upstreamStatus': GitTargetedRemote,
+  'gitea.addComment': GiteaAddCommentParams,
+  'gitea.addPRInlineComment': GiteaAddInlineCommentParams,
+  'gitea.authStatus': GiteaEmptyParams,
+  'gitea.createIssue': GiteaCreateIssueParams,
+  'gitea.issueDetails': GiteaIssueDetailsParams,
+  'gitea.jobLogDetails': GiteaJobLogParams,
+  'gitea.listAssignableUsers': GiteaRepoSelector,
+  'gitea.listIssues': GiteaIssuesListParams,
+  'gitea.listLabels': GiteaRepoSelector,
+  'gitea.mergePR': GiteaMergePRParams,
+  'gitea.prChecks': GiteaPRSelectorParams,
+  'gitea.prComments': GiteaPRSelectorParams,
+  'gitea.prDetails': GiteaPRSelectorParams,
+  'gitea.prReviewComments': GiteaPRSelectorParams,
+  'gitea.resolvePRReview': GiteaResolveReviewParams,
+  'gitea.updateIssue': GiteaUpdateIssueParams,
+  'gitea.updatePR': GiteaUpdatePRParams,
   'github.addIssueComment': IssueComment,
   'github.addPRReviewComment': PRReviewComment,
   'github.addPRReviewCommentReply': PRReviewCommentReply,

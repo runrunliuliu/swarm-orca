@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { z } from 'zod'
+import { getGiteaRepoRef } from '../gitea/repository-ref'
 import { runProcess } from '../../shared/child-process/run-process'
 import { AutoEvolveGoalsIndexEntrySchema, AutoEvolveGoalsProjectSchema } from './goals-schemas'
 import {
@@ -24,7 +25,9 @@ export type { AutoEvolveCenterConfig }
  */
 export type AutoEvolveCenterRuntimeContext = {
   getRuntimeId: () => string
-  showRepo: (repoSelector: string) => Promise<{ id: string; connectionId?: string | null }>
+  showRepo: (
+    repoSelector: string
+  ) => Promise<{ id: string; path?: string; connectionId?: string | null }>
   getRepoSlug: (
     repoSelector: string
   ) => Promise<{ owner: string; repo: string; host?: string } | null>
@@ -461,7 +464,7 @@ function parseSnapshot(value: unknown): AutoEvolveCenterSnapshot | null {
 type TrustedRebindArgs = {
   runtimeId: string
   expectedProviderIdentity: {
-    provider: 'github'
+    provider: 'github' | 'gitea'
     host: string
     owner: string
     repo: string
@@ -507,18 +510,30 @@ async function resolveTrustedRebindArgs(
   const owner = slug?.owner?.trim()
   const name = slug?.repo?.trim()
   const host = (slug?.host || 'github.com').trim()
-  if (!owner || !name || !host) {
-    throw new Error('auto_evolve_center: provider identity unavailable')
-  }
-  return {
-    runtimeId,
-    expectedProviderIdentity: {
-      provider: 'github',
-      host,
-      owner,
-      repo: name
+  if (owner && name && host) {
+    return {
+      runtimeId,
+      expectedProviderIdentity: {
+        provider: 'github',
+        host,
+        owner,
+        repo: name
+      }
     }
   }
+  const giteaRef = repo.path ? await getGiteaRepoRef(repo.path, repo.connectionId ?? null) : null
+  if (giteaRef) {
+    return {
+      runtimeId,
+      expectedProviderIdentity: {
+        provider: 'gitea',
+        host: giteaRef.host,
+        owner: giteaRef.owner,
+        repo: giteaRef.repo
+      }
+    }
+  }
+  throw new Error('auto_evolve_center: provider identity unavailable')
 }
 
 async function invokeCenter(

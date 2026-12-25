@@ -108,3 +108,16 @@ export type GiteaUpdateIssueInput = {
 export type GiteaIssueCreateResult =
   | { ok: true; issue: GiteaIssueItem }
   | { ok: false; error: string }
+
+export type GiteaPRInlineCommentInput = {
+  path: string
+  line: number
+  body: string
+  commitId?: string
+}
+
+export type GiteaReviewResolveInput = {
+  reviewId: number
+  resolved: boolean
+  message?: string
+}

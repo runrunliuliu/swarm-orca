@@ -271,7 +271,7 @@ export function ChecksPanelActiveContent({
           sourceControlAiActionsVisible ? handleResolveCommentsWithAI : undefined
         }
         onReply={pr ? handleReplyToComment : undefined}
-        onResolve={pr || activeGitLabReview ? handleResolve : undefined}
+        onResolve={pr || activeGitLabReview || activeGiteaReview ? handleResolve : undefined}
         onEditComment={pr || activeGiteaReview ? handleEditComment : undefined}
         onDeleteComment={pr || activeGiteaReview ? handleDeleteComment : undefined}
         onSetReaction={canTargetPRComments ? handleSetReaction : undefined}

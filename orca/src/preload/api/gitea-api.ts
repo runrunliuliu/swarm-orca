@@ -1,3 +1,4 @@
+import type { PRCheckDetail, PRCheckRunDetails } from '../../shared/github/check-types'
 import type { PRComment } from '../../shared/github/comment-types'
 import type {
   GiteaConnectArgs,
@@ -14,9 +15,11 @@ import type {
   GiteaIssueListResult,
   GiteaLabel,
   GiteaMutationResult,
+  GiteaPRInlineCommentInput,
   GiteaPRMergeInput,
   GiteaPRUpdateInput,
   GiteaPullRequestDetail,
+  GiteaReviewResolveInput,
   GiteaUpdateIssueInput
 } from '../../shared/gitea-types'
 
@@ -68,4 +71,17 @@ export type GiteaApi = {
   ) => Promise<GiteaCommentMutationResult>
   listLabels: (args: GiteaRepoSelectorArgs) => Promise<GiteaLabel[]>
   listAssignableUsers: (args: GiteaRepoSelectorArgs) => Promise<GiteaAssignableUser[]>
+  prReviewComments: (args: GiteaRepoSelectorArgs & { prNumber: number }) => Promise<PRComment[]>
+  addPRInlineComment: (
+    args: GiteaRepoSelectorArgs & { prNumber: number; input: GiteaPRInlineCommentInput }
+  ) => Promise<GiteaCommentMutationResult>
+  resolvePRReview: (
+    args: GiteaRepoSelectorArgs & { prNumber: number; input: GiteaReviewResolveInput }
+  ) => Promise<GiteaMutationResult>
+  prChecks: (
+    args: GiteaRepoSelectorArgs & { prNumber: number; headSha?: string | null }
+  ) => Promise<PRCheckDetail[]>
+  jobLogDetails: (
+    args: GiteaRepoSelectorArgs & { jobId: number; checkName?: string; url?: string | null }
+  ) => Promise<PRCheckRunDetails | null>
 }
