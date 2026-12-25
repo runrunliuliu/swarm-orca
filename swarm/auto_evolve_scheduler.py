@@ -56,6 +56,7 @@ TRUSTED_DEPENDENCY_SOURCES = frozenset({
     'snapshot_timeline_pr',
     'prepare_issue',
     'ledger_merge',
+    'dependency_refresh',
 })
 DEPENDENCY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -2188,13 +2189,8 @@ class SchedulerStore:
         else:
             goals_doc, goals_error = goals_module.load_for_plan(
                 self.state_dir, repo=auth['repo'])
-        cached_states = self.dependency_states(auth['repo'], now=now)
-        if cached_states:
-            for item in fresh.get('issues') or []:
-                if (isinstance(item, dict) and type(item.get('number')) is int
-                        and isinstance(item.get('state'), str)
-                        and item['state'].casefold() == 'open'):
-                    cached_states.pop(str(item['number']), None)
+        cached_states = plan_dependency_states(
+            self.dependency_states(auth['repo'], now=now), fresh.get('issues'))
         plan_snapshot = {**fresh, 'at': now, 'authorization': policy}
         if cached_states:
             plan_snapshot['dependencyStates'] = merge_dependency_states(
@@ -2702,6 +2698,30 @@ def seeded_dependency_states(state_dir, repo, *, now,
     _merge_dependency_observations(
         merged, dependency_terminal_observations(root, repo))
     return _read_dependency_entries(merged, now, max_age_ms=max_age_ms)
+
+
+def plan_dependency_states(cached_states, issues):
+    """Cached dependency states safe to inject into a plan snapshot.
+
+    Issue #534: entries for issues visible as ``open`` in the snapshot are
+    dropped (the snapshot itself is the fresher observation), and every
+    surviving entry names an issue absent from the open listing — so a
+    cached ``open`` there is unverifiable residue of the 7-day TTL and must
+    not be injected as authoritative. It falls back to
+    ``dependency_unverified`` (or the fresh ``dependencyStates`` the collect
+    round verified via ``github.workItem``) instead of reporting
+    ``dependency_open`` until expiry. Resolved states keep their long TTL.
+    """
+    if not isinstance(cached_states, dict) or not cached_states:
+        return {}
+    merged = dict(cached_states)
+    for item in issues or []:
+        if (isinstance(item, dict) and type(item.get('number')) is int
+                and isinstance(item.get('state'), str)
+                and item['state'].casefold() == 'open'):
+            merged.pop(str(item['number']), None)
+    return {key: state for key, state in merged.items()
+            if state in planner.RESOLVED_DEPENDENCY_STATES}
 
 
 def merge_dependency_states(auth_states, cached_states):

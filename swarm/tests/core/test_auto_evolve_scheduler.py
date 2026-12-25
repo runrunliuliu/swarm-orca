@@ -1400,6 +1400,53 @@ class SchedulerTests(LifecycleCase):
         self.assertEqual(restarted.dependency_states(self.grant['repo'], now=self.at),
                          {'439': 'closed', '440': 'open'})
 
+    def test_plan_dependency_states_drops_stale_open_keeps_resolved(self):
+        # #534: a cached `open` for an issue absent from the open listing is
+        # unverifiable TTL residue — only resolved states may be injected.
+        states = scheduler.plan_dependency_states(
+            {'439': 'open', '438': 'closed', '437': 'merged', '436': 'closed'},
+            [issue(436), issue(435, state='closed')])
+        self.assertEqual(states, {'438': 'closed', '437': 'merged'})
+        self.assertEqual(scheduler.plan_dependency_states(None, [issue(1)]), {})
+        self.assertEqual(scheduler.plan_dependency_states({}, [issue(1)]), {})
+
+    def test_stale_cached_open_dependency_retries_refresh_then_unblocks(self):
+        # #534 end to end at the scheduler layer: round 1 cached `open` for a
+        # prerequisite that has since left the open listing; the stale entry
+        # must not pin the downstream issue on `dependency_open`. Once the
+        # collect round's `github.workItem` refresh records `closed`, the
+        # next tick launches.
+        root = self.root / 'dep-stale-open'
+        store = scheduler.open_store(root, clock=lambda: self.at)
+        store.authorize(**self.grant)
+        repo = self.grant['repo']
+        store.record_dependency_states(repo, [
+            {'issue': 439, 'state': 'open', 'source': 'snapshot_issue',
+             'observedAt': self.at}], at=self.at)
+        data = queue(440, at=self.at)
+        data['issues'] = [issue(440, body='Depends on: #439\n\nAcceptance:\n- done')]
+
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': request['poolId']},
+                    'delivery': {'verdict': 'development_started'}}
+
+        first = store.tick(lambda: data, runtime_id='runtime-test', launch=launch)
+        self.assertEqual(first['action'], 'no_launch')
+        self.assertEqual(first['plan']['status'], 'waiting')
+        self.assertEqual(calls, [])
+
+        # The collect round's bounded probe observed the real `closed` state.
+        store.record_dependency_states(repo, [
+            {'issue': 439, 'state': 'closed', 'source': 'dependency_refresh',
+             'observedAt': self.at}], at=self.at)
+        second = store.tick(lambda: data, runtime_id='runtime-test', launch=launch)
+        self.assertEqual(second['action'], 'launched')
+        self.assertEqual(calls[0]['issue'], 440)
+
 
 class DependencyBackfillTests(LifecycleCase):
     """#473: cold-start seeding of dependency-states.json from local ledger

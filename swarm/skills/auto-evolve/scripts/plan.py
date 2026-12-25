@@ -47,6 +47,11 @@ READ_METHODS = frozenset({
     'github.workItemDetails', 'worktree.list', 'agent.quota.recommend',
 })
 
+# Issue #534: per-collect cap on `github.workItem` dependency probes so a
+# large `Depends on` graph cannot fan out into unbounded live reads in one
+# round; leftovers retry on the next collect.
+DEPENDENCY_REFRESH_LIMIT = 20
+
 
 def _read(transport, args, method, params):
     if method not in READ_METHODS:
@@ -116,6 +121,91 @@ def _timeline_pull_requests(details, issue_number, identity):
                      'url': source.get('url'), 'state': 'unknown',
                      'linkedIssues': [issue_number]})
     return rows
+
+
+def _open_issue_numbers(issue_records):
+    return {record['number'] for record in issue_records or []
+            if isinstance(record, dict)
+            and type(record.get('number')) is int
+            and isinstance(record.get('state'), str)
+            and record['state'].strip().casefold() == 'open'}
+
+
+def _referenced_dependency_numbers(issue_records):
+    """Dependency numbers named by the open issues' explicit/body declarations."""
+    numbers = set()
+    for record in issue_records or []:
+        if not isinstance(record, dict):
+            continue
+        state = record.get('state')
+        if not isinstance(state, str) or state.strip().casefold() != 'open':
+            continue
+        explicit = record.get('dependencies')
+        if isinstance(explicit, list):
+            numbers.update(number for number in explicit
+                           if type(number) is int and number > 0)
+        else:
+            numbers.update(planner.parse_dependencies(record.get('body')))
+    return numbers
+
+
+def _refresh_dependency_states(transport, args, repo, issue_records, cached_states,
+                               *, auth_states, at, cache_root, write_cache):
+    """Probe referenced dependencies that left the open listing (issue #534).
+
+    A prerequisite that closed disappears from ``github.listWorkItems``, so
+    its stale cached ``open`` would otherwise pin downstream issues on
+    ``dependency_open`` for the whole cache TTL. Each referenced number that
+    is absent from the open listing and not already resolved (in the cache or
+    pinned by explicit authorization) gets one bounded ``github.workItem``
+    read; a failed probe records nothing — fail-closed, retried next round.
+
+    Returns ``(states, summary)``: ``states`` is ``cached_states`` overlaid
+    with the refreshed observations; ``summary`` is None when no probe ran.
+    """
+    referenced = _referenced_dependency_numbers(issue_records)
+    open_numbers = _open_issue_numbers(issue_records)
+    authorized = set()
+    if isinstance(auth_states, dict):
+        for key in auth_states:
+            try:
+                authorized.add(str(int(key)))
+            except (TypeError, ValueError):
+                authorized.add(str(key))
+    resolved = {key for key, state in cached_states.items()
+                if state in planner.RESOLVED_DEPENDENCY_STATES}
+    candidates = sorted(number for number in referenced - open_numbers
+                        if str(number) not in resolved
+                        and str(number) not in authorized)
+    if not candidates:
+        return dict(cached_states), None
+    observations = []
+    refreshed = {}
+    failed = 0
+    for number in candidates[:DEPENDENCY_REFRESH_LIMIT]:
+        try:
+            item = _read(transport, args, 'github.workItem',
+                         {'repo': repo, 'type': 'issue', 'number': number})
+        except Exception:
+            # A single refused/failed probe must never break collect or
+            # fabricate a state; the dep stays unverified and retries next round.
+            failed += 1
+            continue
+        state = item.get('state') if isinstance(item, dict) else None
+        lowered = state.strip().casefold() if isinstance(state, str) else ''
+        if lowered not in ('open', 'closed'):
+            failed += 1
+            continue
+        refreshed[str(number)] = lowered
+        observations.append({'issue': number, 'state': lowered,
+                             'source': 'dependency_refresh', 'observedAt': at})
+    if observations and cache_root is not None and write_cache:
+        scheduler.record_dependency_states(cache_root, repo, observations, at=at)
+    states = scheduler.merge_dependency_states(refreshed, cached_states)
+    summary = {'queried': min(len(candidates), DEPENDENCY_REFRESH_LIMIT),
+               'refreshed': len(refreshed), 'failed': failed,
+               'capped': len(candidates) > DEPENDENCY_REFRESH_LIMIT}
+    return states, summary
 
 
 def _pr_record(pr, repo, transport, args):
@@ -851,22 +941,33 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     quota = _read(transport, args, 'agent.quota.recommend', recommend_params)
     at = int(clock() * 1000)
 
-    # Dependencies parsed from an issue body are not an authorization to query
-    # those numbers. Explicit authorization entries take precedence over the
-    # scheduler's persisted dependency-state cache; anything still absent stays
+    # Dependencies parsed from an issue body are not an authorization to
+    # query arbitrary issues: the refresh below only re-reads the state of
+    # numbers already named as prerequisites, bounded per round (issue #534).
+    # Explicit authorization entries take precedence over the scheduler's
+    # persisted dependency-state cache; anything still absent stays
     # unverified.
     raw_auth_states = authorization.get('dependencyStates')
     cached_states = {}
+    dependency_refresh = None
     if cache_root is not None:
         # write_cache=False (preview/dry-run) still sees the cold-start
         # backfill, merged in memory only — the cache file is never written.
         cached_states = scheduler.seeded_dependency_states(
             cache_root, repo, now=at, persist=write_cache)
-        for item in issue_records:
-            if (type(item.get('number')) is int
-                    and isinstance(item.get('state'), str)
-                    and item['state'].casefold() == 'open'):
-                cached_states.pop(str(item['number']), None)
+        for number in _open_issue_numbers(issue_records):
+            cached_states.pop(str(number), None)
+        # Issue #534: a cached `open` is authoritative only while the issue is
+        # visible in the open listing; once it leaves the snapshot the stale
+        # entry must not keep reporting `dependency_open` for the rest of the
+        # TTL. Resolved states keep their long TTL.
+        for key, state in list(cached_states.items()):
+            if state == 'open':
+                cached_states.pop(key)
+        cached_states, dependency_refresh = _refresh_dependency_states(
+            transport, args, repo, issue_records, cached_states,
+            auth_states=raw_auth_states, at=at, cache_root=cache_root,
+            write_cache=write_cache)
     dependency_states = scheduler.merge_dependency_states(
         raw_auth_states if raw_auth_states is not None else {}, cached_states)
 
@@ -896,6 +997,8 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
         'quotaDecision': quota,
         'coverage': coverage,
     }
+    if dependency_refresh is not None:
+        snapshot['dependencyRefresh'] = dependency_refresh
     resolved_judge = judge if judge is not None else _resolve_judge_config(
         args, judge_config)
     if resolved_judge is not None:

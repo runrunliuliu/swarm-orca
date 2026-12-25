@@ -1578,8 +1578,15 @@ class LiveEntryTests(unittest.TestCase):
         )
         snap = self.entry.collect_snapshot(args, transport, clock=lambda: 1_700_000_001.0,
                                            state_dir=self.root)
-        # Body dependency declarations must never expand github.workItem / listWorkItems RPCs.
-        self.assertNotIn('github.workItem', transport.methods())
+        # Issue #534: a body dependency may trigger one bounded state probe
+        # per unresolved number. #439/#438/#437 are cache- or authorization-
+        # pinned and #436 is still open, so #999 is the only probe; its
+        # refused read fails closed and stays unverified.
+        workitem = [params for method, params in transport.calls
+                    if method == 'github.workItem']
+        self.assertEqual(workitem, [{'repo': repo, 'type': 'issue', 'number': 999}])
+        self.assertEqual(snap['dependencyRefresh'],
+                         {'queried': 1, 'refreshed': 0, 'failed': 1, 'capped': False})
         self.assertEqual(transport.methods().count('github.listWorkItems'), 1)
 
         plan = planner.build_plan(snap)
@@ -1597,6 +1604,102 @@ class LiveEntryTests(unittest.TestCase):
         # #444: #436 is live 'open' in listWorkItems, overriding stale cached 'closed'.
         self.assertEqual(item(plan, 444)['state'], 'waiting')
         self.assertIn('dependency_open', [r['code'] for r in item(plan, 444)['reasons']])
+
+    def dep_transport(self, body, dep_state=None):
+        return FakeTransport(
+            issues=self.issue_items(440, overrides={440: {'body': body}}),
+            details={440: {'body': body, 'assignees': [], 'timelineItems': []}},
+            pr_states=({99: {'number': 99, 'state': dep_state,
+                             'title': 'Dep',
+                             'url': 'https://github.com/example/project/issues/99'}}
+                       if dep_state else {}))
+
+    def test_dependency_refresh_reads_departed_prerequisite_and_unblocks(self):
+        # #534: #99 was cached `open` while listed; once it closes it leaves
+        # the open listing, so collect probes github.workItem, records the
+        # verified `closed`, and the downstream issue becomes eligible.
+        import auto_evolve_scheduler as scheduler
+
+        repo = authorization()['repo']
+        scheduler.record_dependency_states(self.root, repo, [
+            {'issue': 99, 'state': 'open', 'source': 'snapshot_issue',
+             'observedAt': NOW - 1000}], at=NOW - 1000)
+        body = 'Depends on #99\n\nAcceptance:\n- done'
+        transport = self.dep_transport(body, dep_state='closed')
+        args = self.live_args(state_dir=str(self.root))
+        snap = self.entry.collect_snapshot(args, transport,
+                                           clock=lambda: 1_700_000_001.0,
+                                           state_dir=self.root)
+        workitem = [params for method, params in transport.calls
+                    if method == 'github.workItem']
+        self.assertEqual(workitem, [{'repo': repo, 'type': 'issue', 'number': 99}])
+        self.assertEqual(snap['dependencyStates'].get('99'), 'closed')
+        self.assertEqual(snap['dependencyRefresh'],
+                         {'queried': 1, 'refreshed': 1, 'failed': 0, 'capped': False})
+        entry = json.loads((self.root / 'dependency-states.json').read_text())[
+            'repos'][repo]['99']
+        self.assertEqual((entry['state'], entry['source']),
+                         ('closed', 'dependency_refresh'))
+        plan = planner.build_plan(snap)
+        self.assertEqual(item(plan, 440)['state'], 'eligible')
+
+        # A resolved dependency never re-probes: the cached `closed` answers.
+        transport2 = self.dep_transport(body, dep_state='closed')
+        snap2 = self.entry.collect_snapshot(args, transport2,
+                                            clock=lambda: 1_700_000_002.0,
+                                            state_dir=self.root)
+        self.assertNotIn('github.workItem', transport2.methods())
+        self.assertNotIn('dependencyRefresh', snap2)
+        self.assertEqual(snap2['dependencyStates'].get('99'), 'closed')
+
+    def test_dependency_refresh_failure_stays_unverified_not_open(self):
+        # #534 fail-closed: a refused probe must not fabricate `closed`, must
+        # not crash collect, and the stale cached `open` must not resurface
+        # as `dependency_open` — the dep reads `dependency_unverified`.
+        import auto_evolve_scheduler as scheduler
+
+        repo = authorization()['repo']
+        scheduler.record_dependency_states(self.root, repo, [
+            {'issue': 99, 'state': 'open', 'source': 'snapshot_issue',
+             'observedAt': NOW - 1000}], at=NOW - 1000)
+        transport = self.dep_transport('Depends on #99\n\nAcceptance:\n- done')
+        args = self.live_args(state_dir=str(self.root))
+        snap = self.entry.collect_snapshot(args, transport,
+                                           clock=lambda: 1_700_000_001.0,
+                                           state_dir=self.root)
+        self.assertEqual(snap['dependencyRefresh'],
+                         {'queried': 1, 'refreshed': 0, 'failed': 1, 'capped': False})
+        self.assertNotIn('99', snap['dependencyStates'])
+        plan = planner.build_plan(snap)
+        reasons = [reason['code'] for reason in item(plan, 440)['reasons']]
+        self.assertIn('dependency_unverified', reasons)
+        self.assertNotIn('dependency_open', reasons)
+        # The stale cache entry is untouched, so the next round retries.
+        entry = json.loads((self.root / 'dependency-states.json').read_text())[
+            'repos'][repo]['99']
+        self.assertEqual(entry['state'], 'open')
+
+    def test_dependency_refresh_is_deduped_and_capped(self):
+        # #534: referenced deps are a set (duplicates collapse) and one round
+        # probes at most DEPENDENCY_REFRESH_LIMIT numbers; the rest retry on
+        # the next collect.
+        body = '\n'.join('Depends on #%d' % number
+                         for number in range(2000, 2026)) \
+            + '\n\nAcceptance:\n- done'
+        transport = self.dep_transport(body)
+        args = self.live_args(state_dir=str(self.root))
+        snap = self.entry.collect_snapshot(args, transport,
+                                           clock=lambda: 1_700_000_001.0,
+                                           state_dir=self.root)
+        calls = [params['number'] for method, params in transport.calls
+                 if method == 'github.workItem']
+        self.assertEqual(len(calls), self.entry.DEPENDENCY_REFRESH_LIMIT)
+        self.assertEqual(len(set(calls)), len(calls))
+        self.assertEqual(calls, sorted(calls))
+        self.assertEqual(snap['dependencyRefresh'],
+                         {'queried': self.entry.DEPENDENCY_REFRESH_LIMIT,
+                          'refreshed': 0, 'failed': self.entry.DEPENDENCY_REFRESH_LIMIT,
+                          'capped': True})
 
     def test_dependency_states_cold_start_backfill_from_ledger(self):
         # #473: no dependency-states.json yet, but the local ledger holds an
