@@ -722,6 +722,36 @@ describe('task-workbench deliver entry — Auto Evolve receipt (issue #538)', ()
     )
   })
 
+  it('refuses when the HEAD drifts again after the confirm opened', async () => {
+    launchModule.launchTaskWorkbenchDeliver.mockReturnValue({ ok: true, tabId: 'tab-deliver' })
+    const openedLookup = readyLookup({
+      reviewedHead: RECEIPT.reviewedHead,
+      liveHead: DRIFTED_HEAD
+    })
+    const REMOTE_HEAD = 'cccc333344445555666677778888999900001111'
+    // The panel rendered against DRIFTED_HEAD; by submit time the store HEAD
+    // moved again, so the resolve sees a drift the operator never confirmed.
+    const resolvedLookup = readyLookup({
+      reviewedHead: RECEIPT.reviewedHead,
+      liveHead: REMOTE_HEAD
+    })
+    aeReceiptModule.state.lookup = openedLookup
+    aeReceiptModule.resolve.mockReturnValue(resolvedLookup)
+    renderRow(makeView({ targetBranchDefault: 'main' }))
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-action'))
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-head-drift-confirm'))
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+
+    await waitFor(() =>
+      expect(toastModule.error).toHaveBeenCalledWith(
+        'The workspace HEAD changed after the review; confirm delivering from the current HEAD.'
+      )
+    )
+    expect(launchModule.launchTaskWorkbenchDeliver).not.toHaveBeenCalled()
+    expect(screen.getByTestId('task-workbench-deliver-confirm')).toBeTruthy()
+  })
+
   it('refuses with the shared sentence when the live HEAD cannot be read', async () => {
     launchModule.launchTaskWorkbenchDeliver.mockReturnValue({ ok: true, tabId: 'tab-deliver' })
     aeReceiptModule.resolve.mockReturnValue({ status: 'head-unknown' })

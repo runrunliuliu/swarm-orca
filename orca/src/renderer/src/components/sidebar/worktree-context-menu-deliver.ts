@@ -116,9 +116,21 @@ export function useWorktreeContextMenuDeliver(
   // Issue #538: when this workspace is an accepted Auto Evolve delivery still
   // owed a merge writeback, the confirmation must show the reviewed-vs-live
   // HEAD drift and the submit must carry the receipt — the same contract the
-  // Reviews column's own entry keeps. `none` leaves delivery untouched.
+  // Reviews column's own entry keeps. `none` leaves delivery untouched. The
+  // hook mounts on every sidebar row, so it stays gated on `active` (no feed
+  // subscription while the menu is closed) and reads the HEAD through the
+  // projection ref — the same freshest-input source the submit re-check uses.
+  const getAutoEvolveLiveHead = useCallback(
+    () => latestProjectionInput.current.worktree.head,
+    [latestProjectionInput]
+  )
   const { lookup: autoEvolveLookup, resolve: resolveAutoEvolveDelivery } =
-    useAutoEvolveDeliveryReceipt(worktree.id)
+    useAutoEvolveDeliveryReceipt({
+      worktreeId: worktree.id,
+      active,
+      liveHead: worktree.head,
+      getLiveHead: getAutoEvolveLiveHead
+    })
   const deliverHeadDrift =
     autoEvolveLookup.status === 'ready' ? autoEvolveLookup.headDrift : undefined
   const heading = useMemo(

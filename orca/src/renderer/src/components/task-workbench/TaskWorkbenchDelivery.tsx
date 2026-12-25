@@ -145,16 +145,25 @@ export function TaskWorkbenchDelivery({
 
   // §7.11's one projection, read here exactly as the sidebar entry reads it.
   const projection = projectTaskWorkbenchDeliver(view)
+  const [confirmOpen, setConfirmOpen] = React.useState(false)
   // Issue #538: when the delivered workspace is an accepted Auto Evolve item
   // still owed a merge writeback, the confirmation shows the reviewed-vs-live
   // HEAD drift and the submit carries the receipt — the same contract the
   // Reviews column's entry and the sidebar entry keep. `none` is untouched.
-  const autoEvolveDelivery = useAutoEvolveDeliveryReceipt(projection.workspaceId)
+  // This shell stays store-free (import boundary), so the hook's own store
+  // fallback supplies the live HEAD; only the host id crosses as data. The
+  // feed subscription stays gated on the open confirm.
+  const autoEvolveDelivery = useAutoEvolveDeliveryReceipt({
+    worktreeId: projection.workspaceId,
+    active: confirmOpen,
+    executionHostId: view.workspaces.find(
+      (workspace) => workspace.worktreeId === projection.workspaceId
+    )?.executionHostId
+  })
   const deliverHeadDrift =
     autoEvolveDelivery.lookup.status === 'ready'
       ? autoEvolveDelivery.lookup.headDrift
       : undefined
-  const [confirmOpen, setConfirmOpen] = React.useState(false)
   // Why the guard lives for the whole panel lifetime: the launch is synchronous
   // once it starts, but a second click in the same panel must not be able to
   // start a second agent, and nothing here may clear the guard before the panel
