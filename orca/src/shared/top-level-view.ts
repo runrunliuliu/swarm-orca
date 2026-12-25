@@ -14,7 +14,8 @@ const TOP_LEVEL_VIEW_LOOKUP: Record<TopLevelView, true> = {
   mobile: true,
   runs: true,
   stats: true,
-  'quota-routing': true
+  'quota-routing': true,
+  bot: true
 }
 
 export function isTopLevelView(value: unknown): value is TopLevelView {

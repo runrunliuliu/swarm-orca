@@ -6,7 +6,7 @@ import {
 } from '@/lib/worktree-runtime-owner'
 import { parseRemoteRuntimePtyId } from '@/runtime/runtime-terminal-stream'
 import { resolveTerminalHostOwnership } from '@/lib/terminal-worktree-route'
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../shared/constants'
+import { BOT_WORKTREE_ID, FLOATING_TERMINAL_WORKTREE_ID } from '../../../../shared/constants'
 import { isEphemeralSetupTerminalWorktreeId } from '../../../../shared/ephemeral-setup-terminal-worktree-id'
 import { parseWorkspaceKey } from '../../../../shared/workspace-scope'
 import { locateTerminalTab } from '../terminals/terminal-tab-location'
@@ -115,12 +115,15 @@ function hasOwnerOutsideTargets(
 /** Worktree-id shape for diagnostics; raw ids embed absolute paths and must not be logged. */
 export function classifyTerminalRetirementWorktree(
   worktreeId: string | null
-): 'floating' | 'ephemeral-setup' | 'folder-workspace' | 'worktree' | 'absent' {
+): 'floating' | 'bot' | 'ephemeral-setup' | 'folder-workspace' | 'worktree' | 'absent' {
   if (!worktreeId) {
     return 'absent'
   }
   if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID) {
     return 'floating'
+  }
+  if (worktreeId === BOT_WORKTREE_ID) {
+    return 'bot'
   }
   if (isEphemeralSetupTerminalWorktreeId(worktreeId)) {
     return 'ephemeral-setup'

@@ -12,7 +12,7 @@ import {
 } from './session-restored-banner-pane-state'
 import { isTerminalZeroDimensionsDiagnostic } from '../../../../shared/terminal-zero-dimensions-diagnostic'
 import { mapPaneTerminalErrors } from './terminal-error-accumulation'
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../../shared/constants'
+import { BOT_WORKTREE_ID, FLOATING_TERMINAL_WORKTREE_ID } from '../../../../shared/constants'
 import { getRepoIdFromWorktreeId } from '../../../../shared/worktree/id'
 import type {
   TerminalQuickCommand,
@@ -123,7 +123,9 @@ export function useTerminalPaneStartupActions(controller: TerminalPaneStoreContr
   }, [openSpacePage, refreshWorkspaceSpace])
 
   const quickCommandRepoId =
-    worktreeId === FLOATING_TERMINAL_WORKTREE_ID ? null : getRepoIdFromWorktreeId(worktreeId)
+    worktreeId === FLOATING_TERMINAL_WORKTREE_ID || worktreeId === BOT_WORKTREE_ID
+      ? null
+      : getRepoIdFromWorktreeId(worktreeId)
   const quickCommandRepo = useRepoById(quickCommandRepoId)
   const projectHostSetupProjection = useProjectHostSetupProjection()
   const quickCommandRepoLabel = quickCommandRepo

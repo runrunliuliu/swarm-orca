@@ -1,0 +1,65 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  loadBotWorkspaceDirectories,
+  resetBotWorkspaceDirectoriesCacheForTests,
+  resolveBotExecutionDirectory
+} from '@/lib/bot-workspace-directories'
+
+afterEach(() => {
+  resetBotWorkspaceDirectoriesCacheForTests()
+  vi.unstubAllGlobals()
+  Reflect.deleteProperty(globalThis, '__ORCA_WEB_CLIENT__')
+})
+
+describe('BOT workspace directories', () => {
+  it('uses the main-process validated execution directory as authoritative', () => {
+    expect(
+      resolveBotExecutionDirectory({
+        botHome: '/home/me/.orca/bot',
+        botCwd: '/validated/project'
+      })
+    ).toBe('/validated/project')
+  })
+
+  it('defaults execution to botHome when main returned an empty botCwd', () => {
+    expect(
+      resolveBotExecutionDirectory({
+        botHome: '/home/me/.orca/bot',
+        botCwd: ''
+      })
+    ).toBe('/home/me/.orca/bot')
+  })
+
+  it('keys the directory cache by the configured botCwd setting', async () => {
+    const getBotWorkspaceDirectories = vi
+      .fn()
+      .mockResolvedValueOnce({ botHome: '/home/me/.orca/bot', botCwd: '/work/a' })
+      .mockResolvedValueOnce({ botHome: '/home/me/.orca/bot', botCwd: '/work/b' })
+    vi.stubGlobal('window', { api: { app: { getBotWorkspaceDirectories } } })
+
+    await expect(loadBotWorkspaceDirectories('/work/a')).resolves.toEqual({
+      botHome: '/home/me/.orca/bot',
+      botCwd: '/work/a'
+    })
+    await expect(loadBotWorkspaceDirectories('/work/a')).resolves.toEqual({
+      botHome: '/home/me/.orca/bot',
+      botCwd: '/work/a'
+    })
+    expect(getBotWorkspaceDirectories).toHaveBeenCalledTimes(1)
+
+    await expect(loadBotWorkspaceDirectories('/work/b')).resolves.toEqual({
+      botHome: '/home/me/.orca/bot',
+      botCwd: '/work/b'
+    })
+    expect(getBotWorkspaceDirectories).toHaveBeenCalledTimes(2)
+  })
+
+  it('hides BOT directories from paired web clients', async () => {
+    Reflect.set(globalThis, '__ORCA_WEB_CLIENT__', true)
+    const getBotWorkspaceDirectories = vi.fn()
+    vi.stubGlobal('window', { api: { app: { getBotWorkspaceDirectories } } })
+
+    await expect(loadBotWorkspaceDirectories()).resolves.toEqual({ botHome: '', botCwd: '' })
+    expect(getBotWorkspaceDirectories).not.toHaveBeenCalled()
+  })
+})

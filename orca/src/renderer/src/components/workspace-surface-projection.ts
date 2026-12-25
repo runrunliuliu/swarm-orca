@@ -1,3 +1,4 @@
+import { BOT_WORKTREE_ID } from '../../../shared/constants'
 import { parseExecutionHostId, type ExecutionHostId } from '../../../shared/execution-host'
 import type { FolderWorkspace } from '../../../shared/folder-workspace-types'
 import type { Worktree } from '../../../shared/worktree/types'
@@ -56,6 +57,9 @@ export function projectWorkspaceSurfaces({
 }): WorkspaceSurface[] {
   const surfaces: WorkspaceSurface[] = []
   for (const [worktreeId, worktree] of worktreesById) {
+    if (worktreeId === BOT_WORKTREE_ID) {
+      continue
+    }
     surfaces.push({ id: worktreeId, path: worktree.path })
   }
   const folderSurfaceIndexById = new Map<string, number>()

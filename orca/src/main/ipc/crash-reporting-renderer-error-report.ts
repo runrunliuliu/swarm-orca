@@ -26,6 +26,7 @@ const REACT_ERROR_BOUNDARY_SURFACES = new Set<ReactErrorBoundaryReportArgs['surf
   'workspace-shell',
   'sidebar',
   'terminal-workbench',
+  'bot',
   'right-sidebar',
   'page',
   'modal',

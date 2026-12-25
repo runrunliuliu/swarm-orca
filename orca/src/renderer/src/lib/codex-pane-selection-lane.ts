@@ -6,7 +6,7 @@ import {
   normalizeCodexAccountSelectionTarget,
   type CodexAccountSelectionTarget
 } from '../../../shared/codex-selection-lane'
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
+import { BOT_WORKTREE_ID, FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
 import {
   isWslShellName,
   resolveLocalWindowsTerminalRuntimeOptions,
@@ -228,7 +228,7 @@ function resolvePaneCwd(args: {
   // pane falls through to its shell below, which is right unless the configured
   // floating cwd is a WSL UNC path under a host shell — a known gap, not a guess
   // worth making, since guessing wrong here mutes a working terminal.
-  if (args.tab.worktreeId === FLOATING_TERMINAL_WORKTREE_ID) {
+  if (args.tab.worktreeId === FLOATING_TERMINAL_WORKTREE_ID || args.tab.worktreeId === BOT_WORKTREE_ID) {
     return null
   }
   const workspacePath = getWorkspacePath(args.state, args.tab.worktreeId)

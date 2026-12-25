@@ -1,6 +1,6 @@
 import type { Repo } from './repo-types'
 import type { WorkspaceSessionState } from './workspace-session-state-types'
-import { FLOATING_TERMINAL_WORKTREE_ID } from './constants'
+import { BOT_WORKTREE_ID, FLOATING_TERMINAL_WORKTREE_ID } from './constants'
 import { getRepoIdFromWorktreeId } from './worktree/id'
 import { TERMINAL_SCROLLBACK_SESSION_BUFFER_BYTE_LIMIT } from './terminal-scrollback-limits'
 import { clampUtf8TextTail, isUtf8ByteLengthWithinLimit } from './utf8-byte-limits'
@@ -23,7 +23,11 @@ function shouldPreserveTerminalScrollbackBuffersForRepoMap(
   worktreeId: string | undefined,
   repoById: ReadonlyMap<string, RepoTerminalScrollbackOwner>
 ): boolean {
-  if (worktreeId === undefined || worktreeId === FLOATING_TERMINAL_WORKTREE_ID) {
+  if (
+    worktreeId === undefined ||
+    worktreeId === FLOATING_TERMINAL_WORKTREE_ID ||
+    worktreeId === BOT_WORKTREE_ID
+  ) {
     return false
   }
   const repoId = getRepoIdFromWorktreeId(worktreeId)

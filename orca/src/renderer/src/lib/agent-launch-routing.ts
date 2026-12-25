@@ -39,6 +39,10 @@ export type AgentLaunchRoutingInput = {
 }
 
 export function resolveAgentLaunchRoute(input: AgentLaunchRoutingInput): AgentLaunchRoute {
+  // Why: BOT is a global TUI terminal workspace; it never opens a structured or chat pane.
+  if (input.workspaceKind === 'bot') {
+    return 'terminal-tui'
+  }
   // Why: structured eligibility is decided before the view-mode decider. That decider applies the
   // terminal mirror gate (a TUI cannot clear more than forty lines of prefilled draft), which has
   // no meaning for a session that seeds the composer store directly. Its other gates are already

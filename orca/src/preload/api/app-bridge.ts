@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron'
 import type { AppIdentity } from '../../shared/app-identity'
-import type { FloatingTerminalCwdRequest } from '../../shared/ui-chrome-types'
+import type { BotWorkspaceDirectories, FloatingTerminalCwdRequest } from '../../shared/ui-chrome-types'
 import type { MacCapturedDigitRowChord } from '../../shared/macos-symbolic-hotkeys'
 import type { MarkdownDocument } from '../../shared/filesystem-entry-types'
 import type { WriteTerminalRenderDesyncEvidenceArgs } from '../../shared/terminal-render-desync-evidence'
@@ -71,6 +71,8 @@ export const appApi = {
     ipcRenderer.invoke('app:getFloatingTerminalCwd', args),
   getFloatingMarkdownDirectory: (): Promise<string> =>
     ipcRenderer.invoke('app:getFloatingMarkdownDirectory'),
+  getBotWorkspaceDirectories: (): Promise<BotWorkspaceDirectories> =>
+    ipcRenderer.invoke('app:getBotWorkspaceDirectories'),
   getTaskDraftDirectory: (args: { draftKey: string }): Promise<string> =>
     ipcRenderer.invoke('app:getTaskDraftDirectory', args),
   pickFloatingMarkdownDocument: (): Promise<MarkdownDocument | null> =>

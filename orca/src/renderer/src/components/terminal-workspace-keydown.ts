@@ -44,6 +44,10 @@ export function handleTerminalWorkspaceKeyDown(
   if (!activeWorktreeId) {
     return
   }
+  // Why: when BOT is active its container owns terminal shortcuts; never touch the hidden project worktree.
+  if (useAppStore.getState().activeView === 'bot') {
+    return
+  }
   const context = getKeybindingContext(event.target)
   const floatingWorkspaceFocused = isFloatingWorkspacePanelFocused()
   const matchShortcut = (actionId: KeybindingActionId): boolean =>

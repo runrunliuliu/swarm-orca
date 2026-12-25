@@ -82,7 +82,11 @@ function resolveProjectRuntime(
 ): AgentLaunchRoutingInput['projectRuntime'] {
   // Why: a remote host owns its own runtime; the local project's Windows/WSL preference is
   // not evidence about it, and the remote blocker fires before it would be read.
-  if (executionHostId !== LOCAL_EXECUTION_HOST_ID || workspace.kind === 'floating') {
+  if (
+    executionHostId !== LOCAL_EXECUTION_HOST_ID ||
+    workspace.kind === 'floating' ||
+    workspace.kind === 'bot'
+  ) {
     return undefined
   }
   return workspace.worktreeId

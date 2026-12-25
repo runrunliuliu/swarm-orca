@@ -9,7 +9,8 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
     entry === 'skills' ||
     entry === 'runs' ||
     entry === 'stats' ||
-    entry === 'quota-routing'
+    entry === 'quota-routing' ||
+    entry === 'bot'
   ) {
     useAppStore.getState().setActiveView(entry)
     return

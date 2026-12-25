@@ -122,7 +122,8 @@ export const TopLevelViewSchema = z.enum([
   'mobile',
   'runs',
   'stats',
-  'quota-routing'
+  'quota-routing',
+  'bot'
 ])
 
 export const UiUpdateFields = z

@@ -1,4 +1,4 @@
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
+import { BOT_WORKTREE_ID, FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
 import { parseExecutionHostId } from '../../../shared/execution-host'
 import type { PtyListedSession, PtySessionListScope } from '../../../shared/pty-listed-session'
 import { getRepoIdFromWorktreeId } from '../../../shared/worktree/id'
@@ -17,7 +17,7 @@ export function resolveActivationPtyListScope(
   state: WorktreeOperationRouteState,
   worktreeId: string
 ): PtySessionListScope | undefined {
-  if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID) {
+  if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID || worktreeId === BOT_WORKTREE_ID) {
     return { connectionId: null }
   }
   const resolution = resolveWorktreeOperationRouteResult(state, worktreeId)

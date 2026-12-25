@@ -290,6 +290,10 @@ export type GlobalSettings = PeerLaunchSettings & {
   showSkillsButton?: boolean
   /** Only toggles the sidebar shortcut; Orca Mobile stays reachable from Settings. */
   showMobileButton?: boolean
+  /** Whether the global BOT section is shown above Projects in the left sidebar. Default on. */
+  showBotSection?: boolean
+  /** Execution directory for BOT tabs; empty keeps the default `~/.orca/bot` home. */
+  botCwd?: string
   /** Pinned workspaces show in one sidebar location by default; opt in to also show them in their natural groups. */
   showPinnedWorktreesInGroups?: boolean
   /** How Ctrl+Tab picks the next visible tab; optional (older profiles), readers default to MRU. */

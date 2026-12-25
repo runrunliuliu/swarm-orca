@@ -1,4 +1,5 @@
 import type { KeybindingContext } from '../../../shared/keybindings'
+import { BOT_WORKTREE_ID } from '../../../shared/constants'
 import { toVisibleTabType, type Tab } from '../../../shared/tab-types'
 import { useAppStore } from '@/store'
 import { guardPinnedTabClose, resolvePinnedTabLabel } from '@/store/pinned-tab-close-guard'
@@ -17,6 +18,7 @@ import {
 import { TOGGLE_FLOATING_TERMINAL_EVENT } from './floating-terminal'
 import { closeWorkspaceBrowserTab } from './workspace-browser-tab-close'
 import { resolveBrowserWorkspaceOwner } from './browser-workspace-source-resolution'
+import { requestBotTabCloseThroughView } from './bot-events'
 
 export type WorkspaceTabTarget =
   | { kind: 'tab'; worktreeId: string; tabId: string }
@@ -40,6 +42,24 @@ function hasFocusedGroup(state: TabState, worktreeId: string): boolean {
   return (state.groupsByWorktree?.[worktreeId] ?? []).some((group) => group.id === groupId)
 }
 
+function resolveTabCommandWorktreeId(state: TabState): string | null {
+  return state.activeView === 'bot' ? BOT_WORKTREE_ID : state.activeWorktreeId
+}
+
+function hasLiveBotTabPty(state: TabState, tabId: string): boolean {
+  if ((state.ptyIdsByTabId?.[tabId]?.length ?? 0) > 0) {
+    return true
+  }
+  if (
+    Object.values(state.terminalLayoutsByTabId?.[tabId]?.ptyIdsByLeafId ?? {}).some(
+      (ptyId) => Boolean(ptyId)
+    )
+  ) {
+    return true
+  }
+  return state.pendingStartupByTabId?.[tabId] !== undefined
+}
+
 function resolveActiveTab(state: TabState, worktreeId: string): Tab | null {
   const activeTab = state.getActiveTab(worktreeId)
   if (activeTab) {
@@ -47,6 +67,17 @@ function resolveActiveTab(state: TabState, worktreeId: string): Tab | null {
   }
   if (hasFocusedGroup(state, worktreeId)) {
     return null
+  }
+  if (worktreeId === BOT_WORKTREE_ID) {
+    const botActiveTabId = state.activeTabIdByWorktree?.[BOT_WORKTREE_ID] ?? null
+    if (!botActiveTabId) {
+      return null
+    }
+    return (
+      (state.unifiedTabsByWorktree[BOT_WORKTREE_ID] ?? []).find(
+        (tab) => tab.contentType === 'terminal' && tab.entityId === botActiveTabId
+      ) ?? null
+    )
   }
   // Hydration can publish the backing selection before its group selection.
   const entityId =
@@ -83,15 +114,17 @@ function resolveCloseTarget(
     )
     return { worktreeId: owner.worktreeId, tab: tab ?? null, browserWorkspaceId: owner.workspaceId }
   }
-  if (!state.activeWorktreeId) {
+  const worktreeId = resolveTabCommandWorktreeId(state)
+  if (!worktreeId) {
     return null
   }
-  const tab = resolveActiveTab(state, state.activeWorktreeId)
+  const tab = resolveActiveTab(state, worktreeId)
   if (tab) {
-    return { worktreeId: state.activeWorktreeId, tab }
+    return { worktreeId, tab }
   }
   if (
-    !hasFocusedGroup(state, state.activeWorktreeId) &&
+    worktreeId !== BOT_WORKTREE_ID &&
+    !hasFocusedGroup(state, worktreeId) &&
     state.activeTabType === 'browser' &&
     state.activeBrowserTabId
   ) {
@@ -138,6 +171,20 @@ export function dispatchWorkspaceTabCommand(command: WorkspaceTabCommand): boole
     const tab = target.tab
     if (command.context === 'terminal' && tab.contentType === 'terminal') {
       return false
+    }
+    if (
+      target.worktreeId === BOT_WORKTREE_ID &&
+      tab.contentType === 'terminal' &&
+      !command.bulk
+    ) {
+      if (requestBotTabCloseThroughView(tab.entityId)) {
+        return true
+      }
+      // Why: without a mounted BOT view there is no lightweight confirm to hand off to;
+      // never silently bypass it for a running tab, while an exited tab closes directly.
+      if (hasLiveBotTabPty(state, tab.entityId)) {
+        return false
+      }
     }
     const commands = createWorkspaceTabCloseCommands({
       worktreeId: target.worktreeId,

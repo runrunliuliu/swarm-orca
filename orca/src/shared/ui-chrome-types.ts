@@ -22,6 +22,13 @@ export type FloatingTerminalCwdRequest = {
   requireTrusted?: boolean
 }
 
+export type BotWorkspaceDirectories = {
+  /** Fixed private memory directory (`~/.orca/bot`). */
+  botHome: string
+  /** Execution directory for BOT tabs; defaults to botHome and may be configured separately. */
+  botCwd: string
+}
+
 /** Presentation mode for the experimental Agent Dashboard. */
 export type AgentDashboardMode = 'in-window' | 'popout'
 
@@ -130,3 +137,4 @@ export type TopLevelView =
   | 'runs'
   | 'stats'
   | 'quota-routing'
+  | 'bot'
