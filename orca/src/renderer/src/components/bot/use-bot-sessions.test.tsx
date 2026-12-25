@@ -7,8 +7,15 @@ import type { TerminalTab } from '../../../../shared/terminal-tab-types'
 
 const mocks = vi.hoisted(() => ({
   state: {} as Record<string, unknown>,
-  createBotTab: vi.fn(async () => null),
+  createBotTab: vi.fn(
+    async (): Promise<{
+      status: string
+      tab: TerminalTab | null
+      target?: { kind: string; reason: string; detail: string | null }
+    }> => ({ status: 'created', tab: null })
+  ),
   closeBotTabNow: vi.fn(),
+  restartBotTab: vi.fn(async () => ({ status: 'restarted', tab: null })),
   isBotTabRunning: vi.fn(
     (state: { ptyIdsByTabId?: Record<string, string[]> }, tabId: string) =>
       (state.ptyIdsByTabId?.[tabId]?.length ?? 0) > 0
@@ -26,6 +33,7 @@ vi.mock('./bot-tab-actions', () => ({
   activateBotTab: vi.fn(),
   closeBotTabNow: mocks.closeBotTabNow,
   createBotTab: mocks.createBotTab,
+  restartBotTab: mocks.restartBotTab,
   isBotTabRunning: mocks.isBotTabRunning,
   resolveBotActiveTabId: (state: { activeTabIdByWorktree?: Record<string, string | null> }) =>
     state.activeTabIdByWorktree?.__orca_bot__ ?? null,
@@ -89,7 +97,9 @@ function render(isActive: boolean): void {
 
 beforeEach(() => {
   mocks.createBotTab.mockClear()
+  mocks.createBotTab.mockResolvedValue({ status: 'created', tab: null })
   mocks.closeBotTabNow.mockClear()
+  mocks.restartBotTab.mockClear()
   mocks.isBotTabRunning.mockClear()
   mocks.state = baseState([])
 })
@@ -140,5 +150,43 @@ describe('useBotSessions', () => {
       sessions!.requestClose('t1')
     })
     expect(mocks.closeBotTabNow).toHaveBeenCalledWith('t1')
+  })
+
+  it('requires confirmation before restarting a running tab and restarts an exited tab directly', async () => {
+    mocks.state = baseState([tab], { t1: ['pty-1'] })
+    render(true)
+
+    act(() => {
+      sessions!.requestRestart('t1')
+    })
+    expect(mocks.restartBotTab).not.toHaveBeenCalled()
+    expect(sessions!.pendingRestartTabId).toBe('t1')
+
+    await act(async () => {
+      sessions!.confirmRestart('t1')
+    })
+    expect(mocks.restartBotTab).toHaveBeenCalledWith('t1')
+    expect(sessions!.pendingRestartTabId).toBeNull()
+
+    mocks.restartBotTab.mockClear()
+    mocks.state = baseState([tab], {})
+    render(true)
+    await act(async () => {
+      sessions!.requestRestart('t1')
+    })
+    expect(mocks.restartBotTab).toHaveBeenCalledWith('t1')
+  })
+
+  it('surfaces an unavailable launch target instead of creating a tab', async () => {
+    mocks.createBotTab.mockResolvedValue({
+      status: 'unavailable',
+      tab: null,
+      target: { kind: 'unavailable', reason: 'routing-unavailable', detail: 'cooldown' }
+    })
+    render(true)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(sessions!.launchUnavailable?.reason).toBe('routing-unavailable')
   })
 })

@@ -182,6 +182,21 @@ export class PoolStateAggregator {
     this.reservations.set(poolId, list)
   }
 
+  /** Drops reservations held for `clientMutationId`; undefined releases every
+   *  reservation on the pool (reservations otherwise expire on their own TTL). */
+  releaseLaunch(poolId: string, clientMutationId?: string, now = Date.now()): void {
+    const list = this.pruneReservations(poolId, now)
+    const kept =
+      clientMutationId === undefined
+        ? []
+        : list.filter((entry) => entry.clientMutationId !== clientMutationId)
+    if (kept.length === 0) {
+      this.reservations.delete(poolId)
+    } else {
+      this.reservations.set(poolId, kept)
+    }
+  }
+
   private pruneReservations(poolId: string, now: number): ReservationEntry[] {
     const existing = this.reservations.get(poolId)
     if (!existing || existing.length === 0) {

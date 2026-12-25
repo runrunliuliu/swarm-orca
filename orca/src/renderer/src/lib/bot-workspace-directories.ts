@@ -8,6 +8,10 @@ export function resetBotWorkspaceDirectoriesCacheForTests(): void {
   cachedBotDirectories = new Map()
 }
 
+export function invalidateBotWorkspaceDirectoriesCache(): void {
+  cachedBotDirectories = new Map()
+}
+
 export async function loadBotWorkspaceDirectories(
   configuredBotCwd?: string | null
 ): Promise<BotWorkspaceDirectories> {

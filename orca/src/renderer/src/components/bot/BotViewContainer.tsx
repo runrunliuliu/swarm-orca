@@ -1,7 +1,15 @@
-import { useCallback, useEffect } from 'react'
-import { Plus } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Gauge, Plus, Settings, TriangleAlert } from 'lucide-react'
 import { SYNC_FIT_PANES_EVENT } from '@/constants/terminal'
-import { BOT_REQUEST_CLOSE_TAB_EVENT, type BotRequestCloseTabDetail } from '@/lib/bot-events'
+import {
+  BOT_REQUEST_CLOSE_TAB_EVENT,
+  type BotRequestCloseTabDetail
+} from '@/lib/bot-events'
+import {
+  invalidateBotWorkspaceDirectoriesCache,
+  loadBotWorkspaceDirectories
+} from '@/lib/bot-workspace-directories'
+import type { BotWorkspaceDirectories } from '../../../../shared/ui-chrome-types'
 import { focusTerminalTabSurface } from '@/lib/focus-terminal-tab-surface'
 import { getShortcutPlatform } from '@/lib/shortcut-platform'
 import { translate } from '@/i18n/i18n'
@@ -11,6 +19,7 @@ import { keybindingMatchesAction } from '../../../../shared/keybindings'
 import { isProvenProcessExit } from '../../../../shared/terminal-exit-cause'
 import TerminalPane from '../terminal-pane/TerminalPane'
 import { resolveBotActiveTabId } from './bot-tab-actions'
+import { BotHeaderBar } from './BotHeaderBar'
 import { BotTabBar } from './BotTabBar'
 import { useBotSessions } from './use-bot-sessions'
 
@@ -24,13 +33,44 @@ export default function BotViewContainer({
     activeTabId,
     lifecycleByTabId,
     pendingCloseTabId,
+    pendingRestartTabId,
+    restartingTabId,
+    launchUnavailable,
     createTab,
     activateTab,
     switchTab,
     requestClose,
     confirmClose,
-    cancelClose
+    cancelClose,
+    requestRestart,
+    confirmRestart,
+    cancelRestart
   } = useBotSessions(isActive)
+  const configuredBotCwd = useAppStore((state) => state.settings?.botCwd)
+  const updateSettings = useAppStore((state) => state.updateSettings)
+  const openQuotaRoutingPage = useAppStore((state) => state.openQuotaRoutingPage)
+  const openSettingsPage = useAppStore((state) => state.openSettingsPage)
+  const [botDirectories, setBotDirectories] = useState<BotWorkspaceDirectories | null>(null)
+
+  useEffect(() => {
+    if (!isActive) {
+      return
+    }
+    let cancelled = false
+    void loadBotWorkspaceDirectories(configuredBotCwd).then((directories) => {
+      if (!cancelled) {
+        setBotDirectories(directories)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [configuredBotCwd, isActive])
+
+  const resetBotCwdToDefault = useCallback(() => {
+    invalidateBotWorkspaceDirectoriesCache()
+    void updateSettings({ botCwd: '' })
+  }, [updateSettings])
 
   useEffect(() => {
     if (!isActive) {
@@ -173,6 +213,41 @@ export default function BotViewContainer({
         onCancelClose={cancelClose}
       />
       {tabs.length > 0 ? (
+        <BotHeaderBar
+          isActive={isActive}
+          tabs={tabs}
+          activeTabId={activeTabId}
+          pendingRestartTabId={pendingRestartTabId}
+          restartingTabId={restartingTabId}
+          onNewTab={createTab}
+          onRequestRestart={requestRestart}
+          onConfirmRestart={confirmRestart}
+          onCancelRestart={cancelRestart}
+        />
+      ) : null}
+      {botDirectories?.botCwdFallback ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-status-warning-border bg-status-warning-background px-3 py-1.5 text-xs text-status-warning">
+          <TriangleAlert className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">
+            {translate(
+              'auto.components.bot.BotViewContainer.botCwdFallback',
+              'Configured BOT directory “{{cwd}}” is unavailable; running in the default directory.',
+              { cwd: botDirectories.configuredBotCwd ?? '' }
+            )}
+          </span>
+          <button
+            type="button"
+            className="shrink-0 rounded-md px-2 py-0.5 font-medium hover:bg-accent"
+            onClick={resetBotCwdToDefault}
+          >
+            {translate(
+              'auto.components.bot.BotViewContainer.useDefaultDirectory',
+              'Use default directory'
+            )}
+          </button>
+        </div>
+      ) : null}
+      {tabs.length > 0 ? (
         <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           {tabs.map((tab) => {
             const selected = tab.id === activeTabId
@@ -202,12 +277,55 @@ export default function BotViewContainer({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-          <p className="text-sm text-muted-foreground">
-            {translate(
-              'auto.components.bot.BotViewContainer.empty',
-              'No BOT sessions yet. Start one with the default local agent.'
-            )}
-          </p>
+          {launchUnavailable ? (
+            <>
+              <TriangleAlert className="size-5 text-status-warning" />
+              <p className="max-w-md text-sm text-muted-foreground">
+                {launchUnavailable.reason === 'routing-unavailable'
+                  ? translate(
+                      'auto.components.bot.BotViewContainer.routingUnavailable',
+                      'No BOT agent can launch right now — every quota pool is cooling down or at capacity.'
+                    )
+                  : translate(
+                      'auto.components.bot.BotViewContainer.noAgent',
+                      'No local TUI agent is available for BOT sessions.'
+                    )}
+              </p>
+              {launchUnavailable.detail ? (
+                <p className="max-w-md text-xs text-muted-foreground/80">
+                  {launchUnavailable.detail}
+                </p>
+              ) : null}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent"
+                  onClick={openSettingsPage}
+                >
+                  <Settings className="size-3.5" />
+                  {translate('auto.components.bot.BotViewContainer.openSettings', 'Settings')}
+                </button>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent"
+                  onClick={openQuotaRoutingPage}
+                >
+                  <Gauge className="size-3.5" />
+                  {translate(
+                    'auto.components.bot.BotViewContainer.openQuotaRouting',
+                    'Quota Routing'
+                  )}
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {translate(
+                'auto.components.bot.BotViewContainer.empty',
+                'No BOT sessions yet. Start one with the recommended agent.'
+              )}
+            </p>
+          )}
           <button
             type="button"
             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"

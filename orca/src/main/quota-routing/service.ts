@@ -477,8 +477,12 @@ export class AgentQuotaRoutingService {
     return this.aggregator.clearCooldown(poolId)
   }
 
-  reserveLaunch(poolId: string, now = Date.now()): void {
-    this.aggregator.reserveLaunch(poolId, now)
+  reserveLaunch(poolId: string, now = Date.now(), clientMutationId?: string): void {
+    this.aggregator.reserveLaunch(poolId, now, clientMutationId)
+  }
+
+  releaseLaunch(poolId: string, clientMutationId?: string, now = Date.now()): void {
+    this.aggregator.releaseLaunch(poolId, clientMutationId, now)
   }
 
   recordPoolError(poolId: string): number {

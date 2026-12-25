@@ -1,5 +1,7 @@
 import { BOT_WORKTREE_ID } from '../../../../shared/constants'
+import type { GlobalSettings } from '../../../../shared/global-settings-types'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
+import type { TuiAgent } from '../../../../shared/tui-agent'
 import type { AppState } from '@/store/types'
 import { useAppStore } from '@/store'
 import { launchAgentInNewTab } from '@/lib/launch-agent-in-new-tab'
@@ -8,9 +10,24 @@ import { loadBotWorkspaceDirectories, resolveBotExecutionDirectory } from '@/lib
 import { getLocalAgentPreflightContext, localPreflightContextKey } from '@/lib/local-preflight-context'
 import { collectTabPtyIds } from '../terminal/running-terminal-close-guard'
 import { closeTerminalTab } from '../terminal/terminal-tab-actions'
-import { resolveBotLaunchTarget } from './bot-launch-target'
+import {
+  releaseBotLaunchReservation,
+  resolveBotLaunchTarget,
+  type BotLaunchTarget,
+  type BotUnavailableTarget
+} from './bot-launch-target'
+import {
+  captureBotTabSnapshot,
+  launchInfoForTarget,
+  recordBotTabLaunchInfo
+} from './bot-tab-launch-info'
+import { runBotSessionRestart, type BotSessionRestartResult } from './bot-session-restart'
 
 export const EMPTY_BOT_TABS: TerminalTab[] = []
+
+export type CreateBotTabResult =
+  | { status: 'created'; tab: TerminalTab }
+  | { status: 'unavailable'; target: BotUnavailableTarget }
 
 export function selectBotTabs(state: Pick<AppState, 'tabsByWorktree'>): TerminalTab[] {
   return state.tabsByWorktree[BOT_WORKTREE_ID] ?? EMPTY_BOT_TABS
@@ -86,12 +103,15 @@ export function switchBotTab(direction: number): boolean {
   return true
 }
 
-export async function createBotTab(): Promise<TerminalTab | null> {
+async function resolveBotDirectoriesAndContext(): Promise<{
+  cwd: string | undefined
+  detectedAgents: readonly TuiAgent[] | null
+  defaultTuiAgent: GlobalSettings['defaultTuiAgent'] | null
+  disabledTuiAgents: Iterable<unknown> | null
+}> {
   const before = useAppStore.getState()
   const directories = await loadBotWorkspaceDirectories(before.settings?.botCwd)
   const state = useAppStore.getState()
-  const cwd = resolveBotExecutionDirectory(directories)
-  const groupId = state.ensureWorktreeRootGroup(BOT_WORKTREE_ID)
   const preflightContext = getLocalAgentPreflightContext(
     state,
     undefined,
@@ -100,35 +120,104 @@ export async function createBotTab(): Promise<TerminalTab | null> {
   )
   const contextKey = localPreflightContextKey(preflightContext)
   const detected =
-    state.localDetectedAgentIdsByContext?.[contextKey] ?? state.detectedAgentIds ?? []
-  const target = resolveBotLaunchTarget({
-    defaultTuiAgent: state.settings?.defaultTuiAgent,
+    state.localDetectedAgentIdsByContext?.[contextKey] ?? state.detectedAgentIds ?? null
+  return {
+    cwd: resolveBotExecutionDirectory(directories),
     detectedAgents: detected,
-    disabledTuiAgents: state.settings?.disabledTuiAgents
+    defaultTuiAgent: state.settings?.defaultTuiAgent ?? null,
+    disabledTuiAgents: state.settings?.disabledTuiAgents ?? null
+  }
+}
+
+/** Launches an already-resolved target; releases the pool reservation when the
+ *  launch cannot produce a local terminal tab. */
+async function launchResolvedBotTarget(
+  target: BotLaunchTarget,
+  options: { cwd?: string; groupId?: string }
+): Promise<TerminalTab | null> {
+  if (target.kind === 'unavailable') {
+    return null
+  }
+  const state = useAppStore.getState()
+  const groupId =
+    options.groupId ?? state.ensureWorktreeRootGroup(BOT_WORKTREE_ID)
+  const result = launchAgentInNewTab({
+    agent: target.agent,
+    ...(target.kind === 'recommended' && target.model ? { model: target.model } : {}),
+    worktreeId: BOT_WORKTREE_ID,
+    groupId,
+    initialCwd: options.cwd,
+    launchSource: 'shortcut'
   })
-  if (target.kind === 'agent') {
-    const result = launchAgentInNewTab({
-      agent: target.agent,
-      worktreeId: BOT_WORKTREE_ID,
-      groupId,
-      initialCwd: cwd,
-      launchSource: 'shortcut'
-    })
-    if (result?.surface.kind === 'local-terminal') {
-      const tabId = result.surface.tabId
+  if (result?.surface.kind === 'local-terminal') {
+    const tabId = result.surface.tabId
+    const tab =
+      useAppStore.getState().tabsByWorktree[BOT_WORKTREE_ID]?.find((t) => t.id === tabId) ??
+      null
+    if (tab) {
+      recordBotTabLaunchInfo(tabId, launchInfoForTarget(target))
       activateBotTab(tabId)
-      return (
-        useAppStore.getState().tabsByWorktree[BOT_WORKTREE_ID]?.find((tab) => tab.id === tabId) ??
-        null
-      )
+      return tab
     }
   }
-  const tab = useAppStore.getState().createTab(
+  releaseBotLaunchReservation(target)
+  return null
+}
+
+export async function resolveNextBotLaunchTarget(): Promise<BotLaunchTarget> {
+  const context = await resolveBotDirectoriesAndContext()
+  return resolveBotLaunchTarget({
+    defaultTuiAgent: context.defaultTuiAgent,
+    detectedAgents: context.detectedAgents,
+    disabledTuiAgents: context.disabledTuiAgents
+  })
+}
+
+export async function createBotTab(): Promise<CreateBotTabResult> {
+  const context = await resolveBotDirectoriesAndContext()
+  const target = await resolveBotLaunchTarget({
+    defaultTuiAgent: context.defaultTuiAgent,
+    detectedAgents: context.detectedAgents,
+    disabledTuiAgents: context.disabledTuiAgents
+  })
+  if (target.kind === 'unavailable') {
+    return { status: 'unavailable', target }
+  }
+  const tab = await launchResolvedBotTarget(target, { cwd: context.cwd })
+  if (tab) {
+    return { status: 'created', tab }
+  }
+  // Agent launches that cannot produce a local terminal still get a plain shell
+  // tab so the BOT view is never a dead end.
+  const state = useAppStore.getState()
+  const groupId = state.ensureWorktreeRootGroup(BOT_WORKTREE_ID)
+  const shellTab = state.createTab(
     BOT_WORKTREE_ID,
     groupId,
     undefined,
-    cwd ? { startupCwd: cwd } : undefined
+    context.cwd ? { startupCwd: context.cwd } : undefined
   )
-  activateBotTab(tab.id)
-  return tab
+  activateBotTab(shellTab.id)
+  return { status: 'created', tab: shellTab }
+}
+
+export async function restartBotTab(tabId: string): Promise<BotSessionRestartResult> {
+  const tab = selectBotTabs(useAppStore.getState()).find((entry) => entry.id === tabId)
+  return runBotSessionRestart({
+    tabId,
+    tab,
+    deps: {
+      resolveTarget: resolveNextBotLaunchTarget,
+      snapshot: (snapshotTab) => {
+        if (snapshotTab) {
+          captureBotTabSnapshot(snapshotTab)
+        }
+      },
+      stopTab: closeBotTabNow,
+      launch: async (target) => {
+        const context = await resolveBotDirectoriesAndContext()
+        return launchResolvedBotTarget(target, { cwd: context.cwd })
+      }
+    }
+  })
 }

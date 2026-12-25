@@ -31,18 +31,28 @@ const mocks = vi.hoisted(() => ({
     activeTabId: null as string | null,
     lifecycleByTabId: {},
     pendingCloseTabId: null as string | null,
+    pendingRestartTabId: null,
+    restartingTabId: null,
+    launchUnavailable: null,
     createTab: vi.fn(),
     activateTab: vi.fn(),
     switchTab: vi.fn(),
     requestClose: vi.fn(),
     confirmClose: vi.fn(),
-    cancelClose: vi.fn()
+    cancelClose: vi.fn(),
+    requestRestart: vi.fn(),
+    confirmRestart: vi.fn(),
+    cancelRestart: vi.fn()
   }
 }))
 
-vi.mock('@/store', () => ({
-  useAppStore: { getState: () => mocks.state }
-}))
+vi.mock('@/store', () => {
+  const useAppStore = Object.assign(
+    (selector: (state: typeof mocks.state) => unknown) => selector(mocks.state),
+    { getState: () => mocks.state }
+  )
+  return { useAppStore }
+})
 vi.mock('./use-bot-sessions', () => ({
   useBotSessions: () => mocks.sessions
 }))

@@ -27,6 +27,7 @@ import {
   getWorkspaceCardLayoutEntry
 } from './appearance-sidebar-search'
 import { translate } from '@/i18n/i18n'
+import { DebouncedSettingsTextInput } from './DebouncedSettingsTextInput'
 import { matchesSettingsSearch, normalizeSettingsSearchQuery } from './settings-search'
 
 type AppearanceWindowSidebarSectionProps = {
@@ -331,6 +332,36 @@ export function AppearanceWindowSidebarSection({
                         updateSettings({ showBotSection: !(settings.showBotSection !== false) })
                       }
                     />
+                  </SearchableSetting>
+
+                  <SearchableSetting
+                    title={translate(
+                      'auto.components.settings.AppearancePane.botCwd',
+                      'BOT Working Directory'
+                    )}
+                    description={translate(
+                      'auto.components.settings.AppearancePane.botCwdDescription',
+                      'Directory BOT sessions run in. Defaults to the BOT home (~/.orca/bot); private memory always stays in BOT home.'
+                    )}
+                    keywords={['bot', 'cwd', 'directory', 'working directory']}
+                  >
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-sm font-medium">
+                        {translate(
+                          'auto.components.settings.AppearancePane.botCwd',
+                          'BOT Working Directory'
+                        )}
+                      </span>
+                      <DebouncedSettingsTextInput
+                        value={settings.botCwd ?? ''}
+                        commit={(next) => updateSettings({ botCwd: next.trim() })}
+                        placeholder="~/.orca/bot"
+                        aria-label={translate(
+                          'auto.components.settings.AppearancePane.botCwd',
+                          'BOT Working Directory'
+                        )}
+                      />
+                    </div>
                   </SearchableSetting>
 
                   <SearchableSetting
