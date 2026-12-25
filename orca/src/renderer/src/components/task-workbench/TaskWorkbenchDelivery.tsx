@@ -12,6 +12,7 @@ import {
 } from '@/lib/task-workbench/task-workbench-deliver-launch'
 import { submitTaskWorkbenchDeliver } from '@/lib/task-workbench/task-workbench-deliver-submit'
 import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
+import { useAutoEvolveDeliveryReceipt } from '../auto-evolve-center/use-auto-evolve-delivery-receipt'
 import { TaskWorkbenchPendingAction } from './task-workbench-pending-action'
 import {
   TaskWorkbenchDeliverConfirm,
@@ -74,6 +75,17 @@ const MODEL_UNAVAILABLE_NOTICE = {
   key: deliverKeys('modelUnavailable'),
   fallback: 'The selected model is no longer available on this host; refresh and choose again.'
 }
+// Issue #538: the same frozen sentences `AutoEvolveDeliverEntry` uses — this
+// entry resolves the same receipt, so it refuses and confirms identically.
+const AE_HEAD_UNKNOWN_NOTICE = {
+  key: 'auto.components.auto-evolve-center.delivery.headUnknown',
+  fallback: 'This workspace has no readable HEAD; delivery is refused.'
+}
+const AE_HEAD_MOVED_NOTICE = {
+  key: 'auto.components.auto-evolve-center.delivery.headMoved',
+  fallback:
+    'The workspace HEAD changed after the review; confirm delivering from the current HEAD.'
+}
 
 const PULL_REQUEST_STATE_COPY: Record<
   NonNullable<DeliveryEvidence['pullRequest']>['state'],
@@ -133,6 +145,15 @@ export function TaskWorkbenchDelivery({
 
   // §7.11's one projection, read here exactly as the sidebar entry reads it.
   const projection = projectTaskWorkbenchDeliver(view)
+  // Issue #538: when the delivered workspace is an accepted Auto Evolve item
+  // still owed a merge writeback, the confirmation shows the reviewed-vs-live
+  // HEAD drift and the submit carries the receipt — the same contract the
+  // Reviews column's entry and the sidebar entry keep. `none` is untouched.
+  const autoEvolveDelivery = useAutoEvolveDeliveryReceipt(projection.workspaceId)
+  const deliverHeadDrift =
+    autoEvolveDelivery.lookup.status === 'ready'
+      ? autoEvolveDelivery.lookup.headDrift
+      : undefined
   const [confirmOpen, setConfirmOpen] = React.useState(false)
   // Why the guard lives for the whole panel lifetime: the launch is synchronous
   // once it starts, but a second click in the same panel must not be able to
@@ -228,6 +249,22 @@ export function TaskWorkbenchDelivery({
     // `open-terminal` deliberately falls through: the launcher re-checks the
     // live marker, so a real session is revealed (`already-delivering`) and a
     // stale name-only row still launches (K4).
+    // Issue #538: resolve the Auto Evolve receipt at submit time — a snapshot
+    // push or HEAD move that landed while the panel was open is honoured, and
+    // an unconfirmed drift refuses exactly like the Reviews entry.
+    const receiptLookup = autoEvolveDelivery.resolve()
+    if (receiptLookup.status === 'head-unknown') {
+      closeConfirm()
+      toast.error(translate(AE_HEAD_UNKNOWN_NOTICE.key, AE_HEAD_UNKNOWN_NOTICE.fallback))
+      return
+    }
+    if (receiptLookup.status === 'ready' && receiptLookup.headDrift !== undefined) {
+      const confirmedLiveHead = (value.confirmedLiveHead ?? '').trim().toLowerCase()
+      if (confirmedLiveHead !== receiptLookup.headDrift.liveHead.trim().toLowerCase()) {
+        toast.error(translate(AE_HEAD_MOVED_NOTICE.key, AE_HEAD_MOVED_NOTICE.fallback))
+        return
+      }
+    }
     setSubmitting(true)
     // Issue #289: the shared submit path re-validates an explicit model
     // against the executing host's current candidates before launch — a
@@ -235,7 +272,13 @@ export function TaskWorkbenchDelivery({
     // refuses with `model-unavailable` so the reader re-picks, never a
     // silent fallback to another model.
     void submitTaskWorkbenchDeliver({
-      worktreeId: workspaceId, value, issueNumber, source: 'task_page'
+      worktreeId: workspaceId,
+      value,
+      issueNumber,
+      source: 'task_page',
+      ...(receiptLookup.status === 'ready'
+        ? { deliveryReceipt: receiptLookup.receipt }
+        : {})
     }).then((result) => {
       if (result.ok) {
         closeConfirm()
@@ -301,6 +344,7 @@ export function TaskWorkbenchDelivery({
           : {})}
         {...(issueNumber === undefined ? {} : { issueNumber })}
         attention={projection.attention}
+        {...(deliverHeadDrift !== undefined ? { headDrift: deliverHeadDrift } : {})}
         {...(agentField === null ? {} : { agentField })}
         submitting={submitting}
         onModelRetry={retryAgentField}

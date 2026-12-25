@@ -49,6 +49,9 @@ export function WorktreeContextMenuOverlays({ model }: { model: WorktreeContextM
             ? { defaultTargetBranch: model.deliverDefaultTargetBranch }
             : {})}
           attention={model.deliverProjection.attention}
+          {...(model.deliverHeadDrift !== undefined
+            ? { headDrift: model.deliverHeadDrift }
+            : {})}
           {...(model.deliverAgentField === null ? {} : { agentField: model.deliverAgentField })}
           submitting={model.deliverSubmitting}
           onModelRetry={model.deliverModelRetry}

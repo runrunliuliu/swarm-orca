@@ -5,6 +5,7 @@ import type { Worktree } from '../../../../shared/worktree/types'
 import type { TaskWorkbenchDeliverConfirmValue } from '@/components/task-workbench/task-workbench-deliver-confirm'
 import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
 import { submitTaskWorkbenchDeliver } from '@/lib/task-workbench/task-workbench-deliver-submit'
+import { useAutoEvolveDeliveryReceipt } from '@/components/auto-evolve-center/use-auto-evolve-delivery-receipt'
 import { deliverConfirmPlacement } from './worktree-context-menu-deliver-placement'
 import {
   projectWorktreeContextMenuDeliver,
@@ -67,6 +68,20 @@ const DELIVER_REFUSED_NOTICE = {
   fallback: 'A working agent already owns this workspace; delivery waits for one writer.'
 }
 
+// Issue #538: the same frozen sentences `AutoEvolveDeliverEntry` uses when an
+// accepted Auto Evolve delivery's HEAD cannot be compared or confirmed — the
+// sidebar and task page entries now resolve the same receipt, so they refuse
+// and confirm identically instead of inventing new copy.
+const AE_HEAD_UNKNOWN_NOTICE = {
+  key: 'auto.components.auto-evolve-center.delivery.headUnknown',
+  fallback: 'This workspace has no readable HEAD; delivery is refused.'
+}
+const AE_HEAD_MOVED_NOTICE = {
+  key: 'auto.components.auto-evolve-center.delivery.headMoved',
+  fallback:
+    'The workspace HEAD changed after the review; confirm delivering from the current HEAD.'
+}
+
 /** The dropdown this row's entry lives in: whether it is open (the item is only
  *  rendered then), where the reader right-clicked (the confirmation opens there),
  *  and the two handles the command needs to close it and measure the row. */
@@ -98,6 +113,14 @@ export function useWorktreeContextMenuDeliver(
     repo,
     active
   )
+  // Issue #538: when this workspace is an accepted Auto Evolve delivery still
+  // owed a merge writeback, the confirmation must show the reviewed-vs-live
+  // HEAD drift and the submit must carry the receipt — the same contract the
+  // Reviews column's own entry keeps. `none` leaves delivery untouched.
+  const { lookup: autoEvolveLookup, resolve: resolveAutoEvolveDelivery } =
+    useAutoEvolveDeliveryReceipt(worktree.id)
+  const deliverHeadDrift =
+    autoEvolveLookup.status === 'ready' ? autoEvolveLookup.headDrift : undefined
   const heading = useMemo(
     () =>
       [repo?.displayName ?? '', resolveWorktreeDisplayName(worktree)]
@@ -208,12 +231,38 @@ export function useWorktreeContextMenuDeliver(
             handleDeliverCancel()
             return
           }
+          // Issue #538: resolve the Auto Evolve receipt at submit time, like
+          // the eligibility re-projection above — a snapshot push or HEAD move
+          // that landed while the panel was open is honoured. `head-unknown`
+          // refuses exactly like the Reviews entry; a drift the operator did
+          // not confirm against the live HEAD refuses the same way.
+          const receiptLookup = resolveAutoEvolveDelivery()
+          if (receiptLookup.status === 'head-unknown') {
+            handleDeliverCancel()
+            toast.error(translate(AE_HEAD_UNKNOWN_NOTICE.key, AE_HEAD_UNKNOWN_NOTICE.fallback))
+            return
+          }
+          if (receiptLookup.status === 'ready' && receiptLookup.headDrift !== undefined) {
+            const confirmedLiveHead = (value.confirmedLiveHead ?? '').trim().toLowerCase()
+            if (
+              confirmedLiveHead !== receiptLookup.headDrift.liveHead.trim().toLowerCase()
+            ) {
+              setSubmitting(false)
+              toast.error(translate(AE_HEAD_MOVED_NOTICE.key, AE_HEAD_MOVED_NOTICE.fallback))
+              return
+            }
+          }
           // Issue #289: the shared submit path re-validates an explicit
           // model against the executing host's current candidates — a
           // candidate disabled or a config Reloaded while the panel was open
           // refuses with `model-unavailable`, never a silent fallback.
           const result = await submitTaskWorkbenchDeliver({
-            worktreeId: worktree.id, value, source: 'sidebar'
+            worktreeId: worktree.id,
+            value,
+            source: 'sidebar',
+            ...(receiptLookup.status === 'ready'
+              ? { deliveryReceipt: receiptLookup.receipt }
+              : {})
           })
           if (result.ok) {
             handleDeliverCancel()
@@ -274,7 +323,14 @@ export function useWorktreeContextMenuDeliver(
         }
       )
     },
-    [handleDeliverCancel, latestProjectionInput, refreshAgentField, submitting, worktree.id]
+    [
+      resolveAutoEvolveDelivery,
+      handleDeliverCancel,
+      latestProjectionInput,
+      refreshAgentField,
+      submitting,
+      worktree.id
+    ]
   )
 
   return {
@@ -283,6 +339,7 @@ export function useWorktreeContextMenuDeliver(
     deliverConfirmStyle: confirmStyle,
     deliverDefaultTargetBranch: defaultTargetBranch,
     deliverAgentField: agentField,
+    deliverHeadDrift,
     deliverModelRetry: retryAgentField,
     deliverProjection: projection,
     deliverSubmitting: submitting,
