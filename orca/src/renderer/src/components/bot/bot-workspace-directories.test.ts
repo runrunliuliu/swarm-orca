@@ -12,39 +12,54 @@ afterEach(() => {
 })
 
 describe('BOT workspace directories', () => {
-  it('prefers configured botCwd over the default BOT home', () => {
+  it('uses the main-process validated execution directory as authoritative', () => {
     expect(
-      resolveBotExecutionDirectory(
-        { botHome: '/home/me/.orca/bot', botCwd: '/home/me/.orca/bot' },
-        { botCwd: '/work/project' }
-      )
-    ).toBe('/work/project')
+      resolveBotExecutionDirectory({
+        botHome: '/home/me/.orca/bot',
+        botCwd: '/validated/project'
+      })
+    ).toBe('/validated/project')
   })
 
-  it('defaults execution to botHome when no botCwd is configured', () => {
+  it('defaults execution to botHome when main returned an empty botCwd', () => {
     expect(
-      resolveBotExecutionDirectory(
-        { botHome: '/home/me/.orca/bot', botCwd: '/home/me/.orca/bot' },
-        { botCwd: '   ' }
-      )
+      resolveBotExecutionDirectory({
+        botHome: '/home/me/.orca/bot',
+        botCwd: ''
+      })
     ).toBe('/home/me/.orca/bot')
   })
 
-  it('loads directories once through the local host API and hides them from paired web clients', async () => {
+  it('keys the directory cache by the configured botCwd setting', async () => {
     const getBotWorkspaceDirectories = vi
       .fn()
-      .mockResolvedValue({ botHome: '/home/me/.orca/bot', botCwd: '/work/bot' })
+      .mockResolvedValueOnce({ botHome: '/home/me/.orca/bot', botCwd: '/work/a' })
+      .mockResolvedValueOnce({ botHome: '/home/me/.orca/bot', botCwd: '/work/b' })
     vi.stubGlobal('window', { api: { app: { getBotWorkspaceDirectories } } })
 
-    await expect(loadBotWorkspaceDirectories()).resolves.toEqual({
+    await expect(loadBotWorkspaceDirectories('/work/a')).resolves.toEqual({
       botHome: '/home/me/.orca/bot',
-      botCwd: '/work/bot'
+      botCwd: '/work/a'
     })
-    await loadBotWorkspaceDirectories()
+    await expect(loadBotWorkspaceDirectories('/work/a')).resolves.toEqual({
+      botHome: '/home/me/.orca/bot',
+      botCwd: '/work/a'
+    })
     expect(getBotWorkspaceDirectories).toHaveBeenCalledTimes(1)
 
-    resetBotWorkspaceDirectoriesCacheForTests()
+    await expect(loadBotWorkspaceDirectories('/work/b')).resolves.toEqual({
+      botHome: '/home/me/.orca/bot',
+      botCwd: '/work/b'
+    })
+    expect(getBotWorkspaceDirectories).toHaveBeenCalledTimes(2)
+  })
+
+  it('hides BOT directories from paired web clients', async () => {
     Reflect.set(globalThis, '__ORCA_WEB_CLIENT__', true)
+    const getBotWorkspaceDirectories = vi.fn()
+    vi.stubGlobal('window', { api: { app: { getBotWorkspaceDirectories } } })
+
     await expect(loadBotWorkspaceDirectories()).resolves.toEqual({ botHome: '', botCwd: '' })
+    expect(getBotWorkspaceDirectories).not.toHaveBeenCalled()
   })
 })

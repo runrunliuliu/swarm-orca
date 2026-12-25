@@ -8,7 +8,6 @@ import {
   EMPTY_BOT_TABS,
   isBotTabRunning,
   resolveBotActiveTabId,
-  selectBotTabs,
   switchBotTab
 } from './bot-tab-actions'
 import { describeBotTabLifecycle, type BotTabLifecycle } from './bot-tab-lifecycle'
@@ -26,7 +25,15 @@ export function useBotSessions(isActive: boolean) {
   const autoCreatedRef = useRef(false)
 
   useEffect(() => {
-    if (!isActive || autoCreatedRef.current || selectBotTabs(useAppStore.getState()).length > 0) {
+    if (!isActive) {
+      autoCreatedRef.current = false
+      return
+    }
+    if (tabs.length > 0) {
+      autoCreatedRef.current = true
+      return
+    }
+    if (autoCreatedRef.current) {
       return
     }
     autoCreatedRef.current = true

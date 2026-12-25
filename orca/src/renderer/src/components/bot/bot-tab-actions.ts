@@ -87,9 +87,10 @@ export function switchBotTab(direction: number): boolean {
 }
 
 export async function createBotTab(): Promise<TerminalTab | null> {
-  const directories = await loadBotWorkspaceDirectories()
+  const before = useAppStore.getState()
+  const directories = await loadBotWorkspaceDirectories(before.settings?.botCwd)
   const state = useAppStore.getState()
-  const cwd = resolveBotExecutionDirectory(directories, state.settings)
+  const cwd = resolveBotExecutionDirectory(directories)
   const groupId = state.ensureWorktreeRootGroup(BOT_WORKTREE_ID)
   const preflightContext = getLocalAgentPreflightContext(
     state,

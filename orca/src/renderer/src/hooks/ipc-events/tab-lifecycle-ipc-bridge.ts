@@ -1,3 +1,4 @@
+import { createBotTab } from '@/components/bot/bot-tab-actions'
 import { focusTerminalTabSurface } from '@/lib/focus-terminal-tab-surface'
 import { getRuntimeEnvironmentIdForWorktree } from '@/lib/worktree-runtime-owner'
 import {
@@ -26,6 +27,10 @@ export function registerTabLifecycleIpcBridge(unsubs: (() => void)[]): void {
       const store = useAppStore.getState()
       if (isFloatingWorkspacePanelFocused()) {
         void createFloatingWorkspaceTerminalTab(store)
+        return
+      }
+      if (store.activeView === 'bot') {
+        void createBotTab()
         return
       }
       const worktreeId = store.activeWorktreeId

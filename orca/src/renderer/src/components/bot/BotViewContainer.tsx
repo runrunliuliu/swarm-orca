@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from 'react'
 import { Plus } from 'lucide-react'
 import { SYNC_FIT_PANES_EVENT } from '@/constants/terminal'
+import { BOT_REQUEST_CLOSE_TAB_EVENT, type BotRequestCloseTabDetail } from '@/lib/bot-events'
 import { focusTerminalTabSurface } from '@/lib/focus-terminal-tab-surface'
 import { getShortcutPlatform } from '@/lib/shortcut-platform'
 import { translate } from '@/i18n/i18n'
@@ -9,8 +10,6 @@ import { BOT_WORKTREE_ID } from '../../../../shared/constants'
 import { keybindingMatchesAction } from '../../../../shared/keybindings'
 import { isProvenProcessExit } from '../../../../shared/terminal-exit-cause'
 import TerminalPane from '../terminal-pane/TerminalPane'
-import { shouldDeferParkedPtyExitTabClose } from '../terminal-pane/terminal-parked-tab-watchers'
-import { closeTerminalTab } from '../terminal/terminal-tab-actions'
 import { resolveBotActiveTabId } from './bot-tab-actions'
 import { BotTabBar } from './BotTabBar'
 import { useBotSessions } from './use-bot-sessions'
@@ -103,6 +102,24 @@ export default function BotViewContainer({
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
   }, [createTab, isActive, requestClose, switchTab])
 
+  useEffect(() => {
+    const onRequestClose = (event: Event): void => {
+      const detail = (event as CustomEvent<BotRequestCloseTabDetail>).detail
+      const tabId = typeof detail?.tabId === 'string' ? detail.tabId : null
+      if (!tabId) {
+        return
+      }
+      const state = useAppStore.getState()
+      if (!(state.tabsByWorktree?.[BOT_WORKTREE_ID] ?? []).some((tab) => tab.id === tabId)) {
+        return
+      }
+      event.preventDefault()
+      requestClose(tabId)
+    }
+    window.addEventListener(BOT_REQUEST_CLOSE_TAB_EVENT, onRequestClose)
+    return () => window.removeEventListener(BOT_REQUEST_CLOSE_TAB_EVENT, onRequestClose)
+  }, [requestClose])
+
   const handlePtyExit = useCallback((tabId: string, ptyId: string, exitCode?: number): void => {
     const state = useAppStore.getState()
     if (state.consumeSuppressedPtyExit(ptyId)) {
@@ -112,10 +129,25 @@ export default function BotViewContainer({
       state.markUnverifiedPtyLoss(tabId)
       return
     }
-    if (shouldDeferParkedPtyExitTabClose(tabId, ptyId)) {
-      return
+    // Why: keep the BOT tab mounted so its final output stays visible; only clear liveness so
+    // the lifecycle becomes pty=exited and closing that exited tab skips the running confirm.
+    if (state.pendingStartupByTabId?.[tabId]) {
+      state.consumeTabStartupCommand?.(tabId)
     }
-    closeTerminalTab(tabId, { reason: 'pty-exit', lifecyclePtyId: ptyId })
+    state.clearTabPtyId?.(tabId, ptyId)
+    const layout = state.terminalLayoutsByTabId?.[tabId]
+    const ptyBindings = layout?.ptyIdsByLeafId
+    if (ptyBindings && Object.values(ptyBindings).includes(ptyId)) {
+      const remaining = Object.fromEntries(
+        Object.entries(ptyBindings).filter(([, boundPtyId]) => boundPtyId !== ptyId)
+      )
+      state.setTabLayout?.(tabId, {
+        ...layout,
+        ...(Object.keys(remaining).length > 0
+          ? { ptyIdsByLeafId: remaining }
+          : { ptyIdsByLeafId: undefined })
+      })
+    }
   }, [])
 
   return (
