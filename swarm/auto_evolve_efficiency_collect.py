@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import auto_evolve_efficiency as efficiency
+import auto_evolve_efficiency_detect as eff_detect
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_trace as trace
 
@@ -359,6 +360,11 @@ def _writes_covered(gaps):
                    for gap in gaps)
 
 
+def _entry_phase(session):
+    """Deterministic delivery/development/unknown phase evidence for a session."""
+    return eff_detect.session_entry_phase(session)
+
+
 def session_to_attempt(session, index=1, *, attempt_id=None):
     """One parsed session record → one trace attempt (pre-normalization)."""
     require(isinstance(session, dict), 'session_record_invalid')
@@ -373,6 +379,7 @@ def session_to_attempt(session, index=1, *, attempt_id=None):
                   for call in session.get('tool_calls') or []
                   if iso_to_ms(call.get('timestamp')) is not None]
         opened_at = min(stamps) if stamps else None
+    entries = _entry_phase(session)
     steps.append({
         'seq': 1, 'at': opened_at, 'kind': 'attempt-opened',
         'tool': None, 'object': None, 'readScope': None,
@@ -387,6 +394,8 @@ def session_to_attempt(session, index=1, *, attempt_id=None):
                    'parentThreadId': session.get('parent_thread_id'),
                    'threadSource': session.get('thread_source'),
                    'transcriptSha256': session.get('sha256'),
+                   'sessionPhase': entries[0],
+                   'entryMarkers': entries[1],
                    'gaps': [gap.get('kind') for gap in gaps if isinstance(gap, dict)]},
     })
     seq = 2
@@ -489,6 +498,7 @@ def collect_facts(facts, *, task_key=None, evidence_ref=None):
                            lifecycle.canonical(facts.get('worktree'))))
     attempts = []
     for index, session in enumerate(facts.get('sessions') or [], 1):
+        entries = _entry_phase(session)
         steps = [{
             'seq': 1, 'at': iso_to_ms(session.get('first_at')),
             'kind': 'attempt-opened', 'tool': None, 'object': None,
@@ -504,7 +514,9 @@ def collect_facts(facts, *, task_key=None, evidence_ref=None):
                        'sessionId': session.get('session_id'),
                        'parentThreadId': session.get('parent_thread_id'),
                        'threadSource': session.get('thread_source'),
-                       'transcriptSha256': session.get('sha256')},
+                       'transcriptSha256': session.get('sha256'),
+                       'sessionPhase': entries[0],
+                       'entryMarkers': entries[1]},
         }]
         seq = 2
         for turn in session.get('turns') or []:

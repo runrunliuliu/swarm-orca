@@ -67,6 +67,81 @@ OBSERVER_DETECTORS = frozenset({LARGE_OUTPUT, LONG_WAIT, LONG_SESSION_SPAN})
 # between" rule; 'edit' is the taxonomy's mutation kind.
 WRITE_KINDS = efficiency.WRITE_KINDS
 
+# Session phase classification (#509): deterministic entry markers only.
+# Delivery sessions start with the fixed Task Workbench delivery instruction,
+# development sessions start with the frozen issue brief / Worker task prompt.
+# Missing or conflicting markers stay 'unknown' — a phase is never guessed.
+SESSION_PHASES = frozenset({'delivery', 'development', 'unknown'})
+ENTRY_SCAN_LIMIT = 8192
+_DELIVERY_ENTRY_PATTERNS = (
+    re.compile(r"Run the worktree-delivery flow for this workspace", re.I),
+    re.compile(r"Treat this as the operator['\u2019]s delivery request", re.I),
+    re.compile(r"Read swarm/skills/worktree-delivery/SKILL\.md in full before acting", re.I),
+)
+_WORKTREE_DELIVERY_MARKER = re.compile(r"\bworktree-delivery\b", re.I)
+_DEVELOPMENT_ENTRY_PATTERNS = (
+    re.compile(r"#\s*Frozen issue brief:", re.I),
+    re.compile(r"\bFrozen issue brief\b", re.I),
+    re.compile(r"\bissue-brief\.md\b", re.I),
+    re.compile(r"请完成下方指定的\s*GitHub\s*Issue", re.I),
+    re.compile(r"\bMentored pair is active\b"),
+    re.compile(r"completion contract: before your final report", re.I),
+)
+_DEV_WORKING = re.compile(r"\bworking directory\s*:", re.I)
+_DEV_ARCHIVE = re.compile(r"\barchive directory\s*:", re.I)
+
+
+def entry_phase_markers(texts):
+    """Deterministic entry-marker ids found in recorded session entry text."""
+    markers = set()
+    for text in texts or []:
+        if not isinstance(text, str) or not text:
+            continue
+        sample = text[:ENTRY_SCAN_LIMIT]
+        if any(pattern.search(sample) for pattern in _DELIVERY_ENTRY_PATTERNS):
+            markers.add('delivery_instruction')
+        if _WORKTREE_DELIVERY_MARKER.search(sample):
+            markers.add('worktree_delivery_marker')
+        development = any(pattern.search(sample)
+                          for pattern in _DEVELOPMENT_ENTRY_PATTERNS)
+        if (_DEV_WORKING.search(sample) and _DEV_ARCHIVE.search(sample)):
+            development = True
+        if development:
+            markers.add('development_attempt')
+    return sorted(markers)
+
+
+def phase_from_markers(markers):
+    """Delivery/development/unknown from marker ids; conflicts fail closed."""
+    values = set(markers or [])
+    strong_delivery = 'delivery_instruction' in values
+    worktree_marker = 'worktree_delivery_marker' in values
+    development = 'development_attempt' in values
+    if strong_delivery and development:
+        return 'unknown'
+    if strong_delivery or (worktree_marker and not development):
+        return 'delivery'
+    if development:
+        return 'development'
+    return 'unknown'
+
+
+def session_entry_phase(session):
+    """The recorded session entry → ``(phase, marker_ids)``.
+
+    Only recorded user text and Dispatch inbox text count as entry evidence;
+    a source that records neither yields ``unknown`` with no markers.
+    """
+    texts = []
+    user_text = session.get('user_text') if isinstance(session, dict) else None
+    if isinstance(user_text, str) and user_text:
+        texts.append(user_text)
+    for item in (session.get('dispatch_text') or []) if isinstance(session, dict) else []:
+        if isinstance(item, dict) and isinstance(item.get('text'), str):
+            texts.append(item['text'])
+    markers = entry_phase_markers(texts)
+    return phase_from_markers(markers), markers
+
 
 def require(condition, code, detail=None):
     if not condition:
@@ -575,6 +650,76 @@ def _session_open(attempt):
     return {}
 
 
+def _session_phase(open_detail):
+    """Session phase from the recorded entry evidence; unknown otherwise."""
+    if not isinstance(open_detail, dict):
+        return 'unknown'
+    recorded = open_detail.get('sessionPhase')
+    if recorded in SESSION_PHASES:
+        return recorded
+    markers = open_detail.get('entryMarkers')
+    if isinstance(markers, (list, tuple)):
+        return phase_from_markers(
+            [item for item in markers if isinstance(item, str)])
+    return 'unknown'
+
+
+def _token_number(value):
+    return (value if isinstance(value, (int, float))
+            and not isinstance(value, bool) else None)
+
+
+def _first_token_number(source, keys):
+    if not isinstance(source, dict):
+        return None
+    for key in keys:
+        number = _token_number(source.get(key))
+        if number is not None:
+            return number
+    return None
+
+
+def _usage_tokens(attempt):
+    """Recorded session token counts from the usage note; missing stays None."""
+    result = {'inputTokens': None, 'outputTokens': None, 'totalTokens': None}
+    for step in attempt.get('steps') or []:
+        detail = step.get('detail') or {}
+        if detail.get('phase') != 'usage':
+            continue
+        tokens = step.get('tokens') if isinstance(step.get('tokens'), dict) else {}
+        fields = detail.get('fields') if isinstance(detail.get('fields'), dict) else {}
+        attribution = tokens.get('attribution')
+        recorded = attribution == 'recorded' or (
+            attribution is None
+            and any(_token_number(value) is not None
+                    for value in list(fields.values()) + [tokens.get('value')]))
+        if attribution == 'unrecorded' or not recorded:
+            result = {'inputTokens': None, 'outputTokens': None,
+                      'totalTokens': None}
+            continue
+        total = _token_number(tokens.get('value'))
+        if total is None:
+            total = _first_token_number(
+                fields, ('total_tokens', 'totalTokens', 'total'))
+        if total is None:
+            total = _first_token_number(
+                detail, ('totalTokens', 'total_tokens', 'total'))
+        input_tokens = _first_token_number(
+            fields, ('input', 'input_tokens', 'inputTokens'))
+        if input_tokens is None:
+            input_tokens = _first_token_number(
+                detail, ('inputTokens', 'input_tokens', 'input'))
+        output_tokens = _first_token_number(
+            fields, ('output', 'output_tokens', 'outputTokens'))
+        if output_tokens is None:
+            output_tokens = _first_token_number(
+                detail, ('outputTokens', 'output_tokens', 'output'))
+        result = {'inputTokens': input_tokens,
+                  'outputTokens': output_tokens,
+                  'totalTokens': total}
+    return result
+
+
 def _is_turn_step(step):
     detail = step.get('detail') or {}
     return step.get('kind') == 'note' and detail.get('phase') == 'turn'
@@ -778,6 +923,8 @@ def _detect_long_session_span(document, policy):
             'attempt': attempt, 'open': open_detail,
             'groups': groups,
             'spanMs': (max(stamps) - min(stamps)) if stamps else None,
+            'phase': _session_phase(open_detail),
+            'tokens': _usage_tokens(attempt),
         })
 
     counts = {'attempts': len(attempt_rows), 'segments': 0,
@@ -956,6 +1103,8 @@ def _detect_long_session_span(document, policy):
             'sessionId': session_id,
             'parentThreadId': row['open'].get('parentThreadId'),
             'threadSource': row['open'].get('threadSource'),
+            'phase': row['phase'],
+            'tokens': dict(row['tokens']),
             'sessionSpanMs': row['spanMs'],
             'segmentCount': len(segments),
             'segments': segments[:top_k],

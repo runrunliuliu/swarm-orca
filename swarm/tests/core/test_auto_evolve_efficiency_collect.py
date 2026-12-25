@@ -163,6 +163,32 @@ class SessionCollectionTests(unittest.TestCase):
         self.assertIsNone(detail['parentThreadId'])
         self.assertIsNone(detail['threadSource'])
 
+    def test_session_open_phase_markers_from_entry_text(self):
+        delivery = collect.collect_sessions(
+            [session(user_text='Run the worktree-delivery flow for this '
+                              "workspace. Treat this as the operator's "
+                              'delivery request.')],
+            task_key='t' * 64)
+        detail = delivery['attempts'][0]['steps'][0]['detail']
+        self.assertEqual(detail['sessionPhase'], 'delivery')
+        self.assertEqual(detail['entryMarkers'],
+                         ['delivery_instruction', 'worktree_delivery_marker'])
+        result = detect.detect('long_session_span', delivery)
+        self.assertEqual(result['candidates'][0]['phase'], 'delivery')
+
+        development = collect.collect_sessions(
+            [session(dispatch_text=[{
+                'line': 4,
+                'text': '# Frozen issue brief: #509 test\ndo the task'}])],
+            task_key='t' * 64)
+        detail = development['attempts'][0]['steps'][0]['detail']
+        self.assertEqual(detail['sessionPhase'], 'development')
+
+        unknown = collect.collect_sessions([session()], task_key='t' * 64)
+        detail = unknown['attempts'][0]['steps'][0]['detail']
+        self.assertEqual(detail['sessionPhase'], 'unknown')
+        self.assertEqual(detail['entryMarkers'], [])
+
     def test_turn_interval_and_tool_duration_recorded(self):
         document = collect.collect_sessions(
             [session()], task_key='t' * 64)
