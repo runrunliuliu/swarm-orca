@@ -54,9 +54,10 @@ function HookProbe(props: {
   onRefreshReview: () => Promise<void>
   pullRequest?: PRInfo
   isGitLab?: boolean
+  reviewOverride?: HostedReviewActionInfo
 }): null {
   latest = useHostedReviewActions({
-    review,
+    review: props.reviewOverride ?? review,
     githubPR: props.pullRequest ?? githubPR,
     repo: props.repo,
     isGitLab: props.isGitLab ?? false,
@@ -73,13 +74,16 @@ async function renderHook(
   repo: Repo,
   onRefreshReview = vi.fn().mockResolvedValue(undefined),
   pullRequest?: PRInfo,
-  isGitLab = false
+  isGitLab = false,
+  reviewOverride?: HostedReviewActionInfo
 ) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
   await act(async () => {
-    root?.render(createElement(HookProbe, { repo, onRefreshReview, pullRequest, isGitLab }))
+    root?.render(
+      createElement(HookProbe, { repo, onRefreshReview, pullRequest, isGitLab, reviewOverride })
+    )
   })
   return { onRefreshReview }
 }
@@ -97,6 +101,12 @@ describe('useHostedReviewActions', () => {
         setPRAutoMerge: vi.fn().mockResolvedValue({ ok: true }),
         updatePRState: vi.fn().mockResolvedValue({ ok: true }),
         markPRReadyForReview: vi.fn().mockResolvedValue({ ok: true })
+      },
+      gitea: {
+        mergePR: vi.fn().mockResolvedValue({ ok: true }),
+        closePR: vi.fn().mockResolvedValue({ ok: true }),
+        reopenPR: vi.fn().mockResolvedValue({ ok: true }),
+        updatePR: vi.fn().mockResolvedValue({ ok: true })
       },
       gl: {
         mergeMR: vi.fn().mockResolvedValue({ ok: true }),
@@ -332,5 +342,49 @@ describe('useHostedReviewActions', () => {
         'Included: #1014, #1015. GitHub will add 2 pull requests to the merge queue together. The queue chooses the merge method and may merge them in separate groups.',
       confirmLabel: 'Queue 2 PRs'
     })
+  })
+
+  it('routes Gitea merge, ready, close, and reopen actions through window.api.gitea', async () => {
+    const giteaReview: HostedReviewActionInfo = {
+      provider: 'gitea',
+      number: 18,
+      state: 'open',
+      status: 'success',
+      mergeable: 'MERGEABLE'
+    }
+    const refresh = vi.fn().mockResolvedValue(undefined)
+    await renderHook(makeRepo(), refresh, undefined, false, giteaReview)
+
+    await act(async () => {
+      await latest?.handleMerge('rebase')
+      await latest?.handleMarkReadyForReview()
+      await latest?.handleCloseReview()
+      await latest?.handleReopenReview()
+    })
+
+    expect(window.api.gitea.mergePR).toHaveBeenCalledWith({
+      repoPath: '/repo',
+      repoId: 'repo-1',
+      prNumber: 18,
+      method: 'rebase',
+      deleteBranchAfterMerge: undefined
+    })
+    expect(window.api.gitea.updatePR).toHaveBeenCalledWith({
+      repoPath: '/repo',
+      repoId: 'repo-1',
+      prNumber: 18,
+      updates: { readyForReview: true }
+    })
+    expect(window.api.gitea.closePR).toHaveBeenCalledWith({
+      repoPath: '/repo',
+      repoId: 'repo-1',
+      prNumber: 18
+    })
+    expect(window.api.gitea.reopenPR).toHaveBeenCalledWith({
+      repoPath: '/repo',
+      repoId: 'repo-1',
+      prNumber: 18
+    })
+    expect(refresh).toHaveBeenCalledTimes(4)
   })
 })

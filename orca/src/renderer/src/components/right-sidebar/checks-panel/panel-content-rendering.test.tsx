@@ -100,6 +100,7 @@ describe('checks panel concrete content', () => {
     const model = {
       activeConnectionId: null,
       activeConflictReview: null,
+      activeGiteaReview: null,
       activeGitLabReview: null,
       activeReview: {
         provider: 'github',
@@ -154,6 +155,7 @@ describe('checks panel concrete content', () => {
       isFixingChecksWithAI: false,
       isRefreshing: false,
       isResolvingConflictsWithAI: false,
+      linkedGiteaPR: null,
       linkedGitLabMR: null,
       pendingCommentResolutionRef: { current: null },
       pr: null,

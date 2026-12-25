@@ -20,6 +20,8 @@ export type PRCheckDetail = {
   // Why: the GitLab job trace API is addressed by numeric job id only, so the
   // Checks panel cannot load a job log without carrying it on the row.
   gitlabJobId?: number
+  // Why: Forgejo / Gitea Actions job logs are addressed by numeric job/task id.
+  giteaJobId?: number
 }
 
 export type PRCheckAnnotation = {

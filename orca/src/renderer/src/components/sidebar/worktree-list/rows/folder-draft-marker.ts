@@ -17,7 +17,7 @@ export function resolveFolderDraftState(args: {
 }
 
 export function getTaskDraftLinkLabel(args: {
-  provider: 'github' | 'gitlab' | 'linear' | 'jira'
+  provider: 'github' | 'gitlab' | 'gitea' | 'linear' | 'jira'
   number?: number | null
   identifier?: string | null
 }): string {

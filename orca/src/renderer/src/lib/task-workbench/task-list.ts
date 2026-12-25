@@ -23,7 +23,12 @@ export type TaskTracker = {
   open: () => void
   create: () => void
 } & (
-  | { provider: 'github' | 'gitlab'; repoId: string; type: 'issue' | 'pr' | 'mr'; number: number }
+  | {
+      provider: 'github' | 'gitlab' | 'gitea'
+      repoId: string
+      type: 'issue' | 'pr' | 'mr'
+      number: number
+    }
   | { provider: 'linear'; identifier: string; workspaceId?: string; url: string }
   | { provider: 'jira'; identifier: string; siteId?: string }
 )
@@ -73,6 +78,7 @@ function trackerKey(item: TaskTracker): string {
   switch (item.provider) {
     case 'github':
     case 'gitlab':
+    case 'gitea':
       return `${item.provider}:${item.type}:${item.number}`
     case 'linear':
       return `linear:${normalizeLinearIdentifier(item.identifier)}`

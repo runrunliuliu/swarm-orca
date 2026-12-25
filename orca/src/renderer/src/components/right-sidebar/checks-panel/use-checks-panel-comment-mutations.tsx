@@ -31,10 +31,11 @@ type ChecksPanelCommentMutationsInput = Pick<
 > &
   Pick<ChecksPanelCommentResolutionState, 'commentsDisabledReason'> &
   Pick<ChecksPanelComposerState, 'isCurrentAsyncResult'> &
-  Pick<ChecksPanelContextState, 'pr' | 'prCacheKey' | 'prNumber'>
+  Pick<ChecksPanelContextState, 'activeGiteaReview' | 'pr' | 'prCacheKey' | 'prNumber'>
 
 export function useChecksPanelCommentMutations(model: ChecksPanelCommentMutationsInput) {
   const {
+    activeGiteaReview,
     addPRConversationComment,
     addPRReviewCommentReply,
     branch,
@@ -51,6 +52,20 @@ export function useChecksPanelCommentMutations(model: ChecksPanelCommentMutation
   } = model
   const handleAddPRComment = useCallback(
     async (body: string) => {
+      if (repo && activeGiteaReview) {
+        const result = await window.api.gitea.addPRComment({
+          repoPath: repo.path,
+          repoId: repo.id,
+          prNumber: activeGiteaReview.number,
+          body
+        })
+        if (!result.ok) {
+          toast.error(result.error)
+          return result
+        }
+        setComments((prev) => mergePRCommentIntoList(prev, result.comment))
+        return { ok: true as const }
+      }
       if (!repo || !prNumber || !pr?.prRepo) {
         return { ok: false as const, error: commentsDisabledReason ?? 'Commenting unavailable.' }
       }
@@ -76,6 +91,7 @@ export function useChecksPanelCommentMutations(model: ChecksPanelCommentMutation
       return { ok: true as const }
     },
     [
+      activeGiteaReview,
       addPRConversationComment,
       branch,
       commentsDisabledReason,
@@ -90,6 +106,22 @@ export function useChecksPanelCommentMutations(model: ChecksPanelCommentMutation
 
   const handleEditComment = useCallback(
     async (comment: PRComment, body: string): Promise<boolean> => {
+      if (repo && activeGiteaReview && isMutablePRConversationComment(comment)) {
+        const result = await window.api.gitea.updatePRComment({
+          repoPath: repo.path,
+          repoId: repo.id,
+          commentId: comment.id,
+          body
+        })
+        if (!result.ok) {
+          toast.error(result.error)
+          return false
+        }
+        setComments((prev) =>
+          prev.map((entry) => (entry.id === comment.id ? { ...entry, body } : entry))
+        )
+        return true
+      }
       if (!pr?.prRepo || !isMutablePRConversationComment(comment)) {
         return false
       }
@@ -109,11 +141,36 @@ export function useChecksPanelCommentMutations(model: ChecksPanelCommentMutation
       )
       return true
     },
-    [pr?.prRepo, setComments]
+    [activeGiteaReview, pr?.prRepo, repo, setComments]
   )
 
   const handleDeleteComment = useCallback(
     async (comment: PRComment): Promise<void> => {
+      if (repo && activeGiteaReview && isMutablePRConversationComment(comment)) {
+        const confirmed = await confirm({
+          title: translate('auto.components.right.sidebar.ChecksPanel.ea9b649ce3', 'Delete comment?'),
+          description: translate(
+            'auto.components.right.sidebar.ChecksPanel.3b203c62f8',
+            'This will permanently remove the comment from the PR.'
+          ),
+          confirmLabel: translate('auto.components.right.sidebar.ChecksPanel.786e3c143f', 'Delete'),
+          confirmVariant: 'destructive'
+        })
+        if (!confirmed) {
+          return
+        }
+        const result = await window.api.gitea.deletePRComment({
+          repoPath: repo.path,
+          repoId: repo.id,
+          commentId: comment.id
+        })
+        if (!result.ok) {
+          toast.error(result.error)
+          return
+        }
+        setComments((prev) => prev.filter((entry) => entry.id !== comment.id))
+        return
+      }
       if (!pr?.prRepo || !isMutablePRConversationComment(comment)) {
         return
       }
@@ -141,7 +198,7 @@ export function useChecksPanelCommentMutations(model: ChecksPanelCommentMutation
       }
       setComments((prev) => prev.filter((entry) => entry.id !== comment.id))
     },
-    [pr?.prRepo, confirm, setComments]
+    [activeGiteaReview, pr?.prRepo, confirm, repo, setComments]
   )
 
   const handleSetReaction = useCallback(
@@ -256,6 +313,7 @@ export function useChecksPanelCommentMutations(model: ChecksPanelCommentMutation
       return { ok: true as const }
     },
     [
+      activeGiteaReview,
       addPRConversationComment,
       addPRReviewCommentReply,
       branch,

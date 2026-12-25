@@ -90,6 +90,8 @@ function ownerRepoOf(identity: TaskProviderIdentity | null | undefined): {
       return { owner: identity.owner, repo: identity.repo }
     case 'gitlab':
       return { owner: identity.namespace ?? null, repo: identity.project ?? null }
+    case 'gitea':
+      return { owner: identity.owner ?? null, repo: identity.repo ?? null }
     case 'linear':
       return { owner: identity.teamKey ?? identity.workspaceName ?? null, repo: null }
     case 'jira':

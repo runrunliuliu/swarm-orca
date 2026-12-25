@@ -108,9 +108,18 @@ const ConfigSchema = z.object({
       efficiency: z.boolean()
     }).passthrough()
   }).passthrough(),
-  github: z.object({
-    repo: z.string().max(MAX_TEXT_CHARS)
-  }).passthrough(),
+  github: z
+    .object({
+      repo: z.string().max(MAX_TEXT_CHARS)
+    })
+    .passthrough(),
+  gitea: z
+    .object({
+      repo: z.string().max(MAX_TEXT_CHARS),
+      baseUrl: z.string().max(MAX_TEXT_CHARS).optional()
+    })
+    .passthrough()
+    .optional(),
   reviewer: z.object({
     agent: z.string().max(MAX_TEXT_CHARS),
     model: z.string().max(MAX_TEXT_CHARS).nullable(),

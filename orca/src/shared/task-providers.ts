@@ -1,7 +1,7 @@
 // Why `as const` and not a `readonly TaskProvider[]` annotation: the RPC params
 // schema derives its enum from this tuple, so a provider added here is validated
 // on the wire without a second list to forget (see `task-records-remote.ts`).
-export const TASK_PROVIDERS = ['github', 'gitlab', 'linear', 'jira'] as const
+export const TASK_PROVIDERS = ['github', 'gitlab', 'gitea', 'linear', 'jira'] as const
 
 export type TaskProvider = (typeof TASK_PROVIDERS)[number]
 
@@ -58,6 +58,7 @@ export function normalizeVisibleTaskProviders(value: unknown): TaskProvider[] {
 export type TaskProviderAvailability = {
   gitlabInstalled: boolean
   linearConnected: boolean
+  giteaConfigured?: boolean
 }
 
 export function filterAvailableTaskProviders(
@@ -102,6 +103,9 @@ function isTaskProviderAvailable(
   }
   if (provider === 'gitlab') {
     return availability.gitlabInstalled
+  }
+  if (provider === 'gitea') {
+    return availability.giteaConfigured ?? true
   }
   // Why: Jira can be connected from the Tasks surface itself, so hiding it
   // when disconnected would remove the entry point for first-time setup.
