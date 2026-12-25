@@ -1340,3 +1340,115 @@ class CodexAndEnvelopeTests(unittest.TestCase):
         self.assertFalse(inner[1]["requires_escalation"])
         self.assertFalse(inner[2]["requires_escalation"])
         self.assertTrue(inner[3]["requires_escalation"])
+
+
+class ProviderRetryAdapterTests(unittest.TestCase):
+    """Explicit retry fields are extracted without swallowing known records."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def test_pi_known_message_with_retry_fields_keeps_turn_and_calls(self):
+        records = pi_session()
+        records.append({
+            "type": "message", "id": "a2", "parentId": "a1",
+            "timestamp": iso(1070),
+            "message": {"role": "assistant", "content": [],
+                        "status_code": 429,
+                        "started_at": iso(1020), "ended_at": iso(1050)}})
+        path = write_jsonl(self.root / "pi" / "retry.jsonl", records)
+        session = adapters.parse_pi(str(path))
+        self.assertEqual(len(session["provider_retry_waits"]), 1)
+        event = session["provider_retry_waits"][0]
+        self.assertEqual((event["started_at"], event["ended_at"]),
+                         (iso(1020), iso(1050)))
+        self.assertEqual(session["turns"][0]["ended_at"], iso(1070))
+        self.assertEqual(len(session["tool_calls"]), 1)
+
+    def test_pi_custom_marker_combines_with_inner_interval(self):
+        records = pi_session()
+        records.insert(2, {
+            "type": "custom", "customType": "provider_retry_wait",
+            "data": {"started_at": iso(1020), "ended_at": iso(1050)}})
+        path = write_jsonl(self.root / "pi" / "cross.jsonl", records)
+        session = adapters.parse_pi(str(path))
+        self.assertEqual(len(session["provider_retry_waits"]), 1)
+        event = session["provider_retry_waits"][0]
+        self.assertEqual((event["started_at"], event["ended_at"]),
+                         (iso(1020), iso(1050)))
+        self.assertEqual(event["reason"], "retry")
+
+    def test_codex_known_task_complete_with_retry_fields_still_closes_turn(self):
+        records = rollout(agent="codex")
+        complete = records[-1]
+        self.assertEqual(complete["payload"]["type"], "task_complete")
+        complete["payload"].update({
+            "status_code": 429, "reason": "rate_limit",
+            "retry_after_ms": 60000})
+        path = write_jsonl(self.root / "cx" / "retry.jsonl", records)
+        session = adapters.parse_codex_rollout(str(path), "codex")
+        self.assertEqual(len(session["provider_retry_waits"]), 1)
+        self.assertEqual(session["provider_retry_waits"][0]["started_at"],
+                         iso(1200))
+        self.assertEqual(session["provider_retry_waits"][0]["ended_at"],
+                         iso(1260))
+        self.assertEqual(session["turns"][0]["ended_at"], iso(1200))
+        self.assertEqual(session["turns"][0]["duration_s"], 200.0)
+
+    def test_agy_known_planner_with_retry_fields_keeps_turn_and_calls(self):
+        compact = [
+            {"type": "USER_INPUT", "step_index": 0, "created_at": iso(1000)},
+            {"type": "PLANNER_RESPONSE", "step_index": 1,
+             "created_at": iso(1010), "status": "DONE",
+             "status_code": 429, "started_at": iso(1010),
+             "ended_at": iso(1040),
+             "tool_calls": [{"name": "read_file",
+                             "args": {"Path": "src/x.py"}}]},
+            {"type": "GENERIC", "step_index": 2, "created_at": iso(1011),
+             "status": "DONE", "exit_code": 0, "content": "same body"},
+        ]
+        logs = self.root / "brain" / "conv-1" / ".system_generated" / "logs"
+        write_jsonl(logs / "transcript.jsonl", compact)
+        write_jsonl(logs / "transcript_full.jsonl", compact)
+        session = adapters.parse_agy(str(logs / "transcript.jsonl"),
+                                     workspace=WORKTREE)
+        self.assertEqual(len(session["provider_retry_waits"]), 1)
+        self.assertEqual(session["turns"][0]["ended_at"], iso(1010))
+        self.assertEqual(len(session["tool_calls"]), 1)
+
+    def test_codebuddy_known_message_with_retry_fields_keeps_metadata(self):
+        records = codebuddy_session(
+            tools=[{"call_id": "c1"}],
+            usage={"input": 10, "output": 5, "total_tokens": 15})
+        assistant = next(record for record in records
+                         if record.get("type") == "message"
+                         and record.get("role") == "assistant")
+        assistant.update({"status_code": 429, "reason": "rate_limit",
+                          "retry_after_ms": 30000})
+        path = write_jsonl(self.root / "cb" / "retry.jsonl", records)
+        session = adapters.parse_codebuddy(str(path))
+        self.assertEqual(len(session["provider_retry_waits"]), 1)
+        self.assertIsNotNone(session["turns"][0]["ended_at"])
+        self.assertEqual(session["session_id"], "cb-1")
+        self.assertEqual(session["cwd"], WORKTREE)
+        self.assertEqual(session["usage"]["total_tokens"], 15)
+        self.assertEqual(len(session["tool_calls"]), 1)
+
+    def test_nested_retry_timestamp_wins_over_envelope_timestamp(self):
+        event = adapters._retry_wait_event(
+            {"timestamp": iso(1100)},
+            {"timestamp": iso(1020), "status_code": 429,
+             "retry_after_ms": 10000},
+            line=1)
+        self.assertEqual((event["started_at"], event["ended_at"]),
+                         (iso(1020), iso(1030)))
+
+    def test_invalid_outer_delay_does_not_hide_valid_nested_delay(self):
+        event = adapters._retry_wait_event(
+            {"timestamp": iso(1020), "retry_after_ms": 0, "status_code": 429},
+            {"retry_after_ms": 10000},
+            line=1)
+        self.assertEqual((event["started_at"], event["ended_at"]),
+                         (iso(1020), iso(1030)))

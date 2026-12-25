@@ -11,7 +11,7 @@ import auto_evolve_efficiency_detect as detect
 import auto_evolve_trace as trace
 import session_adapters as adapters
 from session_adapters import parse_agy
-from session_fixtures import WORKTREE, iso, write_jsonl
+from session_fixtures import WORKTREE, iso, pi_session, write_jsonl
 
 
 def pi_transcript(tool_calls, *, extra_records=()):
@@ -263,6 +263,59 @@ class SessionCollectionTests(unittest.TestCase):
         self.assertIsNone(usage_step['tokens']['value'])
         self.assertEqual(usage_step['tokens']['attribution'], 'unrecorded')
 
+    def test_provider_retry_wait_becomes_attributed_segment(self):
+        document = collect.collect_sessions(
+            [session(provider_retry_waits=[{
+                'line': 9,
+                'started_at': '2026-12-01T10:02:00Z',
+                'ended_at': '2026-12-01T10:04:00Z',
+                'reason': 'rate_limit',
+                'status_code': 429,
+            }])], task_key='t' * 64)
+        retry = next(
+            step for step in document['attempts'][0]['steps']
+            if (step.get('detail') or {}).get('phase') == 'provider_retry_wait')
+        self.assertEqual(retry['kind'], 'note')
+        self.assertEqual(retry['detail']['evidence'], 'explicit_retry_event')
+        self.assertEqual(retry['detail']['statusCode'], 429)
+        self.assertEqual(retry['detail']['reason'], 'rate_limit')
+        self.assertEqual(retry['detail']['durationMs'], 120_000)
+        self.assertEqual(retry['detail']['exec']['end']
+                         - retry['detail']['exec']['start'], 120_000)
+        result = detect.detect('long_session_span', document)
+        self.assertEqual(result['status'], 'observed')
+        self.assertNotEqual(result['status'], 'hit')
+        row = result['candidates'][0]
+        wait = next(seg for seg in row['segments']
+                    if seg['cause'] == 'provider_retry_wait')
+        self.assertEqual(wait['durationMs'], 120_000)
+        self.assertEqual(wait['statusCodes'], [429])
+        self.assertEqual(wait['reasons'], ['rate_limit'])
+        self.assertEqual(result['counts']['providerRetryWaitSegments'], 1)
+
+    def test_provider_retry_event_without_deterministic_interval_is_skipped(self):
+        events = [
+            # Lone 429 timestamp: no end or delay recorded, not a wait interval.
+            {'started_at': '2026-12-01T10:02:00Z', 'status_code': 429},
+            # Interval but no retry/rate-limit/backoff signal.
+            {'started_at': '2026-12-01T10:02:00Z',
+             'ended_at': '2026-12-01T10:03:00Z'},
+            # Unknown reason and non-429 status: nothing explicit to attribute.
+            {'started_at': '2026-12-01T10:02:00Z',
+             'ended_at': '2026-12-01T10:03:00Z',
+             'status_code': 503, 'reason': 'mystery'},
+        ]
+        document = collect.collect_sessions(
+            [session(provider_retry_waits=events)], task_key='t' * 64)
+        phases = [(step.get('detail') or {}).get('phase')
+                  for step in document['attempts'][0]['steps']]
+        self.assertNotIn('provider_retry_wait', phases)
+        result = detect.detect('long_session_span', document)
+        self.assertEqual(result['counts']['providerRetryWaitSegments'], 0)
+        self.assertTrue(all(seg['cause'] != 'provider_retry_wait'
+                            for candidate in result['candidates']
+                            for seg in candidate['segments']))
+
     def test_iso_parsing_and_missing_times(self):
         self.assertEqual(collect.iso_to_ms('2026-12-01T10:00:00Z'),
                          1796119200000)
@@ -435,6 +488,108 @@ class RealShapePollTests(unittest.TestCase):
                                policy={'k': 3, 'proof': True})
         self.assertEqual(result['counts']['series'], 0)
         self.assertNotEqual(result['status'], 'hit')
+
+
+class ProviderRetryTranscriptTests(unittest.TestCase):
+    """Native transcript retry/429 events feed explicit provider_retry_wait
+    intervals; absent evidence stays model_or_unattributed."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def test_codex_retry_event_transcript_attributes_provider_retry_wait(self):
+        records = codex_transcript([
+            {'timestamp': iso(1100), 'ordinal': 10, 'type': 'event_msg',
+             'payload': {'type': 'provider_retry_wait', 'status_code': 429,
+                         'reason': 'rate_limit', 'retry_after_ms': 60000}},
+        ])
+        path = write_jsonl(self.root / 'cx' / 'retry.jsonl', records)
+        parsed = adapters.parse_codex_rollout(str(path), 'codex')
+        self.assertEqual(len(parsed['provider_retry_waits']), 1)
+        event = parsed['provider_retry_waits'][0]
+        self.assertEqual(event['started_at'], iso(1100))
+        self.assertEqual(event['ended_at'], iso(1160))
+        self.assertEqual(event['status_code'], 429)
+        self.assertEqual(event['retry_after_ms'], 60_000)
+        document = collect.collect_sessions([parsed], task_key='t' * 64)
+        steps = [step for step in document['attempts'][0]['steps']
+                 if (step.get('detail') or {}).get('phase')
+                 == 'provider_retry_wait']
+        self.assertEqual(len(steps), 1)
+        self.assertEqual(steps[0]['detail']['durationMs'], 60_000)
+        result = detect.detect('long_session_span', document)
+        self.assertEqual(result['status'], 'observed')
+        causes = {seg['cause']
+                  for seg in result['candidates'][0]['segments']}
+        self.assertEqual(causes,
+                         {'provider_retry_wait', 'model_or_unattributed'})
+        wait = next(seg for seg in result['candidates'][0]['segments']
+                    if seg['cause'] == 'provider_retry_wait')
+        self.assertEqual(wait['durationMs'], 60_000)
+        self.assertEqual(wait['statusCodes'], [429])
+
+    def test_codex_transcript_without_retry_event_never_guesses(self):
+        records = codex_transcript([])
+        path = write_jsonl(self.root / 'cx' / 'plain.jsonl', records)
+        parsed = adapters.parse_codex_rollout(str(path), 'codex')
+        self.assertEqual(parsed['provider_retry_waits'], [])
+        document = collect.collect_sessions([parsed], task_key='t' * 64)
+        result = detect.detect('long_session_span', document)
+        self.assertEqual(result['counts']['providerRetryWaitSegments'], 0)
+        self.assertTrue(all(seg['cause'] == 'model_or_unattributed'
+                            for candidate in result['candidates']
+                            for seg in candidate['segments']))
+
+    def test_retry_event_without_endpoint_is_not_a_wait_interval(self):
+        records = codex_transcript([
+            {'timestamp': iso(1100), 'ordinal': 10, 'type': 'event_msg',
+             'payload': {'type': 'rate_limit', 'status_code': 429}},
+        ])
+        path = write_jsonl(self.root / 'cx' / 'lone.jsonl', records)
+        parsed = adapters.parse_codex_rollout(str(path), 'codex')
+        self.assertEqual(parsed['provider_retry_waits'], [])
+
+    def test_retrospective_facts_passthrough_reaches_collect_facts(self):
+        import session_retrospective as retrospective
+        records = pi_session(session_id='pi-retry')
+        records.insert(2, {
+            'type': 'custom', 'customType': 'provider_retry_wait',
+            'timestamp': iso(1020),
+            'data': {'status_code': 429, 'started_at': iso(1020),
+                     'ended_at': iso(1050)}})
+        root = self.root / 'pi'
+        write_jsonl(root / retrospective.pi_slug(WORKTREE) / 'retry.jsonl',
+                    records)
+        facts = retrospective.build_facts(
+            WORKTREE, issue=None, roots={'pi': str(root)}, agents=('pi',))
+        self.assertEqual(len(facts['sessions']), 1)
+        self.assertEqual(
+            len(facts['sessions'][0]['provider_retry_waits']), 1)
+        document = collect.collect_facts(facts, task_key='t' * 64)
+        retry_steps = [
+            step for step in document['attempts'][0]['steps']
+            if (step.get('detail') or {}).get('phase') == 'provider_retry_wait']
+        self.assertEqual(len(retry_steps), 1)
+        result = detect.detect('long_session_span', document)
+        causes = {seg['cause'] for candidate in result['candidates']
+                  for seg in candidate['segments']}
+        self.assertIn('provider_retry_wait', causes)
+
+    def test_pi_custom_retry_event_is_extracted(self):
+        records = pi_transcript([], extra_records=[{
+            'type': 'custom', 'customType': 'provider_retry_wait',
+            'timestamp': iso(1100),
+            'data': {'status_code': 429, 'retry_after_ms': 45000},
+        }])
+        path = write_jsonl(self.root / 'pi' / 'retry.jsonl', records)
+        parsed = adapters.parse_pi(str(path))
+        self.assertEqual(len(parsed['provider_retry_waits']), 1)
+        event = parsed['provider_retry_waits'][0]
+        self.assertEqual(event['started_at'], iso(1100))
+        self.assertEqual(event['ended_at'], iso(1145))
+        self.assertEqual(event['retry_after_ms'], 45000)
 
 
 class FactsCollectionTests(unittest.TestCase):

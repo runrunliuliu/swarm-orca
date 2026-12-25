@@ -38,6 +38,13 @@ WRITE_KINDS = frozenset({'edit'})
 
 QUERY_HINTS = ('wait', 'poll', 'check', 'status', 'watch', 'tail', 'sleep')
 
+#: Explicit provider retry/rate-limit reasons accepted by the efficiency
+#: collect/detect attribution contract; shared so the two layers cannot drift.
+PROVIDER_RETRY_REASONS = frozenset({
+    'rate_limit', 'rate_limit_exceeded', 'too_many_requests',
+    'retry', 'backoff', 'server_overloaded', 'overloaded',
+})
+
 
 def require(condition, code, detail=None):
     if not condition:
