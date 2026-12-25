@@ -1,19 +1,44 @@
+import type { PRComment } from '../../shared/github/comment-types'
 import type { CheckStatus, PRMergeableState } from '../../shared/github/pull-request-types'
+import type { GiteaPullRequestDetail } from '../../shared/gitea-types'
+
+export type RawGiteaUser = {
+  login?: string | null
+  username?: string | null
+  full_name?: string | null
+  avatar_url?: string | null
+}
 
 export type RawGiteaPullRequest = {
   number?: number
   title?: string
+  body?: string | null
   state?: string | null
   html_url?: string | null
   updated_at?: string | null
   merged?: boolean | null
   draft?: boolean | null
   mergeable?: boolean | null
+  user?: RawGiteaUser | null
   head?: {
     ref?: string | null
     label?: string | null
     sha?: string | null
   } | null
+  base?: {
+    ref?: string | null
+    label?: string | null
+    sha?: string | null
+  } | null
+}
+
+export type RawGiteaIssueComment = {
+  id?: number
+  body?: string | null
+  html_url?: string | null
+  created_at?: string | null
+  updated_at?: string | null
+  user?: RawGiteaUser | null
 }
 
 export type GiteaPullRequestInfo = {
@@ -131,5 +156,43 @@ export function mapGiteaPullRequest(
     updatedAt: raw.updated_at ?? '',
     mergeable: mapGiteaMergeable(raw.mergeable),
     ...(headSha ? { headSha } : {})
+  }
+}
+
+export function mapGiteaIssueComment(raw: RawGiteaIssueComment): PRComment | null {
+  if (typeof raw.id !== 'number') {
+    return null
+  }
+  const author =
+    raw.user?.login?.trim() || raw.user?.username?.trim() || raw.user?.full_name?.trim() || 'unknown'
+  return {
+    id: raw.id,
+    author,
+    authorAvatarUrl: raw.user?.avatar_url?.trim() ?? '',
+    body: raw.body ?? '',
+    createdAt: raw.created_at ?? raw.updated_at ?? '',
+    url: raw.html_url ?? ''
+  }
+}
+
+export function mapGiteaPullRequestDetail(
+  raw: RawGiteaPullRequest,
+  status: CheckStatus,
+  comments: PRComment[]
+): GiteaPullRequestDetail | null {
+  const base = mapGiteaPullRequest(raw, status)
+  if (!base) {
+    return null
+  }
+  const author =
+    raw.user?.login?.trim() || raw.user?.username?.trim() || raw.user?.full_name?.trim() || 'unknown'
+  return {
+    ...base,
+    body: raw.body ?? '',
+    headRef: raw.head?.ref?.trim() ?? '',
+    baseRef: raw.base?.ref?.trim() ?? '',
+    author,
+    draft: base.state === 'draft',
+    comments
   }
 }

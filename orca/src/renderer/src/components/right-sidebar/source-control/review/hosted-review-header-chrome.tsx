@@ -61,14 +61,18 @@ export function HostedReviewHeaderLink({
   const className =
     'shrink-0 border-0 bg-transparent p-0 text-left font-medium leading-none text-foreground underline decoration-border underline-offset-2 opacity-80 hover:text-foreground hover:decoration-foreground'
 
-  if (review.provider === 'github' || review.provider === 'gitlab') {
+  if (
+    review.provider === 'github' ||
+    review.provider === 'gitlab' ||
+    review.provider === 'gitea'
+  ) {
     return (
       <button
         type="button"
         className={className}
         onClick={(e) => {
           e.stopPropagation()
-          // Why: GitHub PR and GitLab MR details live in Orca's Checks tab; keep
+          // Why: GitHub PR, GitLab MR, and Gitea PR details live in Orca's Checks tab; keep
           // the sidebar workflow in-app instead of opening the browser.
           onOpenHostedReviewInChecks()
         }}

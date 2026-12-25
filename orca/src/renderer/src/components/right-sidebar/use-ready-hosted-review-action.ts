@@ -5,12 +5,14 @@ import type { Repo } from '../../../../shared/repo-types'
 import { translate } from '@/i18n/i18n'
 import { markGitHubHostedReviewReadyForReview } from './hosted-review-github-actions'
 import { markGitLabHostedReviewReadyForReview } from './hosted-review-gitlab-actions'
+import { markGiteaHostedReviewReadyForReview } from './hosted-review-gitea-actions'
 
 export function useReadyHostedReviewAction({
   reviewNumber,
   githubPR,
   repo,
   isGitLab,
+  isGitea = false,
   shortLabel,
   reviewLabel,
   onRefreshReview,
@@ -20,6 +22,7 @@ export function useReadyHostedReviewAction({
   githubPR?: PRInfo | null
   repo: Repo
   isGitLab: boolean
+  isGitea?: boolean
   shortLabel: string
   reviewLabel: string
   onRefreshReview: () => Promise<void>
@@ -38,11 +41,13 @@ export function useReadyHostedReviewAction({
     try {
       const result = isGitLab
         ? await markGitLabHostedReviewReadyForReview({ repo, mrNumber: reviewNumber })
-        : await markGitHubHostedReviewReadyForReview({
-            repo,
-            prNumber: reviewNumber,
-            prRepo: githubPR?.prRepo ?? null
-          })
+        : isGitea
+          ? await markGiteaHostedReviewReadyForReview({ repo, prNumber: reviewNumber })
+          : await markGitHubHostedReviewReadyForReview({
+              repo,
+              prNumber: reviewNumber,
+              prRepo: githubPR?.prRepo ?? null
+            })
       if (!result.ok) {
         setActionError(result.error)
         toast.error(result.error)
@@ -66,6 +71,7 @@ export function useReadyHostedReviewAction({
     }
   }, [
     githubPR?.prRepo,
+    isGitea,
     isGitLab,
     onRefreshReview,
     readying,

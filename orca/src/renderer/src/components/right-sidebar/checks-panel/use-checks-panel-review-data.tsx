@@ -10,7 +10,7 @@ import type { ChecksPanelComposerState } from './use-checks-panel-composer-state
 
 type ChecksPanelReviewDataInput = Pick<
   ChecksPanelContextState,
-  'activeGitLabReview' | 'pr' | 'prCacheKey' | 'prNumber'
+  'activeGiteaReview' | 'activeGitLabReview' | 'pr' | 'prCacheKey' | 'prNumber'
 > &
   Pick<
     ChecksPanelControllerState,
@@ -28,6 +28,7 @@ type ChecksPanelReviewDataInput = Pick<
 
 export function useChecksPanelReviewData(model: ChecksPanelReviewDataInput) {
   const {
+    activeGiteaReview,
     activeGitLabReview,
     branch,
     fetchPRCheckDetails,
@@ -149,6 +150,37 @@ export function useChecksPanelReviewData(model: ChecksPanelReviewDataInput) {
     if (activeGitLabReview) {
       return
     }
+    if (activeGiteaReview) {
+      if (!repo || !isPanelVisible) {
+        setComments([])
+        return
+      }
+      let cancelled = false
+      setCommentsLoading(true)
+      void window.api.gitea
+        .prComments({
+          repoPath: repo.path,
+          repoId: repo.id,
+          prNumber: activeGiteaReview.number
+        })
+        .then(
+          (result) => {
+            if (!cancelled) {
+              setComments(result)
+              setCommentsLoading(false)
+            }
+          },
+          () => {
+            if (!cancelled) {
+              setComments([])
+              setCommentsLoading(false)
+            }
+          }
+        )
+      return () => {
+        cancelled = true
+      }
+    }
     if (!repo || !prNumber || !isPanelVisible) {
       setComments([])
       return
@@ -180,6 +212,7 @@ export function useChecksPanelReviewData(model: ChecksPanelReviewDataInput) {
       cancelled = true
     }
   }, [
+    activeGiteaReview,
     activeGitLabReview,
     repo,
     prNumber,
@@ -195,7 +228,7 @@ export function useChecksPanelReviewData(model: ChecksPanelReviewDataInput) {
   ])
 
   useEffect(() => {
-    if (activeGitLabReview || !repo || !prNumber || !isPanelVisible) {
+    if (activeGitLabReview || activeGiteaReview || !repo || !prNumber || !isPanelVisible) {
       return undefined
     }
     return window.api.gh.onWorkItemMutated((payload) => {
@@ -206,7 +239,7 @@ export function useChecksPanelReviewData(model: ChecksPanelReviewDataInput) {
       }
       void fetchComments({ force: true })
     })
-  }, [activeGitLabReview, fetchComments, isPanelVisible, prNumber, repo])
+  }, [activeGiteaReview, activeGitLabReview, fetchComments, isPanelVisible, prNumber, repo])
   return { fetchComments, handleLoadCheckDetails, getGitLabProjectRef }
 }
 

@@ -305,6 +305,18 @@ export function useChecksPanelEntryRefreshAndTitleActions(
           return
         }
         await refreshHostedReviewAfterMutation()
+      } else if (activeReview.provider === 'gitea') {
+        const result = await window.api.gitea.updatePR({
+          repoPath: repo.path,
+          repoId: repo.id,
+          prNumber: activeReview.number,
+          updates: { title: nextTitle }
+        })
+        if (!result.ok) {
+          toast.error(result.error)
+          return
+        }
+        await refreshHostedReviewAfterMutation()
       } else {
         if (!pr) {
           return

@@ -233,6 +233,7 @@ export function useChecksPanelContextState(model: ChecksPanelContextStateInput) 
     linkedGiteaPR
   })
   const activeGitLabReview = isGitLabChecksPanelReview(activeReview) ? activeReview : null
+  const activeGiteaReview = activeReview?.provider === 'gitea' ? activeReview : null
   const isGitLabReviewContext = Boolean(activeGitLabReview || linkedGitLabMR !== null)
   const activeConflictReview = activeReview?.mergeable === 'CONFLICTING' ? activeReview : null
   const prRefreshState = useAppStore((s) =>
@@ -352,6 +353,7 @@ export function useChecksPanelContextState(model: ChecksPanelContextStateInput) 
     linkedGiteaPR,
     activeReview,
     activeGitLabReview,
+    activeGiteaReview,
     isGitLabReviewContext,
     activeConflictReview,
     prRefreshState,

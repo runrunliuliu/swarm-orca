@@ -44,8 +44,10 @@ export type ChecksPanelActiveContentModel = Pick<
   Pick<
     ChecksPanelContextState,
     | 'activeConflictReview'
+    | 'activeGiteaReview'
     | 'activeGitLabReview'
     | 'activeReview'
+    | 'linkedGiteaPR'
     | 'linkedGitLabMR'
     | 'pr'
     | 'prRefreshState'
