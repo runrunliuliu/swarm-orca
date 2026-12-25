@@ -10,6 +10,11 @@ import {
   setGitHubHostedReviewAutoMerge,
   updateGitHubHostedReviewState
 } from './hosted-review-github-actions'
+import {
+  closeGiteaHostedReview,
+  mergeGiteaHostedReview,
+  reopenGiteaHostedReview
+} from './hosted-review-gitea-actions'
 import { translate } from '@/i18n/i18n'
 import { buildGitHubPRStackMergeConfirmation } from './github-pr-stack-confirmation'
 import { useReadyHostedReviewAction } from './use-ready-hosted-review-action'
@@ -64,11 +69,13 @@ export function useHostedReviewActions({
   const [merging, setMerging] = useState(false)
   const [stateUpdating, setStateUpdating] = useState<'open' | 'closed' | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const isGitea = review.provider === 'gitea'
   const { readying, handleMarkReadyForReview } = useReadyHostedReviewAction({
     reviewNumber: review.number,
     githubPR,
     repo,
     isGitLab,
+    isGitea,
     shortLabel,
     reviewLabel,
     onRefreshReview,
@@ -77,7 +84,7 @@ export function useHostedReviewActions({
 
   const handleMerge = useCallback(
     async (method: GitHubPRMergeMethod = defaultMergeMethod) => {
-      if (!isGitLab && githubPR?.stack) {
+      if (!isGitLab && !isGitea && githubPR?.stack) {
         const usesMergeQueue =
           review.mergeQueueRequired === true || githubPR.mergeQueueRequired === true
         const confirmed = await confirm(
@@ -102,12 +109,18 @@ export function useHostedReviewActions({
               iid: review.number,
               method
             })
-          : await mergeGitHubHostedReview({
-              repo,
-              prNumber: review.number,
-              method,
-              prRepo: githubPR?.prRepo ?? null
-            })
+          : isGitea
+            ? await mergeGiteaHostedReview({
+                repo,
+                prNumber: review.number,
+                method
+              })
+            : await mergeGitHubHostedReview({
+                repo,
+                prNumber: review.number,
+                method,
+                prRepo: githubPR?.prRepo ?? null
+              })
         if (!result.ok) {
           setActionError(result.error)
         } else {
@@ -124,6 +137,7 @@ export function useHostedReviewActions({
       githubPR?.prRepo,
       githubPR?.mergeQueueRequired,
       githubPR?.stack,
+      isGitea,
       isGitLab,
       defaultMergeMethod,
       onRefreshReview,
@@ -134,7 +148,7 @@ export function useHostedReviewActions({
   )
 
   const handleAutoMerge = useCallback(async () => {
-    if (isGitLab || !autoMergeAction) {
+    if (isGitLab || isGitea || !autoMergeAction) {
       return
     }
     const enabled = autoMergeAction.kind === 'enable'
@@ -160,6 +174,7 @@ export function useHostedReviewActions({
     }
   }, [
     githubPR?.prRepo,
+    isGitea,
     isGitLab,
     autoMergeAction,
     defaultMergeMethod,
@@ -209,12 +224,16 @@ export function useHostedReviewActions({
                 repoId: repo.id,
                 iid: review.number
               })
-          : await updateGitHubHostedReviewState({
-              repo,
-              prNumber: review.number,
-              prRepo: githubPR?.prRepo ?? null,
-              nextState
-            })
+          : isGitea
+            ? isClosing
+              ? await closeGiteaHostedReview({ repo, prNumber: review.number })
+              : await reopenGiteaHostedReview({ repo, prNumber: review.number })
+            : await updateGitHubHostedReviewState({
+                repo,
+                prNumber: review.number,
+                prRepo: githubPR?.prRepo ?? null,
+                nextState
+              })
         if (!result.ok) {
           setActionError(result.error)
           toast.error(result.error)
@@ -246,6 +265,7 @@ export function useHostedReviewActions({
     [
       confirm,
       githubPR?.prRepo,
+      isGitea,
       isGitLab,
       onRefreshReview,
       repo,

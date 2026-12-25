@@ -1,6 +1,7 @@
 import type { GitLabTaskFilter, GitLabIssueFilter } from '@/components/task-page-localized-options'
 import type { GitHubWorkItem } from '../../../shared/github/work-item-types'
 import type { GitLabProjectRef, GitLabWorkItem } from '../../../shared/gitlab-types'
+import type { GiteaIssueItem } from '../../../shared/gitea-types'
 import type { JiraIssue } from '../../../shared/jira-types'
 import type { Repo } from '../../../shared/repo-types'
 import { getLinkedWorkItemWorkspaceName, getLinkedWorkItemSuggestedName } from '@/lib/new-workspace'
@@ -52,6 +53,16 @@ export function getGitLabWorkItemWorkspaceSeed(item: GitLabWorkItem): string {
     })?.seedName ?? getLinkedWorkItemSuggestedName(item)
   )
 }
+export function getGiteaIssueWorkspaceSeed(item: GiteaIssueItem): string {
+  return (
+    getLinkedWorkItemWorkspaceName({
+      type: 'issue',
+      provider: 'gitea',
+      number: item.number,
+      title: item.title
+    })?.seedName ?? getLinkedWorkItemSuggestedName(item)
+  )
+}
 export function getJiraIssueWorkspaceSeed(issue: JiraIssue): string {
   return (
     getLinkedWorkItemWorkspaceName({
@@ -65,7 +76,7 @@ export function getJiraIssueWorkspaceSeed(issue: JiraIssue): string {
 }
 export function getTaskPageRepoSourceContext(
   repo: Repo | null | undefined,
-  provider: 'github' | 'gitlab',
+  provider: 'github' | 'gitlab' | 'gitea',
   gitlabProjectRef?: GitLabProjectRef | null
 ): TaskSourceContext | null {
   if (!repo) {

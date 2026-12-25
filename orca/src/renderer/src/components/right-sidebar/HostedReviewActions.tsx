@@ -19,6 +19,7 @@ import { resolveGitHubPRMergeMethods } from '../../../../shared/github/pull-requ
 import { runWorktreeDelete } from '../sidebar/delete-worktree-flow'
 import { getDeleteStateForWorktreeHost } from '../sidebar/worktree-delete-state-host-match'
 import { presentGitLabMRMergeState } from './gitlab-mr-merge-state'
+import { presentGiteaPRMergeState } from './gitea-pr-merge-state'
 import {
   ClosedReviewActions,
   DraftReviewActions,
@@ -55,6 +56,7 @@ export default function HostedReviewActions({
     (s) => getDeleteStateForWorktreeHost(worktree, s.deleteStateByWorktreeId)?.isDeleting ?? false
   )
   const isGitLab = review.provider === 'gitlab'
+  const isGitea = review.provider === 'gitea'
   const shortLabel = isGitLab ? 'MR' : 'PR'
   const reviewLabel = isGitLab ? 'merge request' : 'pull request'
   const stackMergeScope = useMemo(
@@ -82,6 +84,9 @@ export default function HostedReviewActions({
   const mergePresentation = useMemo(() => {
     if (isGitLab) {
       return { ...presentGitLabMRMergeState(review), autoMergeAction: null }
+    }
+    if (isGitea) {
+      return { ...presentGiteaPRMergeState(review), autoMergeAction: null }
     }
     const presentation = presentGitHubPRMergeState({
       ...githubPR,
@@ -117,10 +122,13 @@ export default function HostedReviewActions({
         (stackMergeScope.complete || presentation.directMergeAvailable || stackUsesMergeQueue),
       autoMergeAction: null
     }
-  }, [githubPR, isGitLab, review, stackMergeLabel, stackMergeScope, stackUsesMergeQueue])
+  }, [githubPR, isGitea, isGitLab, review, stackMergeLabel, stackMergeScope, stackUsesMergeQueue])
   const mergeMethods = useMemo(
-    () => resolveGitHubPRMergeMethods(isGitLab ? null : (githubPR?.mergeMethodSettings ?? null)),
-    [githubPR?.mergeMethodSettings, isGitLab]
+    () =>
+      resolveGitHubPRMergeMethods(
+        isGitLab || isGitea ? null : (githubPR?.mergeMethodSettings ?? null)
+      ),
+    [githubPR?.mergeMethodSettings, isGitea, isGitLab]
   )
   const {
     merging,
@@ -158,7 +166,10 @@ export default function HostedReviewActions({
     runWorktreeDelete(worktree.id, worktree.hostId ? { expectedHostId: worktree.hostId } : {})
   }, [worktree.hostId, worktree.id])
 
-  if (review.state === 'draft' && (review.provider === 'github' || review.provider === 'gitlab')) {
+  if (
+    review.state === 'draft' &&
+    (review.provider === 'github' || review.provider === 'gitlab' || review.provider === 'gitea')
+  ) {
     return (
       <DraftReviewActions
         shortLabel={shortLabel}

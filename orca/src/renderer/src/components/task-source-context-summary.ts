@@ -49,6 +49,7 @@ export function getTaskSourceContextSummary(args: {
   switch (args.provider) {
     case 'github':
     case 'gitlab':
+    case 'gitea':
       return getRepoBackedTaskSourceSummary(args)
     case 'linear':
       return getAccountBackedTaskSourceSummary(args.providerLabel, {
@@ -194,6 +195,10 @@ function getProviderIdentityLabel(
       return identity.namespace && identity.project
         ? `${identity.namespace}/${identity.project}`
         : (identity.projectId ?? null)
+    case 'gitea':
+      return identity.owner && identity.repo
+        ? `${identity.owner}/${identity.repo}`
+        : (identity.host ?? null)
     case 'linear':
       return identity.workspaceName ?? identity.workspaceId ?? null
     case 'jira':

@@ -41,6 +41,7 @@ export function ChecksPanelActiveContent({
   const {
     activeConnectionId,
     activeConflictReview,
+    activeGiteaReview,
     activeGitLabReview,
     activeReview,
     activeSourceControlLaunchPlatform,
@@ -86,6 +87,7 @@ export function ChecksPanelActiveContent({
     isFixingChecksWithAI,
     isRefreshing,
     isResolvingConflictsWithAI,
+    linkedGiteaPR,
     linkedGitLabMR,
     pendingCommentResolutionRef,
     pr,
@@ -131,7 +133,13 @@ export function ChecksPanelActiveContent({
         <ReviewHeaderComponent
           review={activeReview}
           isRefreshing={isRefreshing}
-          canUnlinkReview={activeReview.provider === 'github' ? true : linkedGitLabMR !== null}
+          canUnlinkReview={
+            activeReview.provider === 'github'
+              ? true
+              : activeReview.provider === 'gitea'
+                ? linkedGiteaPR !== null
+                : linkedGitLabMR !== null
+          }
           modifierHintDestination={hostedReviewModifierHintDestination}
           onRefresh={() => void handleRefresh()}
           onOpenReview={handleOpenPR}
@@ -258,14 +266,14 @@ export function ChecksPanelActiveContent({
         selectionClearRequest={commentsSelectionClearRequest}
         resolveCommentsWithAIDisabled={Boolean(resolveCommentsWithAIDisabledReason)}
         resolveCommentsWithAIDisabledReason={resolveCommentsWithAIDisabledReason}
-        onAddComment={pr ? handleAddPRComment : undefined}
+        onAddComment={pr || activeGiteaReview ? handleAddPRComment : undefined}
         onResolveSelectedCommentsWithAI={
           sourceControlAiActionsVisible ? handleResolveCommentsWithAI : undefined
         }
         onReply={pr ? handleReplyToComment : undefined}
-        onResolve={pr || activeGitLabReview ? handleResolve : undefined}
-        onEditComment={pr ? handleEditComment : undefined}
-        onDeleteComment={pr ? handleDeleteComment : undefined}
+        onResolve={pr || activeGitLabReview || activeGiteaReview ? handleResolve : undefined}
+        onEditComment={pr || activeGiteaReview ? handleEditComment : undefined}
+        onDeleteComment={pr || activeGiteaReview ? handleDeleteComment : undefined}
         onSetReaction={canTargetPRComments ? handleSetReaction : undefined}
       />
       <SourceControlAgentActionDialog

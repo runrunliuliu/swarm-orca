@@ -35,7 +35,7 @@ type ChecksPanelCommentResolutionInput = Pick<
 > &
   Pick<
     ChecksPanelContextState,
-    'activeGitLabReview' | 'activeReview' | 'pr' | 'prCacheKey' | 'prNumber'
+    'activeGiteaReview' | 'activeGitLabReview' | 'activeReview' | 'pr' | 'prCacheKey' | 'prNumber'
   > &
   Pick<ChecksPanelComposerState, 'isCurrentAsyncResult'> &
   Pick<ChecksPanelReviewState, 'sourceControlAiActionsVisible'>
@@ -43,6 +43,7 @@ type ChecksPanelCommentResolutionInput = Pick<
 export function useChecksPanelCommentResolution(model: ChecksPanelCommentResolutionInput) {
   const {
     activeConnectionId,
+    activeGiteaReview,
     activeGitLabReview,
     activeReview,
     activeWorktreeId,
@@ -74,6 +75,32 @@ export function useChecksPanelCommentResolution(model: ChecksPanelCommentResolut
       const notifyOnFailure = options.notifyOnFailure !== false
       const rollbackThread = (previousThreadComments: PRComment[]): void => {
         setComments((prev) => restorePRCommentThreadSnapshot(prev, previousThreadComments))
+      }
+      if (repo && activeGiteaReview) {
+        const match = /^gitea-review:(\d+)$/.exec(threadId.trim())
+        if (!match) {
+          return false
+        }
+        const reviewId = Number.parseInt(match[1], 10)
+        let previousThreadComments: PRComment[] = []
+        setComments((prev) => {
+          previousThreadComments = prev.filter((comment) => comment.threadId === threadId)
+          return markPRCommentThreadResolved(prev, threadId, resolve)
+        })
+        const result = await window.api.gitea.resolvePRReview({
+          repoPath: repo.path,
+          repoId: repo.id,
+          prNumber: activeGiteaReview.number,
+          input: { reviewId, resolved: resolve }
+        })
+        if (!result.ok) {
+          rollbackThread(previousThreadComments)
+          if (notifyOnFailure) {
+            toast.error(result.error)
+          }
+          return false
+        }
+        return true
       }
       if (repo && activeGitLabReview) {
         let previousThreadComments: PRComment[] = []
@@ -134,6 +161,7 @@ export function useChecksPanelCommentResolution(model: ChecksPanelCommentResolut
       return ok
     },
     [
+      activeGiteaReview,
       activeGitLabReview,
       branch,
       isCurrentAsyncResult,
@@ -148,7 +176,9 @@ export function useChecksPanelCommentResolution(model: ChecksPanelCommentResolut
     ]
   )
 
-  const canTargetPRComments = Boolean(repo && prNumber && pr?.prRepo)
+  const canTargetPRComments = Boolean(
+    (repo && prNumber && pr?.prRepo) || (repo && activeGiteaReview)
+  )
   const commentsDisabledReason = canTargetPRComments
     ? undefined
     : 'Commenting requires a GitHub PR repository target.'
