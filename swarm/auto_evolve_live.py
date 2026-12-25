@@ -226,6 +226,10 @@ def load_config(path, host=None):
             'config_max_groups')
     detector_policy = efficiency_cfg.get('detectorPolicy') or {}
     require(isinstance(detector_policy, dict), 'config_detector_policy')
+    long_session = efficiency_cfg.get('longSession')
+    if long_session is not None:
+        require(isinstance(long_session, dict), 'config_long_session')
+        _long_session_policy(long_session)
     return {
         'schemaVersion': LIVE_SCHEMA_VERSION,
         'path': str(path) if path else None, 'configDigest': digest,
@@ -248,6 +252,7 @@ def load_config(path, host=None):
         'efficiencyNewCosts': efficiency_cfg.get('newCosts'),
         'efficiencyQualityRisk': efficiency_cfg.get('qualityRisk'),
         'detectorPolicy': detector_policy,
+        'longSession': long_session,
         'baselineMinSamples': efficiency_cfg.get('baselineMinSamples', 2),
         'maxGroupsPerRun': max_groups,
     }
@@ -1415,6 +1420,11 @@ def _run_once(args, stack):
                              if k not in ('comparability', 'outliers')}
                             for sample in baseline['baselines']]}
 
+    long_sessions = _long_sessions(rows)
+    long_session_summary = _long_session_summary(long_sessions)
+    swm_proposals = _swm_proposals(
+        long_session_summary, config.get('longSession'))
+
     report = {
         'schemaVersion': LIVE_SCHEMA_VERSION,
         'runId': None, 'at': at, 'mode': mode,
@@ -1430,7 +1440,9 @@ def _run_once(args, stack):
         'traces': len(rows), 'candidates': len(candidates),
         'skippedRepos': skipped_repos,
         'groups': len(groups), 'detectionCounts': _detection_counts(rows),
-        'longSessions': _long_sessions(rows),
+        'longSessions': long_sessions,
+        'longSessionSummary': long_session_summary,
+        'swmProposals': swm_proposals,
         'authorization': {k: v for k, v in auth_status.items()
                           if k != 'authorization'},
         'groupsDetail': [], 'reviews': [], 'publish': [],
@@ -1624,6 +1636,147 @@ def _long_sessions(rows):
     return sessions[:50]
 
 
+# ---------------------------------------------------------------------------
+# Cross-task long-session aggregation and read-only SWM proposals (#484).
+# Observation only: neither feeds candidates, draftWorthy, review or publish.
+# ---------------------------------------------------------------------------
+
+LONG_SESSION_POLICY_DEFAULTS = {'minSessions': 2, 'minTasks': 2,
+                                'minTotalMs': 0}
+LONG_SESSION_TOP_SESSIONS = 3
+
+# Attribution bucket → the SWM action a human reviewer would weigh. Buckets
+# absent here never produce a proposal (fail-closed on unknown categories).
+_SWM_ACTION_BY_CATEGORY = {
+    'poll_series': 'extract_script',
+    'delegated_agent_wait': 'add_guardrail',
+    'explicit_sleep_wait': 'add_guardrail',
+    'permission_request': 'add_guardrail',
+    'long_low_output': 'add_guardrail',
+    'long_wait': 'add_guardrail',
+    'unexplained_duration': 'update_map',
+    'model_or_unattributed': 'update_map',
+}
+
+_SWM_COMPRESSION_CHECK = {
+    'extract_script': {
+        'why_compression': 'repeated deterministic waiting compresses into a '
+                           'script instead of per-session re-derivation',
+        'replaces': ['hand-rolled polling loops in session transcripts',
+                     'polling guidance duplicated across skills/*/SKILL.md']},
+    'add_guardrail': {
+        'why_compression': 'a code-level guardrail replaces prose rules every '
+                           'session must re-read and re-apply',
+        'replaces': ['per-skill wait/delegation notes in skills/*/SKILL.md',
+                     'ad-hoc wait conventions in docs/']},
+    'update_map': {
+        'why_compression': 'map pointers replace repeated symbol/fault '
+                           'rediscovery, shrinking search turns without new prose',
+        'replaces': ['repeated rediscovery steps described in field-guide '
+                     'entries and skill prose']},
+    'prune_doc': {
+        'why_compression': 'removing or thinning stale prose is pure '
+                           'compression with no expansion',
+        'replaces': ['stale or duplicated Markdown guidance']},
+}
+
+
+def _long_session_policy(raw):
+    policy = dict(LONG_SESSION_POLICY_DEFAULTS)
+    for key, value in (raw or {}).items():
+        require(key in policy, 'config_long_session_key', key)
+        if key == 'minTotalMs':
+            require(isinstance(value, (int, float))
+                    and not isinstance(value, bool) and value >= 0,
+                    'config_long_session_min_total_ms')
+        else:
+            require(type(value) is int and value >= 1,
+                    'config_long_session_%s' % key)
+        policy[key] = value
+    return policy
+
+
+def _long_session_summary(sessions):
+    """Aggregate ``_long_sessions`` output by attribution bucket.
+
+    Each bucket counts distinct taskKeys separately from session samples, so
+    one task repeating long sessions cannot masquerade as a cross-task
+    pattern. Sorted by cumulative ``totalMs`` descending, category ascending.
+    """
+    buckets = {}
+    for session in sessions or []:
+        task_key = session.get('taskKey')
+        for cause in session.get('topCauses') or []:
+            name = cause.get('cause')
+            ms = cause.get('durationMs')
+            if (not name
+                    or not isinstance(ms, (int, float))
+                    or isinstance(ms, bool)):
+                continue
+            bucket = buckets.setdefault(name, {
+                'category': name, 'totalMs': 0, 'taskKeys': set(),
+                'sessionCount': 0, 'samples': []})
+            bucket['totalMs'] += ms
+            bucket['sessionCount'] += 1
+            if task_key:
+                bucket['taskKeys'].add(task_key)
+            bucket['samples'].append({
+                'taskKey': task_key,
+                'attemptId': session.get('attemptId'),
+                'agent': session.get('agent'),
+                'durationMs': ms})
+    summary = []
+    for bucket in buckets.values():
+        samples = sorted(bucket['samples'],
+                         key=lambda item: (-item['durationMs'],
+                                           item.get('taskKey') or '',
+                                           item.get('attemptId') or ''))
+        summary.append({
+            'category': bucket['category'],
+            'totalMs': bucket['totalMs'],
+            'taskCount': len(bucket['taskKeys']),
+            'sessionCount': bucket['sessionCount'],
+            'topSessions': samples[:LONG_SESSION_TOP_SESSIONS],
+        })
+    summary.sort(key=lambda item: (-item['totalMs'], item['category']))
+    return summary
+
+
+def _swm_proposals(summary, policy):
+    """Read-only SWM compression proposals for buckets over threshold.
+
+    Fail-closed: below ``minSessions``/``minTasks``/``minTotalMs`` or an
+    unmapped category yields no proposal. ``not_applied`` is fixed — these
+    never reach ``draftWorthy``, issue creation or any file write.
+    """
+    policy = _long_session_policy(policy)
+    proposals = []
+    for bucket in summary or []:
+        if (bucket['sessionCount'] < policy['minSessions']
+                or bucket['taskCount'] < policy['minTasks']
+                or bucket['totalMs'] < policy['minTotalMs']):
+            continue
+        action = _SWM_ACTION_BY_CATEGORY.get(bucket['category'])
+        if action is None:
+            continue
+        check = _SWM_COMPRESSION_CHECK[action]
+        proposals.append({
+            'not_applied': True,
+            'category': bucket['category'],
+            'swm_action': action,
+            'compression_check': {
+                'why_compression': check['why_compression'],
+                'replaces': list(check['replaces'])},
+            'evidence': {'totalMs': bucket['totalMs'],
+                         'taskCount': bucket['taskCount'],
+                         'sessionCount': bucket['sessionCount']},
+            'topSessions': bucket['topSessions'],
+        })
+    proposals.sort(key=lambda item: (-item['evidence']['totalMs'],
+                                     item['category']))
+    return proposals
+
+
 def _detection_counts(rows):
     counts = {'failureHit': 0, 'failureResults': 0,
               'statuses': {}, 'pendingReadGroups': 0, 'pollSeries': 0,
@@ -1669,6 +1822,8 @@ def _summary(report):
         'pendingReadGroups': report['detectionCounts']['pendingReadGroups'],
         'pollSeries': report['detectionCounts']['pollSeries'],
         'longSessions': report.get('longSessions'),
+        'longSessionSummary': report.get('longSessionSummary'),
+        'swmProposals': report.get('swmProposals'),
         'candidates': report.get('candidates'),
         'groups': report.get('groups'),
         'draftWorthy': report.get('draftWorthy'),

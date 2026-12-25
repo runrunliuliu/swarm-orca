@@ -546,3 +546,123 @@ class LongSessionsReportTests(unittest.TestCase):
         self.assertEqual(live._long_sessions([{'task': {},
                                                'efficiencyDetections': {}}]),
                          [])
+
+
+class LongSessionAggregationTests(unittest.TestCase):
+    """#484: cross-task longSessions aggregation and read-only swmProposals."""
+
+    def _session(self, task_key, attempt, causes):
+        return {'taskKey': task_key, 'attemptId': attempt,
+                'agent': 'agent-x', 'spanMs': 1000,
+                'topCauses': [{'cause': cause, 'durationMs': ms}
+                              for cause, ms in causes]}
+
+    def test_summary_orders_by_total_ms_and_separates_tasks(self):
+        sessions = [
+            self._session('task-a', 'a1', [('poll_series', 60_000),
+                                          ('model_or_unattributed', 30_000)]),
+            self._session('task-b', 'b1', [('poll_series', 50_000),
+                                          ('delegated_agent_wait', 30_000)]),
+            self._session('task-c', 'c1', [('poll_series', 40_000)]),
+        ]
+        summary = live._long_session_summary(sessions)
+        # 30k ties break on category name ascending.
+        self.assertEqual([b['category'] for b in summary],
+                         ['poll_series', 'delegated_agent_wait',
+                          'model_or_unattributed'])
+        poll = summary[0]
+        self.assertEqual(poll['totalMs'], 150_000)
+        self.assertEqual(poll['taskCount'], 3)
+        self.assertEqual(poll['sessionCount'], 3)
+        self.assertEqual([s['attemptId'] for s in poll['topSessions']],
+                         ['a1', 'b1', 'c1'])
+        self.assertEqual(summary[1]['taskCount'], 1)
+        self.assertEqual(summary[1]['sessionCount'], 1)
+
+    def test_summary_counts_repeated_sessions_in_one_task_once(self):
+        sessions = [
+            self._session('task-a', 'a1', [('poll_series', 50_000)]),
+            self._session('task-a', 'a2', [('poll_series', 40_000)]),
+            self._session('task-b', 'b1', [('poll_series', 30_000)]),
+        ]
+        (bucket,) = live._long_session_summary(sessions)
+        self.assertEqual(bucket['totalMs'], 120_000)
+        self.assertEqual(bucket['taskCount'], 2)
+        self.assertEqual(bucket['sessionCount'], 3)
+
+    def test_proposals_fail_closed_below_threshold(self):
+        # One task repeating a bucket is not a cross-task pattern.
+        sessions = [self._session('task-a', 'a1',
+                                  [('poll_series', 90_000)]),
+                    self._session('task-a', 'a2',
+                                  [('poll_series', 80_000)])]
+        summary = live._long_session_summary(sessions)
+        self.assertEqual(summary[0]['sessionCount'], 2)
+        self.assertEqual(summary[0]['taskCount'], 1)
+        self.assertEqual(live._swm_proposals(summary, None), [])
+        # All-insufficient input yields no sessions, summary or proposals.
+        self.assertEqual(live._long_session_summary([]), [])
+        self.assertEqual(live._swm_proposals([], None), [])
+
+    def test_proposals_emit_read_only_contract_over_threshold(self):
+        sessions = [self._session('task-a', 'a1',
+                                  [('poll_series', 60_000),
+                                   ('unmapped_cause', 10_000)]),
+                    self._session('task-b', 'b1',
+                                  [('poll_series', 50_000)]),
+                    self._session('task-c', 'c1',
+                                  [('unmapped_cause', 70_000)])]
+        summary = live._long_session_summary(sessions)
+        proposals = live._swm_proposals(summary, None)
+        self.assertEqual(len(proposals), 1)
+        proposal = proposals[0]
+        self.assertIs(proposal['not_applied'], True)
+        self.assertEqual(proposal['category'], 'poll_series')
+        self.assertEqual(proposal['swm_action'], 'extract_script')
+        self.assertTrue(proposal['compression_check']['why_compression'])
+        self.assertTrue(proposal['compression_check']['replaces'])
+        self.assertEqual(proposal['evidence'],
+                         {'totalMs': 110_000, 'taskCount': 2,
+                          'sessionCount': 2})
+        # An unmapped category never produces a proposal even over threshold.
+        self.assertNotIn('unmapped_cause',
+                         [p['category'] for p in proposals])
+
+    def test_proposals_respect_policy_thresholds(self):
+        sessions = [self._session('task-a', 'a1',
+                                  [('poll_series', 60_000)]),
+                    self._session('task-b', 'b1',
+                                  [('poll_series', 50_000)])]
+        summary = live._long_session_summary(sessions)
+        self.assertEqual(
+            live._swm_proposals(summary, {'minTotalMs': 200_000}), [])
+        self.assertEqual(
+            len(live._swm_proposals(summary, {'minTotalMs': 110_000})), 1)
+        self.assertEqual(
+            len(live._swm_proposals(summary, {'minTasks': 1,
+                                              'minSessions': 3})), 0)
+        self.assertEqual(
+            len(live._swm_proposals(summary, {'minSessions': 2,
+                                              'minTasks': 2})), 1)
+
+    def test_long_session_policy_rejects_bad_config(self):
+        with self.assertRaises(live.LiveError) as ctx:
+            live._long_session_policy({'minSessions': 0})
+        self.assertEqual(ctx.exception.code,
+                         'config_long_session_minSessions')
+        with self.assertRaises(live.LiveError):
+            live._long_session_policy({'bogus': 1})
+
+    def test_report_carries_proposals_without_touching_publish(self):
+        # The fixture dataset has no observed long sessions: both new report
+        # fields are present and empty, and nothing proposal-shaped leaks
+        # into the publish path.
+        case = LiveRunnerCase('test_default_and_missing_policy_are_read_only')
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        report = case.run_batch()
+        self.assertEqual(report['longSessionSummary'], [])
+        self.assertEqual(report['swmProposals'], [])
+        self.assertEqual(report['summary']['swmProposals'], [])
+        self.assertFalse(any('swm' in json.dumps(detail).lower()
+                             for detail in report['groupsDetail']))
