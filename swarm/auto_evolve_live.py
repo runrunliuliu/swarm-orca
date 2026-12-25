@@ -1422,6 +1422,7 @@ def _run_once(args, stack):
 
     long_sessions = _long_sessions(rows)
     long_session_summary = _long_session_summary(long_sessions)
+    long_session_phase_summary = _long_session_phase_summary(long_sessions)
     swm_proposals = _swm_proposals(
         long_session_summary, config.get('longSession'))
     launch_mode_summary = _launch_mode_summary(rows)
@@ -1443,6 +1444,7 @@ def _run_once(args, stack):
         'groups': len(groups), 'detectionCounts': _detection_counts(rows),
         'longSessions': long_sessions,
         'longSessionSummary': long_session_summary,
+        'longSessionPhaseSummary': long_session_phase_summary,
         'swmProposals': swm_proposals,
         'launchModeSummary': launch_mode_summary,
         'authorization': {k: v for k, v in auth_status.items()
@@ -1599,6 +1601,20 @@ def _run_once(args, stack):
     return report
 
 
+def _session_tokens(value):
+    """Recorded token counts → {inputTokens, outputTokens, totalTokens}.
+
+    Anything absent stays None; unknown is never recorded as zero.
+    """
+    source = value if isinstance(value, dict) else {}
+    result = {}
+    for field in ('inputTokens', 'outputTokens', 'totalTokens'):
+        number = source.get(field)
+        result[field] = (number if isinstance(number, (int, float))
+                         and not isinstance(number, bool) else None)
+    return result
+
+
 def _long_sessions(rows):
     """long_session_span observer rows → the timed report's session list.
 
@@ -1625,10 +1641,15 @@ def _long_sessions(rows):
                     continue
                 causes[cause] = causes.get(cause, 0) + (
                     segment.get('durationMs') or 0)
+            phase = entry.get('phase')
+            if phase not in eff_detect.SESSION_PHASES:
+                phase = 'unknown'
             sessions.append({
                 'taskKey': task_key,
                 'attemptId': entry.get('attemptId'),
                 'agent': entry.get('agent'),
+                'phase': phase,
+                'tokens': _session_tokens(entry.get('tokens')),
                 'spanMs': span,
                 'topCauses': [{'cause': cause, 'durationMs': ms}
                               for cause, ms in sorted(
@@ -1741,6 +1762,57 @@ def _long_session_summary(sessions):
             'topSessions': samples[:LONG_SESSION_TOP_SESSIONS],
         })
     summary.sort(key=lambda item: (-item['totalMs'], item['category']))
+    return summary
+
+
+def _long_session_phase_summary(sessions):
+    """Per-phase time and token totals over ``_long_sessions`` output.
+
+    ``phase`` comes from the detector's recorded entry evidence; rows without
+    it stay ``unknown``. Token sums ignore absent values (never zero-filled)
+    and ``tokenCoverage`` reports how many sessions had any recorded count.
+    Sorted by total span descending, phase ascending.
+    """
+    buckets = {}
+    for session in sessions or []:
+        phase = session.get('phase')
+        if phase not in eff_detect.SESSION_PHASES:
+            phase = 'unknown'
+        bucket = buckets.setdefault(phase, {
+            'phase': phase, 'totalMs': 0, 'taskKeys': set(),
+            'sessionCount': 0, 'knownTokenSessions': 0,
+            'tokens': {'inputTokens': None, 'outputTokens': None,
+                       'totalTokens': None}})
+        bucket['sessionCount'] += 1
+        span = session.get('spanMs')
+        if (isinstance(span, (int, float)) and not isinstance(span, bool)):
+            bucket['totalMs'] += span
+        task_key = session.get('taskKey')
+        if task_key:
+            bucket['taskKeys'].add(task_key)
+        tokens = _session_tokens(session.get('tokens'))
+        if any(value is not None for value in tokens.values()):
+            bucket['knownTokenSessions'] += 1
+        for field, value in tokens.items():
+            if value is None:
+                continue
+            current = bucket['tokens'][field]
+            bucket['tokens'][field] = (value if current is None
+                                       else current + value)
+    summary = []
+    for bucket in buckets.values():
+        summary.append({
+            'phase': bucket['phase'],
+            'totalMs': bucket['totalMs'],
+            'taskCount': len(bucket['taskKeys']),
+            'sessionCount': bucket['sessionCount'],
+            'tokens': bucket['tokens'],
+            'tokenCoverage': {
+                'knownSessions': bucket['knownTokenSessions'],
+                'eligibleSessions': bucket['sessionCount'],
+            },
+        })
+    summary.sort(key=lambda item: (-item['totalMs'], item['phase']))
     return summary
 
 
@@ -2087,6 +2159,7 @@ def _summary(report):
         'pollSeries': report['detectionCounts']['pollSeries'],
         'longSessions': report.get('longSessions'),
         'longSessionSummary': report.get('longSessionSummary'),
+        'longSessionPhaseSummary': report.get('longSessionPhaseSummary'),
         'swmProposals': report.get('swmProposals'),
         'launchModeSummary': report.get('launchModeSummary'),
         'candidates': report.get('candidates'),

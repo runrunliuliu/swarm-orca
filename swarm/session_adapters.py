@@ -18,8 +18,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from session_records import (_as_dict, _bytes, _content_parts, _content_texts, _exit_code, _iso,
-                            _json_arg, _read_lines, _seconds, _sorted_counts, file_sha256,
-                            output_markers)
+                            _json_arg, _read_lines, _seconds, _sorted_counts,
+                            entry_text_from_texts, file_sha256, output_markers)
 from session_taxonomy import (SHELL_TOOLS, annotate_call, classify_tool, _command_key,
                               _custom_call_args, _custom_call_commands,
                               _custom_call_escalations, _custom_call_kinds)
@@ -462,6 +462,7 @@ def parse_pi(path, issue=None):
     usage_seen = False
     cost_known = None
     user_text = []
+    entry_text = ""
     first_edit = None
     current_turn = None
     last_at = None
@@ -494,7 +495,10 @@ def parse_pi(path, issue=None):
                             "ended_at": None, "duration_s": None, "ttft_s": None,
                             "line": index}
             turns.append(current_turn)
-            user_text.extend(_content_texts(message.get("content")))
+            texts = _content_texts(message.get("content"))
+            user_text.extend(texts)
+            if not entry_text:
+                entry_text = entry_text_from_texts(texts)
         elif role == "assistant" and current_turn is not None:
             current_turn["ended_at"] = _iso(record.get("timestamp"))
         if role == "toolResult":
@@ -590,6 +594,7 @@ def parse_pi(path, issue=None):
             "cost_known": cost_known,
         },
         "user_text": " ".join(user_text),
+        "entry_text": entry_text,
         "last_at": last_at,
         "provider_retry_waits": retries,
     })
@@ -637,6 +642,7 @@ def parse_codex_rollout(path, agent, issue=None):
         session["gaps"].append({"kind": "missing_workspace_binding"})
     turns, calls, tools = [], [], {}
     user_text = []
+    entry_text = ""
     first_edit = None
     current_turn = None
     last_at = None
@@ -830,7 +836,10 @@ def parse_codex_rollout(path, agent, issue=None):
                             call.setdefault("zsh_glob_rejection", rejection)
                         break
         elif stream == ("response_item", "message") and payload.get("role") == "user":
-            user_text.extend(_content_texts(payload.get("content")))
+            texts = _content_texts(payload.get("content"))
+            user_text.extend(texts)
+            if not entry_text:
+                entry_text = entry_text_from_texts(texts)
     for turn in turns:
         if turn["duration_s"] is None:
             turn["duration_s"] = _seconds(turn["ended_at"], turn["started_at"])
@@ -856,6 +865,7 @@ def parse_codex_rollout(path, agent, issue=None):
             "cost_known": False if agent == "trae" else None,
         },
         "user_text": " ".join(user_text),
+        "entry_text": entry_text,
         "last_at": last_at,
         "provider_retry_waits": retries,
     })
@@ -907,6 +917,7 @@ def _finish(session, issue=None):
     session.setdefault("first_edit_call", None)
     session.setdefault("calls_before_first_edit", None)
     session.setdefault("user_text", "")
+    session.setdefault("entry_text", "")
     session.setdefault("dispatch_text", [])
     session.setdefault("dispatch_text_truncated", False)
     session.setdefault("last_at", None)
@@ -931,6 +942,7 @@ def parse_devin(path):
         raise ValueError("devin_contract")
 
     calls, times, user_text, retries = [], [], [], []
+    entry_text = ""
     results = defaultdict(list)
     for line, step in enumerate(_devin_objects(steps), 1):
         timestamp = _iso(step.get("timestamp"))
@@ -942,8 +954,11 @@ def parse_devin(path):
             retries.append(retry_event)
         if step.get("source") == "user":
             message = step.get("message")
-            user_text.extend(_content_texts(message.get("content")
-                                           if isinstance(message, dict) else message))
+            texts = _content_texts(message.get("content")
+                                   if isinstance(message, dict) else message)
+            user_text.extend(texts)
+            if not entry_text:
+                entry_text = entry_text_from_texts(texts)
         for call in _devin_objects(step.get("tool_calls")):
             name = call.get("function_name")
             if not isinstance(name, str) or not name.strip():
@@ -991,7 +1006,8 @@ def parse_devin(path):
         "first_at": times[0] if times else None, "last_at": times[-1] if times else None,
         "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(
             Counter(call["kind"] for call in calls)),
-        "user_text": " ".join(user_text), "gaps": gaps,
+        "user_text": " ".join(user_text),
+        "entry_text": entry_text, "gaps": gaps,
         "exit_code_coverage": {"results": paired, "with_verdict": verdicts},
         "provider_retry_waits": retries,
         "usage": {"known": known, "counter_semantics": "session_total",
@@ -1087,6 +1103,7 @@ def parse_devin_db(path, session_id):
     """
     db_file = str(path).partition("#")[0]
     calls, times, user_text, gaps = [], [], [], []
+    entry_text = ""
     results = defaultdict(list)
     digest = hashlib.sha256()
     # The digest is the session's identity, not just its message bytes: two sessions
@@ -1152,7 +1169,10 @@ def parse_devin_db(path, session_id):
         role = doc.get("role")
         if role == "user":
             content = doc.get("content")
-            user_text.extend(_content_texts(content if isinstance(content, dict) else content))
+            texts = _content_texts(content if isinstance(content, dict) else content)
+            user_text.extend(texts)
+            if not entry_text:
+                entry_text = entry_text_from_texts(texts)
         elif role == "assistant":
             for item in _devin_db_calls(doc.get("tool_calls")):
                 args = _json_arg(item.get("arguments"))
@@ -1199,7 +1219,8 @@ def parse_devin_db(path, session_id):
         "first_at": times[0] if times else None, "last_at": times[-1] if times else None,
         "tool_calls": calls, "tool_calls_by_kind": _sorted_counts(
             Counter(call["kind"] for call in calls)),
-        "user_text": " ".join(user_text), "gaps": gaps,
+        "user_text": " ".join(user_text),
+        "entry_text": entry_text, "gaps": gaps,
         "exit_code_coverage": {"results": paired, "with_verdict": verdicts},
         "usage": {"known": False, "counter_semantics": "session_total",
                   "total_tokens": None, "input": None, "output": None},
@@ -1241,6 +1262,7 @@ def parse_agy(path, workspace=None, issue=None):
                                 "detail": "no cwd in the transcript; bind via history.jsonl"})
     turns, calls, tools = [], [], {}
     user_text = []
+    entry_text = ""
     usage = {"input": 0, "cached_input": 0, "output": 0}
     usage_seen = False
     results = verdicts = 0
@@ -1273,7 +1295,10 @@ def parse_agy(path, workspace=None, issue=None):
             current = {"index": len(turns) + 1, "started_at": _iso(record.get("created_at")),
                        "ended_at": None, "duration_s": None, "ttft_s": None, "line": index}
             turns.append(current)
-            user_text.extend(_agy_request_text(full_record.get("content")))
+            texts = _agy_request_text(full_record.get("content"))
+            user_text.extend(texts)
+            if not entry_text:
+                entry_text = entry_text_from_texts(texts)
         elif kind == "PLANNER_RESPONSE":
             if current is None:
                 session["gaps"].append({"kind": "turn_without_start", "line": index})
@@ -1327,6 +1352,7 @@ def parse_agy(path, workspace=None, issue=None):
                   "output": usage["output"] if usage_seen else None,
                   "reasoning": None, "cost_known": None},
         "user_text": " ".join(user_text),
+        "entry_text": entry_text,
         "last_at": last_at,
         "provider_retry_waits": retries,
     })
@@ -1608,6 +1634,7 @@ def parse_codebuddy(path, issue=None):
     })
     turns, calls, tools = [], [], {}
     user_text = []
+    entry_text = ""
     first_edit = None
     current_turn = None
     last_at = None
@@ -1671,6 +1698,8 @@ def parse_codebuddy(path, issue=None):
                                 "line": index}
                 turns.append(current_turn)
                 user_text.extend(texts)
+                if not entry_text:
+                    entry_text = entry_text_from_texts(texts)
             elif role == "assistant":
                 if current_turn is not None:
                     current_turn["ended_at"] = stamp
@@ -1776,6 +1805,7 @@ def parse_codebuddy(path, issue=None):
         "usage": _codebuddy_usage(raw_usage_events, message_usage, billing_usage,
                                   turn_metrics_seen),
         "user_text": " ".join(user_text),
+        "entry_text": entry_text,
         "last_at": last_at,
         "provider_retry_waits": retries,
     })

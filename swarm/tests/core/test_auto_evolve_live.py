@@ -559,6 +559,78 @@ class LongSessionsReportTests(unittest.TestCase):
                                                'efficiencyDetections': {}}]),
                          [])
 
+    def test_long_sessions_carry_phase_and_tokens(self):
+        rows = [{
+            'task': {'taskKey': 'a' * 8},
+            'efficiencyDetections': {'long_session_span': {
+                'status': 'observed',
+                'candidates': [{
+                    'attemptId': 'att-a', 'agent': 'agent-x',
+                    'phase': 'delivery',
+                    'tokens': {'inputTokens': 10, 'outputTokens': 5,
+                               'totalTokens': 15},
+                    'sessionSpanMs': 100_000,
+                    'segments': [{'cause': 'poll_series',
+                                  'durationMs': 100_000}]},
+                    {'attemptId': 'att-b', 'agent': 'agent-y',
+                     'sessionSpanMs': 50_000, 'segments': []},
+                ]}}}]
+        sessions = live._long_sessions(rows)
+        self.assertEqual(sessions[0]['phase'], 'delivery')
+        self.assertEqual(sessions[0]['tokens'],
+                         {'inputTokens': 10, 'outputTokens': 5,
+                          'totalTokens': 15})
+        # Missing phase/tokens from a legacy observer row fail closed.
+        self.assertEqual(sessions[1]['phase'], 'unknown')
+        self.assertEqual(sessions[1]['tokens'],
+                         {'inputTokens': None, 'outputTokens': None,
+                          'totalTokens': None})
+
+
+class LongSessionPhaseSummaryTests(unittest.TestCase):
+    """#509: per-phase duration and token coverage summary."""
+
+    def _session(self, task_key, phase, span, tokens=None):
+        return {'taskKey': task_key, 'attemptId': task_key + '-a',
+                'phase': phase, 'spanMs': span, 'tokens': tokens}
+
+    def test_groups_by_phase_sorts_and_keeps_unknown_tokens_null(self):
+        sessions = [
+            self._session('t1', 'delivery', 100_000,
+                          {'inputTokens': 100, 'outputTokens': 20,
+                           'totalTokens': 120}),
+            self._session('t2', 'delivery', 50_000,
+                          {'inputTokens': 200, 'outputTokens': 30,
+                           'totalTokens': 230}),
+            self._session('t3', 'development', 30_000,
+                          {'inputTokens': None, 'outputTokens': None,
+                           'totalTokens': None}),
+            self._session('t4', 'unknown', 200_000),
+        ]
+        summary = live._long_session_phase_summary(sessions)
+        # 200k unknown, 150k delivery, 30k development: totalMs descending.
+        self.assertEqual([b['phase'] for b in summary],
+                         ['unknown', 'delivery', 'development'])
+        delivery = summary[1]
+        self.assertEqual(delivery['totalMs'], 150_000)
+        self.assertEqual(delivery['sessionCount'], 2)
+        self.assertEqual(delivery['taskCount'], 2)
+        self.assertEqual(delivery['tokens'],
+                         {'inputTokens': 300, 'outputTokens': 50,
+                          'totalTokens': 350})
+        self.assertEqual(delivery['tokenCoverage'],
+                         {'knownSessions': 2, 'eligibleSessions': 2})
+        # Unknown token counts stay null, never zero; coverage records it.
+        development = summary[2]
+        self.assertEqual(development['tokens'],
+                         {'inputTokens': None, 'outputTokens': None,
+                          'totalTokens': None})
+        self.assertEqual(development['tokenCoverage'],
+                         {'knownSessions': 0, 'eligibleSessions': 1})
+        self.assertEqual(summary[0]['tokens'],
+                         {'inputTokens': None, 'outputTokens': None,
+                          'totalTokens': None})
+
 
 class LaunchModeSummaryTests(unittest.TestCase):
     """#527: live report groups duration, first acceptance and tokens by launchMode."""
@@ -823,6 +895,8 @@ class LongSessionAggregationTests(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         report = case.run_batch()
         self.assertEqual(report['longSessionSummary'], [])
+        self.assertEqual(report['longSessionPhaseSummary'], [])
+        self.assertEqual(report['summary']['longSessionPhaseSummary'], [])
         self.assertEqual(report['swmProposals'], [])
         self.assertEqual(report['summary']['swmProposals'], [])
         self.assertFalse(any('swm' in json.dumps(detail).lower()

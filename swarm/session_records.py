@@ -196,3 +196,38 @@ def _marker_shape(marker, text):
     if re.search(r'["\'](?:%s)["\']\s*:\s*["\']?%s' % (fields, re.escape(marker)), text):
         return True
     return bool(MARKER_CLASS.search(text)) and marker in text
+
+
+#: Injected harness background that can precede the real task in a user turn:
+#: Codex-style AGENTS.md instructions plus XML-ish environment/instruction
+#: blocks. These carry repository prose (e.g. skill paths) and must be removed
+#: before any entry-marker or length judgement.
+_CODEX_AGENTS_BLOCK = re.compile(
+    r"(?ims)^[ \t]*#\s*AGENTS\.md instructions[^\n]*.*?</INSTRUCTIONS>")
+_INJECTED_CONTEXT_BLOCK = re.compile(
+    r"(?is)<(?:INSTRUCTIONS|environment_context|environment|env"
+    r"|user_instructions|system-instructions)\b[^>]*>.*?</(?:INSTRUCTIONS"
+    r"|environment_context|environment|env|user_instructions"
+    r"|system-instructions)>")
+
+
+def isolate_entry_text(text):
+    """Actual user entry with injected harness background removed.
+
+    Strips Codex AGENTS.md instruction wrappers (through their closing
+    ``</INSTRUCTIONS>``) and standalone environment/instruction context
+    blocks, then trims outer whitespace. Unrelated text is left intact.
+    """
+    if not isinstance(text, str) or not text:
+        return ""
+    cleaned = _CODEX_AGENTS_BLOCK.sub("\n", text)
+    cleaned = _INJECTED_CONTEXT_BLOCK.sub(" ", cleaned)
+    return cleaned.strip()
+
+
+def entry_text_from_texts(texts):
+    """First user-message text that still has content after background isolation."""
+    parts = [part for part in texts if isinstance(part, str) and part]
+    if not parts:
+        return ""
+    return isolate_entry_text(" ".join(parts))

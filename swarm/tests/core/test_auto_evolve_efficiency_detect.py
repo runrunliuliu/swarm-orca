@@ -436,14 +436,19 @@ def span_doc(attempts):
     intervals — the shape ``long_session_span.v1`` reads."""
     docs = []
     for spec in attempts:
-        steps = [{
-            'seq': 1, 'at': spec.get('opened_at', 0), 'kind': 'attempt-opened',
-            'clockSource': 'epoch_ms', 'missing': [],
-            'detail': {'phase': 'session_open',
+        open_detail = {'phase': 'session_open',
                        'agent': spec.get('agent', 'agent'),
                        'sessionId': spec.get('session_id'),
                        'parentThreadId': spec.get('parent_thread_id'),
-                       'threadSource': spec.get('thread_source')}}]
+                       'threadSource': spec.get('thread_source')}
+        if 'entry_markers' in spec:
+            open_detail['entryMarkers'] = spec['entry_markers']
+        if 'session_phase' in spec:
+            open_detail['sessionPhase'] = spec['session_phase']
+        steps = [{
+            'seq': 1, 'at': spec.get('opened_at', 0), 'kind': 'attempt-opened',
+            'clockSource': 'epoch_ms', 'missing': [],
+            'detail': open_detail}]
         seq = 2
         for start, end in spec.get('turns') or []:
             steps.append({'seq': seq, 'at': start, 'kind': 'note',
@@ -480,9 +485,15 @@ def span_doc(attempts):
                           'detail': detail})
             seq += 1
         if spec.get('last_at') is not None:
-            steps.append({'seq': seq, 'at': spec['last_at'], 'kind': 'note',
+            detail = {'phase': 'usage'}
+            if 'usage_fields' in spec:
+                detail['fields'] = spec['usage_fields']
+            usage_step = {'seq': seq, 'at': spec['last_at'], 'kind': 'note',
                           'clockSource': 'epoch_ms', 'missing': [],
-                          'detail': {'phase': 'usage'}})
+                          'detail': detail}
+            if 'usage_tokens' in spec:
+                usage_step['tokens'] = spec['usage_tokens']
+            steps.append(usage_step)
         docs.append({'attemptId': spec['attempt_id'],
                      'origin': spec.get('agent', 'agent'),
                      'steps': steps,
@@ -680,6 +691,58 @@ class LongSessionSpanTests(unittest.TestCase):
         result = self._result(doc)
         self.assertEqual(result['status'], 'insufficient_evidence')
         self.assertIn('session_span_evidence_missing', result['gaps'])
+
+    def test_phase_labels_and_recorded_tokens_in_candidates(self):
+        doc = span_doc([
+            {'attempt_id': 'att-1', 'session_id': 'S1',
+             'turns': [(0, 100_000)], 'tools': [],
+             'entry_markers': ['delivery_instruction'],
+             'last_at': 100_000,
+             'usage_tokens': {'value': 1234, 'attribution': 'recorded'},
+             'usage_fields': {'total_tokens': 1234, 'input': 1000,
+                              'output': 134}},
+            {'attempt_id': 'att-2', 'session_id': 'S2',
+             'turns': [(0, 50_000)], 'tools': [],
+             'entry_markers': ['development_attempt']},
+            {'attempt_id': 'att-3', 'session_id': 'S3',
+             'turns': [(0, 40_000)], 'tools': [],
+             'entry_markers': ['delivery_instruction',
+                               'development_attempt']},
+        ])
+        rows = {c['attemptId']: c for c in self._result(doc)['candidates']}
+        self.assertEqual(rows['att-1']['phase'], 'delivery')
+        self.assertEqual(rows['att-1']['tokens'],
+                         {'inputTokens': 1000, 'outputTokens': 134,
+                          'totalTokens': 1234})
+        self.assertEqual(rows['att-2']['phase'], 'development')
+        self.assertEqual(rows['att-2']['tokens'],
+                         {'inputTokens': None, 'outputTokens': None,
+                          'totalTokens': None})
+        # Conflicting entry evidence never picks a side.
+        self.assertEqual(rows['att-3']['phase'], 'unknown')
+
+    def test_unrecorded_or_missing_tokens_stay_null_not_zero(self):
+        doc = span_doc([
+            {'attempt_id': 'att-1', 'session_id': 'S1',
+             'turns': [(0, 100_000)], 'tools': [],
+             'last_at': 100_000,
+             'usage_tokens': {'value': None, 'attribution': 'unrecorded'},
+             'usage_fields': {'total_tokens': 999, 'input': 999,
+                              'output': 999}},
+            {'attempt_id': 'att-2', 'session_id': 'S2',
+             'turns': [(0, 80_000)], 'tools': [],
+             'last_at': 80_000,
+             'usage_tokens': {'value': 500, 'attribution': 'recorded'},
+             'usage_fields': {'total_tokens': 500}},
+        ])
+        rows = {c['attemptId']: c for c in self._result(doc)['candidates']}
+        self.assertEqual(rows['att-1']['phase'], 'unknown')
+        self.assertEqual(rows['att-1']['tokens'],
+                         {'inputTokens': None, 'outputTokens': None,
+                          'totalTokens': None})
+        self.assertEqual(rows['att-2']['tokens'],
+                         {'inputTokens': None, 'outputTokens': None,
+                          'totalTokens': 500})
 
     def test_observer_never_becomes_candidate(self):
         import auto_evolve_efficiency_replay as replay_mod
