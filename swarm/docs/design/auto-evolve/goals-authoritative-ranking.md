@@ -229,8 +229,10 @@ stdout 出结构化 verdict，超时/非法输出一律 UNKNOWN。
   仅标记 `goalTierBackfill`，下轮可再试；
 - **档位消费**：`taskTier` 经 `resolve_dispatch` 进入派发分档优先级
   label > `taskTierVerdicts` > judge 缓存 > `standard`，来源记
-  `judge`；collect 同时把决议写进 snapshot `dispatchTier`，plan 输出
-  `taskTier` 字段。全程零额外模型调用、零 GitHub 写入；
+  `judge`；`scopeChanged=True` 的派发与失效标签同样不复用该缓存档
+  （标注只描述原 issue 正文）；collect 同时把决议写进 snapshot
+  `dispatchTier`，plan 输出 `taskTier` 字段。全程零额外模型调用、
+  零 GitHub 写入；
 - **预算**：每次 collect 最多判 N 个 issue（默认 20），超出按未判处理
   并在 snapshot 计数；tier 回填计入同一预算；串行执行、单 issue
   超时约 60s。

@@ -286,8 +286,10 @@ model/status 证据未落盘，脚本在独立 `--identity-timeout` 窗口内轮
   改用本次判定 verdict；verdict 缺失/信息不足/过期（`inputDigest` 与冻结 issue 不符）继续下探，
   再取 `goals.judge` relevance 判定缓存的可选 `taskTier`/`tierReason` 标注（issue #528，
   非法或缺失值一律忽略）；全部落空才回落 `standard`。每个决策记录 tier 与来源
-  （`label` / `reclassify` / `judge` / `default`）。judge 的档位只是提示：它复用同一次
-  relevance 调用产出，不新增模型调用或 GitHub 写入；无效档值 fail-closed 到 `default`。
+  （`label` / `reclassify` / `judge` / `default`）。`scopeChanged=True` 的派发不复用
+  judge 缓存档——该标注只描述原 issue 正文，与失效的标签同样不适用于新范围。
+  judge 的档位只是提示：它复用同一次 relevance 调用产出，不新增模型调用或 GitHub 写入；
+  无效档值 fail-closed 到 `default`。
 - **离线判定输入**：私有 launch config 可带 `taskTierVerdicts`
   （`{"<issue>": {"tier","reason",...,"inputDigest","scope","scopeChanged"}}`），由持有判定的
   Agent 用 `task_tier.py prompt` 生成的分类提示产出；digest 不符的 verdict 视为过期并按

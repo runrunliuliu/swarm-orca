@@ -35,9 +35,10 @@ TIERS = ('light', 'standard', 'heavy')
 DEFAULT_TIER = 'standard'
 TIER_LABEL_PREFIX = 'task-tier:'
 # Where a dispatch tier came from: the issue's own label, a fresh
-# classification for this dispatch (temporary scope included), or the
-# documented fallback. `manual` is the operator override accepted by rpc.py.
-SOURCES = ('label', 'reclassify', 'default', 'manual')
+# classification for this dispatch (temporary scope included), the
+# goals.judge relevance cache hint (#528), or the documented fallback.
+# `manual` is the operator override accepted by rpc.py.
+SOURCES = ('label', 'reclassify', 'judge', 'default', 'manual')
 
 # The one place the three tier meanings are written down; the standalone
 # classifier schema and the goals.judge relevance prompt both embed this text.
@@ -286,7 +287,11 @@ def resolve_dispatch(issue, entry):
     ``goals.judge`` cache ``taskTier`` > ``standard``. The judge hint is read
     from the issue's ``goalJudgement`` annotation and applies only when the
     label/verdict chain produced no tier (decision source ``default``); the
-    resulting decision names ``source: 'judge'``.
+    resulting decision names ``source: 'judge'``. An explicit
+    ``scopeChanged`` verdict invalidates every issue-derived tier for this
+    dispatch — label, stale verdict and the judge hint alike — because the
+    cached annotation only describes the original issue, so the judge source
+    is skipped too and the dispatch falls back to ``standard``.
     """
     verdict = None
     scope_changed = False
@@ -306,7 +311,7 @@ def resolve_dispatch(issue, entry):
     if stale and decision['source'] != 'label':
         decision['source'] = 'default'
         decision['reason'] = 'stale_verdict: %s' % (decision.get('reason') or 'digest_mismatch')
-    if decision['source'] == 'default':
+    if decision['source'] == 'default' and not scope_changed:
         hint = judge_tier(issue)
         if hint is not None:
             tier, reason = hint

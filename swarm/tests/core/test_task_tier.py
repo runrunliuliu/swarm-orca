@@ -409,6 +409,27 @@ class JudgeTierTests(unittest.TestCase):
                 self.assertEqual((decision['tier'], decision['source']),
                                  ('standard', 'default'))
 
+    def test_judge_is_a_recorded_dispatch_source(self):
+        # rpc.py validates --task-tier-source against SOURCES; the judge
+        # source must be representable there too.
+        self.assertIn('judge', task_tier.SOURCES)
+
+    def test_scope_changed_dispatch_never_reuses_the_judge_hint(self):
+        # An explicit scope change invalidates every issue-derived tier —
+        # the judge cache only describes the original issue body.
+        issue = dict(self.ISSUE, goalJudgement=self.judgement('light'))
+        entry = self.verdict_entry(tier=None, insufficient=True,
+                                   reason='thin', scopeChanged=True)
+        decision = task_tier.resolve_dispatch(issue, entry)
+        self.assertEqual((decision['tier'], decision['source']),
+                         ('standard', 'default'))
+        # A stale verdict under scopeChanged lands on the same fallback.
+        entry = self.verdict_entry(inputDigest='bogus', scopeChanged=True)
+        decision = task_tier.resolve_dispatch(issue, entry)
+        self.assertEqual((decision['tier'], decision['source']),
+                         ('standard', 'default'))
+        self.assertIn('stale_verdict', decision['reason'])
+
     def test_bad_tier_reason_does_not_void_a_valid_tier(self):
         issue = dict(self.ISSUE, goalJudgement={
             'taskTier': 'light', 'tierReason': 9})
