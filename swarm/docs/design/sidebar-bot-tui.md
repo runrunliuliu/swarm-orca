@@ -68,11 +68,10 @@ flowchart LR
 
 ## 4. 详细模块设计
 
-### 4.1 左侧边栏入口（与“项目”同级的独立 `BOT` 区块）
-- **位置与样式**：位于 `SidebarNav` 下方、`SidebarHeader`（`Projects` / `Workspaces`）**正上方**，采用与 `SidebarHeader` 一致的分组视觉风格（`h-8` 标题行 + `text-xs font-semibold text-muted-foreground/80`），标题为 `BOT`，右侧提供 `+` 快捷新建会话按钮。
+### 4.1 左侧边栏入口（与“项目”同级的单一全局 `BOT` 区块）
+- **位置与样式**：位于 `SidebarNav` 下方、`SidebarHeader`（`Projects` / `Workspaces`）**正上方**，采用与 `SidebarHeader` 一致的分组视觉风格（`h-8` 标题行 + `text-xs font-semibold text-muted-foreground/80`），标题为 `BOT`。全局仅存在唯一一个 BOT，**标题行不放 `+` 按钮**（避免与 `Projects` 的“新增项目”语义混淆，新建会话 Tab 统一收口在主区域顶部 `BotTabBar` 的 `+`）。
 - **交互与状态展示**：
-  - 点击 `BOT` 区块/条目切换到 `activeView === 'bot'`（高亮样式与侧边栏选中项一致）；若尚无任何 BOT Tab，自动创建一个默认 Tab 并启动推荐 TUI。
-  - 点击标题行右侧 `+` 按钮直接切入 `activeView === 'bot'` 并新建一个 BOT Tab（按最新 `heavy` 推荐启动）。
+  - 点击 `BOT` 条目切换到 `activeView === 'bot'`（高亮样式与侧边栏选中项一致）；若尚无任何 BOT Tab，自动创建一个默认 Tab 并启动推荐 TUI。
   - 区块内展示轻量状态摘要（如运行中 Tab 数、waiting / attention 状态点，复用 `AgentStateDot` / `AgentWorkingSpinner`），保持紧凑不挤压下方项目列表空间。
 - **显隐配置**：`GlobalSettings` 新增 `showBotSection?: boolean`（默认 `true`，支持右键隐藏，设置页可重新打开）。
 - **Paired Web Client 边界**：若配对 Web 客户端不支持本地全局 PTY，按 `isPairedWebClientWindow()` 规则隐藏入口或禁用启动。
@@ -122,7 +121,7 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 关键流转规则：
 - **首次进入 BOT（尚无 Tab）**：切换 `activeView = 'bot'` → 确保 `botHome` / `botCwd` → `resolveBotLaunchTarget()` + 预占 → `buildAgentStartupPlan` 启动首个 Tab。
 - **已有运行中 Tab 时再次点击 BOT**：仅切换 `activeView = 'bot'` 并聚焦上次激活的 BOT Tab，**不重新查询推荐、不重启任何进程**。
-- **新建 Tab（顶部 Tab 栏 `+` 或侧边栏 `BOT` 区块 `+`）**：实时执行 `resolveBotLaunchTarget()` 拉起独立 PTY，不影响已有 Tab；交互上**优先引导用新开 Tab 切任务或切模型**，减少原地杀进程。
+- **新建 Tab（主区域顶部 `BotTabBar` 的 `+`）**：实时执行 `resolveBotLaunchTarget()` 拉起独立 PTY，不影响已有 Tab；交互上**优先引导用新开 Tab 切任务或切模型**，减少原地杀进程。
 - **进程退出后的处理**：保留终端输出以便查看，提供一键 **重新启动（按最新 heavy 推荐）**（已退出状态无需二次确认）。
 - **安全重启顺序与防误触保护**：
   - 对**仍在运行中**的 Tab 点击“重启会话”或关闭按钮时，触发轻量二次确认（Popover / AlertDialog），防止误点丢失长上下文；
@@ -225,7 +224,7 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 
 ### Renderer (`orca/src/renderer/src/`)
 - `store/slices/ui/`：新增 `openBotPage`、`closeBotPage`（不污染 `activeWorktreeId`）以及 BOT 多 Tab 状态（区分挂载 / PTY / Agent 存活 / 工作态）。
-- `components/sidebar/index.tsx` & `components/sidebar/SidebarBotSection.tsx`（新增）：在 `SidebarHeader`（Projects）正上方渲染与“项目”同级风格的 `BOT` 区块（含 `+` 新建会话按钮与运行状态点）。
+- `components/sidebar/index.tsx` & `components/sidebar/SidebarBotSection.tsx`（新增）：在 `SidebarHeader`（Projects）正上方渲染与“项目”同级风格的单一全局 `BOT` 区块（不放 `+` 按钮，仅展示入口、Tab 数与运行状态点）。
 - `app-shell/AppWorkspaceShell.tsx`：接入保活的 `BotViewContainer`、titlebar 排除规则与 BOT 态快捷键隔离。
 - `components/bot/`（新目录）：
   - `BotViewContainer.tsx`（保活容器 + 多 Tab 渲染 + 焦点恢复）
@@ -260,7 +259,7 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 
 ## 7. 已确认决策记录
 
-1. **入口形态**：在左侧 `Projects` 区块正上方新增与“项目”同级风格的 `BOT` 独立区块（带 `+` 快捷新建）。
+1. **入口形态**：在左侧 `Projects` 区块正上方新增与“项目”同级风格的单一全局 `BOT` 区块（标题行不放 `+`，新建会话 Tab 统一在主区域 `BotTabBar` 的 `+` 完成）。
 2. **防误触与安全重启**：运行中重启或关闭 Tab 需经过轻量二次确认；重启先校验新目标并留快照再停旧进程；优先引导新开 Tab。
 3. **会话形态与隔离**：v1.0 支持多 Tab 并行与切页保活；切入 BOT 不污染 `activeWorktreeId`，显式区分 `BOT_WORKTREE_ID` 与 `FLOATING_TERMINAL_WORKTREE_ID`，强制本地宿主。
 4. **分阶段与任务级活上下文**：将 `botHome`（固定 `~/.orca/bot`）与 `botCwd` 分离；确定性元数据（`task.json`、`sessions/<tab-id>.json`、派生 `SCOREBOARD.md`、有限快照）由 Orca 维护，语义整理与原地裁剪由 Agent 用原生 Bash / Python 完成，普通问答默认不建任务；按 **v1.0（可用全局 BOT）→ v1.1（可信任务延续 + 轻量 `Tasks` 下拉）** 分两阶段独立验收。
