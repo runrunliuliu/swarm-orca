@@ -80,7 +80,6 @@ describe('checks panel concrete content', () => {
       isFolder: false,
       isGitHubReviewContext: true,
       isPublishingBranch: false,
-      linkedGiteaPR: null,
       linkedGitLabMR: null,
       linkedPR: null,
       linkedReviewNumber: null,
