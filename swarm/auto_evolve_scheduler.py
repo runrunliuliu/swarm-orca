@@ -117,6 +117,10 @@ RECONCILE_STATES = frozenset({'Starting', 'Unconfirmed', 'Reconciling', 'Blocked
 LAUNCH_STATUSES = frozenset({'started', 'unconfirmed', 'unknown', 'failed',
                              'never_started', 'development_completed'})
 
+# Issue #526: ``single`` stays the default; ``mentored`` is an explicit
+# operator grant that additionally permits paired Worker/Mentor launches.
+LAUNCH_MODES = frozenset({'single', 'mentored'})
+
 
 class SchedulerError(ValueError):
     """A refused scheduler operation; ``code`` is the stable refusal name."""
@@ -321,6 +325,19 @@ def build_launch_request(authorization, recommended, issue, attempt_id):
     require(isinstance(authorization, dict), 'authorization_missing')
     require(isinstance(recommended, dict), 'recommended_candidate_missing')
     issue = _integer(issue, 'issue_required', minimum=1)
+    # Issue #526: the plan's per-item launchMode decides the execution shape;
+    # a mentored recommendation only survives an explicit mentored grant —
+    # anything else degrades to the single launch the worker candidate already
+    # describes, never to an unauthorized pair. A grant alone never promotes
+    # an item the plan left unmarked.
+    launch_mode = ('mentored' if recommended.get('launchMode') == 'mentored'
+                   and authorization['launchMode'] == 'mentored' else 'single')
+    mentor = recommended.get('mentor')
+    if launch_mode == 'mentored':
+        require(isinstance(mentor, dict)
+                and all(isinstance(mentor.get(key), str) and mentor[key].strip()
+                        for key in planner.CANDIDATE_FIELDS),
+                'mentor_candidate_invalid')
     return {
         'attemptId': attempt_id,
         'taskKey': lifecycle.task_key(authorization['repo'],
@@ -341,7 +358,9 @@ def build_launch_request(authorization, recommended, issue, attempt_id):
         # outcome statistics. Absent when no goals config was compared.
         **({'goal': recommended['goal']}
            if isinstance(recommended.get('goal'), dict) else {}),
-        'launchMode': authorization['launchMode'],
+        'launchMode': launch_mode,
+        **({'mentor': {key: mentor[key] for key in planner.CANDIDATE_FIELDS}}
+           if launch_mode == 'mentored' and isinstance(mentor, dict) else {}),
         'authorizationVersion': authorization.get('version'),
         'authId': authorization['authId'],
         'origin': 'auto_refill',
@@ -694,7 +713,8 @@ class SchedulerStore:
                 'authorization_too_long', deadline_at - at)
         max_starts = _integer(max_starts, 'authorization_max_starts_invalid',
                               minimum=1, maximum=MAX_STARTS)
-        require(launch_mode == 'single', 'authorization_single_only', launch_mode)
+        require(launch_mode in LAUNCH_MODES, 'authorization_launch_mode_invalid',
+                launch_mode)
         require(write_scope == 'worktree', 'authorization_write_scope_invalid', write_scope)
         normalized_scope = _normalize_scope(scope)
         value = {
@@ -731,8 +751,9 @@ class SchedulerStore:
                   at=None):
         """Record one explicit night authorization; never renews an old one.
 
-        This pilot is single-agent only. ``launch_mode`` must be ``single``; a
-        swarm or unknown mode is refused rather than recorded as a different
+        ``launch_mode`` defaults to ``single``; only an explicit ``mentored``
+        grant additionally permits paired Worker/Mentor launches (issue #526).
+        Any other mode is refused rather than recorded as a different
         execution shape. ``runtime_id`` binds the night to the original runtime
         so a later tick cannot silently run on another one.
         """
@@ -1197,7 +1218,8 @@ class SchedulerStore:
 
     def reserve(self, *, attempt_id, request, issue, task_key, pool_id,
                 origin='auto_refill', retry_authorized=False, at=None,
-                limits=None, pool_snapshot=None, max_age=DEFAULT_MAX_SNAPSHOT_AGE_MS):
+                limits=None, pool_snapshot=None, max_age=DEFAULT_MAX_SNAPSHOT_AGE_MS,
+                mentor_pool_snapshot=None):
         """Atomically claim the issue, a global slot and the reservation.
 
         The transaction commits before the caller may launch. Contending tasks
@@ -1220,6 +1242,16 @@ class SchedulerStore:
                     and all(explicit[k] == request.get(k)
                             for k in ('agent', 'profile', 'modelId', 'poolId')),
                     'request_identity_mismatch')
+        # Issue #526: a mentored request carries the mentor candidate and must
+        # name a different pool; a single request must not carry one at all.
+        mentor = request.get('mentor')
+        if request.get('launchMode') == 'mentored':
+            require(isinstance(mentor, dict)
+                    and all(isinstance(mentor.get(key), str) and mentor[key].strip()
+                            for key in planner.CANDIDATE_FIELDS),
+                    'mentor_candidate_invalid')
+        elif mentor is not None:
+            require(False, 'mentor_candidate_unexpected')
         at = _at(at, self.clock)
         repo = _text(request.get('repo'), 'launch_repo_required')
         with self._transaction(write=True) as connection:
@@ -1247,8 +1279,25 @@ class SchedulerStore:
             stop = self._blocking_stop(connection, pool_id=pool_id, repo=repo)
             if stop is not None:
                 raise SchedulerError('scheduler_paused', stop)
+            if mentor is not None:
+                mentor_stop = self._blocking_stop(connection, pool_id=mentor['poolId'],
+                                                  repo=repo)
+                if mentor_stop is not None:
+                    raise SchedulerError('scheduler_paused', mentor_stop)
             held = self._check_capacity(connection, auth, pool_id, limits, at,
                                         pool_snapshot=pool_snapshot, max_age=max_age)
+            if mentor is not None:
+                # The mentor is read-only and holds no execution slot, but its
+                # pool must pass the same freshness/admission/window checks —
+                # including pool_held — before the pair may reserve (issue #526).
+                mentor_pool = mentor['poolId']
+                require(mentor_pool != pool_id, 'mentor_pool_shared', mentor_pool)
+                require(isinstance(mentor_pool_snapshot, dict),
+                        'pool_snapshot_missing', mentor_pool)
+                scope = _load(auth['scope'])
+                reasons = _window_reasons(mentor_pool_snapshot, scope, at, max_age,
+                                          pool_id=mentor_pool)
+                require(not reasons, reasons[0]['code'] if reasons else None, reasons)
             used_slots = {row['slotNumber'] for row in held}
             slot_number = next(number for number in range(1, len(held) + 2)
                                if number not in used_slots)
@@ -2244,6 +2293,41 @@ class SchedulerStore:
                     'reasons': window_reasons, 'plan': _plan_summary(plan),
                     'settled': settled, 'at': at}
 
+        # Issue #526: a mentored launch must clear the mentor pool's own
+        # snapshot/window/admission checks before any reservation. The mentor
+        # holds no execution slot, so no parallel constraint applies; an
+        # unattributed in-flight observation fails closed here exactly as it
+        # does for the worker pool.
+        mentor_pool_snapshot = None
+        mentor_pool_id = None
+        if (auth['launchMode'] == 'mentored'
+                and recommended.get('launchMode') == 'mentored'
+                and isinstance(recommended.get('mentor'), dict)):
+            mentor_pool_id = recommended['mentor'].get('poolId')
+            mentor_pool_snapshot = _pool_snapshot(fresh, mentor_pool_id)
+            if mentor_pool_snapshot is None:
+                stop = self.pause(scope='pool', target=mentor_pool_id,
+                                  code='pool_snapshot_missing',
+                                  reason='mentor pool snapshot missing', at=at)
+                return {'action': 'paused', 'reason': 'pool_snapshot_missing',
+                        'stop': stop, 'plan': _plan_summary(plan),
+                        'settled': settled, 'at': at}
+            mentor_reasons = _window_reasons(mentor_pool_snapshot, auth['scope'], at,
+                                             max_age, pool_id=mentor_pool_id)
+            if mentor_reasons:
+                code = mentor_reasons[0]['code']
+                stop = self.pause(scope='pool', target=mentor_pool_id, code=code,
+                                  reason='mentor pool window/buffer check failed',
+                                  evidence={'reasons': mentor_reasons}, at=at)
+                return {'action': 'paused', 'reason': code, 'stop': stop,
+                        'reasons': mentor_reasons, 'plan': _plan_summary(plan),
+                        'settled': settled, 'at': at}
+            mentor_stop = self._blocking_stop_for(mentor_pool_id, repo=auth['repo'])
+            if mentor_stop is not None:
+                return {'action': 'no_launch', 'reason': 'scheduler_paused',
+                        'detail': mentor_stop, 'plan': _plan_summary(plan),
+                        'settled': settled, 'at': at}
+
         issue = recommended['issue']
         task_key = lifecycle.task_key(auth['repo'], auth['providerIdentity'], issue)
         attempt_id = attempt_id or uuid.uuid4().hex
@@ -2269,7 +2353,8 @@ class SchedulerStore:
             self.reserve(attempt_id=attempt_id, request=request, issue=issue,
                          task_key=task_key, pool_id=pool_id,
                          retry_authorized=retry_authorized, at=at,
-                         limits=limits, pool_snapshot=pool_snapshot, max_age=max_age)
+                         limits=limits, pool_snapshot=pool_snapshot, max_age=max_age,
+                         mentor_pool_snapshot=mentor_pool_snapshot)
         except SchedulerError as error:
             return {'action': 'no_launch', 'reason': error.code,
                     'detail': error.detail, 'plan': _plan_summary(plan),
