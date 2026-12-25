@@ -133,10 +133,12 @@ def session_entry_phase(session):
 
     Adapter records keep the first non-background user message in
     ``entry_text``; sessions without it fall back to the isolated
-    ``user_text``. Dispatch inbox text counts only when it carries the first
-    non-empty entry, so later turns cannot flip the phase.
+    ``user_text``. Dispatch inbox text counts only when the entry itself
+    carries no markers, and only its first marker-bearing output, so markerless
+    poll notices and later turns cannot decide the phase.
     """
     texts = []
+    markers = []
     if isinstance(session, dict):
         if 'entry_text' in session:
             entry = session.get('entry_text')
@@ -148,12 +150,15 @@ def session_entry_phase(session):
                 isolated = isolate_entry_text(user_text)
                 if isolated:
                     texts.append(isolated)
-        for item in session.get('dispatch_text') or []:
-            if isinstance(item, dict) and isinstance(item.get('text'), str):
-                if isolate_entry_text(item['text']):
-                    texts.append(item['text'])
-                    break
-    markers = entry_phase_markers(texts)
+        markers = entry_phase_markers(texts)
+        if not markers:
+            for item in session.get('dispatch_text') or []:
+                if isinstance(item, dict) and isinstance(item.get('text'), str):
+                    dispatched = entry_phase_markers([item['text']])
+                    if dispatched:
+                        texts.append(item['text'])
+                        markers = sorted(set(markers) | set(dispatched))
+                        break
     return phase_from_markers(markers), markers
 
 

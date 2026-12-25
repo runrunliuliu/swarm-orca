@@ -233,6 +233,18 @@ class SessionCollectionTests(unittest.TestCase):
             document['attempts'][0]['steps'][0]['detail']['sessionPhase'],
             'unknown')
 
+    def test_phase_skips_markerless_dispatch_polls(self):
+        development = collect.collect_sessions(
+            [session(user_text='You are a newly launched Orca Worker.',
+                     dispatch_text=[
+                         {'line': 4, 'text': 'no messages'},
+                         {'line': 8, 'text': '# Frozen issue brief: #509 test\ndo the task'},
+                     ])],
+            task_key='t' * 64)
+        self.assertEqual(
+            development['attempts'][0]['steps'][0]['detail']['sessionPhase'],
+            'development')
+
     def test_turn_interval_and_tool_duration_recorded(self):
         document = collect.collect_sessions(
             [session()], task_key='t' * 64)
