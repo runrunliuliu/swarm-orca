@@ -251,6 +251,84 @@ class SnapshotTests(LifecycleCase):
         self.assertIs(human['complete'], False)
 
 
+class LaunchMetadataTests(LifecycleCase):
+    """Issue #527: ledger attempts record launch shape, dual pools and degradation."""
+
+    def test_new_attempt_records_launch_metadata(self):
+        from auto_evolve_fixture import params as make_params
+        request = make_params('attempt-mentored', issue=527)
+        ref = lifecycle.attempt_ref(request)
+        lifecycle.reserve(self.root, ref, lifecycle.task_record(
+            request, authorization={'version': 1, 'source': 'test',
+                                    'launchMode': 'mentored', 'writeScope': 'worktree',
+                                    'budget': None, 'deadline': None}), {
+            'origin': 'auto_refill', 'runtimeId': 'rt',
+            'recommendation': {'candidateId': 'pi:default', 'agent': 'pi',
+                               'profile': 'default', 'modelId': 'm', 'poolId': 'worker-pool'},
+            'launchMode': 'mentored', 'workerPool': 'worker-pool',
+            'mentorPool': 'mentor-pool', 'workerAgent': 'pi', 'mentorAgent': 'codex'})
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['launchMode'], 'mentored')
+        self.assertEqual(attempt['workerPool'], 'worker-pool')
+        self.assertEqual(attempt['mentorPool'], 'mentor-pool')
+        self.assertIs(attempt['degradedToSingle'], False)
+        self.assertIsNone(attempt['degradationReason'])
+        self.assertEqual(attempt['workerAgent'], 'pi')
+        self.assertEqual(attempt['mentorAgent'], 'codex')
+
+    def test_launch_metadata_updates_degradation_without_losing_worktree(self):
+        from auto_evolve_fixture import params as make_params
+        request = make_params('attempt-degraded', issue=528)
+        ref = lifecycle.attempt_ref(request)
+        lifecycle.reserve(self.root, ref, lifecycle.task_record(
+            request, authorization={'version': 1, 'source': 'test',
+                                    'launchMode': 'mentored', 'writeScope': 'worktree',
+                                    'budget': None, 'deadline': None}), {
+            'origin': 'auto_refill', 'runtimeId': 'rt',
+            'launchMode': 'mentored', 'workerPool': 'worker-pool',
+            'mentorPool': 'mentor-pool'})
+        lifecycle.record_worktree(self.root, ref, {'result': {'worktree': {
+            'id': 'wt-1', 'path': '/tmp/wt-1', 'branch': 'b', 'head': 'a' * 40}}})
+        lifecycle.record_launch_metadata(self.root, ref, {
+            'launchMode': 'mentored', 'workerPool': 'worker-pool',
+            'mentorPool': 'mentor-pool', 'degradedToSingle': True,
+            'degradationReason': 'run_create_refused'})
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['worktree']['worktreeId'], 'wt-1')
+        self.assertIs(attempt['degradedToSingle'], True)
+        self.assertEqual(attempt['degradationReason'], 'run_create_refused')
+        self.assertEqual(attempt['mentorPool'], 'mentor-pool')
+
+    def test_legacy_ledger_event_without_launch_fields_folds_honestly(self):
+        legacy = {'schemaVersion': 1, 'seq': 1, 'kind': 'attempt-opened',
+                  'prev': None, 'attemptId': 'legacy-1', 'at': 1,
+                  'origin': 'manual', 'runtimeId': 'rt',
+                  'authorization': {'launchMode': 'single'},
+                  'recommendation': {'poolId': 'pool'}}
+        folded = lifecycle._fold(self.root, [legacy], 'legacy-1')
+        self.assertEqual(folded['launchMode'], 'single')
+        self.assertEqual(folded['workerPool'], 'pool')
+        self.assertIsNone(folded['mentorPool'])
+        self.assertIs(folded['degradedToSingle'], False)
+        self.assertIsNone(folded['degradationReason'])
+
+        bare = {'schemaVersion': 1, 'seq': 1, 'kind': 'attempt-opened',
+                'prev': None, 'attemptId': 'legacy-2', 'at': 1}
+        folded_bare = lifecycle._fold(self.root, [bare], 'legacy-2')
+        self.assertEqual(folded_bare['launchMode'], 'unknown')
+        self.assertIs(folded_bare['degradedToSingle'], False)
+
+        degraded = {'schemaVersion': 1, 'seq': 2, 'kind': 'worktree',
+                    'prev': None, 'attemptId': 'legacy-1', 'at': 2,
+                    'worktree': {'worktreeId': 'wt', 'mentor': {
+                        'status': 'degraded', 'reason': 'agent_not_ready',
+                        'mentorPoolId': 'mentor-pool'}}}
+        folded_degraded = lifecycle._fold(self.root, [legacy, degraded], 'legacy-1')
+        self.assertIs(folded_degraded['degradedToSingle'], True)
+        self.assertEqual(folded_degraded['degradationReason'], 'agent_not_ready')
+        self.assertEqual(folded_degraded['mentorPool'], 'mentor-pool')
+
+
 class LedgerDurabilityTests(LifecycleCase):
     def test_event_files_are_private_and_chain_linked(self):
         ref = self.reserve()

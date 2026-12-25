@@ -480,6 +480,28 @@ def lifecycle_authorization(args):
             'writeScope': 'worktree', 'budget': None, 'deadline': None}
 
 
+def lifecycle_launch_metadata(args, admission=None):
+    """Launch-shape metadata persisted on the ledger attempt (issue #527)."""
+    mode = getattr(args, 'launch_mode', None)
+    mode = mode if mode in ('single', 'mentored') else None
+    worker_pool = getattr(args, 'worker_pool', None)
+    if not (isinstance(worker_pool, str) and worker_pool.strip()):
+        candidate = (admission or {}).get('candidate') if isinstance(admission, dict) else None
+        worker_pool = candidate.get('poolId') if isinstance(candidate, dict) else None
+    mentor_pool = getattr(args, 'mentor_pool', None)
+    degraded = getattr(args, 'degraded_to_single', None)
+    reason = getattr(args, 'degradation_reason', None)
+    return {
+        'launchMode': mode,
+        'workerPool': worker_pool if isinstance(worker_pool, str) and worker_pool.strip() else None,
+        'mentorPool': mentor_pool if isinstance(mentor_pool, str) and mentor_pool.strip() else None,
+        'degradedToSingle': degraded is True,
+        'degradationReason': reason if isinstance(reason, str) and reason.strip() else None,
+        'workerAgent': getattr(args, 'worker_agent', None),
+        'mentorAgent': getattr(args, 'mentor_agent', None),
+    }
+
+
 def mark_unconfirmed(args, params, reason, detail=None):
     """Persist a negative launch verdict before the caller reports it."""
     try:
@@ -590,6 +612,7 @@ def _send_create(args, params, transport, admission, *, baseline=None):
     ref = ledger.attempt_ref(params)
     task = ledger.task_record(params, authorization=lifecycle_authorization(args),
                               baseline=baseline)
+    launch_metadata = lifecycle_launch_metadata(args, admission)
     try:
         ledger.reserve(root, ref, task, {
             'origin': 'auto_refill' if refill else 'manual',
@@ -597,7 +620,8 @@ def _send_create(args, params, transport, admission, *, baseline=None):
             'recommendation': admission['candidate'] if admission else None,
             'explicitCandidate': bool(admission and admission.get('explicit')),
             'taskTier': admission.get('taskTier') if admission else None,
-            'quotaOpening': admission['snapshot'] if admission else None},
+            'quotaOpening': admission['snapshot'] if admission else None,
+            **launch_metadata},
             archive_dir=archive_dir)
     except ledger.LifecycleError as error:
         if error.code in ('claim_held', 'manual_hold'):
@@ -633,7 +657,7 @@ def _send_create(args, params, transport, admission, *, baseline=None):
         # Keep the created workspace reachable even if no development result ever arrives.
         # A ledger write failure must not skip the agent verdict below.
         try:
-            ledger.record_worktree(root, ref, response)
+            ledger.record_worktree(root, ref, response, launch=launch_metadata)
             worktree_error = None
         except (OSError, ValueError, RpcError) as error:
             worktree_error = getattr(error, 'code', None) or type(error).__name__

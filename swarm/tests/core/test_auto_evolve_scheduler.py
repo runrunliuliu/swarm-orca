@@ -1879,6 +1879,52 @@ class MentoredSchedulerTests(SchedulerTests):
         self.assertEqual(result['reason'], 'scheduler_paused')
         self.assertFalse(self.calls)
 
+    def test_consecutive_mentored_failures_fall_back_to_single_without_blocking(self):
+        data = self.mentored_data(1, 2, 3)
+        store = scheduler.open_store(self.root / 'mentored-breaker',
+                                     clock=lambda: self.at)
+        store.authorize(**{**self.grant, 'launch_mode': 'mentored',
+                           'max_starts': 5,
+                           'scope': {'mentoredFailureThreshold': 2}})
+        requests = []
+
+        def fail(request):
+            requests.append(request)
+            return {'status': 'never_started', 'proof': 'launch-never-sent'}
+
+        first = store.tick(lambda: data, runtime_id='runtime-test', launch=fail)
+        self.assertEqual(first['action'], 'launched')
+        self.assertEqual(requests[-1]['launchMode'], 'mentored')
+        second = store.tick(lambda: data, runtime_id='runtime-test', launch=fail)
+        self.assertEqual(second['action'], 'launched')
+        self.assertEqual(requests[-1]['launchMode'], 'mentored')
+
+        calls = []
+
+        def succeed(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': 'pool'},
+                    'delivery': {'verdict': 'development_started'}}
+
+        third = store.tick(lambda: data, runtime_id='runtime-test', launch=succeed)
+        self.assertEqual(third['action'], 'launched')
+        request, = calls
+        self.assertEqual(request['launchMode'], 'single')
+        self.assertNotIn('mentor', request)
+        self.assertIs(request['degradedToSingle'], True)
+        self.assertEqual(request['degradationReason'], 'mentored_circuit_open')
+        self.assertEqual(request['workerPool'], 'pool')
+        self.assertEqual(request['mentorPool'], 'pool2')
+        fallback_events = [event for event in store.events()
+                           if event.get('kind') == 'mentored-fallback']
+        self.assertTrue(fallback_events)
+        self.assertEqual(fallback_events[-1]['detail']['reason'],
+                         'mentored_circuit_open')
+        self.assertEqual(fallback_events[-1]['detail']['consecutiveFailures'], 2)
+        self.assertFalse([stop for stop in store.active_stops()
+                          if stop['scope'] == 'global'])
+
     def test_mentor_pool_held_falls_back_to_single(self):
         data = self.mentored_data(1)
         data['quotaDecision']['poolSnapshots']['pool2']['admission'] = {

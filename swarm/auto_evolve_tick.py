@@ -1451,9 +1451,18 @@ class Round:
     def launch(self, request):
         mentored = request.get('launchMode') == 'mentored' \
             and isinstance(request.get('mentor'), dict)
+        mentor_candidate = request.get('mentor') if isinstance(request.get('mentor'), dict) else {}
         args = Namespace(**{**vars(self.args), 'method': 'worktree.create', 'timeout': 600,
                             'auto_refill': True,
                             'launch_mode': request.get('launchMode') or 'single',
+                            'worker_pool': request.get('workerPool') or request.get('poolId'),
+                            'mentor_pool': request.get('mentorPool')
+                            or mentor_candidate.get('poolId'),
+                            'degraded_to_single': request.get('degradedToSingle') is True,
+                            'degradation_reason': request.get('degradationReason'),
+                            'worker_agent': request.get('workerAgent') or request.get('agent'),
+                            'mentor_agent': request.get('mentorAgent')
+                            or mentor_candidate.get('agent'),
                             'authorization_version': request['authorizationVersion'],
                             'archive_dir': (request.get('settle') or {}).get('archiveDir')})
         params = self.params
@@ -1623,6 +1632,7 @@ class Round:
                                        worker_handle, mentor_handle), args.timeout)
             self._await_agent_state(guarded, worker_handle, ready=False)
             receipt['status'] = 'active'
+            self._persist_mentor_metadata(request, receipt)
             return receipt
         except (RpcError, ValueError, OSError, KeyError, TypeError) as error:
             receipt['reason'] = getattr(error, 'code', None) or (
@@ -1630,10 +1640,33 @@ class Round:
             self._cleanup_mentor_pair(guarded, receipt)
             degraded = self._send_degraded_worker(guarded, receipt)
             receipt['workerPrompt'] = 'degraded_single' if degraded else 'failed'
+            self._persist_mentor_metadata(request, receipt)
+            if isinstance(worktree, dict) and worktree:
+                result['worktree'] = {**worktree, 'mentor': dict(receipt)}
             if not degraded:
                 raise RpcError('launch_unconfirmed: mentored pair failed and the '
                                'single-writer fallback prompt was not delivered')
             return receipt
+
+    def _persist_mentor_metadata(self, request, receipt):
+        """Record the actual pair outcome (active or degraded) in the ledger."""
+        mentor = request.get('mentor') if isinstance(request.get('mentor'), dict) else {}
+        degraded = receipt.get('status') == 'degraded'
+        try:
+            ledger.record_launch_metadata(
+                self.root,
+                {'taskKey': request.get('taskKey'), 'attemptId': request['attemptId']},
+                {'launchMode': request.get('launchMode') or 'mentored',
+                 'workerPool': request.get('workerPool') or request.get('poolId'),
+                 'mentorPool': request.get('mentorPool') or mentor.get('poolId'),
+                 'degradedToSingle': degraded,
+                 'degradationReason': receipt.get('reason') if degraded else None,
+                 'workerAgent': request.get('agent'),
+                 'mentorAgent': mentor.get('agent')},
+                at=self.clock())
+        except (OSError, ValueError, KeyError, TypeError):
+            # Ledger metadata is evidence, never a reason to abandon a live pair.
+            pass
 
     def _send_degraded_worker(self, invoke, receipt):
         handle = receipt.get('workerHandle')

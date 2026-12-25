@@ -61,6 +61,11 @@ EVENT_KINDS = frozenset({
     'evidence', 'intervention', 'intervention-summary',
 })
 
+LAUNCH_MODES = frozenset({'single', 'mentored'})
+LAUNCH_METADATA_KEYS = ('launchMode', 'workerPool', 'mentorPool',
+                        'degradedToSingle', 'degradationReason',
+                        'workerAgent', 'mentorAgent')
+
 EVIDENCE_KINDS = frozenset({'change', 'verification', 'review', 'merge'})
 KNOWN_IDENTITY_STATUS = frozenset(
     {'verified', 'mismatch', 'unverified', 'pending', 'unknown_launch'})
@@ -115,6 +120,57 @@ def now_ms():
 
 def _at(value):
     return now_ms() if value is None else int(value)
+
+
+def normalize_launch_metadata(value, *, authorization=None, recommendation=None,
+                              worktree=None):
+    """Launch-shape metadata with honest legacy defaults (issue #527).
+
+    New attempts record launchMode/workerPool/mentorPool and whether the
+    launch degraded to single. Older ledger events lack these keys: their
+    launchMode falls back to the recorded authorization (or ``unknown`` when
+    neither names a real mode) and pools fall back only to a recorded value,
+    never a guess. A degraded mentor receipt from an older scheduler record
+    still surfaces as a degradation.
+    """
+    value = value if isinstance(value, dict) else {}
+    auth = authorization if isinstance(authorization, dict) else {}
+    rec = recommendation if isinstance(recommendation, dict) else {}
+    work = worktree if isinstance(worktree, dict) else {}
+    mode = value.get('launchMode')
+    if mode not in LAUNCH_MODES:
+        mode = auth.get('launchMode')
+    if mode not in LAUNCH_MODES:
+        mode = 'unknown'
+
+    def text_or_none(candidate):
+        return candidate if isinstance(candidate, str) and candidate.strip() else None
+
+    worker_pool = (text_or_none(value.get('workerPool'))
+                   or text_or_none(rec.get('poolId')))
+    mentor = work.get('mentor') if isinstance(work.get('mentor'), dict) else {}
+    mentor_pool = (text_or_none(value.get('mentorPool'))
+                   or text_or_none(mentor.get('mentorPoolId')))
+    degraded = value.get('degradedToSingle')
+    if not isinstance(degraded, bool):
+        degraded = False
+    reason = text_or_none(value.get('degradationReason'))
+    if not degraded and mentor.get('status') == 'degraded':
+        degraded = True
+        reason = reason or text_or_none(mentor.get('reason')) or 'mentor_degraded'
+    worker_agent = (text_or_none(value.get('workerAgent'))
+                    or text_or_none(rec.get('agent')))
+    mentor_agent = (text_or_none(value.get('mentorAgent'))
+                    or text_or_none(mentor.get('mentorAgent')))
+    return {
+        'launchMode': mode,
+        'workerPool': worker_pool,
+        'mentorPool': mentor_pool,
+        'degradedToSingle': degraded,
+        'degradationReason': reason if degraded else None,
+        'workerAgent': worker_agent,
+        'mentorAgent': mentor_agent,
+    }
 
 
 def _fsync_dir(path):
@@ -408,6 +464,9 @@ def reserve(root, ref, task, attempt, *, at=None, archive_dir=None):
                 raise LifecycleError('retry_not_allowed', previous.get('attemptId'))
         claim = acquire_claim(task_dir, ref['attemptId'], at)
         if claim['acquired']:
+            launch = normalize_launch_metadata(
+                attempt, authorization=task.get('authorization'),
+                recommendation=attempt.get('recommendation'))
             _append_event(task_dir, 'attempt-opened', {
                 'attemptId': ref['attemptId'], 'at': at,
                 'origin': attempt.get('origin', 'manual'),
@@ -419,6 +478,7 @@ def reserve(root, ref, task, attempt, *, at=None, archive_dir=None):
                 'taskTier': attempt.get('taskTier'),
                 'archiveDir': normalized_archive,
                 'quotaOpening': normalize_snapshot(attempt.get('quotaOpening')),
+                **launch,
             })
             _append_event(task_dir, 'transition', {
                 'attemptId': ref['attemptId'], 'at': at, 'from': None, 'to': 'Eligible',
@@ -582,7 +642,7 @@ def record_identity(root, ref, outcome, *, at=None):
     return _advance(root, ref)
 
 
-def record_worktree(root, ref, response, *, at=None):
+def record_worktree(root, ref, response, *, at=None, launch=None):
     """Keep the created workspace reachable even when no development result arrives."""
     result = response.get('result') if isinstance(response, dict) else None
     if not isinstance(result, dict) or not isinstance(result.get('worktree'), dict):
@@ -601,12 +661,51 @@ def record_worktree(root, ref, response, *, at=None):
         'terminalHandle': handle if isinstance(handle, str) and handle.strip() else None,
         'catalogVersion': result.get('catalogVersion'),
     }
+    if isinstance(worktree.get('mentor'), dict):
+        association['mentor'] = dict(worktree['mentor'])
     task_dir = _existing_task_dir(root, ref['taskKey'])
     with _lock(task_dir):
-        _append_event(task_dir, 'worktree', {
-            'attemptId': ref['attemptId'], 'at': _at(at), 'worktree': association,
-        })
+        events = _events(task_dir)
+        opened = next((event for event in reversed(events)
+                       if event.get('attemptId') == ref['attemptId']
+                       and event.get('kind') == 'attempt-opened'), {})
+        payload = {'attemptId': ref['attemptId'], 'at': _at(at),
+                   'worktree': association}
+        if launch is not None:
+            payload.update(normalize_launch_metadata(
+                launch, authorization=opened.get('authorization'),
+                recommendation=opened.get('recommendation'),
+                worktree=association))
+        _append_event(task_dir, 'worktree', payload)
     return association
+
+
+def record_launch_metadata(root, ref, metadata, *, at=None):
+    """Append launch-shape metadata (degradation/dual-pool) without touching worktree.
+
+    Kept as a ``worktree`` event with ``worktree: null`` so older readers
+    validate the same event kind and the fold keeps the last association.
+    """
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        events = _events(task_dir)
+        opened = next((event for event in reversed(events)
+                       if event.get('attemptId') == ref['attemptId']
+                       and event.get('kind') == 'attempt-opened'), {})
+        worktree = None
+        for event in events:
+            if (event.get('attemptId') == ref['attemptId']
+                    and event.get('kind') == 'worktree'
+                    and isinstance(event.get('worktree'), dict)):
+                worktree = event['worktree']
+        normalized = normalize_launch_metadata(
+            metadata, authorization=opened.get('authorization'),
+            recommendation=opened.get('recommendation'), worktree=worktree)
+        event = _append_event(task_dir, 'worktree', {
+            'attemptId': ref['attemptId'], 'at': _at(at), 'worktree': None,
+            **normalized,
+        })
+        return {'recorded': True, 'event': event, 'launch': normalized}
 
 
 def _advance(root, ref):
@@ -757,6 +856,9 @@ def ensure_task_attempt(root, ref, task, attempt, *, at=None):
         known = any(event.get('attemptId') == ref['attemptId']
                     and event.get('kind') == 'attempt-opened' for event in events)
         if not known:
+            launch = normalize_launch_metadata(
+                attempt, authorization=task.get('authorization'),
+                recommendation=attempt.get('recommendation'))
             _append_event(task_dir, 'attempt-opened', {
                 'attemptId': ref['attemptId'], 'at': at,
                 'origin': attempt.get('origin', 'auto_refill'),
@@ -767,6 +869,7 @@ def ensure_task_attempt(root, ref, task, attempt, *, at=None):
                 'explicitCandidate': attempt.get('explicitCandidate'),
                 'archiveDir': None,
                 'quotaOpening': None,
+                **launch,
             })
         return {'taskKey': ref['taskKey'], 'attemptId': ref['attemptId'],
                 'created': not known}
@@ -948,6 +1051,9 @@ def _fold(task_dir, events, attempt_id):
         'attemptId': attempt_id, 'state': None, 'origin': None, 'runtimeId': None,
         'authorization': None, 'baseline': None, 'recommendation': None,
         'explicitCandidate': None, 'taskTier': None, 'archiveDir': None,
+        'launchMode': None, 'workerPool': None, 'mentorPool': None,
+        'degradedToSingle': False, 'degradationReason': None,
+        'workerAgent': None, 'mentorAgent': None,
         'delivery': None, 'identity': None, 'worktree': None, 'timeline': {},
         'occupancy': None,
         'failure': None, 'transitions': [],
@@ -968,6 +1074,11 @@ def _fold(task_dir, events, attempt_id):
                           taskTier=event.get('taskTier'),
                           archiveDir=event.get('archiveDir'),
                           quota={**record['quota'], 'opening': event.get('quotaOpening')})
+            if any(key in event for key in LAUNCH_METADATA_KEYS):
+                record.update(normalize_launch_metadata(
+                    event, authorization=event.get('authorization'),
+                    recommendation=event.get('recommendation'),
+                    worktree=record.get('worktree')))
             record['timeline']['createdAt'] = event.get('at')
         elif kind == 'transition':
             record['state'] = event.get('to')
@@ -998,7 +1109,15 @@ def _fold(task_dir, events, attempt_id):
         elif kind == 'identity':
             record['identity'] = event.get('identity')
         elif kind == 'worktree':
-            record['worktree'] = event.get('worktree')
+            if event.get('worktree') is not None:
+                record['worktree'] = event.get('worktree')
+            if any(key in event for key in LAUNCH_METADATA_KEYS):
+                merged = {key: event.get(key) for key in LAUNCH_METADATA_KEYS
+                          if key in event}
+                record.update(normalize_launch_metadata(
+                    merged, authorization=record.get('authorization'),
+                    recommendation=record.get('recommendation'),
+                    worktree=record.get('worktree')))
         elif kind == 'snapshot' and event.get('phase') in ('opening', 'closing'):
             record['quota'][event['phase']] = event.get('snapshot')
         elif kind == 'evidence':
@@ -1016,6 +1135,10 @@ def _fold(task_dir, events, attempt_id):
             record['interventionSummary'] = {'count': event.get('count'),
                                              'source': event.get('source'),
                                              'at': event.get('at')}
+    record.update(normalize_launch_metadata(
+        record, authorization=record.get('authorization'),
+        recommendation=record.get('recommendation'),
+        worktree=record.get('worktree')))
     return record
 
 
