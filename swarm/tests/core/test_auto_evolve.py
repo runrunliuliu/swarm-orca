@@ -1287,6 +1287,14 @@ class AutoEvolveLaunchModeTests(unittest.TestCase):
         self.assertIsNone(verdict['policy'])
         self.assertEqual(verdict['reason'], 'no swarm signal')
 
+    def test_facts_launch_mode_mentored_stays_single(self):
+        # Issue #525: `facts.<issue>.launchMode` is a mentored *planning*
+        # input for auto_evolve_plan, not a launch_mode signal — the entry
+        # verdict must remain single with zero behavior change.
+        verdict = self.decide(swarm_facts(launchMode='mentored'))
+        self.assertEqual(verdict['mode'], 'single')
+        self.assertEqual(verdict['reason'], 'no swarm signal')
+
     def test_single_check_settles_even_with_signal(self):
         verdict = self.decide(swarm_facts(requires_parallel_roles=True, single_check_suffices=True))
         self.assertEqual(verdict['mode'], 'single')
