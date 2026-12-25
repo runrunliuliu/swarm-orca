@@ -1879,33 +1879,63 @@ class MentoredSchedulerTests(SchedulerTests):
         self.assertEqual(result['reason'], 'scheduler_paused')
         self.assertFalse(self.calls)
 
-    def test_consecutive_mentored_failures_fall_back_to_single_without_blocking(self):
-        data = self.mentored_data(1, 2, 3)
-        store = scheduler.open_store(self.root / 'mentored-breaker',
-                                     clock=lambda: self.at)
+    def _breaker_store(self, threshold, suffix=None):
+        store = scheduler.open_store(
+            self.root / ('mentored-breaker-%s%s' % (threshold, suffix or '')),
+            clock=lambda: self.at)
         store.authorize(**{**self.grant, 'launch_mode': 'mentored',
                            'max_starts': 5,
-                           'scope': {'mentoredFailureThreshold': 2}})
-        requests = []
+                           'scope': {'mentoredFailureThreshold': threshold}})
+        return store
 
-        def fail(request):
-            requests.append(request)
-            return {'status': 'never_started', 'proof': 'launch-never-sent'}
+    def _breaker_data(self, number):
+        return self.mentored_data(number)
 
-        first = store.tick(lambda: data, runtime_id='runtime-test', launch=fail)
-        self.assertEqual(first['action'], 'launched')
-        self.assertEqual(requests[-1]['launchMode'], 'mentored')
-        second = store.tick(lambda: data, runtime_id='runtime-test', launch=fail)
-        self.assertEqual(second['action'], 'launched')
-        self.assertEqual(requests[-1]['launchMode'], 'mentored')
+    @staticmethod
+    def _started(request):
+        return {'status': 'started',
+                'identity': {'status': 'verified', 'poolId': 'pool'},
+                'delivery': {'verdict': 'development_started'}}
 
+    def _seed_mentored_attempt(self, store, auth_id, issue, attempt_id, state,
+                               *, ever_started=0, mentor=None):
+        task_key = lifecycle.task_key('id:repo-test',
+                                      self.grant['provider_identity'], issue)
+        request = {'attemptId': attempt_id, 'launchMode': 'mentored',
+                   'repo': 'id:repo-test', 'issue': issue, 'agent': 'pi',
+                   'profile': 'default', 'modelId': 'model', 'poolId': 'pool',
+                   'runtimeId': 'runtime-test', 'mentor': {
+                       'candidateId': 'b', 'agent': 'codex',
+                       'profile': 'default', 'modelId': 'model2',
+                       'poolId': 'pool2'}}
+        worktree = {'mentor': mentor} if isinstance(mentor, dict) else None
+        with store._transaction(write=True) as connection:
+            connection.execute(
+                '''INSERT INTO attempts(
+                       attempt_id, auth_id, task_key, issue, repo, origin, state,
+                       claim, slot, reservation, allow_auto_retry, counted, refunded,
+                       ever_started, termination, identity_status, launch_reason,
+                       last_reason, pool_id, worktree, slot_number, request,
+                       created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                           ?, ?, ?, ?)''',
+                (attempt_id, auth_id, task_key, issue, 'id:repo-test', 'auto_refill',
+                 state, 'released', 'released', 'released', 1, 0, 0,
+                 int(ever_started), None, 'verified', None, state.casefold(),
+                 'pool', None if worktree is None else json.dumps(worktree),
+                 None, json.dumps(request), self.at, self.at))
+
+    def test_consecutive_mentored_failures_fall_back_to_single_without_blocking(self):
+        data = self._breaker_data(3)
+        store = self._breaker_store(2)
+        auth_id = store.authorization()['authId']
+        self._seed_mentored_attempt(store, auth_id, 1, 'fail-1', 'Unconfirmed')
+        self._seed_mentored_attempt(store, auth_id, 2, 'fail-2', 'Unconfirmed')
         calls = []
 
         def succeed(request):
             calls.append(request)
-            return {'status': 'started',
-                    'identity': {'status': 'verified', 'poolId': 'pool'},
-                    'delivery': {'verdict': 'development_started'}}
+            return self._started(request)
 
         third = store.tick(lambda: data, runtime_id='runtime-test', launch=succeed)
         self.assertEqual(third['action'], 'launched')
@@ -1924,6 +1954,70 @@ class MentoredSchedulerTests(SchedulerTests):
         self.assertEqual(fallback_events[-1]['detail']['consecutiveFailures'], 2)
         self.assertFalse([stop for stop in store.active_stops()
                           if stop['scope'] == 'global'])
+
+    def test_rejected_mentored_attempt_breaks_failure_streak(self):
+        data = self._breaker_data(3)
+        store = self._breaker_store(2)
+        auth_id = store.authorization()['authId']
+        self._seed_mentored_attempt(store, auth_id, 1, 'fail-1', 'Unconfirmed')
+        self._seed_mentored_attempt(
+            store, auth_id, 2, 'rejected-2', 'Rejected', ever_started=1,
+            mentor={'status': 'active', 'reason': None, 'mentorPoolId': 'pool2'})
+        calls = []
+
+        def record_started(request):
+            calls.append(request)
+            return self._started(request)
+
+        third = store.tick(lambda: data, runtime_id='runtime-test',
+                           launch=record_started)
+        self.assertEqual(third['action'], 'launched')
+        self.assertEqual(calls[-1]['launchMode'], 'mentored')
+        self.assertIsNot(calls[-1].get('degradedToSingle'), True)
+
+    def test_cancelled_mentored_attempt_is_ignored_by_failure_streak(self):
+        data = self._breaker_data(3)
+        store = self._breaker_store(2)
+        auth_id = store.authorization()['authId']
+        self._seed_mentored_attempt(store, auth_id, 1, 'fail-1', 'Unconfirmed')
+        self._seed_mentored_attempt(
+            store, auth_id, 2, 'cancelled-2', 'Cancelled', ever_started=1,
+            mentor={'status': 'active', 'reason': None, 'mentorPoolId': 'pool2'})
+        calls = []
+
+        def record_started(request):
+            calls.append(request)
+            return self._started(request)
+
+        third = store.tick(lambda: data, runtime_id='runtime-test',
+                           launch=record_started)
+        self.assertEqual(third['action'], 'launched')
+        self.assertEqual(calls[-1]['launchMode'], 'mentored')
+        self.assertIsNot(calls[-1].get('degradedToSingle'), True)
+
+    def test_new_mentored_authorization_resets_failure_streak(self):
+        data = self._breaker_data(2)
+        store = self._breaker_store(1)
+        old = store.authorization()
+        self._seed_mentored_attempt(store, old['authId'], 1, 'fail-1',
+                                    'Unconfirmed')
+        store.revoke_authorization(old['authId'], actor='operator',
+                                   reason='replace failed mentored grant')
+        new = store.authorize(**{**self.grant, 'launch_mode': 'mentored',
+                                 'max_starts': 5,
+                                 'scope': {'mentoredFailureThreshold': 1}})
+        self.assertNotEqual(new['authId'], old['authId'])
+        calls = []
+
+        def record_started(request):
+            calls.append(request)
+            return self._started(request)
+
+        second = store.tick(lambda: data, runtime_id='runtime-test',
+                            launch=record_started)
+        self.assertEqual(second['action'], 'launched')
+        self.assertEqual(calls[-1]['launchMode'], 'mentored')
+        self.assertIsNot(calls[-1].get('degradedToSingle'), True)
 
     def test_mentor_pool_held_falls_back_to_single(self):
         data = self.mentored_data(1)

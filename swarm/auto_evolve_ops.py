@@ -998,7 +998,7 @@ def launch_fields(entry):
         'workerPool': worker_pool,
         'mentorPool': mentor_pool,
         'degradedToSingle': bool(degraded),
-        'degradationReason': reason,
+        'degradationReason': reason if degraded else None,
     }
 
 

@@ -1230,42 +1230,50 @@ class SchedulerStore:
     def _mentored_failure_streak(self, connection, auth_id=None):
         """Consecutive latest mentored attempts that failed launch/pair setup.
 
-        Single attempts in between are ignored: they neither prove the pair
-        works nor hide the failed mentored streak. A healthy mentored (or
-        successful mentored pair) attempt resets the streak. Scoped to the
-        current authorization so a fresh explicitly granted night starts clean.
+        Counted failures are a degraded mentor receipt or a startup-stage
+        failure (Unconfirmed/Failed with ever_started == 0). Rejected means
+        the pair ran through review and resets the streak; Cancelled is a
+        manual stop and is ignored. Scoped to the current authorization's
+        auth_id, so a fresh explicit mentored grant starts from a clean streak.
         """
+        if auth_id is None:
+            return 0, None
         count = 0
         last_reason = None
-        query = 'SELECT * FROM attempts'
-        params = ()
-        if auth_id is not None:
-            query += ' WHERE auth_id = ?'
-            params = (auth_id,)
-        query += ' ORDER BY rowid DESC'
-        for row in connection.execute(query, params):
+        for row in connection.execute(
+                'SELECT * FROM attempts WHERE auth_id = ? ORDER BY rowid DESC',
+                (auth_id,)):
             request = _load(row['request']) or {}
             if request.get('launchMode') != 'mentored':
                 continue
+            state = row['state']
+            if state == 'Cancelled':
+                # Manual cancellation is not a mentored startup/comm failure.
+                continue
+            if state == 'Rejected':
+                # The pair ran through review; a rejection is not a launch
+                # failure and breaks the consecutive-launch-failure streak.
+                break
             worktree = _load(row['worktree']) or {}
             mentor = worktree.get('mentor') if isinstance(worktree, dict) else None
-            if isinstance(mentor, dict):
-                if mentor.get('status') == 'degraded':
-                    count += 1
-                    last_reason = mentor.get('reason') or row['last_reason'] \
-                        or 'mentor_degraded'
-                    continue
-                if mentor.get('status') == 'active':
-                    break
-            state = row['state']
-            if state in ('Unconfirmed', 'Failed', 'Cancelled', 'Rejected'):
+            mentor_status = mentor.get('status') if isinstance(mentor, dict) else None
+            if mentor_status == 'degraded':
                 count += 1
-                last_reason = row['last_reason'] or row['launch_reason'] or state
+                last_reason = mentor.get('reason') or row['last_reason'] \
+                    or 'mentor_degraded'
                 continue
+            if mentor_status == 'active':
+                break
+            if state in ('Unconfirmed', 'Failed'):
+                if not bool(row['ever_started']):
+                    count += 1
+                    last_reason = row['last_reason'] or row['launch_reason'] or state
+                    continue
+                break
             if state in ('Running', 'Validating', 'ReadyForReview', 'Accepted'):
                 break
-            # Reserved/Starting/Reconciling/Blocked in flight or unresolved:
-            # neither a proven failure nor proof the pair works.
+            # Reserved/Starting/Reconciling/Blocked/ManualTakeover: neither a
+            # proven launch/communication failure nor proof the pair works.
         return count, last_reason
 
     def _record_mentored_fallback(self, auth, fallback, *, at):
@@ -1323,10 +1331,10 @@ class SchedulerStore:
                                           retry_authorized=retry_authorized)
             policy.pop('mentoredFallback', None)
             fallback = None
-            if isinstance(snapshot_auth.get('mentored'), dict):
+            if auth is not None and isinstance(snapshot_auth.get('mentored'), dict):
                 threshold = _mentored_failure_threshold(snapshot_auth, scope)
                 streak, last_reason = self._mentored_failure_streak(
-                    connection, auth_id=auth['auth_id'] if auth is not None else None)
+                    connection, auth_id=auth['auth_id'])
                 if streak >= threshold:
                     fallback = {
                         'active': True, 'reason': MENTORED_FALLBACK_REASON,

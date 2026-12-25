@@ -275,6 +275,10 @@ class LaunchMetadataTests(LifecycleCase):
         self.assertIsNone(attempt['degradationReason'])
         self.assertEqual(attempt['workerAgent'], 'pi')
         self.assertEqual(attempt['mentorAgent'], 'codex')
+        stale = lifecycle.normalize_launch_metadata({
+            'launchMode': 'single', 'degradedToSingle': False,
+            'degradationReason': 'stale_reason'})
+        self.assertIsNone(stale['degradationReason'])
 
     def test_launch_metadata_updates_degradation_without_losing_worktree(self):
         from auto_evolve_fixture import params as make_params

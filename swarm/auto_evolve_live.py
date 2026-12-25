@@ -1826,10 +1826,22 @@ def _launch_mode_summary(rows):
 
     Reports pure development time (Starting -> Validating), first-review
     acceptance rate with failure/pending buckets, and Worker/Mentor token
-    totals. A missing measurement stays ``unknown``/``None`` — never zero.
-    Observation only; never feeds candidates, review or publish.
+    totals. First acceptance is per task: only the task's first lifecycle
+    attempt decides its first-review outcome. degradedCount makes launches
+    that recorded degradedToSingle explicit in the group. A missing measurement
+    stays ``unknown``/``None`` — never zero. Observation only.
     """
     groups = {}
+
+    def new_role():
+        return {
+            'status': 'unknown', 'attemptsWithUsage': 0,
+            'lifecycleAttempts': 0, 'observedLifecycle': 0,
+            'partialFlag': False,
+            'seen': {key: False for key in
+                     ('recorded', 'estimated', 'unattributed', 'unrecorded')},
+            'recorded': 0, 'estimated': 0, 'unattributed': 0, 'unrecorded': 0,
+        }
 
     def group(mode):
         return groups.setdefault(mode, {
@@ -1837,21 +1849,11 @@ def _launch_mode_summary(rows):
             'attemptIds': set(),
             'taskKeys': set(),
             'attemptCount': 0,
+            'degradedCount': 0,
             'durations': [],
             'accepted': 0, 'rejected': 0, 'failed': 0, 'lost': 0,
             'notSubmitted': 0, 'pending': 0,
-            'tokens': {
-                'worker': {'status': 'unknown', 'attemptsWithUsage': 0,
-                           'seen': {key: False for key in
-                                    ('recorded', 'estimated', 'unattributed', 'unrecorded')},
-                           'recorded': 0, 'estimated': 0,
-                           'unattributed': 0, 'unrecorded': 0},
-                'mentor': {'status': 'unknown', 'attemptsWithUsage': 0,
-                           'seen': {key: False for key in
-                                    ('recorded', 'estimated', 'unattributed', 'unrecorded')},
-                           'recorded': 0, 'estimated': 0,
-                           'unattributed': 0, 'unrecorded': 0},
-            },
+            'tokens': {'worker': new_role(), 'mentor': new_role()},
         })
 
     task_modes = {}
@@ -1878,46 +1880,47 @@ def _launch_mode_summary(rows):
             if isinstance(attempt.get('workerAgent'), str):
                 actor['workerAgent'] = attempt['workerAgent']
 
+    first_attempts = {}
+    synthetic_index = 0
     for row, task_key, attempts in parsed_rows:
-        row_mode = row.get('launchMode') if row.get('launchMode') in ('single', 'mentored') else None
+        row_mode = row.get('launchMode') \
+            if row.get('launchMode') in ('single', 'mentored') else None
         for attempt in attempts:
             if not isinstance(attempt, dict):
                 continue
+            synthetic_index += 1
             mode = attempt.get('launchMode')
             if mode not in ('single', 'mentored'):
                 mode = task_modes.get(task_key) or row_mode or 'unknown'
-            # Lifecycle attempts drive duration and first-acceptance metrics.
+            aid = attempt.get('attemptId')
             final_state = attempt.get('finalState')
             if final_state is not None:
                 item = group(mode)
-                aid = attempt.get('attemptId')
-                if aid is not None and aid not in item['attemptIds']:
-                    item['attemptIds'].add(aid)
+                is_new = aid is None or aid not in item['attemptIds']
+                if is_new:
+                    if aid is not None:
+                        item['attemptIds'].add(aid)
                     item['attemptCount'] += 1
                     if task_key:
                         item['taskKeys'].add(task_key)
+                    if attempt.get('degradedToSingle') is True:
+                        item['degradedCount'] += 1
                     duration = _development_ms(attempt)
                     if duration is not None:
                         item['durations'].append(duration)
-                    if final_state == 'Accepted':
-                        item['accepted'] += 1
-                    elif final_state == 'Rejected':
-                        item['rejected'] += 1
-                    elif final_state in ('Failed', 'Cancelled'):
-                        item['failed'] += 1
-                    elif final_state in ('Blocked', 'Unconfirmed', 'Reconciling'):
-                        item['lost'] += 1
-                    elif final_state == 'ReadyForReview':
-                        item['pending'] += 1
-                    else:
-                        item['notSubmitted'] += 1
+                    first_key = task_key if task_key else ('attempt:%s' % (
+                        aid if aid is not None else synthetic_index))
+                    if first_key not in first_attempts:
+                        first_attempts[first_key] = (mode, final_state)
+                if not is_new:
+                    continue
 
-            dimensions = attempt.get('dimensions') if isinstance(attempt.get('dimensions'), dict) else {}
-            tokens_dim = dimensions.get('tokens_cost') if isinstance(dimensions.get('tokens_cost'), dict) else {}
-            totals = tokens_dim.get('totals') if isinstance(tokens_dim.get('totals'), dict) else {}
+            dimensions = attempt.get('dimensions') \
+                if isinstance(attempt.get('dimensions'), dict) else {}
+            tokens_dim = dimensions.get('tokens_cost') \
+                if isinstance(dimensions.get('tokens_cost'), dict) else {}
             token_status = tokens_dim.get('status')
-            if token_status not in ('observed', 'partial'):
-                continue
+            has_usage = token_status in ('observed', 'partial')
             role = attempt.get('role')
             if role not in ('worker', 'mentor'):
                 actors = task_actors.get(task_key) or {}
@@ -1928,17 +1931,57 @@ def _launch_mode_summary(rows):
                     role = 'worker'
             item = group(mode)
             bucket = item['tokens'][role]
+            if final_state is not None:
+                bucket['lifecycleAttempts'] += 1
+                if has_usage:
+                    bucket['observedLifecycle'] += 1
+            if not has_usage:
+                continue
             bucket['attemptsWithUsage'] += 1
             if token_status == 'partial' or tokens_dim.get('gaps'):
-                bucket['status'] = 'partial'
-            elif bucket['status'] == 'unknown':
-                bucket['status'] = 'observed'
+                bucket['partialFlag'] = True
+            totals = tokens_dim.get('totals') \
+                if isinstance(tokens_dim.get('totals'), dict) else {}
             for key in ('recorded', 'estimated', 'unattributed', 'unrecorded'):
                 value = totals.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool) \
                         and value > 0:
                     bucket[key] += value
                     bucket['seen'][key] = True
+
+    for mode, final_state in first_attempts.values():
+        item = group(mode)
+        if final_state == 'Accepted':
+            item['accepted'] += 1
+        elif final_state == 'Rejected':
+            item['rejected'] += 1
+        elif final_state in ('Failed', 'Cancelled'):
+            item['failed'] += 1
+        elif final_state in ('Blocked', 'Unconfirmed', 'Reconciling'):
+            item['lost'] += 1
+        elif final_state == 'ReadyForReview':
+            item['pending'] += 1
+        else:
+            item['notSubmitted'] += 1
+
+    def role_status(acc):
+        if not acc['attemptsWithUsage']:
+            return 'unknown'
+        missing_lifecycle = acc['lifecycleAttempts'] > acc['observedLifecycle']
+        if acc['partialFlag'] or missing_lifecycle:
+            return 'partial'
+        return 'observed'
+
+    def rollup_role_tokens(acc, status):
+        if not acc['attemptsWithUsage']:
+            return _empty_role_tokens()
+        result = {'status': status, 'attemptsWithUsage': acc['attemptsWithUsage']}
+        for key in ('recorded', 'estimated', 'unattributed', 'unrecorded'):
+            result[key] = acc[key] if acc['seen'][key] else None
+        known = [result[key] for key in ('recorded', 'estimated')
+                 if result[key] is not None]
+        result['total'] = sum(known) if known else None
+        return result
 
     summary = {}
     for mode, item in groups.items():
@@ -1950,19 +1993,25 @@ def _launch_mode_summary(rows):
         average_ms = (total_ms / len(durations)) if durations else None
         project_status = ('unknown' if not durations
                           else 'observed' if len(durations) == count else 'partial')
-        workers = _rollup_role_tokens(item['tokens']['worker'])
-        mentors = _rollup_role_tokens(item['tokens']['mentor'])
-        token_statuses = {workers['status'], mentors['status']}
-        if token_statuses == {'unknown'}:
-            tokens_status = 'unknown'
-        elif 'partial' in token_statuses or 'unknown' in token_statuses:
-            tokens_status = 'partial'
+        worker_status = role_status(item['tokens']['worker'])
+        mentor_status = role_status(item['tokens']['mentor'])
+        workers = rollup_role_tokens(item['tokens']['worker'], worker_status)
+        mentors = rollup_role_tokens(item['tokens']['mentor'], mentor_status)
+        if mode == 'single':
+            tokens_status = worker_status
         else:
-            tokens_status = 'observed'
+            token_statuses = {worker_status, mentor_status}
+            if token_statuses == {'unknown'}:
+                tokens_status = 'unknown'
+            elif token_statuses == {'observed'}:
+                tokens_status = 'observed'
+            else:
+                tokens_status = 'partial'
         summary[mode] = {
             'launchMode': mode,
             'attemptCount': count,
             'taskCount': len(item['taskKeys']),
+            'degradedCount': item['degradedCount'],
             'pureDevelopment': {
                 'status': project_status,
                 'attemptsWithDuration': len(durations),
