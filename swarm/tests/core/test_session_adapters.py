@@ -1435,3 +1435,20 @@ class ProviderRetryAdapterTests(unittest.TestCase):
         self.assertEqual(session["cwd"], WORKTREE)
         self.assertEqual(session["usage"]["total_tokens"], 15)
         self.assertEqual(len(session["tool_calls"]), 1)
+
+    def test_nested_retry_timestamp_wins_over_envelope_timestamp(self):
+        event = adapters._retry_wait_event(
+            {"timestamp": iso(1100)},
+            {"timestamp": iso(1020), "status_code": 429,
+             "retry_after_ms": 10000},
+            line=1)
+        self.assertEqual((event["started_at"], event["ended_at"]),
+                         (iso(1020), iso(1030)))
+
+    def test_invalid_outer_delay_does_not_hide_valid_nested_delay(self):
+        event = adapters._retry_wait_event(
+            {"timestamp": iso(1020), "retry_after_ms": 0, "status_code": 429},
+            {"retry_after_ms": 10000},
+            line=1)
+        self.assertEqual((event["started_at"], event["ended_at"]),
+                         (iso(1020), iso(1030)))

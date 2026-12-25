@@ -66,14 +66,35 @@ def _retry_wait_event(*sources, line, default_timestamp=None):
                     return value
         return None
 
-    statuses = []
-    for key in ("status_code", "statusCode", "http_status", "httpStatus"):
-        for source in candidates:
-            raw_status = source.get(key)
-            if isinstance(raw_status, str) and raw_status.strip().isdigit():
-                raw_status = int(raw_status.strip())
-            if isinstance(raw_status, int) and not isinstance(raw_status, bool):
-                statuses.append(raw_status)
+    def status_of(source):
+        for key in ("status_code", "statusCode", "http_status", "httpStatus"):
+            raw = source.get(key)
+            if isinstance(raw, str):
+                try:
+                    raw = int(raw.strip())
+                except ValueError:
+                    continue
+            if isinstance(raw, int) and not isinstance(raw, bool):
+                return raw
+        return None
+
+    def delay_ms(source):
+        for keys, factor in ((("retry_after_ms", "retryAfterMs"), 1),
+                             (("retry_after", "retryAfter"), 1000)):
+            for key in keys:
+                raw = source.get(key)
+                if (isinstance(raw, (int, float)) and not isinstance(raw, bool)
+                        and raw > 0):
+                    return raw * factor
+        return None
+
+    def has_signal(source):
+        return (status_of(source) == 429
+                or _provider_retry_marker(source) is not None
+                or delay_ms(source) is not None)
+
+    statuses = [status_of(source) for source in candidates]
+    statuses = [status for status in statuses if status is not None]
     status = 429 if 429 in statuses else (statuses[0] if statuses else None)
     marker = None
     for source in candidates:
@@ -81,18 +102,19 @@ def _retry_wait_event(*sources, line, default_timestamp=None):
         if marker is not None:
             break
     retry_ms = None
-    raw_ms = first_present(("retry_after_ms", "retryAfterMs"))
-    if (isinstance(raw_ms, (int, float)) and not isinstance(raw_ms, bool)
-            and raw_ms > 0):
-        retry_ms = raw_ms
-    if retry_ms is None:
-        seconds = first_present(("retry_after", "retryAfter"))
-        if (isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
-                and seconds > 0):
-            retry_ms = seconds * 1000
+    for source in candidates:
+        retry_ms = delay_ms(source)
+        if retry_ms is not None:
+            break
     if status != 429 and marker is None and retry_ms is None:
         return None
     start_raw = first_present(("started_at", "startedAt"))
+    if start_raw is None:
+        # Prefer the timestamp on the layer carrying the retry evidence over an
+        # unrelated envelope timestamp.
+        start_raw = next((source.get("timestamp") for source in candidates
+                          if has_signal(source) and source.get("timestamp") is not None),
+                         None)
     if start_raw is None:
         start_raw = first_present(("timestamp",))
     if start_raw is None:
