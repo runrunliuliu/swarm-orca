@@ -131,6 +131,31 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 - BOT 不自动扫描或软链特定仓库的私有 skills，避免 `orca/` 耦合仓库结构。
 - 若某个推荐 Agent（如 Claude Code / Codex）不直接读取 `~/.agents/skills/`，通过 Orca 现有 Skills 共享功能完成一次共享即可。
 
+### 4.8 外置活上下文文件与跨模型接力（借鉴 Context-as-a-File 思想）
+
+借鉴 *Context Language Models (CLMs)* “将工作上下文抽象为可编辑文件”的思想，但**不侵入、不改写各第三方 TUI Agent 自身的私有 harness 上下文**，而是在 `~/.orca/bot/` 目录下建立**外置分层工作记忆**：
+
+#### 目录布局
+```text
+~/.orca/bot/
+├── AGENTS.md                         # 受保护静态规则（只读约定、全局 skills 与上下文文件协议）
+├── SCOREBOARD.md                     # 多 Tab / 多子 worktree 共享任务记分板（可选，v2 增强）
+└── sessions/
+    └── <tab-id>/
+        ├── CONTEXT.md                # 该 Tab 的唯一活工作记忆（受保护目标区 + 可自由裁剪工作区）
+        └── snapshots/                # 轻量快照 / 本地 git 审计（防误删、可 diff 回滚）
+```
+
+#### 与各 Agent 原生 Harness 的隔离原则
+1. **不碰私有会话存储**：Claude Code / Codex / Gemini CLI 各自的 session 文件、compaction 和 tool-call 状态机保持原样，Agent 内部对话作为“短期执行缓冲”。
+2. **保住商用 API Prefix Cache**：`AGENTS.md` 保持静态稳定；动态的 `CONTEXT.md` **不每轮自动拼入系统提示前缀**，只在会话启动或切模型接力时告知路径，运行期间由模型通过 Bash / 文件工具按需读取、精简和重写。
+3. **单一事实源**：在 `AGENTS.md` 中约定跨重启、跨 Tab 的任务结论与状态以 `CONTEXT.md` 为准，避免与各 Agent 自带的 auto-memory 产生双写漂移。
+4. **防误删与可审计**：`CONTEXT.md` 划分为“受保护目标 / 约束区”与“可自由裁剪工作区”，并保留本地轻量快照或 git 历史，防止模型改写时误删关键约束。
+
+#### 分阶段落地
+- **v1（预留骨架与轻量接力）**：首次初始化 `~/.orca/bot/` 时生成默认 `AGENTS.md` 与 `sessions/<tab-id>/CONTEXT.md` 模板；点“按最新推荐重启”时，可选保留同一 `tab-id` 的 `CONTEXT.md` 路径，让新拉起的推荐 Agent（如从 `claude · opus` 切到 `codex · o3`）在首轮直接读取接力。
+- **v2（体验增强）**：在 `BotHeaderBar` 提供“整理上下文 → 切模型接力”一键流程，并补充多 Tab 共享的 `SCOREBOARD.md` 面板/快捷查看。
+
 ---
 
 ## 5. 涉及文件与改动范围预估
@@ -185,3 +210,4 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 1. **入口形态**：在左侧 `Projects` 区块正上方新增与“项目”同级风格的 `BOT` 独立区块（带 `+` 快捷新建）。
 2. **防误触保护**：运行中重启或关闭 Tab 需经过轻量二次确认；已退出 Tab 直接执行。
 3. **会话形态**：v1 即支持多 Tab 并行会话，复用 `BOT_WORKTREE_ID` 下的终端 Tab 管线。
+4. **上下文管理**：采用外置活上下文文件分层方案（`~/.orca/bot/AGENTS.md` + `sessions/<tab-id>/CONTEXT.md` + 快照审计），不侵入各 Agent 原生 harness 与 Prefix Cache，支持跨模型重启接力。
