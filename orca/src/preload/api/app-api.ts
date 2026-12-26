@@ -1,3 +1,4 @@
+import type { BotContext, BotContextAction } from '../../shared/bot-context'
 import type { AppIdentity } from '../../shared/app-identity'
 import type { E2EConfig } from '../../shared/e2e-config'
 import type { ExecutionHostId } from '../../shared/execution-host'
@@ -69,6 +70,7 @@ export type AppApi = {
   /** Resolves and initializes the global BOT memory and execution directories on the local host.
    *  Pass the configured `botCwd` the caller keyed its cache on so a concurrent
    *  settings write cannot resolve a different value under that key. */
+  botContext?: (tabId: string, action: BotContextAction) => Promise<BotContext>
   getBotWorkspaceDirectories: (configuredBotCwd?: string | null) => Promise<BotWorkspaceDirectories>
   /** Resolves a per-draft scratch directory under app-owned userData. It is not
    *  a repository checkout and has no git worktree. */

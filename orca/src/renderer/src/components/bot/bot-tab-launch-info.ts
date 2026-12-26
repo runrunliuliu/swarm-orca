@@ -81,8 +81,7 @@ export function resetBotTabLaunchInfoForTests(): void {
   emit()
 }
 
-// v1.0 has no task binding yet, so the pre-restart snapshot is the tab's launch
-// metadata; the v1.1 task layer extends this with task.json state.
+// Launch diagnostics are separate from the durable task snapshots.
 export type BotTabSnapshot = {
   tabId: string
   title: string | null

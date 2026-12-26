@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron'
+import type { BotContext, BotContextAction } from '../../shared/bot-context'
 import type { AppIdentity } from '../../shared/app-identity'
 import type { BotWorkspaceDirectories, FloatingTerminalCwdRequest } from '../../shared/ui-chrome-types'
 import type { MacCapturedDigitRowChord } from '../../shared/macos-symbolic-hotkeys'
@@ -71,6 +72,8 @@ export const appApi = {
     ipcRenderer.invoke('app:getFloatingTerminalCwd', args),
   getFloatingMarkdownDirectory: (): Promise<string> =>
     ipcRenderer.invoke('app:getFloatingMarkdownDirectory'),
+  botContext: (tabId: string, action: BotContextAction): Promise<BotContext> =>
+    ipcRenderer.invoke('app:botContext', tabId, action),
   getBotWorkspaceDirectories: (configuredBotCwd?: string | null): Promise<BotWorkspaceDirectories> =>
     ipcRenderer.invoke('app:getBotWorkspaceDirectories', configuredBotCwd),
   getTaskDraftDirectory: (args: { draftKey: string }): Promise<string> =>

@@ -1,6 +1,8 @@
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { app } from 'electron'
+import { app, ipcMain } from 'electron'
+import { BotContextStore } from '../bot-context-store'
+import type { BotContextAction } from '../../shared/bot-context'
 import type { BotWorkspaceDirectories } from '../../shared/ui-chrome-types'
 import type { Store } from '../persistence'
 import { authorizeExternalPath } from './filesystem-auth'
@@ -76,4 +78,18 @@ export async function resolveBotWorkspaceDirectories(
   }
   authorizeExternalPath(resolved.path)
   return { botHome, botCwd: resolved.path, configuredBotCwd: configured }
+}
+
+export function registerBotWorkspaceHandlers(store: Pick<Store, 'getSettings'>): void {
+  let botContext: BotContextStore | undefined
+  ipcMain.handle('app:botContext', async (_event, tabId: string, action: BotContextAction) => {
+    if (!botContext) {
+      const home = await ensureBotHomeDirectory()
+      botContext ??= new BotContextStore(home)
+    }
+    return botContext.run(tabId, action)
+  })
+  ipcMain.handle('app:getBotWorkspaceDirectories', (_event, configuredBotCwd?: string | null) =>
+    resolveBotWorkspaceDirectories(store, configuredBotCwd)
+  )
 }
