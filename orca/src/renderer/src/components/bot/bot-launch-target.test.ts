@@ -1,29 +1,585 @@
-import { describe, expect, it } from 'vitest'
-import { resolveBotLaunchTarget } from './bot-launch-target'
+import { describe, expect, it, vi } from 'vitest'
+import type {
+  PoolRuntimeSnapshot,
+  RankedCandidate,
+  RoutingDecisionSnapshot,
+  QuotaRoutingStatus
+} from '../../../../shared/agent-quota-routing-types'
+import type { TuiAgent } from '../../../../shared/tui-agent'
+import {
+  releaseBotLaunchReservation,
+  resolveBotLaunchTarget,
+  type BotQuotaRoutingClient,
+  type BotRecommendedTarget
+} from './bot-launch-target'
+
+const NOW = 1_800_000_000_000
+
+function candidate(
+  overrides: Partial<RankedCandidate> & { candidateId: string; agent: string }
+): RankedCandidate {
+  return {
+    profile: 'default',
+    poolId: `${overrides.agent}_pool`,
+    eligible: true,
+    skipReasons: [],
+    breakdown: null,
+    summary: 'subscription · 80% left',
+    ...overrides
+  }
+}
+
+function pool(poolId: string, overrides: Partial<PoolRuntimeSnapshot> = {}): PoolRuntimeSnapshot {
+  return {
+    poolId,
+    observedAt: NOW,
+    source: 'live_quota',
+    isStale: false,
+    primaryWindow: null,
+    secondaryWindow: null,
+    localBudgetUsedPercent: null,
+    activeInFlight: 0,
+    cooldownUntil: null,
+    cooldownReason: null,
+    recentErrorCount: 0,
+    ...overrides
+  }
+}
+
+function decision(args: {
+  tier: 'heavy' | 'standard'
+  candidates: RankedCandidate[]
+  selectedCandidateId?: string | null
+  decidedAt?: number
+}): RoutingDecisionSnapshot {
+  return {
+    schemaVersion: 1,
+    decisionId: `dec_${args.tier}`,
+    decidedAt: args.decidedAt ?? NOW,
+    mode: 'advisory',
+    taskTier: args.tier,
+    requiredCapabilities: [],
+    selectedCandidateId:
+      args.selectedCandidateId === undefined
+        ? (args.candidates[0]?.candidateId ?? null)
+        : args.selectedCandidateId,
+    rankedCandidates: args.candidates,
+    poolSnapshots: Object.fromEntries(
+      args.candidates.map((entry) => [entry.poolId, pool(entry.poolId)])
+    )
+  }
+}
+
+function emptyDecision(tier: 'heavy' | 'standard'): RoutingDecisionSnapshot {
+  return decision({ tier, candidates: [] })
+}
+
+function loadedStatus(): QuotaRoutingStatus {
+  return {
+    configPath: '/cfg.json',
+    configLoaded: true,
+    configError: null,
+    poolCount: 1,
+    candidateCount: 1,
+    pools: [],
+    candidates: []
+  }
+}
+
+function missingStatus(): QuotaRoutingStatus {
+  return {
+    configPath: '/cfg.json',
+    configLoaded: false,
+    configError: null,
+    poolCount: 0,
+    candidateCount: 0,
+    pools: [],
+    candidates: []
+  }
+}
+
+function qrClient(overrides: {
+  decisions?: Partial<Record<'heavy' | 'standard', RoutingDecisionSnapshot>>
+  recommendError?: boolean
+  status?: QuotaRoutingStatus | null
+}): BotQuotaRoutingClient & {
+  reserveLaunch: ReturnType<typeof vi.fn>
+  releaseLaunch: ReturnType<typeof vi.fn>
+  recommend: ReturnType<typeof vi.fn>
+} {
+  const reserveLaunch = vi.fn(() => Promise.resolve())
+  const releaseLaunch = vi.fn(() => Promise.resolve())
+  const recommend = vi.fn((options?: { taskTier?: string }) => {
+    if (overrides.recommendError) {
+      return Promise.reject(new Error('routing unavailable'))
+    }
+    const tier = options?.taskTier === 'heavy' ? 'heavy' : 'standard'
+    const snapshot = overrides.decisions?.[tier]
+    return Promise.resolve(snapshot ?? emptyDecision(tier))
+  })
+  const getStatus =
+    overrides.status === null
+      ? undefined
+      : vi.fn(() => Promise.resolve(overrides.status ?? missingStatus()))
+  return {
+    recommend,
+    reserveLaunch,
+    releaseLaunch,
+    ...(getStatus ? { getStatus } : {})
+  }
+}
+
+const DETECTED: TuiAgent[] = ['claude', 'codex', 'gemini']
 
 describe('resolveBotLaunchTarget', () => {
-  it('uses the enabled default local agent', () => {
-    expect(
-      resolveBotLaunchTarget({ defaultTuiAgent: 'claude', detectedAgents: ['codex'] })
-    ).toEqual({ kind: 'agent', agent: 'claude' })
-  })
-
-  it('falls back to the first detected enabled agent when the default is blank or disabled', () => {
-    expect(
-      resolveBotLaunchTarget({
-        defaultTuiAgent: 'claude',
-        detectedAgents: ['codex', 'gemini'],
-        disabledTuiAgents: ['claude']
-      })
-    ).toEqual({ kind: 'agent', agent: 'codex' })
-    expect(
-      resolveBotLaunchTarget({ defaultTuiAgent: 'blank', detectedAgents: ['gemini'] })
-    ).toEqual({ kind: 'agent', agent: 'gemini' })
-  })
-
-  it('falls back to a local shell when no agent is available', () => {
-    expect(resolveBotLaunchTarget({ defaultTuiAgent: null, detectedAgents: [] })).toEqual({
-      kind: 'shell'
+  it('returns the heavy recommendation with model adaptation and reserves the pool', async () => {
+    const heavyCandidate = candidate({
+      candidateId: 'codex:deep',
+      agent: 'codex',
+      modelId: 'gpt-5.3-codex'
     })
+    const qr = qrClient({
+      decisions: { heavy: decision({ tier: 'heavy', candidates: [heavyCandidate] }) },
+      status: loadedStatus()
+    })
+
+    const target = await resolveBotLaunchTarget({
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+
+    expect(target.kind).toBe('recommended')
+    if (target.kind !== 'recommended') {
+      throw new Error(`expected recommended target, got ${target.kind}`)
+    }
+    const recommended = target
+    expect(recommended.tier).toBe('heavy')
+    expect(recommended.agent).toBe('codex')
+    expect(recommended.model).toBe('gpt-5.3-codex')
+    expect(recommended.poolId).toBe('codex_pool')
+    expect(recommended.degradedReason).toBeNull()
+    expect(qr.reserveLaunch).toHaveBeenCalledWith('codex_pool', recommended.reservationId)
+    expect(qr.recommend).toHaveBeenCalledWith({ taskTier: 'heavy', mode: 'advisory' })
+  })
+
+  it('maps a codex profile alias without modelId to the agent default (no model override)', async () => {
+    const qr = qrClient({
+      decisions: {
+        heavy: decision({
+          tier: 'heavy',
+          candidates: [candidate({ candidateId: 'codex:toml', agent: 'codex', profile: 'work' })]
+        })
+      },
+      status: loadedStatus()
+    })
+    const resolved = await resolveBotLaunchTarget({
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    if (resolved.kind !== 'recommended') {
+      throw new Error(`expected recommended target, got ${resolved.kind}`)
+    }
+    const target = resolved
+    expect(target.model).toBeNull()
+    expect(target.launchModel).toBe('default')
+  })
+
+  it('degrades to standard when the heavy decision is expired', async () => {
+    const expiredHeavy = decision({
+      tier: 'heavy',
+      decidedAt: NOW - 120_000,
+      candidates: [
+        candidate({
+          candidateId: 'claude:rescue',
+          agent: 'claude',
+          priority: {
+            level: 'P0',
+            windowMinutes: 5,
+            resetsAt: NOW + 60_000,
+            effectiveRemainingPercent: 90,
+            validUntil: NOW - 1_000
+          }
+        })
+      ]
+    })
+    const standardCandidate = candidate({ candidateId: 'gemini:pro', agent: 'gemini' })
+    const qr = qrClient({
+      decisions: {
+        heavy: expiredHeavy,
+        standard: decision({ tier: 'standard', candidates: [standardCandidate] })
+      },
+      status: loadedStatus()
+    })
+
+    const resolved = await resolveBotLaunchTarget({
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    if (resolved.kind !== 'recommended') {
+      throw new Error(`expected recommended target, got ${resolved.kind}`)
+    }
+    const target = resolved
+
+    expect(target.tier).toBe('standard')
+    expect(target.agent).toBe('gemini')
+    expect(target.degradedReason).toBe('heavy-decision-expired')
+    expect(qr.reserveLaunch).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops walking candidates when the decision expires during a reservation', async () => {
+    const rescuePriority = {
+      level: 'P0' as const,
+      windowMinutes: 5,
+      resetsAt: NOW + 60_000,
+      effectiveRemainingPercent: 90,
+      validUntil: NOW + 30_000
+    }
+    const qr = qrClient({
+      decisions: {
+        heavy: decision({
+          tier: 'heavy',
+          candidates: [
+            candidate({
+              candidateId: 'codex:rescue',
+              agent: 'codex',
+              priority: rescuePriority
+            }),
+            candidate({
+              candidateId: 'gemini:rescue',
+              agent: 'gemini',
+              priority: rescuePriority
+            })
+          ]
+        }),
+        standard: decision({
+          tier: 'standard',
+          candidates: [candidate({ candidateId: 'claude:pro', agent: 'claude' })]
+        })
+      },
+      status: loadedStatus()
+    })
+    let currentTime = NOW
+    qr.reserveLaunch.mockImplementationOnce(() => {
+      currentTime = NOW + 60_000
+      return Promise.reject(new Error('pool full'))
+    })
+
+    const resolved = await resolveBotLaunchTarget({
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => currentTime
+    })
+    if (resolved.kind !== 'recommended') {
+      throw new Error(`expected recommended target, got ${resolved.kind}`)
+    }
+    expect(resolved.tier).toBe('standard')
+    expect(resolved.degradedReason).toBe('heavy-decision-expired')
+    expect(qr.reserveLaunch.mock.calls.map(([poolId]) => poolId)).toEqual([
+      'codex_pool',
+      'claude_pool'
+    ])
+  })
+
+  it('degrades to standard when heavy has no eligible candidate', async () => {
+    const qr = qrClient({
+      decisions: {
+        heavy: decision({
+          tier: 'heavy',
+          candidates: [
+            candidate({
+              candidateId: 'claude:cold',
+              agent: 'claude',
+              eligible: false,
+              skipReasons: ['pool_cooldown']
+            })
+          ],
+          selectedCandidateId: null
+        }),
+        standard: decision({
+          tier: 'standard',
+          candidates: [candidate({ candidateId: 'codex:std', agent: 'codex' })]
+        })
+      },
+      status: loadedStatus()
+    })
+    const resolved = await resolveBotLaunchTarget({
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    if (resolved.kind !== 'recommended') {
+      throw new Error(`expected recommended target, got ${resolved.kind}`)
+    }
+    const target = resolved
+    expect(target.tier).toBe('standard')
+    expect(target.degradedReason).toBe('heavy-no-eligible-candidate')
+  })
+
+  it('skips a recommended agent that is not locally installed', async () => {
+    const qr = qrClient({
+      decisions: {
+        heavy: decision({
+          tier: 'heavy',
+          candidates: [candidate({ candidateId: 'qoder:cli', agent: 'qoder' })]
+        })
+      },
+      status: loadedStatus()
+    })
+    const target = await resolveBotLaunchTarget({
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    // qoder is not in the detected set and is not the configured default, so the
+    // launch falls through to the default-agent path rather than launching a
+    // binary that does not exist.
+    expect(target.kind).toBe('agent')
+    expect(qr.reserveLaunch).not.toHaveBeenCalled()
+  })
+
+  it('falls back to defaultTuiAgent when quota routing is not configured', async () => {
+    const qr = qrClient({ status: missingStatus() })
+    const target = await resolveBotLaunchTarget({
+      defaultTuiAgent: 'claude',
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    expect(target).toEqual({ kind: 'agent', agent: 'claude' })
+  })
+
+  it('falls back to defaultTuiAgent when the routing config fails to load', async () => {
+    const qr = qrClient({
+      status: { ...missingStatus(), configError: 'invalid yaml' }
+    })
+    const target = await resolveBotLaunchTarget({
+      defaultTuiAgent: 'gemini',
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    expect(target).toEqual({ kind: 'agent', agent: 'gemini' })
+  })
+
+  it('falls back to defaultTuiAgent when recommend throws', async () => {
+    const qr = qrClient({ recommendError: true, status: missingStatus() })
+    const target = await resolveBotLaunchTarget({
+      defaultTuiAgent: 'codex',
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    expect(target).toEqual({ kind: 'agent', agent: 'codex' })
+  })
+
+  it('refuses to bypass a pool the router judged cooling down for the default agent', async () => {
+    const blocked = candidate({
+      candidateId: 'claude:pro',
+      agent: 'claude',
+      eligible: false,
+      skipReasons: ['pool_cooldown']
+    })
+    const qr = qrClient({
+      decisions: {
+        heavy: decision({
+          tier: 'heavy',
+          candidates: [blocked],
+          selectedCandidateId: null
+        })
+      },
+      status: loadedStatus()
+    })
+    const target = await resolveBotLaunchTarget({
+      defaultTuiAgent: 'claude',
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    expect(target.kind).toBe('unavailable')
+    if (target.kind === 'unavailable') {
+      expect(target.reason).toBe('routing-unavailable')
+      expect(target.detail).toContain('claude_pool')
+    }
+  })
+
+  it('still allows an unrouted default agent when every routed pool is down', async () => {
+    const blocked = candidate({
+      candidateId: 'codex:pro',
+      agent: 'codex',
+      eligible: false,
+      skipReasons: ['pool_concurrency_full']
+    })
+    const qr = qrClient({
+      decisions: {
+        heavy: decision({
+          tier: 'heavy',
+          candidates: [blocked],
+          selectedCandidateId: null
+        })
+      },
+      status: loadedStatus()
+    })
+    const target = await resolveBotLaunchTarget({
+      defaultTuiAgent: 'gemini',
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    expect(target).toEqual({ kind: 'agent', agent: 'gemini' })
+  })
+
+  it('falls through to the next ranked candidate when the top pick is not installed', async () => {
+    const qr = qrClient({
+      decisions: {
+        heavy: decision({
+          tier: 'heavy',
+          candidates: [
+            candidate({ candidateId: 'qoder:cli', agent: 'qoder' }),
+            candidate({ candidateId: 'gemini:pro', agent: 'gemini' })
+          ],
+          selectedCandidateId: 'qoder:cli'
+        })
+      },
+      status: loadedStatus()
+    })
+    const resolved = await resolveBotLaunchTarget({
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    if (resolved.kind !== 'recommended') {
+      throw new Error(`expected recommended target, got ${resolved.kind}`)
+    }
+    expect(resolved.agent).toBe('gemini')
+    expect(resolved.candidateId).toBe('gemini:pro')
+    expect(qr.reserveLaunch).toHaveBeenCalledWith('gemini_pool', resolved.reservationId)
+  })
+
+  it('tries the next candidate when reserveLaunch fails for the first', async () => {
+    const qr = qrClient({
+      decisions: {
+        heavy: decision({
+          tier: 'heavy',
+          candidates: [
+            candidate({ candidateId: 'codex:deep', agent: 'codex' }),
+            candidate({ candidateId: 'gemini:pro', agent: 'gemini' })
+          ]
+        })
+      },
+      status: loadedStatus()
+    })
+    qr.reserveLaunch.mockRejectedValueOnce(new Error('pool full'))
+    const resolved = await resolveBotLaunchTarget({
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    if (resolved.kind !== 'recommended') {
+      throw new Error(`expected recommended target, got ${resolved.kind}`)
+    }
+    expect(resolved.agent).toBe('gemini')
+    expect(qr.reserveLaunch).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not return an uninstalled defaultTuiAgent on the fallback path', async () => {
+    const qr = qrClient({ status: missingStatus() })
+    const target = await resolveBotLaunchTarget({
+      defaultTuiAgent: 'qoder',
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    // qoder is configured but not detected locally, so the fallback picks the
+    // first detected agent in auto-pick order instead of a missing binary.
+    expect(target).toEqual({ kind: 'agent', agent: 'claude' })
+  })
+
+  it('reports pool cooldown once when heavy and standard repeat the same pool', async () => {
+    const blocked = (id: string): RankedCandidate =>
+      candidate({
+        candidateId: id,
+        agent: 'claude',
+        eligible: false,
+        skipReasons: ['pool_cooldown']
+      })
+    const heavy = decision({
+      tier: 'heavy',
+      candidates: [blocked('claude:heavy')],
+      selectedCandidateId: null
+    })
+    const standard = decision({
+      tier: 'standard',
+      candidates: [blocked('claude:std')],
+      selectedCandidateId: null
+    })
+    heavy.poolSnapshots.claude_pool = pool('claude_pool', { cooldownUntil: NOW + 30_000 })
+    standard.poolSnapshots.claude_pool = pool('claude_pool', { cooldownUntil: NOW + 30_000 })
+    const qr = qrClient({
+      decisions: { heavy, standard },
+      status: loadedStatus()
+    })
+    const target = await resolveBotLaunchTarget({
+      detectedAgents: [],
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    expect(target.kind).toBe('unavailable')
+    if (target.kind === 'unavailable') {
+      expect(target.detail).toBe('claude_pool cooldown 30s')
+    }
+  })
+
+  it('reports unavailable when no local TUI agent exists at all', async () => {
+    const qr = qrClient({ status: missingStatus() })
+    const target = await resolveBotLaunchTarget({
+      detectedAgents: [],
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    expect(target).toEqual({ kind: 'unavailable', reason: 'no-local-agent', detail: null })
+  })
+
+  it('reports unavailable without quota routing when nothing is detected', async () => {
+    const target = await resolveBotLaunchTarget({
+      detectedAgents: [],
+      quotaRouting: null,
+      now: () => NOW
+    })
+    expect(target.kind).toBe('unavailable')
+  })
+})
+
+describe('releaseBotLaunchReservation', () => {
+  it('releases the reservation of a recommended target', async () => {
+    const releaseLaunch = vi.fn(() => Promise.resolve())
+    const target = {
+      kind: 'recommended',
+      tier: 'heavy',
+      agent: 'codex',
+      model: null,
+      launchModel: 'default',
+      poolId: 'codex_pool',
+      candidateId: 'codex:deep',
+      candidate: candidate({ candidateId: 'codex:deep', agent: 'codex' }),
+      pool: null,
+      degradedReason: null,
+      reservationId: 'bot_res_1'
+    } satisfies BotRecommendedTarget
+    releaseBotLaunchReservation(target, { releaseLaunch })
+    await Promise.resolve()
+    expect(releaseLaunch).toHaveBeenCalledWith('codex_pool', 'bot_res_1')
+  })
+
+  it('ignores non-recommended targets', () => {
+    const releaseLaunch = vi.fn(() => Promise.resolve())
+    releaseBotLaunchReservation({ kind: 'agent', agent: 'claude' }, { releaseLaunch })
+    releaseBotLaunchReservation(
+      { kind: 'unavailable', reason: 'no-local-agent', detail: null },
+      { releaseLaunch }
+    )
+    expect(releaseLaunch).not.toHaveBeenCalled()
   })
 })

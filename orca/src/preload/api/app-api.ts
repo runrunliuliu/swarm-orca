@@ -66,8 +66,10 @@ export type AppApi = {
   /** Resolves Orca's app-owned directory for auto-created Floating Workspace
    *  markdown notes. */
   getFloatingMarkdownDirectory: () => Promise<string>
-  /** Resolves and initializes the global BOT memory and execution directories on the local host. */
-  getBotWorkspaceDirectories: () => Promise<BotWorkspaceDirectories>
+  /** Resolves and initializes the global BOT memory and execution directories on the local host.
+   *  Pass the configured `botCwd` the caller keyed its cache on so a concurrent
+   *  settings write cannot resolve a different value under that key. */
+  getBotWorkspaceDirectories: (configuredBotCwd?: string | null) => Promise<BotWorkspaceDirectories>
   /** Resolves a per-draft scratch directory under app-owned userData. It is not
    *  a repository checkout and has no git worktree. */
   getTaskDraftDirectory: (args: { draftKey: string }) => Promise<string>

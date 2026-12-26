@@ -8,9 +8,15 @@ import {
   EMPTY_BOT_TABS,
   isBotTabRunning,
   resolveBotActiveTabId,
+  restartBotTab,
   switchBotTab
 } from './bot-tab-actions'
+import type { BotSessionRestartResult } from './bot-session-restart'
+import type { BotUnavailableTarget } from './bot-launch-target'
 import { describeBotTabLifecycle, type BotTabLifecycle } from './bot-tab-lifecycle'
+
+/** A fresh object is stored per episode so UIs can key dismissal on identity. */
+export type BotSessionLaunchNotice = BotUnavailableTarget | { kind: 'restart-failed' }
 
 export function useBotSessions(isActive: boolean) {
   const tabs = useAppStore((state) => state.tabsByWorktree[BOT_WORKTREE_ID] ?? EMPTY_BOT_TABS)
@@ -22,7 +28,19 @@ export function useBotSessions(isActive: boolean) {
   const agentStatusEpoch = useAppStore((state) => state.agentStatusEpoch)
   const runtimePaneTitlesByTabId = useAppStore((state) => state.runtimePaneTitlesByTabId)
   const [pendingCloseTabId, setPendingCloseTabId] = useState<string | null>(null)
+  const [pendingRestartTabId, setPendingRestartTabId] = useState<string | null>(null)
+  const [restartingTabId, setRestartingTabId] = useState<string | null>(null)
+  const [launchNotice, setLaunchNotice] = useState<BotSessionLaunchNotice | null>(null)
   const autoCreatedRef = useRef(false)
+  const restartInFlightRef = useRef(false)
+
+  const createTab = useCallback(async () => {
+    setLaunchNotice(null)
+    const result = await createBotTab()
+    if (result.status === 'unavailable') {
+      setLaunchNotice(result.target)
+    }
+  }, [])
 
   useEffect(() => {
     if (!isActive) {
@@ -37,18 +55,17 @@ export function useBotSessions(isActive: boolean) {
       return
     }
     autoCreatedRef.current = true
-    void createBotTab()
-  }, [isActive, tabs.length])
+    void createTab()
+  }, [isActive, tabs.length, createTab])
 
   useEffect(() => {
     if (pendingCloseTabId && !tabs.some((tab) => tab.id === pendingCloseTabId)) {
       setPendingCloseTabId(null)
     }
-  }, [pendingCloseTabId, tabs])
-
-  const createTab = useCallback(() => {
-    void createBotTab()
-  }, [])
+    if (pendingRestartTabId && !tabs.some((tab) => tab.id === pendingRestartTabId)) {
+      setPendingRestartTabId(null)
+    }
+  }, [pendingCloseTabId, pendingRestartTabId, tabs])
 
   const activateTab = useCallback((tabId: string) => {
     activateBotTab(tabId)
@@ -69,6 +86,51 @@ export function useBotSessions(isActive: boolean) {
 
   const cancelClose = useCallback(() => {
     setPendingCloseTabId(null)
+  }, [])
+
+  const runRestart = useCallback(async (tabId: string) => {
+    if (restartInFlightRef.current) {
+      return
+    }
+    restartInFlightRef.current = true
+    setRestartingTabId(tabId)
+    setLaunchNotice(null)
+    try {
+      const result: BotSessionRestartResult = await restartBotTab(tabId)
+      if (result.status === 'unavailable') {
+        setLaunchNotice(result.target)
+      } else if (result.status === 'failed') {
+        setLaunchNotice({ kind: 'restart-failed' })
+      }
+    } catch {
+      setLaunchNotice({ kind: 'restart-failed' })
+    } finally {
+      restartInFlightRef.current = false
+      setRestartingTabId(null)
+    }
+  }, [])
+
+  const requestRestart = useCallback(
+    (tabId: string) => {
+      if (isBotTabRunning(useAppStore.getState(), tabId)) {
+        setPendingRestartTabId(tabId)
+        return
+      }
+      void runRestart(tabId)
+    },
+    [runRestart]
+  )
+
+  const confirmRestart = useCallback(
+    (tabId: string) => {
+      setPendingRestartTabId(null)
+      void runRestart(tabId)
+    },
+    [runRestart]
+  )
+
+  const cancelRestart = useCallback(() => {
+    setPendingRestartTabId(null)
   }, [])
 
   const lifecycleByTabId = useMemo(() => {
@@ -101,11 +163,17 @@ export function useBotSessions(isActive: boolean) {
     activeTabId,
     lifecycleByTabId,
     pendingCloseTabId,
+    pendingRestartTabId,
+    restartingTabId,
+    launchNotice,
     createTab,
     activateTab,
     switchTab: switchBotTab,
     requestClose,
     confirmClose,
-    cancelClose
+    cancelClose,
+    requestRestart,
+    confirmRestart,
+    cancelRestart
   }
 }

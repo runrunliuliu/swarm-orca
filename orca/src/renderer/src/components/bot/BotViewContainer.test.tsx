@@ -6,43 +6,91 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
 import { BOT_REQUEST_CLOSE_TAB_EVENT } from '@/lib/bot-events'
 
-const mocks = vi.hoisted(() => ({
-  closeTerminalTab: vi.fn(),
-  focusTerminalTabSurface: vi.fn(),
-  terminalPanePropsByTabId: new Map<
-    string,
-    { tabId: string; onPtyExit?: (ptyId: string, exitCode?: number) => void }
-  >(),
-  state: {
-    activeView: 'bot',
-    keybindings: {},
-    settings: { terminalShortcutPolicy: 'orca-first' },
-    tabsByWorktree: {} as Record<string, TerminalTab[]>,
-    pendingStartupByTabId: {} as Record<string, unknown>,
-    terminalLayoutsByTabId: {} as Record<string, unknown>,
-    consumeSuppressedPtyExit: vi.fn(() => false),
-    markUnverifiedPtyLoss: vi.fn(),
-    consumeTabStartupCommand: vi.fn(),
-    clearTabPtyId: vi.fn(),
-    setTabLayout: vi.fn()
-  },
-  sessions: {
-    tabs: [] as TerminalTab[],
-    activeTabId: null as string | null,
+const mocks = vi.hoisted(() => {
+  type LaunchNotice = {
+    kind: 'unavailable' | 'restart-failed'
+    reason?: string
+    detail?: string | null
+  }
+  const sessions: {
+    tabs: TerminalTab[]
+    activeTabId: string | null
+    lifecycleByTabId: Record<string, unknown>
+    pendingCloseTabId: string | null
+    pendingRestartTabId: string | null
+    restartingTabId: string | null
+    launchNotice: LaunchNotice | null
+    createTab: ReturnType<typeof vi.fn>
+    activateTab: ReturnType<typeof vi.fn>
+    switchTab: ReturnType<typeof vi.fn>
+    requestClose: ReturnType<typeof vi.fn>
+    confirmClose: ReturnType<typeof vi.fn>
+    cancelClose: ReturnType<typeof vi.fn>
+    requestRestart: ReturnType<typeof vi.fn>
+    confirmRestart: ReturnType<typeof vi.fn>
+    cancelRestart: ReturnType<typeof vi.fn>
+  } = {
+    tabs: [],
+    activeTabId: null,
     lifecycleByTabId: {},
-    pendingCloseTabId: null as string | null,
+    pendingCloseTabId: null,
+    pendingRestartTabId: null,
+    restartingTabId: null,
+    launchNotice: null,
     createTab: vi.fn(),
     activateTab: vi.fn(),
     switchTab: vi.fn(),
     requestClose: vi.fn(),
     confirmClose: vi.fn(),
-    cancelClose: vi.fn()
+    cancelClose: vi.fn(),
+    requestRestart: vi.fn(),
+    confirmRestart: vi.fn(),
+    cancelRestart: vi.fn()
   }
-}))
+  const state: {
+    activeView: string
+    keybindings: Record<string, unknown>
+    settings: { terminalShortcutPolicy: string; botCwd?: string }
+    tabsByWorktree: Record<string, TerminalTab[]>
+    pendingStartupByTabId: Record<string, unknown>
+    terminalLayoutsByTabId: Record<string, unknown>
+    consumeSuppressedPtyExit: ReturnType<typeof vi.fn>
+    markUnverifiedPtyLoss: ReturnType<typeof vi.fn>
+    consumeTabStartupCommand: ReturnType<typeof vi.fn>
+    clearTabPtyId: ReturnType<typeof vi.fn>
+    setTabLayout: ReturnType<typeof vi.fn>
+  } = {
+    activeView: 'bot',
+    keybindings: {},
+    settings: { terminalShortcutPolicy: 'orca-first' },
+    tabsByWorktree: {},
+    pendingStartupByTabId: {},
+    terminalLayoutsByTabId: {},
+    consumeSuppressedPtyExit: vi.fn(() => false),
+    markUnverifiedPtyLoss: vi.fn(),
+    consumeTabStartupCommand: vi.fn(),
+    clearTabPtyId: vi.fn(),
+    setTabLayout: vi.fn()
+  }
+  return {
+    closeTerminalTab: vi.fn(),
+    focusTerminalTabSurface: vi.fn(),
+    terminalPanePropsByTabId: new Map<
+      string,
+      { tabId: string; onPtyExit?: (ptyId: string, exitCode?: number) => void }
+    >(),
+    state,
+    sessions
+  }
+})
 
-vi.mock('@/store', () => ({
-  useAppStore: { getState: () => mocks.state }
-}))
+vi.mock('@/store', () => {
+  const useAppStore = Object.assign(
+    (selector: (state: typeof mocks.state) => unknown) => selector(mocks.state),
+    { getState: () => mocks.state }
+  )
+  return { useAppStore }
+})
 vi.mock('./use-bot-sessions', () => ({
   useBotSessions: () => mocks.sessions
 }))
@@ -93,6 +141,7 @@ beforeEach(() => {
   mocks.sessions.activeTabId = 't1'
   mocks.sessions.lifecycleByTabId = {}
   mocks.sessions.pendingCloseTabId = null
+  mocks.sessions.launchNotice = null
   mocks.sessions.requestClose.mockClear()
   if (!container) {
     container = document.createElement('div')
@@ -174,5 +223,35 @@ describe('BotViewContainer keepalive', () => {
 
     expect(event.defaultPrevented).toBe(true)
     expect(mocks.sessions.requestClose).toHaveBeenCalledWith('t1')
+  })
+
+  it('shows a dismissible notice when a restart on a live tab ends unavailable', () => {
+    mocks.sessions.launchNotice = {
+      kind: 'unavailable',
+      reason: 'routing-unavailable',
+      detail: 'claude_pool cooldown 30s'
+    }
+    act(() => {
+      root!.render(<BotViewContainer isActive />)
+    })
+    // The running tab stays mounted and the reason is visible above it.
+    expect(container!.textContent).toContain('claude_pool cooldown 30s')
+    expect(container!.querySelectorAll('[data-testid="terminal-pane"]')).toHaveLength(2)
+
+    const dismiss = container!.querySelector('button[aria-label="Dismiss"]')!
+    act(() => {
+      dismiss.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(container!.textContent).not.toContain('claude_pool cooldown 30s')
+    expect(container!.querySelectorAll('[data-testid="terminal-pane"]')).toHaveLength(2)
+  })
+
+  it('shows a restart-failed notice without the routing shortcuts', () => {
+    mocks.sessions.launchNotice = { kind: 'restart-failed' }
+    act(() => {
+      root!.render(<BotViewContainer isActive />)
+    })
+    expect(container!.textContent).toContain('could not be restarted')
+    expect(container!.querySelector('button[aria-label="Open Quota Routing"]')).toBeNull()
   })
 })

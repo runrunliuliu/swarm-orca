@@ -46,6 +46,9 @@ describe('BOT workspace directories', () => {
       botCwd: '/work/a'
     })
     expect(getBotWorkspaceDirectories).toHaveBeenCalledTimes(1)
+    // The configured value is forwarded so main resolves exactly what the
+    // cache key describes, even if settings change while the call is in flight.
+    expect(getBotWorkspaceDirectories).toHaveBeenCalledWith('/work/a')
 
     await expect(loadBotWorkspaceDirectories('/work/b')).resolves.toEqual({
       botHome: '/home/me/.orca/bot',

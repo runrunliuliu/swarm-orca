@@ -114,6 +114,27 @@ describe('pool-state-aggregator', () => {
     ).toBe(1)
   })
 
+  it('releases launch reservations selectively by clientMutationId and clears the pool otherwise', () => {
+    const aggregator = new PoolStateAggregator()
+
+    aggregator.reserveLaunch('shared_free', NOW, 'bot_a')
+    aggregator.reserveLaunch('shared_free', NOW, 'bot_b')
+    aggregator.reserveLaunch('shared_free', NOW)
+    expect(
+      aggregator.collectSnapshots([SHARED_POOL], CANDIDATES, NOW).shared_free.activeInFlight
+    ).toBe(3)
+
+    aggregator.releaseLaunch('shared_free', 'bot_a', NOW)
+    expect(
+      aggregator.collectSnapshots([SHARED_POOL], CANDIDATES, NOW).shared_free.activeInFlight
+    ).toBe(2)
+
+    aggregator.releaseLaunch('shared_free', undefined, NOW)
+    expect(
+      aggregator.collectSnapshots([SHARED_POOL], CANDIDATES, NOW).shared_free.activeInFlight
+    ).toBe(0)
+  })
+
   it('sets, expires, and clears manual pool cooldowns', () => {
     const aggregator = new PoolStateAggregator()
 

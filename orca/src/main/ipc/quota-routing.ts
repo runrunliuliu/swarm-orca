@@ -79,9 +79,19 @@ export function registerQuotaRoutingHandlers(): void {
     return service ? service.clearPoolCooldown(poolId) : false
   })
 
-  ipcMain.handle('quotaRouting:reserveLaunch', (_event, poolId: string): void => {
-    getInstalledAgentQuotaRoutingService()?.reserveLaunch(poolId)
-  })
+  ipcMain.handle(
+    'quotaRouting:reserveLaunch',
+    (_event, poolId: string, clientMutationId?: string): void => {
+      getInstalledAgentQuotaRoutingService()?.reserveLaunch(poolId, undefined, clientMutationId)
+    }
+  )
+
+  ipcMain.handle(
+    'quotaRouting:releaseLaunch',
+    (_event, poolId: string, clientMutationId?: string): void => {
+      getInstalledAgentQuotaRoutingService()?.releaseLaunch(poolId, clientMutationId)
+    }
+  )
 
   ipcMain.handle(
     'quotaRouting:setObservedWindow',

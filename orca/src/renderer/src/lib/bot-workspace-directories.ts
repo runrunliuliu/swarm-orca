@@ -8,6 +8,10 @@ export function resetBotWorkspaceDirectoriesCacheForTests(): void {
   cachedBotDirectories = new Map()
 }
 
+export function invalidateBotWorkspaceDirectoriesCache(): void {
+  cachedBotDirectories = new Map()
+}
+
 export async function loadBotWorkspaceDirectories(
   configuredBotCwd?: string | null
 ): Promise<BotWorkspaceDirectories> {
@@ -21,7 +25,7 @@ export async function loadBotWorkspaceDirectories(
   }
   const api = window.api?.app
   const pending = api?.getBotWorkspaceDirectories
-    ? api.getBotWorkspaceDirectories().catch(() => EMPTY_BOT_DIRECTORIES)
+    ? api.getBotWorkspaceDirectories(configuredBotCwd).catch(() => EMPTY_BOT_DIRECTORIES)
     : Promise.resolve(EMPTY_BOT_DIRECTORIES)
   cachedBotDirectories.set(cacheKey, pending)
   return pending

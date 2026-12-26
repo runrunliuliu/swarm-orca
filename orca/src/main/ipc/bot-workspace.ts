@@ -1,9 +1,10 @@
-import { mkdir, realpath, stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { app } from 'electron'
 import type { BotWorkspaceDirectories } from '../../shared/ui-chrome-types'
 import type { Store } from '../persistence'
 import { authorizeExternalPath } from './filesystem-auth'
+import { ensureBotHomeTemplates } from '../bot-home-templates'
 
 function expandHomePath(input: string, home: string): string {
   if (input === '~') {
@@ -30,36 +31,49 @@ export function getDefaultBotHomePath(): string {
 
 export async function ensureBotHomeDirectory(): Promise<string> {
   const botHome = getDefaultBotHomePath()
-  await mkdir(botHome, { recursive: true })
+  await ensureBotHomeTemplates(botHome)
   authorizeExternalPath(botHome)
   return botHome
 }
 
-async function resolveAccessibleDirectory(input: string): Promise<string | null> {
+async function resolveAccessibleDirectory(
+  input: string
+): Promise<{ path: string } | { fallback: 'missing' | 'not-directory' }> {
+  const resolved = resolveLocalDirectoryInput(input)
+  const info = await stat(resolved).catch(() => null)
+  if (!info) {
+    return { fallback: 'missing' }
+  }
+  if (!info.isDirectory()) {
+    return { fallback: 'not-directory' }
+  }
   try {
-    const resolved = resolveLocalDirectoryInput(input)
-    const info = await stat(resolved)
-    if (!info.isDirectory()) {
-      return null
-    }
-    return path.resolve(await realpath(resolved))
+    return { path: path.resolve(await realpath(resolved)) }
   } catch {
-    return null
+    return { fallback: 'missing' }
   }
 }
 
 export async function resolveBotWorkspaceDirectories(
-  store: Pick<Store, 'getSettings'>
+  store: Pick<Store, 'getSettings'>,
+  configuredBotCwdOverride?: string | null
 ): Promise<BotWorkspaceDirectories> {
   const botHome = await ensureBotHomeDirectory()
-  const configured = store.getSettings().botCwd?.trim() ?? ''
+  // The renderer passes the same value it keyed its directory cache on, so a
+  // settings write landing mid-flight cannot pin a stale resolution under the
+  // new key. `undefined` keeps the live-settings behaviour for other callers.
+  const configured = (
+    configuredBotCwdOverride !== undefined
+      ? configuredBotCwdOverride
+      : store.getSettings().botCwd
+  )?.trim() ?? ''
   if (!configured) {
     return { botHome, botCwd: botHome }
   }
-  const botCwd = await resolveAccessibleDirectory(configured)
-  if (!botCwd) {
-    return { botHome, botCwd: botHome }
+  const resolved = await resolveAccessibleDirectory(configured)
+  if ('fallback' in resolved) {
+    return { botHome, botCwd: botHome, configuredBotCwd: configured, botCwdFallback: resolved.fallback }
   }
-  authorizeExternalPath(botCwd)
-  return { botHome, botCwd }
+  authorizeExternalPath(resolved.path)
+  return { botHome, botCwd: resolved.path, configuredBotCwd: configured }
 }

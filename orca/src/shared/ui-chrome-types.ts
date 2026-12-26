@@ -27,6 +27,10 @@ export type BotWorkspaceDirectories = {
   botHome: string
   /** Execution directory for BOT tabs; defaults to botHome and may be configured separately. */
   botCwd: string
+  /** The raw `settings.botCwd` value when one is configured. */
+  configuredBotCwd?: string
+  /** Set when a configured `botCwd` was rejected and execution fell back to `botHome`. */
+  botCwdFallback?: 'missing' | 'not-directory' | null
 }
 
 /** Presentation mode for the experimental Agent Dashboard. */

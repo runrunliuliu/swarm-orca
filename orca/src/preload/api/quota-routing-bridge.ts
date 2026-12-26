@@ -19,8 +19,10 @@ export const quotaRoutingApi = {
     ipcRenderer.invoke('quotaRouting:setPoolCooldown', poolId, durationSec, reason),
   clearPoolCooldown: (poolId: string): Promise<boolean> =>
     ipcRenderer.invoke('quotaRouting:clearPoolCooldown', poolId),
-  reserveLaunch: (poolId: string): Promise<void> =>
-    ipcRenderer.invoke('quotaRouting:reserveLaunch', poolId),
+  reserveLaunch: (poolId: string, clientMutationId?: string): Promise<void> =>
+    ipcRenderer.invoke('quotaRouting:reserveLaunch', poolId, clientMutationId),
+  releaseLaunch: (poolId: string, clientMutationId?: string): Promise<void> =>
+    ipcRenderer.invoke('quotaRouting:releaseLaunch', poolId, clientMutationId),
   setObservedWindow: (
     poolId: string,
     update: {

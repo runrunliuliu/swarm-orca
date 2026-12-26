@@ -13,7 +13,8 @@ export type QuotaRoutingApi = {
   reloadConfig: () => Promise<QuotaRoutingStatus>
   setPoolCooldown: (poolId: string, durationSec?: number, reason?: string) => Promise<boolean>
   clearPoolCooldown: (poolId: string) => Promise<boolean>
-  reserveLaunch: (poolId: string) => Promise<void>
+  reserveLaunch: (poolId: string, clientMutationId?: string) => Promise<void>
+  releaseLaunch: (poolId: string, clientMutationId?: string) => Promise<void>
   setObservedWindow: (
     poolId: string,
     update: {
