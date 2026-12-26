@@ -1452,6 +1452,341 @@ class SchedulerTests(LifecycleCase):
         self.assertEqual(second['action'], 'launched')
         self.assertEqual(calls[0]['issue'], 440)
 
+    # ------------------------------------------------- issue #565 retry gate
+
+    def terminal_attempt(self, number, *, allow_auto_retry=True, launched=True,
+                         retry_evidence=None):
+        """A Cancelled(exited) attempt on its own task key, fully settled."""
+        store = self.store()
+        repo = self.grant['repo']
+        identity = self.grant['provider_identity']
+        key = scheduler.task_key_for(repo, identity, number)
+        attempt = 'attempt-%d' % (len(store.attempts()) + 1)
+        request = dict(repo=repo, providerIdentity=identity,
+                       runtimeId='runtime-test', issue=number, poolId='pool',
+                       attemptId=attempt)
+        store.reserve(attempt_id=attempt, request=request, issue=number,
+                      task_key=key, pool_id='pool')
+        store.start(attempt)
+        if launched:
+            store.record_launch(attempt, {
+                'status': 'started',
+                'worktree': {'id': 'wt-%s' % attempt,
+                             'agentTerminalHandle': 'term-%s' % attempt}})
+        store.settle(attempt, 'Unconfirmed', reason='lost_receipt')
+        store.settle(attempt, 'Reconciling')
+        evidence = {'proof': 'audit'}
+        if retry_evidence:
+            evidence.update(retry_evidence)
+        store.settle(attempt, 'Cancelled', reason='operator_cancel',
+                     evidence=evidence, termination='exited',
+                     allow_auto_retry=allow_auto_retry)
+        return attempt
+
+    def gate_key(self, number):
+        return scheduler.task_key_for(self.grant['repo'],
+                                      self.grant['provider_identity'], number)
+
+    def test_retry_gate_first_attempt_is_eligible(self):
+        gate = self.store().retry_gate(self.gate_key(7))
+        self.assertEqual((gate['allowed'], gate['reason']), (True, 'no_prior_attempt'))
+
+    def test_retry_gate_denies_in_flight_and_unlicensed_terminal(self):
+        store = self.store()
+        pending = self.pending(1)
+        gate = store.retry_gate(self.gate_key(1))
+        self.assertEqual((gate['allowed'], gate['reason']),
+                         (False, 'attempt_in_flight'))
+        self.assertEqual(gate['prevAttemptId'], pending)
+        # Free the slot, then a terminal attempt without retry permission is
+        # an explicit exclusion.
+        store.settle(pending, 'Cancelled', reason='gone',
+                     evidence={'proof': 'audit'}, termination='exited',
+                     allow_auto_retry=True)
+        cancelled = self.terminal_attempt(2, allow_auto_retry=False)
+        gate = store.retry_gate(self.gate_key(2))
+        self.assertEqual((gate['allowed'], gate['reason']),
+                         (False, 'retry_not_allowed'))
+        self.assertEqual(gate['prevAttemptId'], cancelled)
+
+    def test_retry_gate_manual_takeover(self):
+        store = self.store()
+        attempt = self.pending(3)
+        store.settle(attempt, 'Blocked', reason='needs_operator')
+        store.takeover(attempt, reason='operator', process='exited')
+        gate = store.retry_gate(self.gate_key(3))
+        self.assertEqual((gate['allowed'], gate['reason']),
+                         (False, 'manual_takeover'))
+
+    def test_retry_gate_reconcile_required(self):
+        store = self.store()
+        unresolved = self.pending(4)
+        store.settle(unresolved, 'Cancelled', reason='gone',
+                     evidence={'proof': 'audit'}, termination='exited',
+                     allow_auto_retry=True)
+        # A generation still awaiting reconciliation is reconcile-only even
+        # though its attempt row already settled terminal.
+        with store._transaction(write=True) as connection:
+            connection.execute(
+                "UPDATE issue_generations SET send_status = 'pending_reconcile' "
+                'WHERE task_key = ?', (self.gate_key(4),))
+        gate = store.retry_gate(self.gate_key(4))
+        self.assertEqual((gate['allowed'], gate['reason']),
+                         (False, 'reconcile_required'))
+
+    def test_retry_gate_requires_process_and_workspace_proof_for_sent(self):
+        store = self.store()
+        attempt = self.terminal_attempt(5, retry_evidence=None)
+        gate = store.retry_gate(self.gate_key(5))
+        # termination='exited' proves the process; the workspace disposition
+        # is still missing, so only fresh evidence may satisfy the gate.
+        self.assertEqual((gate['allowed'], gate['reason']),
+                         (False, 'workspace_undisposed'))
+        store.record_retry_evidence(
+            attempt, workspace={'disposition': 'archived',
+                                'proof': 'worktree.list isArchived'})
+        gate = store.retry_gate(self.gate_key(5))
+        self.assertEqual((gate['allowed'], gate['reason']), (True, 'eligible'))
+        self.assertEqual(gate['generation'], 1)
+
+    def test_retry_gate_never_started_needs_no_disposition(self):
+        store = self.store()
+        repo = self.grant['repo']
+        identity = self.grant['provider_identity']
+        key = scheduler.task_key_for(repo, identity, 6)
+        attempt = 'attempt-%d' % (len(store.attempts()) + 1)
+        request = dict(repo=repo, providerIdentity=identity,
+                       runtimeId='runtime-test', issue=6, poolId='pool',
+                       attemptId=attempt)
+        store.reserve(attempt_id=attempt, request=request, issue=6,
+                      task_key=key, pool_id='pool')
+        store.start(attempt)
+        store.settle(attempt, 'Unconfirmed', reason='lost_receipt')
+        store.settle(attempt, 'Reconciling')
+        store.reconcile(attempt, {
+            'runtimeId': 'runtime-test', 'attemptId': attempt,
+            'process': {'state': 'never_started', 'proof': 'audit'}},
+            allow_auto_retry=True)
+        gate = store.retry_gate(key)
+        self.assertEqual((gate['allowed'], gate['reason']), (True, 'eligible'))
+
+    def test_record_retry_evidence_validation(self):
+        store = self.store()
+        attempt = self.terminal_attempt(8)
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'retry_evidence_invalid'):
+            store.record_retry_evidence(
+                attempt, workspace={'disposition': 'archived'})
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'retry_evidence_invalid'):
+            store.record_retry_evidence(
+                attempt, workspace={'disposition': 'deleted',
+                                    'proof': 'guess'})
+        live = self.pending(9)
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'retry_evidence_state_not_allowed'):
+            store.record_retry_evidence(
+                live, workspace={'disposition': 'removed', 'proof': 'audit'})
+
+    def test_retry_gate_denies_non_current_schema(self):
+        store = self.store()
+        self.terminal_attempt(
+            10, retry_evidence={
+                'workspace': {'disposition': 'archived', 'proof': 'wt archived'},
+                'process': {'state': 'exited', 'proof': 'handle closed'}})
+        key = self.gate_key(10)
+        self.assertEqual(store.retry_gate(key)['reason'], 'eligible')
+        # Simulate a store an older writer could still open: v2 rows keep
+        # their history but carry no generation/license tables.
+        import sqlite3 as _sqlite3
+        with _sqlite3.connect(store.path) as connection:
+            connection.execute('DROP TABLE issue_retries')
+            connection.execute('DROP TABLE issue_generations')
+            connection.execute(
+                "UPDATE meta SET value = '2' WHERE key = 'schemaVersion'")
+            connection.execute(
+                'ALTER TABLE attempts DROP COLUMN generation')
+        gate = store.retry_gate(key)
+        self.assertEqual((gate['allowed'], gate['reason']),
+                         (False, 'schema_not_current'))
+
+    def test_reserve_refuses_unresolved_generation_inside_transaction(self):
+        store = self.store()
+        attempt = self.pending(1)
+        # Release the claim artificially so the generation guard — not
+        # claim_held — is what refuses the next reserve.
+        with store._transaction(write=True) as connection:
+            connection.execute(
+                "UPDATE attempts SET claim = 'released', slot = 'released', "
+                "reservation = 'released' WHERE attempt_id = ?", (attempt,))
+            connection.execute(
+                "UPDATE issue_generations SET send_status = 'pending_reconcile' "
+                'WHERE task_key = ?', (self.gate_key(1),))
+        request = dict(repo=self.grant['repo'],
+                       providerIdentity=self.grant['provider_identity'],
+                       runtimeId='runtime-test', issue=1, poolId='pool',
+                       attemptId='attempt-2')
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'reconcile_required'):
+            store.reserve(attempt_id='attempt-2', request=request, issue=1,
+                          task_key=self.gate_key(1), pool_id='pool')
+        self.assertEqual(store.attempt('attempt-2'), None)
+
+    FULL_RETRY_EVIDENCE = {
+        'workspace': {'disposition': 'archived', 'proof': 'wt archived'},
+        'process': {'state': 'exited', 'proof': 'handle closed'}}
+
+    def retry_request(self, number, attempt_id):
+        return dict(repo=self.grant['repo'],
+                    providerIdentity=self.grant['provider_identity'],
+                    runtimeId='runtime-test', issue=number, poolId='pool',
+                    attemptId=attempt_id)
+
+    def test_retry_license_single_use_under_concurrent_reserve(self):
+        store = self.store()
+        previous = self.terminal_attempt(
+            20, retry_evidence=self.FULL_RETRY_EVIDENCE)
+        key = self.gate_key(20)
+        barrier = Barrier(4)
+
+        def reserve(number):
+            barrier.wait(timeout=5)
+            attempt_id = 'retry-%d' % number
+            try:
+                row = store.reserve(
+                    attempt_id=attempt_id,
+                    request=self.retry_request(20, attempt_id), issue=20,
+                    task_key=key, pool_id='pool')
+                return row['attemptId']
+            except scheduler.SchedulerError as error:
+                return error.code
+
+        with ThreadPoolExecutor(4) as workers:
+            results = list(workers.map(reserve, range(4)))
+        winners = [row for row in results if isinstance(row, str)
+                   and row.startswith('retry-')]
+        self.assertEqual(len(winners), 1)
+        self.assertTrue(all(row in ('claim_held', 'concurrency_full',
+                                    'reconcile_required', 'start_limit_reached')
+                            for row in results if row != winners[0]))
+        licenses = store.issue_retries(key)
+        self.assertEqual(len(licenses), 1)
+        self.assertEqual((licenses[0]['prevAttemptId'], licenses[0]['status']),
+                         (previous, 'claimed'))
+        # A duplicate start returns early and never re-consumes the license.
+        store.start(winners[0])
+        store.start(winners[0])
+        self.assertEqual(store.issue_retries(key)[0]['status'], 'consumed')
+        self.assertEqual(store.issue_retries(key)[0]['consumedAt'], self.at)
+
+    def test_post_start_never_sent_reconcile_releases_quota_once(self):
+        # Crash point 4a: SQLite start committed, the RPC was never sent.
+        store = self.store()
+        self.terminal_attempt(40, retry_evidence=self.FULL_RETRY_EVIDENCE)
+        key = self.gate_key(40)
+        attempt = 'attempt-40-retry'
+        store.reserve(attempt_id=attempt,
+                      request=self.retry_request(40, attempt), issue=40,
+                      task_key=key, pool_id='pool')
+        store.start(attempt)
+        self.assertEqual(store.issue_retries(key)[0]['status'], 'consumed')
+        # Reconcile proves never-started: terminal Cancelled, quota refunded
+        # exactly once, the consumed license is never released or re-claimed.
+        result = store.reconcile(attempt, {
+            'runtimeId': 'runtime-test', 'attemptId': attempt,
+            'process': {'state': 'never_started', 'proof': 'audit'}},
+            allow_auto_retry=True)
+        self.assertEqual(result['state'], 'Cancelled')
+        # A repeated reconcile is refused: settlement happens exactly once.
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'reconcile_state_not_allowed'):
+            store.reconcile(attempt, {
+                'runtimeId': 'runtime-test', 'attemptId': attempt,
+                'process': {'state': 'never_started', 'proof': 'audit'}},
+                allow_auto_retry=True)
+        row = store.attempt(attempt)
+        self.assertEqual((row['termination'], row['refunded']),
+                         ('never_started', True))
+        self.assertEqual(store.authorization()['startsUsed'], 1)
+        self.assertEqual([item['status'] for item in store.issue_retries(key)],
+                         ['consumed'])
+        # The next generation is eligible and claims a fresh license.
+        gate = store.retry_gate(key)
+        self.assertEqual(gate['reason'], 'eligible')
+        second = 'attempt-40-retry-2'
+        store.reserve(attempt_id=second,
+                      request=self.retry_request(40, second), issue=40,
+                      task_key=key, pool_id='pool')
+        self.assertEqual([item['status'] for item in store.issue_retries(key)],
+                         ['consumed', 'claimed'])
+
+    def test_post_start_sent_reconcile_is_terminal_and_read_only(self):
+        # Crash point 4b/5: the send happened; only read-only facts settle it.
+        store = self.store()
+        self.terminal_attempt(41, retry_evidence=self.FULL_RETRY_EVIDENCE)
+        key = self.gate_key(41)
+        attempt = 'attempt-41-retry'
+        store.reserve(attempt_id=attempt,
+                      request=self.retry_request(41, attempt), issue=41,
+                      task_key=key, pool_id='pool')
+        store.start(attempt)
+        store.record_launch(attempt, {
+            'status': 'started',
+            'worktree': {'id': 'wt-41', 'agentTerminalHandle': 'term-41'}})
+        facts = {'runtimeId': 'runtime-test', 'attemptId': attempt,
+                 'workspace': {'id': 'wt-41'},
+                 'terminal': {'handle': 'term-41', 'agentRunning': False,
+                              'exited': True},
+                 'process': {'state': 'exited', 'proof': 'audit'}}
+        result = store.reconcile(attempt, facts, allow_auto_retry=True)
+        self.assertEqual(result['state'], 'Cancelled')
+        row = store.attempt(attempt)
+        self.assertEqual((row['termination'], row['refunded']), ('exited', False))
+        self.assertEqual(store.authorization()['startsUsed'], 2)
+        self.assertEqual(store.issue_retries(key)[0]['status'], 'consumed')
+        # Occupancy released but the workspace disposition is still unproven:
+        # the gate denies until fresh evidence records archived/removed.
+        gate = store.retry_gate(key)
+        self.assertEqual(gate['reason'], 'workspace_undisposed')
+        store.record_retry_evidence(
+            attempt, workspace={'disposition': 'removed', 'proof': 'wt deleted'})
+        self.assertEqual(store.retry_gate(key)['reason'], 'eligible')
+        # A repeated reconcile of the same facts is refused, never re-settled.
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'reconcile_state_not_allowed'):
+            store.reconcile(attempt, facts, allow_auto_retry=True)
+
+    def test_unversioned_attempt_disables_new_generation_retry(self):
+        # An attempts row without a generation can only come from a pre-v3
+        # writer; new-generation retry stays off while it cannot be excluded.
+        store = self.store()
+        self.terminal_attempt(42, retry_evidence=self.FULL_RETRY_EVIDENCE)
+        key = self.gate_key(42)
+        self.assertEqual(store.retry_gate(key)['reason'], 'eligible')
+        with store._transaction(write=True) as connection:
+            connection.execute(
+                'UPDATE attempts SET generation = NULL WHERE task_key = ?',
+                (key,))
+        self.assertEqual(store.retry_gate(key)['reason'], 'unversioned_attempt')
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'unversioned_attempt'):
+            store.reserve(attempt_id='attempt-42-old-writer',
+                          request=self.retry_request(42, 'attempt-42-old-writer'),
+                          issue=42, task_key=key, pool_id='pool')
+
+    def test_terminal_settle_closes_generation_and_merges_evidence(self):
+        store = self.store()
+        attempt = self.terminal_attempt(
+            11, retry_evidence={
+                'workspace': {'disposition': 'removed', 'proof': 'wt deleted'},
+                'process': {'state': 'exited', 'proof': 'handle closed'}})
+        row = store.attempt(attempt)
+        self.assertEqual(row['state'], 'Cancelled')
+        evidence = row['worktree']['retryEvidence']
+        self.assertEqual(evidence['workspace']['disposition'], 'removed')
+        self.assertEqual(evidence['process']['state'], 'exited')
+        generation = store.issue_generation(self.gate_key(11))
+        self.assertEqual(generation['sendStatus'], 'reconciled')
+
 
 class DependencyBackfillTests(LifecycleCase):
     """#473: cold-start seeding of dependency-states.json from local ledger
@@ -1787,7 +2122,7 @@ class PoolConcurrencyTests(LifecycleCase):
                 else:
                     for _ in range(2):
                         migrated = scheduler.open_store(root, clock=lambda: NOW)
-                        self.assertEqual(migrated.status()['schemaVersion'], 2)
+                        self.assertEqual(migrated.status()['schemaVersion'], 3)
                         self.assertEqual(migrated.attempt('a'), source.attempt('a'))
                         self.assertEqual(migrated.authorization(), source.authorization())
                         self.assertEqual(migrated.events(), source.events())

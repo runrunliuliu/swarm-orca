@@ -64,6 +64,13 @@ def receipt(agent='pi', handle='term-agent-1'):
         'agentTerminalHandle': handle}}
 
 
+def attempt_dir(root, params):
+    """Per-attemptId immutable evidence directory (issue #565)."""
+    ref = lifecycle.attempt_ref(params)
+    return (Path(root) / 'ledger' / 'tasks' / ref['taskKey']
+            / 'attempts' / ref['attemptId'])
+
+
 def recommendation_decision():
     row = dict(candidateId='a', eligible=True, agent='pi', profile='default',
                modelId='model', poolId='pool')
@@ -134,8 +141,9 @@ class AutoEvolvePolicyTests(unittest.TestCase):
                     ('agent.quota.recommend', {'mode': 'auto', 'clientMutationId': params['clientMutationId']}),
                     ('worktree.create', dict(params, launchSource='auto_evolve')),
                     ('agent.quota.launchOutcome', {'terminalHandle': 'term-agent-1'})])
-                path = rpc.intent_path(a.state_dir, a.runtime_id, params)
-                self.assertEqual(json.loads(path.with_suffix('.identity.json').read_text()), outcome)
+                self.assertEqual(json.loads(
+                    (attempt_dir(a.state_dir, params) / 'identity.json')
+                    .read_text()), outcome)
 
     def test_unknown_and_other_mutation_methods_denied(self):
         for method in ('terminal.create', 'terminal.send', 'repo.update', 'github.updateIssue', 'bogus'):
@@ -193,16 +201,19 @@ class AutoEvolvePolicyTests(unittest.TestCase):
     def test_intent_precedes_send_and_duplicate_refused(self):
         with tempfile.TemporaryDirectory() as folder:
             a, params = args(Path(folder), True), request()
-            path = rpc.intent_path(a.state_dir, a.runtime_id, params)
+            directory = attempt_dir(a.state_dir, params)
 
             def transport(*unused):
-                self.assertEqual(json.loads(path.read_text())['params'], params)
-                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                intent = json.loads((directory / 'intent.json').read_text())
+                self.assertEqual(intent['params'], params)
+                self.assertEqual(intent['attemptId'], params['clientMutationId'])
+                self.assertEqual((directory / 'intent.json').stat().st_mode & 0o777,
+                                 0o600)
                 return receipt()
 
             send = Mock(side_effect=transport)
             rpc.invoke(a, params, send)
-            self.assertTrue(path.with_suffix('.response.json').exists())
+            self.assertTrue((directory / 'response.json').exists())
             params['clientMutationId'] = 'new-key-does-not-bypass'
             a.runtime_id = 'restarted-runtime'
             second = rpc.invoke(a, params, send)
@@ -240,6 +251,37 @@ class AutoEvolvePolicyTests(unittest.TestCase):
                 with self.assertRaisesRegex(RpcError, 'ledger_unavailable'):
                     rpc.invoke(a, request(), send)
             send.assert_not_called()
+
+    def test_scheduler_terminal_without_retry_refuses_parallel_send(self):
+        import auto_evolve_scheduler as scheduler_mod
+        import sqlite3
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'intents'
+            root.mkdir(mode=0o700)
+            identity = request()['linkedTaskSourceContext']['providerIdentity']
+            store = scheduler_mod.open_store(root, clock=lambda: 1000)
+            store.authorize(repo='id:repo-test', provider_identity=identity,
+                            runtime_id='runtime-test', deadline_at=10_000_000)
+            key = lifecycle.task_key('id:repo-test', identity, 123)
+            sched_request = dict(repo='id:repo-test', providerIdentity=identity,
+                                 runtimeId='runtime-test', issue=123,
+                                 poolId='pool', attemptId='sched-old')
+            store.reserve(attempt_id='sched-old', request=sched_request,
+                          issue=123, task_key=key, pool_id='pool')
+            store.start('sched-old')
+            store.settle('sched-old', 'Unconfirmed', reason='lost_receipt')
+            store.settle('sched-old', 'Reconciling')
+            store.settle('sched-old', 'Cancelled', reason='gone',
+                         evidence={'proof': 'audit'}, termination='exited')
+            ref = lifecycle.attempt_ref(request())
+            with self.assertRaisesRegex(RpcError, 'retry_not_allowed'):
+                rpc._refuse_active_scheduler_generation(root, ref)
+            # Retry permission on the same terminal row lifts the refusal.
+            with sqlite3.connect(store.path) as connection:
+                connection.execute(
+                    'UPDATE attempts SET allow_auto_retry = 1 '
+                    "WHERE attempt_id = 'sched-old'")
+            rpc._refuse_active_scheduler_generation(root, ref)
 
     def test_agent_not_started_is_recorded_as_unconfirmed(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -370,8 +412,9 @@ class AutoEvolvePolicyTests(unittest.TestCase):
             self.assertEqual(send.call_count, 3)
             self.assertEqual(sleeps, [2, 2])
             # Only the terminal verdict is recorded; pending polls leave no trace.
-            path = rpc.intent_path(a.state_dir, a.runtime_id, params)
-            self.assertEqual(json.loads(path.with_suffix('.identity.json').read_text()), verified)
+            self.assertEqual(json.loads(
+                (attempt_dir(a.state_dir, params) / 'identity.json')
+                .read_text()), verified)
             self.assertEqual(attempt()['state'], 'Running')
 
     def test_pending_then_mismatch_fails_once_without_more_polling(self):
@@ -407,7 +450,8 @@ class AutoEvolvePolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             a = args(Path(folder), True)
             send = Mock()
-            with patch.object(rpc, 'record_exclusive', side_effect=OSError('fixture fsync failure')):
+            with patch.object(lifecycle, '_write_new',
+                              side_effect=OSError('fixture fsync failure')):
                 with self.assertRaises(OSError):
                     rpc.invoke(a, request(), send)
             send.assert_not_called()
@@ -416,6 +460,7 @@ class AutoEvolvePolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             a = args(Path(folder) / 'new-parent' / 'new-child', True)
             root = Path(a.state_dir).resolve()
+            params = request()
             events = []
 
             def transport(*unused):
@@ -423,10 +468,10 @@ class AutoEvolvePolicyTests(unittest.TestCase):
                 return receipt()
 
             with patch.object(rpc, 'sync_directory', side_effect=lambda p: events.append(('sync', p))):
-                rpc.invoke(a, request(), transport)
+                rpc.invoke(a, params, transport)
             before_send = events[:events.index(('send', None))]
-            self.assertEqual(before_send, [('sync', p) for p in (root, *root.parents, root)])
-            self.assertEqual(events[-1], ('sync', root))  # response directory entry
+            self.assertEqual(before_send, [('sync', p) for p in (root, *root.parents)])
+            self.assertTrue((attempt_dir(a.state_dir, params) / 'response.json').exists())
 
     def test_parent_sync_failure_blocks_even_if_directory_already_exists(self):
         for exists in (False, True):
@@ -493,16 +538,17 @@ class AutoEvolvePolicyTests(unittest.TestCase):
             send = Mock(side_effect=TimeoutError('fixture timeout'))
             with self.assertRaises(TimeoutError):
                 rpc.invoke(a, params, send)
-            path = rpc.intent_path(a.state_dir, a.runtime_id, params)
-            self.assertTrue(path.exists())
-            self.assertFalse(path.with_suffix('.response.json').exists())
+            directory = attempt_dir(a.state_dir, params)
+            self.assertTrue((directory / 'intent.json').exists())
+            self.assertFalse((directory / 'response.json').exists())
             ref = lifecycle.attempt_ref(params)
             attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
             self.assertEqual(attempt['state'], 'Unconfirmed')
             self.assertEqual(attempt['failure']['code'], 'launch_outcome_unknown')
             self.assertEqual(attempt['occupancy']['issueClaim'], 'held')
-            with self.assertRaises(FileExistsError):
-                rpc.invoke(a, params, send)
+            second = rpc.invoke(a, params, send)
+            self.assertEqual(second['mode'], 'preview')
+            self.assertEqual(second['reason'], 'active_claim_held')
             send.assert_called_once()
 
     def test_native_failure_is_recorded_not_retried(self):
@@ -511,8 +557,9 @@ class AutoEvolvePolicyTests(unittest.TestCase):
             failure = {'ok': False, 'error': {'code': 'access_denied'}}
             send = Mock(return_value=failure)
             self.assertEqual(rpc.invoke(a, params, send), failure)
-            path = rpc.intent_path(a.state_dir, a.runtime_id, params)
-            self.assertEqual(json.loads(path.with_suffix('.response.json').read_text()), failure)
+            self.assertEqual(json.loads(
+                (attempt_dir(a.state_dir, params) / 'response.json')
+                .read_text()), failure)
             ref = lifecycle.attempt_ref(params)
             attempt = lifecycle.read_attempts(Path(a.state_dir), ref['taskKey'])[0]
             self.assertEqual(attempt['state'], 'Unconfirmed')
@@ -530,9 +577,10 @@ class AutoEvolvePolicyTests(unittest.TestCase):
             def attempt():
                 barrier.wait()
                 try:
-                    rpc.invoke(a, copy.deepcopy(params), send)
-                    outcomes.append('sent')
-                except FileExistsError:
+                    result = rpc.invoke(a, copy.deepcopy(params), send)
+                    outcomes.append('sent' if result.get('sent') is not False
+                                    and result.get('mode') != 'preview' else 'blocked')
+                except (FileExistsError, rpc.RpcError):
                     outcomes.append('blocked')
 
             threads = [threading.Thread(target=attempt) for _ in range(2)]
@@ -1021,7 +1069,7 @@ class AutoEvolveAgentReceiptTests(unittest.TestCase):
             rpc.invoke(a, params, send)
         except rpc.AgentNotStarted as caught:
             error = caught
-        return error, rpc.intent_path(a.state_dir, a.runtime_id, params), send
+        return error, attempt_dir(a.state_dir, params), send
 
     def test_started_agent_receipt_is_accepted(self):
         for handle_field in ('agentTerminalHandle', 'startupTerminal'):
@@ -1032,7 +1080,7 @@ class AutoEvolveAgentReceiptTests(unittest.TestCase):
                 error, intent, send = self.run_create(response)
                 self.assertIsNone(error)
                 send.assert_called_once()
-                self.assertTrue(intent.with_suffix('.response.json').exists())
+                self.assertTrue((intent / 'response.json').exists())
 
     def test_missing_handle_is_agent_not_started(self):
         response = receipt()
@@ -1042,15 +1090,15 @@ class AutoEvolveAgentReceiptTests(unittest.TestCase):
         self.assertIsInstance(error, rpc.AgentNotStarted)
         self.assertIn('no_agent_terminal_handle', str(error))
         send.assert_called_once()  # judged, not retried
-        self.assertTrue(intent.exists())
-        self.assertTrue(intent.with_suffix('.response.json').exists())
+        self.assertTrue((intent / 'intent.json').exists())
+        self.assertTrue((intent / 'response.json').exists())
 
     def test_receipt_for_another_agent_is_agent_not_started(self):
         error, intent, send = self.run_create(receipt(agent='codex'))
         self.assertIsInstance(error, rpc.AgentNotStarted)
         self.assertIn('agent_identity_mismatch', str(error))
         send.assert_called_once()
-        self.assertTrue(intent.with_suffix('.response.json').exists())
+        self.assertTrue((intent / 'response.json').exists())
 
     def test_unverifiable_agent_identity_is_agent_not_started(self):
         response = receipt()
@@ -1576,9 +1624,14 @@ class AutoEvolveDeliveryAssertionTests(unittest.TestCase):
             # has the same neighbour it has in production (invoke itself is patched below).
             root = Path(folder.name) / 'intents'
             root.mkdir(parents=True, exist_ok=True)
-            path = rpc.intent_path(root, 'runtime-test', request())
-            rpc.record_exclusive(path, {'state': 'intent_outcome_unknown'})
-            rpc.record_exclusive(path.with_suffix('.response.json'), receipt())
+            seeded = request()
+            ref = lifecycle.attempt_ref(seeded)
+            ledger = rpc.lifecycle_module()
+            ledger.reserve(root, ref, ledger.task_record(seeded),
+                           {'origin': 'manual', 'runtimeId': 'runtime-test'})
+            ledger.record_attempt_evidence(root, ref, 'intent',
+                                           {'state': 'intent_outcome_unknown'})
+            ledger.record_attempt_evidence(root, ref, 'response', receipt())
         stdout, stderr = io.StringIO(), io.StringIO()
         patches = [patch.object(sys, 'argv', argv), patch.object(sys, 'stdout', stdout),
                    patch.object(sys, 'stderr', stderr),
@@ -1615,11 +1668,11 @@ class AutoEvolveDeliveryAssertionTests(unittest.TestCase):
         output = json.loads(stderr)
         self.assertEqual(output['error']['code'], 'launch_unconfirmed')
         self.assertEqual(output['error']['details'], verdict)
-        # The verdict is retained next to the intent it judged; nothing is resent or cleaned up.
-        path = rpc.intent_path(folder / 'intents', 'runtime-test', request())
-        self.assertTrue(path.exists())
-        self.assertTrue(path.with_suffix('.response.json').exists())
-        self.assertEqual(json.loads(path.with_suffix('.delivery.json').read_text()), verdict)
+        # The verdict is retained next to the attempt it judged; nothing is resent or cleaned up.
+        directory = attempt_dir(folder / 'intents', request())
+        self.assertTrue((directory / 'intent.json').exists())
+        self.assertTrue((directory / 'response.json').exists())
+        self.assertEqual(json.loads((directory / 'delivery.json').read_text()), verdict)
 
     def test_read_methods_and_preview_skip_the_delivery_observation(self):
         for method, execute in (('status.get', True), ('worktree.create', False)):

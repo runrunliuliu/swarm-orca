@@ -898,8 +898,62 @@ class Round:
                 evidence['startupFollowup'] = facts['startupFollowup']
             ledger.transition(self.root, ref, result['state'], reason=result['lastReason'],
                               evidence=evidence)
+        if result['state'] in ledger.TERMINAL_STATES:
+            # The scheduler row is authoritative: mirror its terminal verdict
+            # (with the same retry permission) into the ledger so the next
+            # generation's reserve sees the released claim, not a stuck
+            # Reconciling mirror (issue #565).
+            self._mirror_ledger_terminal(
+                ref, self.store.attempt(aid) or {}, result['state'], at=self.clock())
         if result['state'] in ('Running', 'Validating'):
             self._settle_completion(row, attempt, facts)
+
+    def _mirror_ledger_terminal(self, ref, sched, to, *, at):
+        """Mirror the scheduler's terminal verdict into the ledger attempt.
+
+        The scheduler row is authoritative for occupancy and retry permission,
+        so its ``allowAutoRetry``/``termination`` ride the same transition.
+        Every hop must be a legal ledger edge; an attempt whose ledger mirror
+        cannot reach the verdict (e.g. Validating has no Cancelled edge) is
+        left for the next reconcile round rather than forced.
+        """
+        allow = sched.get('allowAutoRetry')
+        termination = sched.get('termination')
+        reason = sched.get('lastReason') or 'scheduler_terminal'
+        try:
+            state = ledger.attempt_state(self.root, ref)
+            if state in ledger.TERMINAL_STATES:
+                return
+            if state == 'Starting':
+                ledger.mark_unconfirmed(self.root, ref, 'launch_outcome_unknown',
+                                        at=at)
+                state = 'Unconfirmed'
+            if state == 'Unconfirmed':
+                ledger.transition(self.root, ref, 'Reconciling',
+                                  reason='reconcile_started', at=at)
+                state = 'Reconciling'
+            if to == 'Failed' and state == 'Reconciling':
+                # Failed has no direct Reconciling edge; resume through Running,
+                # the same hop the completion settle takes.
+                ledger.transition(self.root, ref, 'Running',
+                                  reason='reconcile_resumed',
+                                  evidence={'source': 'original attempt'}, at=at)
+                state = 'Running'
+            if to == 'Cancelled':
+                ledger.transition(
+                    self.root, ref, 'Cancelled', reason=reason,
+                    evidence={'proof': 'scheduler_settlement:%s' % (termination or to)},
+                    termination=termination, allow_auto_retry=allow, at=at)
+            elif to == 'Failed':
+                ledger.transition(self.root, ref, 'Failed', reason=reason,
+                                  allow_auto_retry=allow, at=at)
+            elif to == 'ManualTakeover':
+                ledger.transition(self.root, ref, 'ManualTakeover',
+                                  reason=reason, at=at)
+        except (ledger.LifecycleError, OSError, ValueError):
+            # A mirror that cannot legally reach the verdict stays for the
+            # next round; it is never evidence for a different outcome.
+            pass
 
     @staticmethod
     def _terminal_gone(facts):
@@ -1397,8 +1451,32 @@ class Round:
             request['settle'] = {
                 'archiveDir': str(Path(config['archiveDir']) / self.params['name']),
                 'baseBranch': self.baseline['sha']}
-            path = rpc.intent_path(self.root, request['runtimeId'], self.params)
-            rpc.require(not path.exists(), 'intent_exists')
+            # Legacy per-issue intent files are read-only evidence (issue
+            # #565): a new attempt may proceed only when the bound attempt is
+            # ledger-terminal with retry permission; a terminal denial is an
+            # explicit exclusion and anything unreadable or still live is
+            # reconcile-only, never a silent retry.
+            legacy = ledger.legacy_intent_state(self.root, self.params)
+            if legacy.get('state') != 'absent' and legacy.get('retryable') is not True:
+                sched_bound = legacy.get('schedulerState') is not None
+                if (legacy.get('excluded') or not sched_bound):
+                    # Explicit exclusion, unreadable/corrupt evidence, or a
+                    # scheduler-absent attempt whose workspace disposition can
+                    # never be proven: reconcile-only, never a silent retry.
+                    raise scheduler.SchedulerError(
+                        legacy.get('excludedReason') or 'intent_reconcile_required')
+                # Scheduler-bound but disposition not yet proven: the
+                # generation gate below re-derives the verdict and may satisfy
+                # it with fresh read-only observations.
+            # The generation/retry gate is read-only here: it decides whether
+            # this candidate may reserve at all, and missing disposition or
+            # process proofs are satisfied only by fresh host observations.
+            gate = self.store.retry_gate(request['taskKey'])
+            if not gate['allowed'] and gate['reason'] in (
+                    'workspace_undisposed', 'process_not_terminated'):
+                self._probe_retry_evidence(gate)
+                gate = self.store.retry_gate(gate['taskKey'])
+            rpc.require(gate['allowed'], gate['reason'])
             tier = task_tier_decision(frozen, config)
             admission_tier = tier
             if request.get('launchMode') == 'mentored':
@@ -1456,11 +1534,54 @@ class Round:
                 'deadlineAt': auth.get('deadlineAt')}
         return self.admission['snapshot']
 
-    def launch(self, request):
+    def _probe_retry_evidence(self, gate):
+        """Satisfy missing retry proofs with fresh read-only observations.
+
+        Only host-attested facts are recorded: a workspace row observed
+        ``isArchived`` inside a complete listing, or ``isRunningAgent is
+        False`` on the recorded terminal. A gone handle, an absent workspace
+        row, a timeout or a cancel request records nothing and the gate stays
+        denied (issue #565).
+        """
+        prev = self.store.attempt(gate.get('prevAttemptId'))
+        worktree = (prev or {}).get('worktree') or {}
+        wid = worktree.get('id')
+        handle = worktree.get('agentTerminalHandle')
+        repo = (prev or {}).get('repo')
+        workspace = process = None
+        if isinstance(wid, str) and wid and isinstance(repo, str) and repo:
+            try:
+                listing = self.read('worktree.list', {
+                    'repo': repo, 'limit': self.args.worktree_limit,
+                    'includeArchived': True})
+                if complete(listing):
+                    match = next((tree for tree in listing.get('worktrees') or []
+                                  if isinstance(tree, dict)
+                                  and tree.get('id') == wid), None)
+                    if isinstance(match, dict) and match.get('isArchived') is True:
+                        workspace = {'disposition': 'archived',
+                                     'proof': 'worktree.list isArchived'}
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        if isinstance(handle, str) and handle:
+            try:
+                status = rpc.read_agent_status(self.args, handle, self.transport)
+                if status.get('isRunningAgent') is False:
+                    process = {'state': 'exited',
+                               'proof': 'terminal.agentStatus isRunningAgent=false'}
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        if workspace is None and process is None:
+            return
+        self.store.record_retry_evidence(gate['prevAttemptId'],
+                                         workspace=workspace, process=process,
+                                         at=self.clock())
+
+    def _create_args(self, request):
         mentored = request.get('launchMode') == 'mentored' \
             and isinstance(request.get('mentor'), dict)
         mentor_candidate = request.get('mentor') if isinstance(request.get('mentor'), dict) else {}
-        args = Namespace(**{**vars(self.args), 'method': 'worktree.create', 'timeout': 600,
+        return Namespace(**{**vars(self.args), 'method': 'worktree.create', 'timeout': 600,
                             'auto_refill': True,
                             'launch_mode': request.get('launchMode') or 'single',
                             'worker_pool': request.get('workerPool') or request.get('poolId'),
@@ -1473,8 +1594,38 @@ class Round:
                             or mentor_candidate.get('agent'),
                             'authorization_version': request['authorizationVersion'],
                             'archive_dir': (request.get('settle') or {}).get('archiveDir')})
+
+    def commit_request(self, request, *, auth, recommended, attempt_id,
+                       pool_snapshot):
+        """Ledger reserve + immutable per-attempt intent, pre-start commit.
+
+        Runs between the scheduler's SQLite ``reserve`` and ``start`` so a
+        crash anywhere leaves either a provably-unsent Reserved row or a
+        Starting row that reconciliation owns.
+        """
+        args = self._create_args(request)
+        try:
+            refused = rpc.commit_attempt(args, self.params, self.admission,
+                                         baseline=self.baseline)
+        except ledger.LifecycleError as error:
+            raise scheduler.SchedulerError(error.code, error.detail) from error
+        except rpc.RpcError as error:
+            raise scheduler.SchedulerError(str(error),
+                                           getattr(error, 'details', None)) from error
+        if refused is not None:
+            raise scheduler.SchedulerError(
+                refused.get('reason') or 'commit_refused', refused.get('detail'))
+
+    def _attempt_evidence(self, name, value):
+        ref = ledger.attempt_ref(self.params)
+        return ledger.record_attempt_evidence(self.root, ref, name, value)
+
+    def launch(self, request):
+        mentored = request.get('launchMode') == 'mentored' \
+            and isinstance(request.get('mentor'), dict)
+        args = self._create_args(request)
         params = self.params
-        path = rpc.intent_path(self.root, args.runtime_id, params)
+        ref = ledger.attempt_ref(params)
         response = {}
         delivery = None
 
@@ -1491,7 +1642,7 @@ class Round:
 
         try:
             response = rpc._send_create(args, params, guarded, self.admission,
-                                        baseline=self.baseline)
+                                        baseline=self.baseline, committed=True)
             rpc.require(response.get('ok') is True, response.get('reason', 'workspace_create_failed'))
             delivery = rpc.confirm_delivery(args, params, response, self.transport,
                                             self.monotonic, self.sleep)
@@ -1516,9 +1667,10 @@ class Round:
                 str(error) if isinstance(error, RpcError) else 'launch_outcome_unknown')
             rpc.mark_unconfirmed(args, params, reason)
             if isinstance(error, rpc.LaunchUnconfirmed):
-                rpc.record_evidence(path.with_suffix('.delivery.json'), error.details)
+                self._attempt_evidence('delivery', error.details)
             if isinstance(error, (rpc.AgentNotStarted, rpc.LaunchReceiptMismatch)):
-                response = json.loads(path.with_suffix('.response.json').read_text())
+                recorded = ledger.read_attempt_evidence(self.root, ref, 'response')
+                response = recorded if isinstance(recorded, dict) else {}
             result = response.get('result') or {}
             if isinstance(result, dict):
                 self._bind_launch_turn(result, agent=request.get('agent'))
@@ -1865,7 +2017,8 @@ class Round:
                 )
         elif self.store:
             result = self.store.tick(self.collect, facts=self.reconcile, prepare=self.prepare,
-                                     launch=self.launch, runtime_id=self.args.runtime_id,
+                                     launch=self.launch, commit=self.commit_request,
+                                     runtime_id=self.args.runtime_id,
                                      reconciliation=self.report['reconciliation'])
             status = self.store.status()
             self.report.update(result=result, stops=status['stops'], occupancy=status['occupancy'])

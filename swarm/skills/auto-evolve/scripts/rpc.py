@@ -11,10 +11,12 @@ verdict is written before it is reported. This does not implement approval,
 global locking or a background scheduler.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -382,6 +384,152 @@ def record_exclusive(path, value):
     sync_directory(path.parent)
 
 
+def _enrich_params(params, admission):
+    """The launch-source/candidate fields both the intent and the send carry."""
+    if not admission:
+        return params
+    enriched = {**params, 'launchSource': 'auto_evolve'}
+    if admission.get('explicit'):
+        enriched['autoEvolveCandidate'] = admission['candidate']
+    return enriched
+
+
+def _acquire_scheduler_writer(root):
+    """The shared writer lease a standalone --execute must hold while it commits."""
+    directory = Path(root) / 'scheduler'
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(directory / 'writer.lock',
+                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as error:
+        os.close(fd)
+        raise RpcError('writer_busy') from error
+    return fd
+
+
+def _refuse_active_scheduler_generation(root, ref):
+    """A live scheduler claim or unresolved generation bars a parallel send.
+
+    The ledger claim is still the cross-writer mutex; this read-only check keeps
+    a standalone execute from racing a scheduler generation it cannot see.
+    """
+    database = Path(root) / 'scheduler' / 'state.sqlite3'
+    if not database.exists():
+        return
+    ledger = lifecycle_module()
+    try:
+        connection = sqlite3.connect(database.as_uri() + '?mode=ro', uri=True,
+                                     timeout=2.0)
+    except sqlite3.Error as error:
+        raise RpcError('scheduler_state_unreadable') from error
+    try:
+        tables = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if 'attempts' in tables:
+            row = connection.execute(
+                "SELECT attempt_id FROM attempts WHERE task_key = ? "
+                "AND claim IN ('held', 'manual') LIMIT 1",
+                (ref['taskKey'],)).fetchone()
+            if row is not None:
+                raise RpcError('active_claim_held', row[0])
+        if 'issue_generations' in tables:
+            row = connection.execute(
+                'SELECT send_status FROM issue_generations WHERE task_key = ?',
+                (ref['taskKey'],)).fetchone()
+            if row is not None and row[0] in ('reserved', 'started',
+                                              'pending_reconcile'):
+                raise RpcError('generation_unresolved', row[0])
+        # A terminal scheduler attempt without retry permission is an
+        # explicit exclusion, not a license for a parallel manual send.
+        if 'attempts' in tables and 'allow_auto_retry' in {
+                item[1] for item in connection.execute(
+                    'PRAGMA table_info(attempts)')}:
+            row = connection.execute(
+                'SELECT state, allow_auto_retry FROM attempts '
+                'WHERE task_key = ? ORDER BY rowid DESC LIMIT 1',
+                (ref['taskKey'],)).fetchone()
+            if (row is not None and row[0] in ledger.TERMINAL_STATES
+                    and not row[1]):
+                raise RpcError('retry_not_allowed', row[0])
+    except sqlite3.Error as error:
+        raise RpcError('scheduler_state_unreadable') from error
+    finally:
+        connection.close()
+
+
+def commit_attempt(args, params, admission, *, baseline=None, prepared=False):
+    """Ledger reserve plus the immutable per-attempt intent.
+
+    Ordering contract (issue #565): the scheduler reserves in SQLite first,
+    then calls this, then commits ``start()``; standalone ``--execute`` calls
+    it under the same writer lease. The intent is keyed by attemptId, so a new
+    attempt never collides with the read-only legacy per-issue files.
+    Returns the active-claim refusal dict, or None on success.
+    """
+    require(args.execute and args.method == 'worktree.create', 'execute_required')
+    validate(args.method, params)
+    require(baseline is None or baseline['sha'] == params['baseBranch'],
+            'baseline_sha_mismatch')
+    require(args.state_dir and Path(args.state_dir).is_absolute(),
+            'absolute_state_dir_required')
+    archive_dir = _validate_archive_dir(getattr(args, 'archive_dir', None))
+    root = Path(args.state_dir).resolve()
+    ledger = lifecycle_module()
+    refill = getattr(args, 'auto_refill', False)
+    if refill:
+        require(admission is not None, 'refill_admission_required')
+    else:
+        # A manual launch has no admission at all unless it named a candidate,
+        # and that admission is always explicit; anything else would let a
+        # request create a bare startupAgent workspace beside a candidate.
+        require(admission is None or admission.get('explicit') is True,
+                'refill_admission_required')
+    if 'autoEvolveCandidate' in params:
+        require(admission and admission.get('explicit')
+                and admission['candidate'] == params['autoEvolveCandidate'],
+                'explicit_candidate_mismatch')
+    params = _enrich_params(params, admission)
+    if not prepared:
+        prepare_state_directory(root)
+    ref = ledger.attempt_ref(params)
+    task = ledger.task_record(params, authorization=lifecycle_authorization(args),
+                              baseline=baseline)
+    launch_metadata = lifecycle_launch_metadata(args, admission)
+    try:
+        ledger.reserve(root, ref, task, {
+            'origin': 'auto_refill' if refill else 'manual',
+            'runtimeId': args.runtime_id,
+            'recommendation': admission['candidate'] if admission else None,
+            'explicitCandidate': bool(admission and admission.get('explicit')),
+            'taskTier': admission.get('taskTier') if admission else None,
+            'admissionTaskTier': (admission.get('admissionTaskTier')
+                                  if admission else None),
+            'quotaOpening': admission['snapshot'] if admission else None,
+            **launch_metadata},
+            archive_dir=archive_dir)
+    except ledger.LifecycleError as error:
+        if error.code in ('claim_held', 'manual_hold'):
+            return {'mode': 'preview', 'sent': False, 'reason': 'active_claim_held',
+                    'detail': {'code': error.code, 'holder': error.detail}}
+        raise
+    if admission and isinstance(admission.get('snapshot'), dict):
+        ledger.record_snapshot(root, ref, 'opening', admission['snapshot'])
+    intent = {'state': 'intent_outcome_unknown', 'runtimeId': args.runtime_id,
+              'method': args.method, 'params': params,
+              'attemptId': ref['attemptId'], 'taskKey': ref['taskKey']}
+    if admission:
+        intent['recommendation'] = admission['candidate']
+        if admission.get('taskTier'):
+            intent['taskTier'] = admission['taskTier']
+        if admission.get('admissionTaskTier'):
+            intent['admissionTaskTier'] = admission['admissionTaskTier']
+    # The intent is the durable "about to send" marker for this attemptId,
+    # written after the ledger reservation and before any Starting/send.
+    ledger.record_attempt_evidence(root, ref, 'intent', intent)
+    return None
+
+
 def _pool_snapshot_of(decision, pool_id):
     snapshots = decision.get('poolSnapshots')
     snapshot = snapshots.get(pool_id) if isinstance(snapshots, dict) else None
@@ -587,77 +735,86 @@ def invoke(args, params, transport=call):
     return _send_create(args, params, transport, admission)
 
 
-def _send_create(args, params, transport, admission, *, baseline=None):
-    """Commit a validated create after invoke or the single-tick admission check."""
+def _send_create(args, params, transport, admission, *, baseline=None,
+                 committed=False):
+    """Commit a validated create after invoke or the single-tick admission check.
+
+    ``committed=True`` means the scheduler already ran ``commit_attempt``
+    between its SQLite reserve and start; this call then only performs the
+    ledger Starting transition and the send. Standalone ``--execute`` takes
+    the shared writer lease and commits here instead.
+    """
     require(args.execute and args.method == 'worktree.create', 'execute_required')
     validate(args.method, params)
     require(baseline is None or baseline['sha'] == params['baseBranch'], 'baseline_sha_mismatch')
     require(args.state_dir and Path(args.state_dir).is_absolute(), 'absolute_state_dir_required')
-    archive_dir = _validate_archive_dir(getattr(args, 'archive_dir', None))
     root = Path(args.state_dir).resolve()
     ledger = lifecycle_module()
-    refill = getattr(args, 'auto_refill', False)
-    if refill:
-        require(admission is not None, 'refill_admission_required')
-    else:
-        # A manual launch has no admission at all unless it named a candidate,
-        # and that admission is always explicit; anything else would let a
-        # request create a bare startupAgent workspace beside a candidate.
-        require(admission is None or admission.get('explicit') is True,
-                'refill_admission_required')
-    if 'autoEvolveCandidate' in params:
-        require(admission and admission.get('explicit')
-                and admission['candidate'] == params['autoEvolveCandidate'],
-                'explicit_candidate_mismatch')
-    if admission:
-        params = {**params, 'launchSource': 'auto_evolve'}
-        if admission.get('explicit'):
-            params['autoEvolveCandidate'] = admission['candidate']
-    prepare_state_directory(root)
+    raw_params = params
+    params = _enrich_params(params, admission)
     ref = ledger.attempt_ref(params)
-    task = ledger.task_record(params, authorization=lifecycle_authorization(args),
-                              baseline=baseline)
+    writer_fd = None
+    if not committed:
+        prepare_state_directory(root)
+        writer_fd = _acquire_scheduler_writer(root)
+    try:
+        if not committed:
+            # Legacy per-issue intent files are read-only evidence: an
+            # unreadable, corrupt or still-live binding is reconcile-only and
+            # a standalone execute must not bypass it (issue #565).
+            legacy = ledger.legacy_intent_state(root, raw_params)
+            require(legacy.get('state') == 'absent'
+                    or legacy.get('retryable') is True,
+                    legacy.get('excludedReason') or 'intent_reconcile_required')
+            refused = commit_attempt(args, raw_params, admission, baseline=baseline,
+                                     prepared=True)
+            if refused is not None:
+                return refused
+            # Lock order is writer.lock -> task.lock -> SQLite short tx: the
+            # generation check runs after the ledger reservation, so a
+            # scheduler generation that raced us is visible here and our own
+            # claim would already have blocked its commit.
+            try:
+                _refuse_active_scheduler_generation(root, ref)
+            except RpcError as error:
+                try:
+                    ledger.transition(
+                        root, ref, 'Cancelled',
+                        reason='scheduler_generation_conflict',
+                        evidence={'proof': 'active_scheduler_generation'},
+                        termination='never_started', allow_auto_retry=True)
+                except Exception:
+                    pass
+                return {'mode': 'preview', 'sent': False,
+                        'reason': str(error),
+                        'detail': getattr(error, 'details', None)}
+        try:
+            started = ledger.starting(root, ref)
+        except ledger.LifecycleError as error:
+            # A duplicate attemptId whose history already moved past Reserved
+            # (sent, unconfirmed, terminal) is reconcile-only: never resend.
+            if error.code == 'transition_not_allowed':
+                return {'mode': 'preview', 'sent': False,
+                        'reason': 'active_claim_held',
+                        'detail': {'code': 'attempt_already_progressed',
+                                   'holder': ref['attemptId']}}
+            raise
+        try:
+            response = transport(args.metadata, args.runtime_id, args.method,
+                                 params, args.timeout)
+        except Exception as error:
+            # A transport failure may still have created a workspace: keep the
+            # claim and say so.
+            mark_unconfirmed(args, params, 'launch_outcome_unknown',
+                             type(error).__name__)
+            raise
+        # The receipt is evidence even when it disproves the request; record
+        # it first, then judge it.
+        ledger.record_attempt_evidence(root, ref, 'response', response)
+    finally:
+        if writer_fd is not None:
+            os.close(writer_fd)
     launch_metadata = lifecycle_launch_metadata(args, admission)
-    try:
-        ledger.reserve(root, ref, task, {
-            'origin': 'auto_refill' if refill else 'manual',
-            'runtimeId': args.runtime_id,
-            'recommendation': admission['candidate'] if admission else None,
-            'explicitCandidate': bool(admission and admission.get('explicit')),
-            'taskTier': admission.get('taskTier') if admission else None,
-            'admissionTaskTier': (admission.get('admissionTaskTier')
-                                  if admission else None),
-            'quotaOpening': admission['snapshot'] if admission else None,
-            **launch_metadata},
-            archive_dir=archive_dir)
-    except ledger.LifecycleError as error:
-        if error.code in ('claim_held', 'manual_hold'):
-            return {'mode': 'preview', 'sent': False, 'reason': 'active_claim_held',
-                    'detail': {'code': error.code, 'holder': error.detail}}
-        raise
-    if admission and isinstance(admission.get('snapshot'), dict):
-        ledger.record_snapshot(root, ref, 'opening', admission['snapshot'])
-    path = intent_path(root, args.runtime_id, params)
-    intent = {'state': 'intent_outcome_unknown', 'runtimeId': args.runtime_id,
-              'method': args.method, 'params': params}
-    if admission:
-        intent['recommendation'] = admission['candidate']
-        if admission.get('taskTier'):
-            intent['taskTier'] = admission['taskTier']
-        if admission.get('admissionTaskTier'):
-            intent['admissionTaskTier'] = admission['admissionTaskTier']
-    # The intent is the durable "about to send" marker, so it is written before the
-    # Starting event and the send; a duplicate re-entry still fails on this file.
-    record_exclusive(path, intent)
-    started = ledger.starting(root, ref)
-    try:
-        response = transport(args.metadata, args.runtime_id, args.method, params, args.timeout)
-    except Exception as error:
-        # A transport failure may still have created a workspace: keep the claim and say so.
-        mark_unconfirmed(args, params, 'launch_outcome_unknown', type(error).__name__)
-        raise
-    # The receipt is evidence even when it disproves the request; record it first, then judge it.
-    record_exclusive(path.with_suffix('.response.json'), response)
     if isinstance(response, dict) and response.get('ok') is False:
         mark_unconfirmed(args, params, 'workspace_create_failed',
                          str((response.get('error') or {}).get('code')))
@@ -716,11 +873,11 @@ def verify_refill(args, params, response, transport=call, clock=time.monotonic,
         if remaining <= 0:
             break
         sleep(min(poll, remaining))
-    path = intent_path(Path(args.state_dir).resolve(), args.runtime_id, params)
-    record_exclusive(path.with_suffix('.identity.json'), outcome)
     ledger_error = None
     try:
         ledger = lifecycle_module()
+        ledger.record_attempt_evidence(Path(args.state_dir).resolve(),
+                                       ledger.attempt_ref(params), 'identity', outcome)
         ledger.record_identity(Path(args.state_dir).resolve(), ledger.attempt_ref(params), outcome)
     except (OSError, ValueError, RpcError) as error:
         ledger_error = getattr(error, 'code', None) or type(error).__name__
@@ -844,9 +1001,10 @@ def main():
             # The verdict is evidence of a real launch; keep it beside the intent it judged.
             try:
                 root = Path(args.state_dir).resolve()
-                record_evidence(intent_path(root, args.runtime_id, params).with_suffix('.delivery.json'),
-                                details)
-            except OSError:
+                ledger = lifecycle_module()
+                ledger.record_attempt_evidence(
+                    root, ledger.attempt_ref(params), 'delivery', details)
+            except Exception:
                 # A failed evidence write must not replace the verdict it was recording.
                 pass
         output = {'ok': False, 'error': {'code': code, 'message': message},

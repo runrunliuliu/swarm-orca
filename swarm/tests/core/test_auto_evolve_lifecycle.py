@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 import auto_evolve_lifecycle as lifecycle
-from auto_evolve_fixture import LifecycleCase, snapshot, window
+import auto_evolve_scheduler as scheduler
+from auto_evolve_fixture import LifecycleCase, params, snapshot, window
 
 
 class StateMachineTests(LifecycleCase):
@@ -567,6 +568,137 @@ class ManualExplicitLaunchTests(LifecycleCase):
         attempt = self.attempt(ref)
         self.assertEqual(attempt['state'], 'Running')
         self.assertIsNone(attempt['identity'])
+
+
+class LegacyIntentStateTests(LifecycleCase):
+    """Issue #565: pre-v3 per-issue intent files are read-only evidence."""
+
+    IDENTITY = {'provider': 'github', 'host': 'github.com', 'owner': 'example',
+                'repo': 'project'}
+
+    def legacy_intent(self, bound_attempt='attempt-old', issue=123,
+                      new_attempt='attempt-new'):
+        """Write the legacy per-issue intent binding ``bound_attempt``."""
+        bound = params(bound_attempt, issue)
+        new = params(new_attempt, issue)
+        key = lifecycle.attempt_ref(new)['taskKey']
+        path = self.root / (key + '.json')
+        path.write_text(json.dumps({'state': 'intent_outcome_unknown',
+                                    'params': bound}))
+        return new
+
+    def scheduler_attempt(self, attempt_id='attempt-old', *, allow_auto_retry=True,
+                          retry_evidence=None, terminal=True):
+        """A scheduler row for the same task/attempt the legacy intent binds."""
+        store = scheduler.open_store(self.root, clock=lambda: 1000)
+        store.authorize(repo='id:repo-test', provider_identity=self.IDENTITY,
+                        runtime_id='runtime-test', deadline_at=10_000_000)
+        key = lifecycle.task_key('id:repo-test', self.IDENTITY, 123)
+        request = {'repo': 'id:repo-test', 'issue': 123, 'attemptId': attempt_id,
+                   'providerIdentity': self.IDENTITY, 'runtimeId': 'runtime-test',
+                   'poolId': 'pool'}
+        store.reserve(attempt_id=attempt_id, request=request, issue=123,
+                      task_key=key, pool_id='pool')
+        store.start(attempt_id)
+        store.record_launch(attempt_id, {
+            'status': 'started',
+            'worktree': {'id': 'wt-' + attempt_id,
+                         'agentTerminalHandle': 'term-' + attempt_id}})
+        store.settle(attempt_id, 'Unconfirmed', reason='lost_receipt')
+        store.settle(attempt_id, 'Reconciling')
+        if terminal:
+            store.settle(attempt_id, 'Cancelled', reason='operator_cancel',
+                         evidence={'proof': 'audit', **(retry_evidence or {})},
+                         termination='exited', allow_auto_retry=allow_auto_retry)
+        return store
+
+    def test_absent_and_corrupt_legacy_intent(self):
+        self.assertEqual(lifecycle.legacy_intent_state(
+            self.root, params('attempt-new'))['state'], 'absent')
+        new = self.legacy_intent()
+        key = lifecycle.attempt_ref(new)['taskKey']
+        (self.root / (key + '.response.json')).write_text('{not json')
+        state = lifecycle.legacy_intent_state(self.root, new)
+        self.assertEqual((state['state'], state['reason']),
+                         ('ambiguous', 'legacy_evidence_corrupt'))
+
+    def test_never_sent_ledger_attempt_is_retryable(self):
+        new = self.legacy_intent()
+        ref = self.reserve('attempt-old')
+        lifecycle.transition(self.root, ref, 'Cancelled', reason='never_sent',
+                             termination='never_started',
+                             evidence={'proof': 'audit'}, allow_auto_retry=True)
+        state = lifecycle.legacy_intent_state(self.root, new)
+        self.assertEqual(state['attemptId'], 'attempt-old')
+        self.assertIs(state['retryable'], True)
+        self.assertIs(state['excluded'], False)
+
+    def test_sent_ledger_attempt_without_scheduler_row_is_reconcile_only(self):
+        new = self.legacy_intent()
+        ref = self.running('attempt-old')
+        self.cancelled(ref, allow_auto_retry=True)
+        state = lifecycle.legacy_intent_state(self.root, new)
+        self.assertIs(state['retryable'], False)
+        self.assertIs(state['excluded'], False)
+        self.assertIs(state['dispositionPending'], True)
+        self.assertEqual(state['schedulerState'], None)
+
+    def test_scheduler_terminal_with_full_proof_is_retryable(self):
+        new = self.legacy_intent()
+        ref = self.running('attempt-old')
+        self.cancelled(ref, allow_auto_retry=True)
+        self.scheduler_attempt(retry_evidence={
+            'workspace': {'disposition': 'archived', 'proof': 'wt archived'},
+            'process': {'state': 'exited', 'proof': 'handle closed'}})
+        state = lifecycle.legacy_intent_state(self.root, new)
+        self.assertEqual(state['schedulerState'], 'Cancelled')
+        self.assertIs(state['retryable'], True)
+        self.assertIs(state['excluded'], False)
+
+    def test_scheduler_terminal_missing_disposition_is_reconcile_only(self):
+        new = self.legacy_intent()
+        ref = self.running('attempt-old')
+        self.cancelled(ref, allow_auto_retry=True)
+        self.scheduler_attempt()
+        state = lifecycle.legacy_intent_state(self.root, new)
+        self.assertIs(state['retryable'], False)
+        self.assertIs(state['excluded'], False)
+        self.assertIs(state['dispositionPending'], True)
+
+    def test_scheduler_terminal_without_retry_permission_is_excluded(self):
+        new = self.legacy_intent()
+        ref = self.running('attempt-old')
+        self.cancelled(ref, allow_auto_retry=True)
+        self.scheduler_attempt(allow_auto_retry=False, retry_evidence={
+            'workspace': {'disposition': 'removed', 'proof': 'wt deleted'},
+            'process': {'state': 'exited', 'proof': 'handle closed'}})
+        state = lifecycle.legacy_intent_state(self.root, new)
+        self.assertIs(state['retryable'], False)
+        self.assertIs(state['excluded'], True)
+        self.assertEqual(state['excludedReason'], 'retry_not_allowed')
+
+    def test_scheduler_live_attempt_is_reconcile_only(self):
+        new = self.legacy_intent()
+        ref = self.running('attempt-old')
+        self.cancelled(ref, allow_auto_retry=True)
+        self.scheduler_attempt(terminal=False)
+        state = lifecycle.legacy_intent_state(self.root, new)
+        self.assertEqual(state['schedulerState'], 'Reconciling')
+        self.assertIs(state['retryable'], False)
+        self.assertIs(state['excluded'], False)
+
+    def test_manual_takeover_is_excluded(self):
+        new = self.legacy_intent()
+        ref = self.running('attempt-old')
+        self.unconfirmed(ref)
+        lifecycle.transition(self.root, ref, 'Reconciling',
+                             reason='reconcile_started')
+        lifecycle.transition(self.root, ref, 'ManualTakeover',
+                             reason='human_takeover')
+        state = lifecycle.legacy_intent_state(self.root, new)
+        self.assertIs(state['retryable'], False)
+        self.assertIs(state['excluded'], True)
+        self.assertEqual(state['excludedReason'], 'manual_takeover')
 
 
 if __name__ == '__main__':
