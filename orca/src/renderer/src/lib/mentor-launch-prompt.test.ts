@@ -36,6 +36,22 @@ describe('buildMentoredLaunchPrompt', () => {
     expect(prompt).not.toContain('唯一写入者')
   })
 
+  it('states the default bounds instead of asking the Worker to confirm them', () => {
+    const prompt = buildMentoredLaunchPrompt({ ...base, role: 'worker' })
+
+    expect(prompt).not.toContain('缺预算、可写根')
+    expect(prompt).toContain('可写根为当前 linked worktree')
+    expect(prompt).toContain('不提交、不合并、不部署')
+    expect(prompt).toContain('不要为此反问')
+    expect(prompt).toContain('plan-gate')
+  })
+
+  it('separates the target line from the location line', () => {
+    const prompt = buildMentoredLaunchPrompt({ ...base, role: 'worker' })
+
+    expect(prompt).toContain('issues/123；仓库 /work/acme/web-app，基线 main。')
+  })
+
   it('asks for the goal instead of guessing when nothing is linked', () => {
     const prompt = buildMentoredLaunchPrompt({
       role: 'worker',
