@@ -61,8 +61,27 @@ repo / issue ID、凭据或私有策略；私有配置文件一律落在**仓库
 `priorityLabels`、`priorityOrder`、`defaultPriority`、`excludeAssigned`、
 `maxSnapshotAgeMs`（默认 5 分钟）、`concurrency: {maxActive, currentActive}`、
 `dependencyStates`（issue 号 → 状态映射）、`explicitCandidate`（AE-15 五字段
-显式候选）、`mentored`（issue #525 只读规划形态，见下）。
+显式候选）、`mentored`（issue #525 只读规划形态，见下）、
+`autoLabelTaskTier`（issue #555 judge 提示回写开关，见下）。
 `dependencyStates` 之外的正文依赖声明不会被当成查询授权。
+
+`autoLabelTaskTier` 是显式 opt-in（缺省/`false` 关闭；出现非 bool 值在
+`collect_snapshot` 首个 RPC 前 fail-closed 报
+`authorization_auto_label_task_tier_invalid`——tick 轮次可能先跑对账，该检查
+位于 collect 阶段）。置 `true`
+后，每轮 tick 在 collect 产出 `goalJudgement.taskTier` 之后，对快照中无有效
+`task-tier:*` 标签的 issue 经 `task_tier.py` 的唯一写路径补打
+`task-tier:<light|standard|heavy>` 并读回校验：已有任何有效档标签（含冲突
+组合）一律跳过，绝不覆盖人工分类；每轮写入上限 10 条；`--execute` 在每次
+`github.updateIssue` 前重新核对活授权（缺失、repo/providerIdentity/runtimeId
+不符、调度器 `deadlineAt` 或计划 `expiresAt` 已过即跳过/中止剩余写入），
+`--dry-run` 只输出 `planned` 预览、`--reconcile-only` 与 `plan.py` 预览零写。
+逐条结果记入报告 `taskTierLabelBackfill`，单条失败不阻断派发与对账。语义细节
+见 [auto-evolve SKILL](../../skills/auto-evolve/SKILL.md)「任务分档」一节。
+与之配套的 Agent 建单约定：Agent 通过 `github.createIssue` 建单时应直接在
+`labels` 携带唯一有效的 `task-tier:<light|standard|heavy>`（判不出按
+`standard`），或建单后执行 `task_tier.py after-create --execute`；见仓库根
+`AGENTS.md`「Issue creation」。
 
 `mentored` 是显式 opt-in：缺省（或 `"enabled": false`，非 bool 值报
 `authorization_mentored_invalid`）时计划与派发行为与之前完全一致（一律 `single`，

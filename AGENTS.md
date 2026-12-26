@@ -202,6 +202,14 @@ Deployment and service restarts are separately authorized actions, not part of "
 Embedding workspaces should explicitly route relevant tasks here. Agent harnesses differ in how
 nested instructions are loaded; do not rely on automatic recursive discovery.
 
+## Issue creation
+
+When an agent creates a GitHub issue (`github.createIssue` or equivalent), pass exactly one valid
+`task-tier:<light|standard|heavy>` label in `labels` at creation time — `standard` when the tier
+cannot be judged — or run `task_tier.py after-create --execute` right after creation (issue #555).
+Unlabeled issues are still covered by the opt-in `autoLabelTaskTier` judge-hint backfill in
+`auto_evolve_tick.py --execute`, but agent-created issues should carry the label immediately.
+
 ## Task workspace design
 
 When planning task/workspace routing or cross-project development, read

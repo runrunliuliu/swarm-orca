@@ -30,7 +30,9 @@ class TickTests(LifecycleCase):
         self.fake.pr_states[1] = issue(1, type='issue')
         self.fake.issues.append(dict(issue(2, labels=['blocked']), type='issue'))
         self.at = NOW
-        self.calls, self.creates = [], []
+        self.calls, self.creates, self.label_writes = [], [], []
+        self.label_write_refusals = set()
+        self.expire_after_label_write = None
         self.lost = False
         self.status = 'working'
         self.is_running_agent = True
@@ -114,6 +116,24 @@ class TickTests(LifecycleCase):
             result = {'startupFollowup': getattr(self, 'startup_followup', None)}
         elif method == 'terminal.read':
             result = {}
+        elif method == 'github.updateIssue':
+            # Issue #555: the judge-hint label backfill writes through the
+            # same updateIssue shape task_tier.apply_labels uses.
+            self.label_writes.append(params)
+            if params.get('number') in self.label_write_refusals:
+                return {'ok': False,
+                        'error': {'code': 'label_write_refused'}}
+            state = self.fake.pr_states.get(params.get('number'))
+            updates = params.get('updates') or {}
+            if isinstance(state, dict):
+                labels = [l for l in state.get('labels') or []
+                          if l not in (updates.get('removeLabels') or [])]
+                labels += [l for l in (updates.get('addLabels') or [])
+                           if l not in labels]
+                state['labels'] = labels
+            if params.get('number') == self.expire_after_label_write:
+                self.advance(31)
+            result = {'issue': state} if state is not None else {}
         elif method == 'agent.quota.launchOutcome':
             result = self.identity
         else:
@@ -561,6 +581,227 @@ class TickTests(LifecycleCase):
         self.assertEqual(task_tier['source'], 'judge')
         params, = self._dispatch_recommend_params()
         self.assertEqual(params['taskTier'], 'heavy')
+
+    def _tiered_judge(self, tier='heavy'):
+        tick.goals_module.save(
+            self.state,
+            [{'id': 'g1', 'title': 'Speed', 'priority': 'P0', 'match': {}}],
+            at=self.at, repo=self.auth['repo'])
+
+        def judge(payload):
+            if 'candidates' in payload:
+                return {'order': [{'issue': row['issue'], 'reason': 'r'}
+                                  for row in payload['candidates']]}
+            result = {'goalId': 'g1', 'reason': 'serves speed'}
+            if tier is not None:
+                result.update(taskTier=tier, tierReason='broad migration')
+            return result
+        return judge
+
+    def test_task_tier_label_backfill_requires_opt_in(self):
+        # #555: without autoLabelTaskTier the judge hint stays a dispatch
+        # input only — no label read for the write path, no report section.
+        judge = self._tiered_judge()
+        with patch.object(tick, 'goal_judge_config', return_value=judge):
+            report = self.run_tick()
+        self.assertNotIn('taskTierLabelBackfill', report)
+        self.assertEqual(self.label_writes, [])
+
+    def test_task_tier_label_backfill_preview_is_read_only(self):
+        self.auth['autoLabelTaskTier'] = True
+        judge = self._tiered_judge()
+        with patch.object(tick, 'goal_judge_config', return_value=judge):
+            report = self.run_tick()
+        backfill = report['taskTierLabelBackfill']
+        self.assertEqual(backfill['mode'], 'preview')
+        self.assertEqual(backfill['candidates'], 1)
+        self.assertEqual(backfill['results'][0]['status'], 'planned')
+        self.assertEqual(backfill['results'][0]['tier'], 'heavy')
+        self.assertEqual(self.label_writes, [])
+
+    def test_task_tier_label_backfill_disabled_in_execute(self):
+        # Default-off holds under --execute too: the judge hint still binds
+        # dispatch, but no label write path runs at all.
+        self.authorize(starts=1)
+        self.fake.quota['taskTier'] = 'heavy'
+        judge = self._tiered_judge()
+        with patch.object(tick, 'goal_judge_config', return_value=judge):
+            report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.assertNotIn('taskTierLabelBackfill', report)
+        self.assertEqual(self.label_writes, [])
+
+    def test_task_tier_label_backfill_execute_writes_and_verifies(self):
+        self.auth['autoLabelTaskTier'] = True
+        self.authorize(starts=1)
+        self.fake.quota['taskTier'] = 'heavy'
+        judge = self._tiered_judge()
+        with patch.object(tick, 'goal_judge_config', return_value=judge):
+            report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.check_state('Running')
+        backfill = report['taskTierLabelBackfill']
+        self.assertEqual(backfill['mode'], 'execute')
+        self.assertEqual(len(backfill['results']), 1)
+        outcome = backfill['results'][0]
+        self.assertEqual((outcome['issue'], outcome['tier'], outcome['status']),
+                         (1, 'heavy', 'classified'))
+        self.assertTrue(outcome['verified'])
+        self.assertEqual(len(self.label_writes), 1)
+        self.assertEqual(self.label_writes[0]['updates'],
+                         {'addLabels': ['task-tier:heavy'], 'removeLabels': []})
+        self.assertEqual(self.fake.pr_states[1]['labels'],
+                         ['agent-ready', 'task-tier:heavy'])
+
+    def test_task_tier_label_backfill_skips_snapshot_labeled_issue(self):
+        # A valid task-tier:* label already in the snapshot excludes the
+        # issue before any live read for the write path.
+        self.auth['autoLabelTaskTier'] = True
+        self.fake.issues[0] = issue(
+            1, labels=['agent-ready', 'task-tier:light'])
+        self.fake.pr_states[1] = issue(
+            1, type='issue', labels=['agent-ready', 'task-tier:light'])
+        judge = self._tiered_judge()
+        with patch.object(tick, 'goal_judge_config', return_value=judge):
+            report = self.run_tick()
+        backfill = report['taskTierLabelBackfill']
+        self.assertEqual(backfill['candidates'], 0)
+        self.assertEqual(backfill['results'], [])
+        self.assertEqual(self.label_writes, [])
+
+    def test_task_tier_label_backfill_ignores_missing_tier_hint(self):
+        # A goalJudgement without a contract-valid taskTier is no candidate.
+        self.auth['autoLabelTaskTier'] = True
+        judge = self._tiered_judge(tier=None)
+        with patch.object(tick, 'goal_judge_config', return_value=judge):
+            report = self.run_tick()
+        backfill = report['taskTierLabelBackfill']
+        self.assertEqual(backfill['candidates'], 0)
+        self.assertEqual(backfill['results'], [])
+        self.assertEqual(self.label_writes, [])
+
+    def test_task_tier_label_backfill_never_overwrites_live_label(self):
+        # The snapshot sees no tier label, but the single live read inside
+        # the write path finds one — the guard and the update share that
+        # read, so a fresh human classification is never replaced (#555).
+        self.auth['autoLabelTaskTier'] = True
+        self.fake.pr_states[1] = issue(
+            1, type='issue', labels=['agent-ready', 'task-tier:light'])
+        judge = self._tiered_judge()
+        with patch.object(tick, 'goal_judge_config', return_value=judge):
+            report = self.run_tick()
+        backfill = report['taskTierLabelBackfill']
+        self.assertEqual(backfill['candidates'], 1)
+        outcome = backfill['results'][0]
+        self.assertEqual(outcome['status'], 'unchanged')
+        self.assertEqual(outcome['tier'], 'light')
+        self.assertEqual(self.label_writes, [])
+
+    def test_task_tier_label_backfill_execute_requires_live_authorization(self):
+        self.auth['autoLabelTaskTier'] = True
+        self.authorize(starts=1)
+        judge = self._tiered_judge()
+        self.at += 61000  # past the NOW + 60000 authorization deadline
+        with patch.object(tick, 'goal_judge_config', return_value=judge):
+            report = self.run_tick('--execute')
+        backfill = report['taskTierLabelBackfill']
+        self.assertEqual(backfill['mode'], 'execute')
+        self.assertEqual(backfill['skipped'], 'authorization_missing')
+        self.assertEqual(self.label_writes, [])
+
+    def test_task_tier_label_backfill_execute_rejects_identity_mismatch(self):
+        self.auth['autoLabelTaskTier'] = True
+        self.store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
+        self.store.authorize(
+            repo=self.auth['repo'], runtime_id='rt', max_starts=1,
+            deadline_at=NOW + 60000,
+            provider_identity={'provider': 'gitlab', 'host': 'gitlab.com',
+                               'owner': 'example', 'repo': 'project'})
+        judge = self._tiered_judge()
+        with patch.object(tick, 'goal_judge_config', return_value=judge):
+            report = self.run_tick('--execute')
+        backfill = report['taskTierLabelBackfill']
+        self.assertEqual(backfill['skipped'], 'authorization_identity_mismatch')
+        self.assertEqual(self.label_writes, [])
+
+    def test_task_tier_label_backfill_execute_caps_and_records_failures(self):
+        # Execute-mode cap: a refused update is recorded per issue, dispatch
+        # still launches, later candidates are still processed, and actual
+        # write attempts stay within the per-tick bound.
+        self.auth['autoLabelTaskTier'] = True
+        self.authorize(starts=1)
+        self.fake.quota['taskTier'] = 'heavy'
+        judge = self._tiered_judge()
+        pairs = [(100 + i, 'light')
+                 for i in range(tick.TASK_TIER_LABEL_BACKFILL_LIMIT + 1)]
+        for number, _tier in pairs:
+            self.fake.pr_states[number] = issue(
+                number, type='issue', labels=['agent-ready'])
+        self.label_write_refusals = {105}
+        with patch.object(tick, 'goal_judge_config', return_value=judge), \
+                patch.object(tick.Round, '_task_tier_label_candidates',
+                             return_value=pairs):
+            report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.check_state('Running')
+        backfill = report['taskTierLabelBackfill']
+        self.assertEqual(backfill['mode'], 'execute')
+        self.assertTrue(backfill['capped'])
+        self.assertEqual(len(backfill['results']),
+                         tick.TASK_TIER_LABEL_BACKFILL_LIMIT)
+        self.assertLessEqual(len(self.label_writes),
+                             tick.TASK_TIER_LABEL_BACKFILL_LIMIT)
+        errors = [row for row in backfill['results']
+                  if row['status'] == 'error']
+        self.assertEqual([(row['issue'], row['reason']) for row in errors],
+                         [(105, 'label_write_refused')])
+        later = [row for row in backfill['results'] if row['issue'] > 105]
+        self.assertTrue(later)
+        self.assertTrue(all(row['status'] == 'classified' for row in later))
+
+    def test_task_tier_label_backfill_stops_writes_when_plan_expires(self):
+        # The plan authorization's own expiresAt is re-checked per write:
+        # the first label lands, the clock then passes expiresAt (still
+        # inside the scheduler deadline), and the batch stops there.
+        self.auth['autoLabelTaskTier'] = True
+        self.auth['expiresAt'] = NOW + 30000
+        self.authorize(starts=2)
+        self.unblock_issue2()
+        self.expire_after_label_write = 1
+        with patch.object(tick.Round, '_task_tier_label_candidates',
+                          return_value=[(1, 'heavy'), (2, 'heavy')]):
+            report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        backfill = report['taskTierLabelBackfill']
+        self.assertEqual(backfill['stopped'], 'authorization_expired')
+        self.assertEqual([row['issue'] for row in backfill['results']], [1, 2])
+        self.assertEqual(backfill['results'][0]['status'], 'classified')
+        self.assertEqual(backfill['results'][1]['status'], 'skipped')
+        self.assertEqual(backfill['results'][1]['reason'],
+                         'authorization_expired')
+        self.assertEqual(len(self.label_writes), 1)
+
+    def test_task_tier_label_backfill_caps_writes_per_tick(self):
+        self.auth['autoLabelTaskTier'] = True
+        judge = self._tiered_judge()
+        pairs = [(100 + i, 'light')
+                 for i in range(tick.TASK_TIER_LABEL_BACKFILL_LIMIT + 1)]
+        for number, _tier in pairs:
+            self.fake.pr_states[number] = issue(
+                number, type='issue', labels=['agent-ready'])
+        with patch.object(tick, 'goal_judge_config', return_value=judge), \
+                patch.object(tick.Round, '_task_tier_label_candidates',
+                             return_value=pairs):
+            report = self.run_tick()
+        backfill = report['taskTierLabelBackfill']
+        self.assertEqual(backfill['candidates'],
+                         tick.TASK_TIER_LABEL_BACKFILL_LIMIT + 1)
+        self.assertTrue(backfill['capped'])
+        self.assertEqual(len(backfill['results']),
+                         tick.TASK_TIER_LABEL_BACKFILL_LIMIT)
+        self.assertTrue(all(row['status'] == 'planned'
+                            for row in backfill['results']))
+        self.assertEqual(self.label_writes, [])
 
     def test_project_policy_adds_restart_checklist_requirement_to_prompt(self):
         self.authorize()
