@@ -149,8 +149,11 @@ class SchedulerLedgerQuotaAdmissionTests(DetectorCase):
             pool['primaryWindow'] = w(75, 300, now + 3_600_000, now)
 
         tick_result, detection = self._run_scheduler_and_detect('shortage', mutate)
+        # Issue #566: the pool window shortage skips the only candidate and
+        # reports all_candidates_blocked; the persisted pool stop still
+        # drives the quota_below_reserve detection.
         self.assertEqual((tick_result['action'], tick_result['reason']),
-                         ('paused', 'window_below_reserve'))
+                         ('no_launch', 'all_candidates_blocked'))
         self.assertEqual((detection['status'], detection['mechanism']),
                          ('hit', 'quota_below_reserve'))
 

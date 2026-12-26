@@ -152,7 +152,12 @@ class SchedulerTests(LifecycleCase):
         for name, mutate, code in cases:
             with self.subTest(case=name):
                 result, calls, store = self._tick_fresh_case(name, mutate)
-                self.assertEqual((result['action'], result['reason']), ('paused', code))
+                # Issue #566: pool/window limits skip the candidate and report
+                # all_candidates_blocked; unattributed in-flight occupancy is a
+                # domain-wide ambiguity and still pauses the round.
+                expected = (('paused', code) if code == 'in_flight_unattributed'
+                            else ('no_launch', 'all_candidates_blocked'))
+                self.assertEqual((result['action'], result['reason']), expected)
                 self.assertEqual(calls, [])
                 self.assertIn(('pool', 'pool', code), self._active_stop_keys(store))
 
@@ -173,7 +178,7 @@ class SchedulerTests(LifecycleCase):
 
         result = store.tick(lambda: data, runtime_id='runtime-test', launch=launch)
         self.assertEqual((result['action'], result['reason']),
-                         ('paused', 'window_below_reserve'))
+                         ('no_launch', 'all_candidates_blocked'))
         self.assertEqual(calls, [])
 
     def test_held_or_missing_admission_blocks_in_plan_with_pool_stop(self):
@@ -272,7 +277,10 @@ class SchedulerTests(LifecycleCase):
         self.store().pause(scope='pool', target='pool', code='config_mismatch',
                            reason='launch identity mismatch')
         result = self.tick()
-        self.assertEqual((result['action'], result['reason']), ('paused', 'config_mismatch'))
+        # Issue #566: the pool-scoped stop skips the only candidate; the stop
+        # itself persists and is never auto-recovered.
+        self.assertEqual((result['action'], result['reason']),
+                         ('no_launch', 'all_candidates_blocked'))
         self.assertFalse(self.calls)
         self.assertIn(('pool', 'pool', 'config_mismatch'), self._active_stop_keys(self.store()))
 
@@ -339,7 +347,9 @@ class SchedulerTests(LifecycleCase):
         for secondary in [None, window(66, 10080, NOW + 86_400_000, NOW)]:
             with self.subTest(secondary=secondary):
                 self.data['quotaDecision']['poolSnapshots']['pool']['secondaryWindow'] = secondary
-                self.assertEqual(self.tick()['action'], 'paused')
+                # Issue #566: the window limit skips the candidate; the pool
+                # stop is still persisted for the operator to resume.
+                self.assertEqual(self.tick()['action'], 'no_launch')
                 self.assertFalse(self.calls)
                 self.store().resume(scope='pool', target='pool', actor='operator',
                                     reason='check again', recovery_basis='new pool facts',
@@ -768,7 +778,10 @@ class SchedulerTests(LifecycleCase):
 
     def test_human_activity_stops_selected_pool_across_restart(self):
         self.tick(facts={'humanActivity': {'active': True, 'scope': 'pool', 'target': 'pool'}})
-        self.assertEqual(self.tick()['reason'], 'human_activity')
+        result = self.tick()
+        self.assertEqual(result['reason'], 'all_candidates_blocked')
+        self.assertIn(('pool', 'pool', 'human_activity'),
+                      self._active_stop_keys(self.store()))
         self.assertFalse(self.calls)
 
     def test_skipped_candidate_does_not_pause_pool(self):
@@ -1028,12 +1041,18 @@ class SchedulerTests(LifecycleCase):
         store = scheduler.open_store(blocked_root, clock=lambda: self.at)
         store.authorize(**self.grant)
         first = store.tick(lambda: blocked_data, runtime_id='runtime-test', launch=self.launch)
+        after_first = self._ledger_snapshots(blocked_root, 1)
         second = store.tick(lambda: blocked_data, runtime_id='runtime-test', launch=self.launch)
-        self.assertEqual((first['action'], first['reason']), ('paused', 'window_below_reserve'))
-        self.assertEqual((second['action'], second['reason']), ('paused', 'window_below_reserve'))
-        blocked_events = self._ledger_snapshots(blocked_root, 1)
-        self.assertEqual(len(blocked_events), 1)
-        self.assertEqual(blocked_events[0]['phase'], 'closing')
+        after_second = self._ledger_snapshots(blocked_root, 1)
+        self.assertEqual((first['action'], first['reason']),
+                         ('no_launch', 'all_candidates_blocked'))
+        self.assertEqual((second['action'], second['reason']),
+                         ('no_launch', 'all_candidates_blocked'))
+        # Issue #566: each checked pool records its own closing snapshot;
+        # replaying the same blocked tick must not append new events.
+        self.assertTrue(after_first)
+        self.assertTrue(all(event['phase'] == 'closing' for event in after_first))
+        self.assertEqual(after_second, after_first)
         import auto_evolve_lifecycle as lifecycle
         key = lifecycle.task_key(self.grant['repo'], self.grant['provider_identity'], 1)
         self.assertFalse((blocked_root / 'ledger' / 'tasks' / key / 'claim.json').exists())
@@ -1292,19 +1311,39 @@ class SchedulerTests(LifecycleCase):
                 calls = []
                 result = store.tick(lambda: snap, runtime_id='runtime-test',
                                     launch=lambda r: calls.append(r))
-                self.assertEqual((result['action'], result['reason']), ('paused', expected_code))
-                self.assertEqual(calls, [])
+                # Issue #566: the broken devin pool is skipped and the same
+                # issue falls back to the healthy codex_primary candidate;
+                # the devin pool stop is still persisted for operators.
+                self.assertEqual(result['action'], 'launched')
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0]['poolId'], 'codex_primary')
                 self.assertIn(('pool', 'devin_code_plan', expected_code),
                               self._active_stop_keys(store))
 
         # Verify transient window_missing on devin_code_plan auto-recovers once
-        # a fresh snapshot restores the declared 1440/10080 windows.
+        # a fresh snapshot restores the declared 1440/10080 windows. The codex
+        # pool is broken in the first snapshot too so no fallback can launch.
         root = self.root / 'devin-recover'
         store = scheduler.open_store(root, clock=lambda: self.at)
         store.authorize(**self.grant)
         missing_daily = self._devin_pool(at=self.at, primaryWindow=None)
+        broken_codex = {
+            'poolId': 'codex_primary', 'observedAt': self.at,
+            'source': 'live_quota', 'isStale': False,
+            'observationIsAttributed': True, 'activeInFlight': 0,
+            'admission': {'status': 'admitted'},
+            'primaryWindow': None,
+            'secondaryWindow': window(40, 10080, self.at + 86_400_000, self.at),
+            'admissionWindows': [
+                {'windowMinutes': 300, 'userReservePercent': 30,
+                 'taskBufferPercent': 15},
+                {'windowMinutes': 10080, 'userReservePercent': 30,
+                 'taskBufferPercent': 5},
+            ],
+        }
         snap_missing = self._multi_pool_snapshot(1, selected='devin', at=self.at,
-                                                 devin_pool=missing_daily)
+                                                 devin_pool=missing_daily,
+                                                 codex_pool=broken_codex)
         calls = []
 
         def launch(request):
@@ -1314,7 +1353,8 @@ class SchedulerTests(LifecycleCase):
                     'delivery': {'verdict': 'development_started'}}
 
         paused = store.tick(lambda: snap_missing, runtime_id='runtime-test', launch=launch)
-        self.assertEqual((paused['action'], paused['reason']), ('paused', 'window_missing'))
+        self.assertEqual((paused['action'], paused['reason']),
+                         ('no_launch', 'all_candidates_blocked'))
         self.assertEqual(calls, [])
 
         self.at += 60_000
@@ -1787,6 +1827,209 @@ class SchedulerTests(LifecycleCase):
         generation = store.issue_generation(self.gate_key(11))
         self.assertEqual(generation['sendStatus'], 'reconciled')
 
+    # ------------------------------------------------- issue #566 acceptance
+
+    @staticmethod
+    def _issue_refusing_prepare(allowed):
+        """A prepare-stage refusal for every issue outside ``allowed``."""
+        def prepare(request, _authorization, _recommended):
+            if request.get('issue') not in allowed:
+                raise scheduler.SchedulerError('already_bound')
+            return None
+        return prepare
+
+    def _fresh_store(self, name, data):
+        store = scheduler.open_store(self.root / name, clock=lambda: self.at)
+        store.authorize(**self.grant)
+        return store
+
+    def test_candidate_loop_launches_next_eligible_after_local_block(self):
+        # Acceptance: A locally blocked, B eligible in the same round — only
+        # B is launched and A's skip is recorded with its own reason.
+        data = queue(1, 2)
+        store = self._fresh_store('dual-candidate', data)
+        result = store.tick(lambda: data, runtime_id='runtime-test',
+                            launch=self.launch,
+                            prepare=self._issue_refusing_prepare({2}))
+        self.assertEqual(result['action'], 'launched')
+        self.assertEqual([call['issue'] for call in self.calls], [2])
+        self.assertEqual(
+            [(check['issue'], check['category'], check['reason'])
+             for check in result['candidateChecks']],
+            [(1, 'local', 'already_bound')])
+        states = store.candidate_check_states(
+            self.grant['repo'], data['issues'], at=self.at)
+        self.assertTrue(states[1]['cooled'])
+        self.assertEqual(states[1]['skipCount'], 1)
+        self.assertNotIn(2, states)
+
+    def test_all_candidates_blocked_reports_bounded_per_item_reasons(self):
+        data = queue(1, 2)
+        store = self._fresh_store('all-blocked', data)
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': 'pool'},
+                    'delivery': {'verdict': 'development_started'}}
+
+        result = store.tick(lambda: data, runtime_id='runtime-test',
+                            launch=launch,
+                            prepare=self._issue_refusing_prepare({3}))
+        self.assertEqual((result['action'], result['reason']),
+                         ('no_launch', 'all_candidates_blocked'))
+        self.assertEqual(calls, [])
+        checks = result['candidateChecks']
+        self.assertLessEqual(len(checks), scheduler.CANDIDATE_CHECK_MAX)
+        self.assertEqual({check['issue'] for check in checks}, {1, 2})
+        self.assertTrue(all(check['category'] == 'local'
+                            and check['reason'] == 'already_bound'
+                            for check in checks))
+        states = store.candidate_check_states(
+            self.grant['repo'], data['issues'], at=self.at)
+        self.assertTrue(all(states[number]['cooled'] for number in (1, 2)))
+
+    def test_candidate_cooldown_rotates_past_bound_and_readmits_p0(self):
+        # Acceptance: >5 candidates advance across rounds through cooldown;
+        # a new P0 is not starved; an evidence change rechecks early.
+        data = queue(*range(1, 8))
+        store = self._fresh_store('candidate-rotation', data)
+        allowed = set()
+
+        def prepare(request, _authorization, _recommended):
+            if request.get('issue') not in allowed:
+                raise scheduler.SchedulerError('already_bound')
+            return None
+
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'status': 'started',
+                    'identity': {'status': 'verified', 'poolId': 'pool'},
+                    'delivery': {'verdict': 'development_started'}}
+
+        def tick():
+            return store.tick(lambda: data, runtime_id='runtime-test',
+                              launch=launch, prepare=prepare)
+
+        first = tick()
+        self.assertEqual((first['action'], first['reason']),
+                         ('no_launch', 'all_candidates_blocked'))
+        self.assertEqual([check['issue'] for check in first['candidateChecks']],
+                         [1, 2, 3, 4, 5])
+
+        # Round 2 at the same instant: issues 1-5 are cooled out, so the
+        # bounded loop reaches the previously unchecked 6 and 7.
+        second = tick()
+        self.assertEqual((second['action'], second['reason']),
+                         ('no_launch', 'all_candidates_blocked'))
+        self.assertEqual({check['issue'] for check in second['candidateChecks']},
+                         {6, 7})
+        self.assertEqual(calls, [])
+
+        # A new P0 candidate is eligible immediately — cooldown never
+        # outranks priority — and launches while the rest stay cooled.
+        data['issues'].append(issue(8, labels=['agent-ready', 'p0']))
+        allowed.add(8)
+        third = tick()
+        self.assertEqual(third['action'], 'launched')
+        self.assertEqual([call['issue'] for call in calls], [8])
+
+        # Settle the launched attempt and close its issue so the slot is
+        # free; mutating issue 1's frozen facts is then the
+        # early-invalidation signal: its cooldown clears and the very next
+        # round rechecks it even though next_check_at has not expired.
+        store.settle(third['attemptId'], 'Cancelled', reason='stopped',
+                     termination='exited', evidence={'proof': 'exit receipt'})
+        data['issues'] = [item for item in data['issues']
+                          if item['number'] != 8]
+        for item in data['issues']:
+            if item['number'] == 1:
+                item['title'] = 'Issue 1 retitled'
+        fourth = tick()
+        self.assertEqual((fourth['action'], fourth['reason']),
+                         ('no_launch', 'all_candidates_blocked'))
+        self.assertEqual([check['issue'] for check in fourth['candidateChecks']],
+                         [1])
+
+    def test_transient_drift_skips_candidate_without_cooldown(self):
+        # Acceptance: issue_changed-class drift rechecks next round — the
+        # persisted row exists but next_check_at is not in the future.
+        data = queue(1, 2)
+        store = self._fresh_store('transient-drift', data)
+
+        def prepare(request, _authorization, _recommended):
+            if request.get('issue') == 1:
+                raise scheduler.SchedulerError('issue_changed')
+            return None
+
+        result = store.tick(lambda: data, runtime_id='runtime-test',
+                            launch=self.launch, prepare=prepare)
+        self.assertEqual(result['action'], 'launched')
+        self.assertEqual(self.calls[-1]['issue'], 2)
+        self.assertEqual(
+            [(check['issue'], check['category'], check['reason'])
+             for check in result['candidateChecks']],
+            [(1, 'transient', 'issue_changed')])
+        states = store.candidate_check_states(
+            self.grant['repo'], data['issues'], at=self.at)
+        self.assertFalse(states[1]['cooled'])
+        self.assertEqual(states[1]['category'], 'transient')
+
+    def test_unknown_candidate_failure_freezes_affected_domain(self):
+        # Acceptance: an unclassifiable refusal freezes the repo domain;
+        # an identity/storage code freezes globally — never a silent skip.
+        for code, scope in (('mystery_injected', 'repo'),
+                            ('attempt_id_reused', 'global')):
+            with self.subTest(code=code):
+                data = queue(1)
+                store = self._fresh_store('unknown-' + code, data)
+                calls = []
+
+                def prepare(_request, _authorization, _recommended):
+                    raise scheduler.SchedulerError(code)
+
+                result = store.tick(
+                    lambda: data, runtime_id='runtime-test',
+                    launch=lambda request: calls.append(request),
+                    prepare=prepare)
+                self.assertEqual((result['action'], result['reason']),
+                                 ('paused', 'outcome_unknown'))
+                self.assertEqual(calls, [])
+                stop = result['stop']
+                self.assertEqual(stop['scope'], scope)
+                self.assertIn((scope, stop['target'], 'outcome_unknown'),
+                              self._active_stop_keys(store))
+
+    def test_tick_event_carries_watchdog_fields(self):
+        # Acceptance: the persisted tick event exposes repo/domain, round
+        # timing, per-item skips, available slots and the configured period.
+        data = queue(1, 2)
+        store = self._fresh_store('tick-event', data)
+        store.tick(lambda: data, runtime_id='runtime-test', launch=self.launch,
+                   prepare=self._issue_refusing_prepare(set()),
+                   expected_period_ms=120_000)
+        events = [event for event in store.events() if event['kind'] == 'tick']
+        self.assertEqual(len(events), 1)
+        detail = events[0]['detail']
+        self.assertEqual(detail['repo'], self.grant['repo'])
+        self.assertEqual(detail['domain'], str(store.directory))
+        self.assertEqual(detail['runtimeId'], 'runtime-test')
+        self.assertEqual(detail['expectedPeriodMs'], 120_000)
+        self.assertEqual(detail['action'], 'no_launch')
+        self.assertEqual(detail['reason'], 'all_candidates_blocked')
+        self.assertEqual({check['issue'] for check in detail['candidateChecks']},
+                         {1, 2})
+        self.assertEqual(detail['slots']['maxActive'], 1)
+        self.assertEqual(detail['slots']['currentActive'], 0)
+        self.assertEqual(detail['slots']['available'], 1)
+        self.assertIsNotNone(detail['roundStartedAt'])
+        self.assertIsNotNone(detail['roundFinishedAt'])
+        self.assertEqual(detail['roundDurationMs'],
+                         detail['roundFinishedAt'] - detail['roundStartedAt'])
+
 
 class DependencyBackfillTests(LifecycleCase):
     """#473: cold-start seeding of dependency-states.json from local ledger
@@ -2060,7 +2303,8 @@ class PoolConcurrencyTests(LifecycleCase):
             return {**pool, 'primaryWindow': window(65, 300, NOW + 3_600_000, NOW)}
 
         result = self.tick(store, 'b', prepare=prepare)
-        self.assertEqual(result['reason'], 'window_below_reserve')
+        # Issue #566: the reserve-stage window refusal skips the candidate.
+        self.assertEqual(result['reason'], 'all_candidates_blocked')
         self.assertIsNone(store.attempt('b'))
         self.assertEqual(store.authorization()['startsUsed'], 1)
 
@@ -2070,9 +2314,11 @@ class PoolConcurrencyTests(LifecycleCase):
         pool = self.pool('a')
         pool.update(source='local_budget', localBudgetFreshness='fresh',
                     localBudgetUsedPercent=65, localBudgetProjectedUsedPercent=75)
-        self.assertEqual(self.tick(store)['reason'], 'window_below_reserve')
+        self.assertEqual(self.tick(store)['reason'], 'all_candidates_blocked')
         pool.update(localBudgetUsedPercent=30, localBudgetProjectedUsedPercent=40)
         proof = pool.pop('autoEvolveInFlight')
+        # Plan-level in_flight_unattributed leaves no candidate; the persisted
+        # pool stop still surfaces as the paused reason (pre-#566 ordering).
         self.assertEqual(self.tick(store)['reason'], 'window_below_reserve')
         self.assertTrue(store.active_stops())
         pool['autoEvolveInFlight'] = proof
@@ -2122,7 +2368,8 @@ class PoolConcurrencyTests(LifecycleCase):
                 else:
                     for _ in range(2):
                         migrated = scheduler.open_store(root, clock=lambda: NOW)
-                        self.assertEqual(migrated.status()['schemaVersion'], 3)
+                        self.assertEqual(migrated.status()['schemaVersion'],
+                                         scheduler.SCHEMA_VERSION)
                         self.assertEqual(migrated.attempt('a'), source.attempt('a'))
                         self.assertEqual(migrated.authorization(), source.authorization())
                         self.assertEqual(migrated.events(), source.events())
@@ -2195,10 +2442,15 @@ class MentoredSchedulerTests(SchedulerTests):
         pool2['primaryWindow'] = window(99, 300, self.at + 3_600_000, self.at)
         result = self.store().tick(lambda: data, runtime_id='runtime-test',
                                    launch=self.launch)
-        self.assertEqual(result['action'], 'paused')
-        self.assertEqual(result['reason'], 'window_below_reserve')
-        self.assertEqual(result['stop']['target'], 'pool2')
-        self.assertFalse(self.calls)
+        # Issue #566: the mentor pool limit skips pool2 before any reservation;
+        # the plan's documented mentored fallback then launches the worker
+        # candidate as single on the healthy pool.
+        self.assertEqual(result['action'], 'launched')
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn('mentor', self.calls[0])
+        self.assertEqual(self.calls[0]['launchMode'], 'single')
+        self.assertIn(('pool', 'pool2', 'window_below_reserve'),
+                      self._active_stop_keys(self.store()))
 
     def test_mentor_pool_in_flight_pauses_before_reserve(self):
         data = self.mentored_data(1)
@@ -2215,9 +2467,14 @@ class MentoredSchedulerTests(SchedulerTests):
         data = self.mentored_data(1)
         result = self.store().tick(lambda: data, runtime_id='runtime-test',
                                    launch=self.launch)
-        self.assertEqual(result['action'], 'no_launch')
-        self.assertEqual(result['reason'], 'scheduler_paused')
-        self.assertFalse(self.calls)
+        # Issue #566: the pool-scoped mentor stop excludes pool2 and the
+        # plan's mentored fallback launches the worker as single; the stop
+        # itself stays active.
+        self.assertEqual(result['action'], 'launched')
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn('mentor', self.calls[0])
+        self.assertIn(('pool', 'pool2', 'user_pause'),
+                      self._active_stop_keys(self.store()))
 
     def _breaker_store(self, threshold, suffix=None):
         store = scheduler.open_store(
