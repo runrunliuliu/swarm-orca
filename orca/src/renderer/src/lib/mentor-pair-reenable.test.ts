@@ -45,6 +45,7 @@ vi.mock('@/lib/agent-prompt-delivery-failure', () => ({
   reportAgentPromptDeliveryFailure: mockReportAgentPromptDeliveryFailure
 }))
 
+import { retryMentoredPairLaunch } from './mentor-pair-launch'
 import { reenableMentoredMentor } from './mentor-pair-reenable'
 import { readSavedMentoredPairs } from './mentor-pair-persistence'
 import {
@@ -193,6 +194,128 @@ describe('reenableMentoredMentor', () => {
     expect(readSavedMentoredPairs()).toMatchObject([
       { worktreeId: WORKTREE_ID, runId: 'run_new', status: 'active' }
     ])
+  })
+
+  it('preserves continuation prompt and Worker notification when retrying a failed re-enable', async () => {
+    upsertMentoredPair(releasedPair({ layout: 'tabs' }))
+    mockCallRuntimeRpc.mockImplementation((_target: unknown, method: string) => {
+      if (method === 'terminal.list') {
+        return Promise.resolve({
+          terminals: [
+            {
+              handle: 'term_worker',
+              ptyId: 'pty_worker',
+              worktreeId: WORKTREE_ID,
+              agentIdentity: 'pi',
+              tabId: 'worker-tab',
+              processIncarnation: 'inc-w',
+              connected: true
+            },
+            {
+              handle: 'term_mentor_retry',
+              ptyId: 'pty_mentor_retry',
+              worktreeId: WORKTREE_ID,
+              agentIdentity: 'claude',
+              tabId: 'mentor-tab-retry',
+              processIncarnation: 'inc-m-retry',
+              connected: true
+            }
+          ]
+        })
+      }
+      if (method === 'orchestration.runCreate') {
+        return Promise.resolve({ run: { id: 'run_new' } })
+      }
+      return Promise.resolve({})
+    })
+    mockLaunchAgentInNewTab.mockReturnValueOnce(null)
+
+    const first = await reenableMentoredMentor(WORKTREE_ID)
+    expect(first).toEqual({ ok: false, reason: 'mentor-failed' })
+    expect(getMentoredPair(WORKTREE_ID)).toMatchObject({
+      status: 'mentor-failed',
+      runId: 'run_new',
+      retry: expect.objectContaining({ reenable: true, previousRunId: 'run_old' })
+    })
+
+    mockLaunchAgentInNewTab.mockReturnValueOnce({
+      surface: { kind: 'local-terminal', tabId: 'mentor-tab-retry' },
+      promptDeliveryResult: Promise.resolve({ delivered: true, failureNotified: false })
+    })
+    const retried = await retryMentoredPairLaunch(WORKTREE_ID)
+    expect(retried).toBe(true)
+
+    const retryPrompt = String(mockLaunchAgentInNewTab.mock.calls[1][0].prompt)
+    expect(retryPrompt).toContain('run_new')
+    expect(retryPrompt).toContain('run_old')
+    expect(retryPrompt).toContain('term_worker')
+    expect(mockCallRuntimeRpc).toHaveBeenCalledWith(
+      { kind: 'local' },
+      'orchestration.send',
+      expect.objectContaining({
+        to: 'term_worker',
+        from: 'term_mentor_retry',
+        run: 'run_new',
+        subject: 'Mentor re-enabled'
+      }),
+      expect.anything()
+    )
+    expect(getMentoredPair(WORKTREE_ID)?.status).toBe('active')
+  })
+
+  it('does not fall back to a plain shell tab when restored released pair has null tab ids', async () => {
+    store.tabsByWorktree[WORKTREE_ID] = [{ id: 'shell-tab', ptyId: 'pty_shell' }]
+    upsertMentoredPair(
+      releasedPair({
+        workerTabId: null,
+        mentorTabId: null,
+        workerPtyId: 'pty_stale'
+      })
+    )
+    mockCallRuntimeRpc.mockImplementation((_target: unknown, method: string) => {
+      if (method === 'terminal.list') {
+        return Promise.resolve({
+          terminals: [
+            {
+              handle: 'term_shell',
+              ptyId: 'pty_shell',
+              worktreeId: WORKTREE_ID,
+              agentIdentity: 'shell',
+              tabId: 'shell-tab',
+              connected: true
+            },
+            {
+              handle: 'term_worker_live',
+              ptyId: 'pty_worker_live',
+              worktreeId: WORKTREE_ID,
+              agentIdentity: 'pi',
+              tabId: 'other-worker-tab',
+              connected: true
+            },
+            {
+              handle: 'term_mentor_new',
+              ptyId: 'pty_mentor_new',
+              worktreeId: WORKTREE_ID,
+              agentIdentity: 'claude',
+              tabId: 'mentor-tab-new',
+              connected: true
+            }
+          ]
+        })
+      }
+      if (method === 'orchestration.runCreate') {
+        return Promise.resolve({ run: { id: 'run_new' } })
+      }
+      return Promise.resolve({})
+    })
+    mockLaunchAgentInNewTab.mockReturnValue({
+      surface: { kind: 'local-terminal', tabId: 'mentor-tab-new' },
+      promptDeliveryResult: Promise.resolve({ delivered: true, failureNotified: false })
+    })
+
+    const outcome = await reenableMentoredMentor(WORKTREE_ID)
+    expect(outcome).toEqual({ ok: true })
+    expect(getMentoredPair(WORKTREE_ID)?.workerHandle).toBe('term_worker_live')
   })
 
   it('keeps the released record intact when no live Worker terminal is running', async () => {

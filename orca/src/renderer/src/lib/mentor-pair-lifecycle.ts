@@ -159,12 +159,11 @@ async function stopAndPreserveLocalMentorTab(record: MentoredPairRecord): Promis
     const workerUnified = workerTabId
       ? unifiedTabs.find((tab) => tab.id === workerTabId || tab.entityId === workerTabId)
       : undefined
-    const targetGroupId =
-      workerUnified && workerUnified.groupId !== mentorUnified.groupId
-        ? workerUnified.groupId
-        : (freshState.groupsByWorktree?.[worktreeId] ?? []).find(
-            (group) => group.id !== mentorUnified.groupId
-          )?.id
+    const targetGroupId = workerUnified
+      ? workerUnified.groupId
+      : (freshState.groupsByWorktree?.[worktreeId] ?? []).find(
+          (group) => group.id !== mentorUnified.groupId
+        )?.id
     if (targetGroupId && targetGroupId !== mentorUnified.groupId) {
       freshState.moveUnifiedTabToGroup?.(mentorUnified.id, targetGroupId, {
         activate: false,

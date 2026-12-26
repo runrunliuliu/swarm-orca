@@ -17581,6 +17581,8 @@
         "reenableModelPlaceholder": "沿用默认模型",
         "reenableConfirm": "启动辅导者",
         "reenableFailed": "无法重新启用辅导者，请确认当前工作区仍有运行中的 Worker 终端。",
+        "reenableFailedRunCreate": "无法重新启用辅导者，创建新的协作 Run 失败。",
+        "reenableFailedGeneric": "无法重新启用辅导者，请稍后重试。",
         "cancel": "取消",
         "dismissReleased": "隐藏已释放协作条",
         "stoppedMentorTabTitle": "辅导者（已停止）",

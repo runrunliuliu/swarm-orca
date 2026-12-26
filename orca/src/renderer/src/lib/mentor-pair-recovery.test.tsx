@@ -258,4 +258,95 @@ describe('after a renderer reload', () => {
     expect(getMentoredPair(worktreeId)?.status).toBe('released')
     expect(readSavedMentoredPairs()).toMatchObject([{ worktreeId, status: 'released' }])
   })
+
+  it('resets history drawer on worktree switch and shows distinct error copy on run-create failure', async () => {
+    const otherWorktreeId = 'repo-1::/tmp/wt-other'
+    saveMentoredPair({
+      worktreeId,
+      runtimeEnvironmentId: null,
+      runId: 'run-first',
+      worker: terminals[0],
+      mentor: terminals[1],
+      workerAgent: 'pi',
+      mentorAgent: 'claude',
+      layout: 'split',
+      status: 'released',
+      releasedAt: 100,
+      lastTurnCount: 2,
+      createdAt: 42
+    })
+    saveMentoredPair({
+      worktreeId: otherWorktreeId,
+      runtimeEnvironmentId: null,
+      runId: 'run-second',
+      worker: { ...terminals[0], handle: 'worker-other', ptyId: 'pty-worker-other' },
+      mentor: { ...terminals[1], handle: 'mentor-other', ptyId: 'pty-mentor-other' },
+      workerAgent: 'pi',
+      mentorAgent: 'claude',
+      layout: 'tabs',
+      status: 'released',
+      releasedAt: 101,
+      lastTurnCount: 1,
+      createdAt: 43
+    })
+    _resetMentoredPairsForTest()
+    await recoverMentoredPair(worktreeId)
+    await recoverMentoredPair(otherWorktreeId)
+
+    let resolveFirstHistory: ((value: unknown) => void) | undefined
+    callRpc.mockImplementation((_target: unknown, method: string) => {
+      if (method === 'orchestration.inbox') {
+        return new Promise((resolve) => {
+          resolveFirstHistory = resolve
+        })
+      }
+      if (method === 'terminal.list') {
+        return Promise.resolve({
+          ...list,
+          terminals: [{ ...terminals[0], agentIdentity: 'pi', connected: true }]
+        })
+      }
+      if (method === 'orchestration.runCreate') {
+        return Promise.reject(new Error('run_create_refused'))
+      }
+      return Promise.resolve({})
+    })
+
+    const { rerender } = render(<MentoredPairBar worktreeId={worktreeId} />)
+    fireEvent.click(screen.getByRole('button', { name: 'View history' }))
+    expect(screen.getByText('Mentored mailbox history')).toBeTruthy()
+
+    // Switch worktree while the first Run's history request is still in flight.
+    rerender(<MentoredPairBar worktreeId={otherWorktreeId} />)
+    resolveFirstHistory?.({
+      messages: [
+        {
+          id: 'stale-msg',
+          run_id: 'run-first',
+          from_handle: 'term-worker',
+          to_handle: 'term-mentor',
+          type: 'question',
+          subject: 'stale-subject',
+          body: 'should not leak',
+          sequence: 1
+        }
+      ]
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('stale-subject')).toBeNull()
+      expect(screen.queryByText('Mentored mailbox history')).toBeNull()
+    })
+
+    // Back on the first worktree, trigger re-enable with runCreate failing.
+    rerender(<MentoredPairBar worktreeId={worktreeId} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Re-enable Mentor' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start Mentor' }))
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'Could not re-enable Mentor; failed to create a new collaboration Run.'
+        )
+      ).toBeTruthy()
+    })
+  })
 })

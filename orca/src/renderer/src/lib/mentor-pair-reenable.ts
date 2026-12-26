@@ -1,10 +1,10 @@
-import { callRuntimeRpc } from '@/runtime/runtime-rpc-client'
 import { toHostSessionTabId } from '@/runtime/web-terminal-surface-id'
 import { useAppStore } from '@/store'
 import { adoptAgentSessionLaunchVerdict } from '@/lib/agent-session-launch-plan'
 import { reportAgentPromptDeliveryFailure } from '@/lib/agent-prompt-delivery-failure'
 import { launchAgentInNewTab } from '@/lib/launch-agent-in-new-tab'
 import { buildMentoredReenablePrompt } from '@/lib/mentor-launch-prompt'
+import { notifyWorkerMentoredReenabled } from '@/lib/mentor-pair-launch'
 import { saveMentoredPair } from '@/lib/mentor-pair-persistence'
 import {
   createMentoredRun,
@@ -17,8 +17,7 @@ import {
 import {
   getMentoredPair,
   patchMentoredPair,
-  type MentoredPairFailure,
-  type MentoredPairRecord
+  type MentoredPairFailure
 } from '@/lib/mentor-pair-state'
 import { trackMentoredPair } from '@/lib/mentor-pair-telemetry'
 import type { MentoredLaunchLayout } from '@/lib/swarm-launch-prompt'
@@ -53,33 +52,6 @@ function resolveWorkerGroupId(
   return workerUnified?.groupId ?? state.activeGroupIdByWorktree?.[worktreeId]
 }
 
-async function notifyWorkerReenabled(
-  record: MentoredPairRecord,
-  runId: string,
-  workerHandle: string,
-  mentorHandle: string
-): Promise<void> {
-  try {
-    const target =
-      record.runtimeTarget ?? runtimeTargetForWorktree(useAppStore.getState(), record.worktreeId)
-    await callRuntimeRpc(
-      target,
-      'orchestration.send',
-      {
-        to: workerHandle,
-        from: mentorHandle,
-        type: 'status',
-        subject: 'Mentor re-enabled',
-        body: `A read-only Mentor was re-enabled on this workspace (Run ${runId}, Mentor handle ${mentorHandle}). Resume Mentor-mode checkpoints using this new Run and handle.`,
-        run: runId
-      },
-      { timeoutMs: 10_000 }
-    )
-  } catch {
-    trackMentoredPair(record, 'reenable', 'active', 'worker-notification')
-  }
-}
-
 /**
  * Re-enable a read-only Mentor on an existing worktree after release (issue #552):
  * reuses the active Worker in the workspace, opens a fresh lightweight Run,
@@ -107,7 +79,10 @@ export async function reenableMentoredMentor(
     resolvedWorkerTabId = localTabs.find((tab) => tab.ptyId === record.workerPtyId)?.id ?? null
   }
   if (!resolvedWorkerTabId) {
-    resolvedWorkerTabId = localTabs.find((tab) => tab.id !== record.mentorTabId)?.id ?? null
+    resolvedWorkerTabId =
+      localTabs.find(
+        (tab) => tab.id !== record.mentorTabId && tab.launchAgent === record.workerAgent
+      )?.id ?? null
   }
 
   const workerTerminal = await waitForTerminal({
@@ -143,15 +118,20 @@ export async function reenableMentoredMentor(
 
   const previousRunId = record.runId
   const workerIdentity = mentoredTerminalIdentity(workerTerminal, workerTerminal.ptyId)
-  const nextRetry = record.retry ?? {
-    objective,
-    workerAgent: record.workerAgent,
+  const nextRetry = {
+    ...(record.retry ?? {
+      objective,
+      workerAgent: record.workerAgent,
+      primaryTabId: resolvedWorkerTabId,
+      backendSpawned: false,
+      issueUrl: null,
+      repoPath: null,
+      baseRef: null,
+      note: ''
+    }),
     primaryTabId: resolvedWorkerTabId,
-    backendSpawned: false,
-    issueUrl: null,
-    repoPath: null,
-    baseRef: null,
-    note: ''
+    reenable: true,
+    previousRunId
   }
 
   const launching = patchMentoredPair(worktreeId, {
@@ -300,7 +280,13 @@ export async function reenableMentoredMentor(
       workerPromptDelivered: true
     })
     if (active) {
-      await notifyWorkerReenabled(active, newRunId, workerTerminal.handle, mentorTerminal.handle)
+      await notifyWorkerMentoredReenabled(
+        active,
+        newRunId,
+        workerTerminal.handle,
+        mentorTerminal.handle,
+        'reenable'
+      )
       trackMentoredPair(active, 'reenable', 'active')
     }
     return { ok: true }

@@ -240,6 +240,35 @@ describe('releaseMentoredMentor', () => {
     })
   })
 
+  it('keeps Mentor tab in Worker group for tabs layout even when another split group exists', async () => {
+    storeState.unifiedTabsByWorktree[WORKTREE_ID] = [
+      { id: 'worker-tab', entityId: 'worker-tab', groupId: 'group-left' },
+      { id: 'mentor-tab', entityId: 'mentor-tab', groupId: 'group-left' }
+    ]
+    storeState.groupsByWorktree[WORKTREE_ID] = [{ id: 'group-left' }, { id: 'group-other' }]
+    upsertMentoredPair(pairRecord({ layout: 'tabs', mentorPtyId: 'pty_mentor' }))
+    mockCallRuntimeRpc.mockImplementation((_target: unknown, method: string, params: unknown) => {
+      if (method === 'orchestration.inbox') {
+        expect(params).toEqual({ run: 'run_1', terminal: 'run:run_1', limit: 200 })
+        return Promise.resolve({
+          count: 3,
+          messages: [
+            { id: 'm1', run_id: 'run_1', subject: 'Re: plan-gate', sequence: 1 },
+            { id: 'm2', run_id: 'run_1', subject: 'Re: review-gate', sequence: 2 },
+            { id: 'm3', run_id: 'run_1', subject: 'Mentor released', sequence: 3 }
+          ]
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    const result = await releaseMentoredMentor(WORKTREE_ID)
+
+    expect(result).toEqual({ ok: true })
+    expect(mockMoveUnifiedTabToGroup).not.toHaveBeenCalled()
+    expect(getMentoredPair(WORKTREE_ID)?.lastTurnCount).toBe(2)
+  })
+
   it('refuses to release a pair whose launch is still in flight', async () => {
     upsertMentoredPair(pairRecord({ status: 'launching', runId: null, mentorHandle: null }))
 

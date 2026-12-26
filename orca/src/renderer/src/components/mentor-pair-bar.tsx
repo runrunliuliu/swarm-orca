@@ -32,23 +32,32 @@ export function MentoredPairBar({
 }: {
   worktreeId: string | null
 }): React.JSX.Element | null {
+  if (!worktreeId) {
+    return null
+  }
+  return <MentoredPairBarContent key={worktreeId} worktreeId={worktreeId} />
+}
+
+function MentoredPairBarContent({ worktreeId }: { worktreeId: string }): React.JSX.Element | null {
   const pair = useMentoredPair(worktreeId)
   const [collapsed, setCollapsed] = useState(false)
   const [turns, setTurns] = useState<number | null>(null)
   const [busy, setBusy] = useState<BarAction | null>(null)
-  const [actionFailed, setActionFailed] = useState(false)
+  const [actionFailed, setActionFailed] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [reenableOpen, setReenableOpen] = useState(false)
-  const [reenableLayout, setReenableLayout] = useState<MentoredLaunchLayout>('split')
-  const [reenableModel, setReenableModel] = useState('')
+  const [reenableLayout, setReenableLayout] = useState<MentoredLaunchLayout>(
+    () => pair?.layout ?? 'split'
+  )
+  const [reenableModel, setReenableModel] = useState(() => pair?.mentorModel ?? '')
 
   const runId = pair?.runId ?? null
   const workerHandle = pair?.workerHandle ?? null
   const status = pair?.status ?? null
 
   useEffect(() => {
-    setActionFailed(false)
-    if (!worktreeId || !pair) {
+    setActionFailed(null)
+    if (!pair) {
       setTurns(null)
       return
     }
@@ -105,7 +114,7 @@ export function MentoredPairBar({
         return
       }
       setBusy(action)
-      setActionFailed(false)
+      setActionFailed(null)
       try {
         const outcome =
           action === 'release'
@@ -119,13 +128,13 @@ export function MentoredPairBar({
                   })
                 : await degradeMentoredPairToSingleAgent(worktreeId)
         if (!outcome.ok) {
-          setActionFailed(true)
+          setActionFailed('reason' in outcome ? outcome.reason : 'failed')
         } else if (action === 'reenable') {
           setReenableOpen(false)
         }
       } catch (error) {
         console.warn('Mentored bar: action failed', error)
-        setActionFailed(true)
+        setActionFailed('failed')
       } finally {
         setBusy(null)
       }
@@ -162,10 +171,20 @@ export function MentoredPairBar({
           ) : null}
           {actionFailed ? (
             <span className="text-destructive">
-              {translate(
-                'auto.components.MentoredPairBar.reenableFailed',
-                'Could not re-enable Mentor; check that the Worker terminal is still running.'
-              )}
+              {actionFailed === 'worker-missing'
+                ? translate(
+                    'auto.components.MentoredPairBar.reenableFailed',
+                    'Could not re-enable Mentor; check that the Worker terminal is still running.'
+                  )
+                : actionFailed === 'run-create'
+                  ? translate(
+                      'auto.components.MentoredPairBar.reenableFailedRunCreate',
+                      'Could not re-enable Mentor; failed to create a new collaboration Run.'
+                    )
+                  : translate(
+                      'auto.components.MentoredPairBar.reenableFailedGeneric',
+                      'Could not re-enable Mentor; try again.'
+                    )}
             </span>
           ) : null}
           <span className="flex-1" />

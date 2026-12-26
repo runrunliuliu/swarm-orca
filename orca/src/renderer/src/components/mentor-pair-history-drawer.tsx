@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Copy, RefreshCw } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -61,32 +61,66 @@ export function MentorPairHistoryDrawer({
   worktreeId: string
   pair: MentoredPairRecord
 }): React.JSX.Element {
+  return (
+    <MentorPairHistoryDrawerContent
+      key={`${worktreeId}:${pair.runId ?? ''}`}
+      open={open}
+      onOpenChange={onOpenChange}
+      worktreeId={worktreeId}
+      pair={pair}
+    />
+  )
+}
+
+function MentorPairHistoryDrawerContent({
+  open,
+  onOpenChange,
+  worktreeId,
+  pair
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  worktreeId: string
+  pair: MentoredPairRecord
+}): React.JSX.Element {
   const [messages, setMessages] = useState<MentoredPairHistoryMessage[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const requestSeqRef = useRef(0)
 
   const loadHistory = useCallback(async () => {
+    const seq = ++requestSeqRef.current
     if (!pair.runId) {
       setMessages([])
+      setLoading(false)
       return
     }
     setLoading(true)
     setError(false)
     try {
       const rows = await fetchMentoredPairHistory(worktreeId, pair)
-      setMessages(rows)
+      if (requestSeqRef.current === seq) {
+        setMessages(rows)
+      }
     } catch (err) {
-      console.warn('Mentored history drawer: failed to load Run messages', err)
-      setError(true)
+      if (requestSeqRef.current === seq) {
+        console.warn('Mentored history drawer: failed to load Run messages', err)
+        setError(true)
+      }
     } finally {
-      setLoading(false)
+      if (requestSeqRef.current === seq) {
+        setLoading(false)
+      }
     }
   }, [pair, worktreeId])
 
   useEffect(() => {
     if (open) {
       void loadHistory()
+    }
+    return () => {
+      requestSeqRef.current += 1
     }
   }, [open, loadHistory])
 

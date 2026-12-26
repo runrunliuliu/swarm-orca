@@ -41,6 +41,9 @@ export type MentoredPairRetryContext = {
   repoPath: string | null
   baseRef: string | null
   note: string
+  /** True when this launch/retry is re-enabling a Mentor after release (#552). */
+  reenable?: boolean
+  previousRunId?: string | null
 }
 
 export type MentoredPairRecord = {

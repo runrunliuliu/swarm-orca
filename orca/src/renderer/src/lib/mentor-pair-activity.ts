@@ -78,11 +78,14 @@ export async function fetchMentoredPairHistory(
     .sort((a, b) => a.sequence - b.sequence)
 }
 
+const RELEASE_NOTICE_SUBJECTS = new Set(['Mentor released', 'Mentor released for delivery'])
+
 /**
  * The collaboration bar's turn counter (issue #389, #552). Active pairs poll
- * `orchestration.check --all` on the Run mailbox; released pairs read the
- * unbound Run's history count via `orchestration.inbox --run` so `runUnbind`
- * does not trip `consumer_fenced`.
+ * `orchestration.check --all` on the Run mailbox (`run:<runId>`); released
+ * pairs read the same `run:<runId>` mailbox via `orchestration.inbox --run`
+ * (excluding the synthetic release notice) so counts stay consistent across
+ * release without tripping `consumer_fenced`.
  *
  * Returns null when the pair cannot answer yet — the bar then shows the status
  * without a number rather than a fabricated 0.
@@ -98,12 +101,20 @@ export async function fetchMentoredPairTurnCount(
   const target = record.runtimeTarget ?? runtimeTargetForWorktree(state, worktreeId)
   try {
     if (record.status === 'released' || !record.workerHandle) {
-      const result = await callRuntimeRpc<{ count?: unknown }>(
+      const result = await callRuntimeRpc<{ count?: unknown; messages?: unknown }>(
         target,
         'orchestration.inbox',
-        { run: record.runId, limit: 200 },
+        { run: record.runId, terminal: `run:${record.runId}`, limit: 200 },
         { timeoutMs: 10_000 }
       )
+      if (Array.isArray(result.messages)) {
+        return result.messages
+          .map(parseHistoryMessage)
+          .filter(
+            (msg): msg is MentoredPairHistoryMessage =>
+              msg !== null && !RELEASE_NOTICE_SUBJECTS.has(msg.subject)
+          ).length
+      }
       return typeof result.count === 'number' && Number.isFinite(result.count) ? result.count : null
     }
     const result = await callRuntimeRpc<{ count?: unknown }>(

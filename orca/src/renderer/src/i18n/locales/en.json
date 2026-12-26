@@ -18006,6 +18006,8 @@
         "reenableModelPlaceholder": "Agent default",
         "reenableConfirm": "Start Mentor",
         "reenableFailed": "Could not re-enable Mentor; check that the Worker terminal is still running.",
+        "reenableFailedRunCreate": "Could not re-enable Mentor; failed to create a new collaboration Run.",
+        "reenableFailedGeneric": "Could not re-enable Mentor; try again.",
         "cancel": "Cancel",
         "dismissReleased": "Dismiss released Mentor bar",
         "stoppedMentorTabTitle": "Mentor (stopped)",
