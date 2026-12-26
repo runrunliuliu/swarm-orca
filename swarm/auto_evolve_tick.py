@@ -1657,23 +1657,36 @@ class Round:
             response = rpc._send_create(args, params, guarded, self.admission,
                                         baseline=self.baseline, committed=True)
             rpc.require(response.get('ok') is True, response.get('reason', 'workspace_create_failed'))
-            delivery = rpc.confirm_delivery(args, params, response, self.transport,
-                                            self.monotonic, self.sleep)
-            rpc.require(not rpc.record_delivery(args, params, delivery), 'delivery_record_failed')
+            result = response.get('result')
+            if mentored:
+                # The bootstrap prompt only asks for a short acknowledgement, so
+                # confirm_delivery's turn wait cannot judge it (issue #576);
+                # delivery is confirmed after the real Worker prompt is sent.
+                self._confirm_bootstrap_ready(args, response)
+            else:
+                delivery = rpc.confirm_delivery(args, params, response, self.transport,
+                                                self.monotonic, self.sleep)
+                rpc.require(not rpc.record_delivery(args, params, delivery),
+                            'delivery_record_failed')
+            if mentored and isinstance(result, dict):
+                receipt = self._launch_mentor_pair(request, args, guarded, result)
+                worktree = result.get('worktree')
+                if isinstance(worktree, dict):
+                    result['worktree'] = {**worktree, 'mentor': receipt}
+                # Confirm the Worker's formal task turn (paired or degraded)
+                # only now, so development_started proves the real brief ran.
+                delivery = rpc.confirm_delivery(args, params, response, self.transport,
+                                                self.monotonic, self.sleep)
+                rpc.require(not rpc.record_delivery(args, params, delivery),
+                            'delivery_record_failed')
             identity = rpc.verify_refill(args, params, response, self.transport,
                                           self.monotonic, self.sleep)
             rpc.require(all(identity.get(k, request[k]) == request[k]
                             for k in ('agent', 'profile', 'modelId')), 'identity_mismatch')
             rpc.require(ledger.attempt_state(self.root, ledger.attempt_ref(params)) == 'Running',
                         'identity_record_failed')
-            result = response.get('result')
             if isinstance(result, dict):
                 self._bind_launch_turn(result, agent=request.get('agent'))
-            if mentored and isinstance(result, dict):
-                receipt = self._launch_mentor_pair(request, args, guarded, result)
-                worktree = result.get('worktree')
-                if isinstance(worktree, dict):
-                    result['worktree'] = {**worktree, 'mentor': receipt}
             return {**response, 'delivery': delivery, 'identity': identity}
         except (ValueError, OSError, KeyError, TypeError) as error:
             reason = getattr(error, 'code', None) or (
@@ -1749,6 +1762,95 @@ class Round:
             self.sleep(min(self.args.delivery_poll,
                            max(0.0, deadline - self.monotonic())))
 
+    def _confirm_bootstrap_ready(self, args, response):
+        """Mentored Worker bootstrap: prove the pane is ready for the real prompt.
+
+        The bootstrap prompt only asks for a short acknowledgement and wait, so a
+        fast Worker can finish that turn and return to idle before the first
+        poll; requiring a `working|permission` turn here would misread a healthy
+        Worker as `launch_unconfirmed` (issue #576). Accept a running Worker in
+        a sendable state (idle/none), or mid-turn only when startupFollowup
+        proves the bootstrap input was accepted; a host without a followup
+        record keeps the older allow-all-listed-states contract.
+        """
+        handle = rpc.agent_handle_from(response)
+        rpc.require(isinstance(handle, str) and handle, 'no_agent_terminal_handle')
+        launch_delivery = rpc.launch_delivery
+        deadline = self.monotonic() + args.delivery_timeout
+        reads = 0
+        success_read_seen = False
+        running_seen = False
+        running_flag_known = False
+        status_seen = False
+        last_status = None
+        last_error = None
+        while reads < launch_delivery.MAX_STATUS_READS:
+            reads += 1
+            try:
+                status = launch_delivery.normalize_status(
+                    rpc.read_agent_status(args, handle, self.transport))
+            except (OSError, ValueError, RpcError, KeyError, TypeError) as error:
+                last_error = getattr(error, 'code', None) or str(error) \
+                    or type(error).__name__
+            else:
+                success_read_seen = True
+                last_error = None
+                last_status = status['status']
+                running_flag_known = running_flag_known \
+                    or status['isRunningAgent'] is not None
+                running_seen = running_seen or status['isRunningAgent'] is True
+                status_seen = status_seen or status['status'] is not None
+                state = status['status']
+                if status['isRunningAgent'] is True and (
+                        state in (None, 'idle')
+                        or state in launch_delivery.TURN_STATES):
+                    try:
+                        followup = rpc.read_startup_followup(
+                            args, handle, self.transport)
+                    except (OSError, ValueError, RpcError, KeyError, TypeError):
+                        followup = None
+                    accepted = isinstance(followup, dict) \
+                        and followup.get('outcome') == 'input_accepted'
+                    if state in (None, 'idle') or accepted or followup is None:
+                        return None
+            remaining = deadline - self.monotonic()
+            if remaining <= 0:
+                break
+            self.sleep(min(args.delivery_poll, remaining))
+        if not success_read_seen:
+            reason = launch_delivery.REASON_STATUS_UNAVAILABLE
+        elif running_seen and status_seen:
+            reason = launch_delivery.REASON_NO_TURN
+        elif running_seen:
+            reason = launch_delivery.REASON_STATUS_UNAVAILABLE
+        elif running_flag_known:
+            reason = launch_delivery.REASON_AGENT_NOT_RUNNING
+        else:
+            reason = launch_delivery.REASON_STATUS_UNAVAILABLE
+        output = rpc.read_launch_output(args, handle, self.transport)
+        try:
+            followup = rpc.read_startup_followup(args, handle, self.transport)
+        except (OSError, ValueError, RpcError, KeyError, TypeError):
+            followup = None
+        receipt = {
+            'verdict': launch_delivery.UNCONFIRMED,
+            'reason': reason,
+            'evidence': {
+                'agentHandle': handle,
+                'agentHandlePresent': True,
+                'statusReads': reads,
+                'agentRunningObserved': running_seen,
+                'lastAgentStatus': last_status,
+                'lastReadError': last_error,
+                'launchOutputClass': launch_delivery.classify_launch_output(output),
+            },
+        }
+        if isinstance(followup, dict):
+            receipt['evidence']['startupFollowup'] = followup
+        raise rpc.LaunchUnconfirmed(
+            'launch_unconfirmed: ' + launch_delivery.describe(receipt),
+            details=receipt)
+
     def _launch_mentor_pair(self, request, args, guarded, result):
         """Attach the read-only Mentor and the pair Run to a live Worker.
 
@@ -1809,7 +1911,6 @@ class Round:
                 guarded, worker_handle,
                 mentored_worker_prompt(getattr(self, 'task_prompt', ''), run_id,
                                        worker_handle, mentor_handle), args.timeout)
-            self._await_agent_state(guarded, worker_handle, ready=False)
             receipt['status'] = 'active'
             self._persist_mentor_metadata(request, receipt)
             return receipt
