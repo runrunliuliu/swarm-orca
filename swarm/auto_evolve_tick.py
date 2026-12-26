@@ -271,6 +271,19 @@ def mentored_mentor_prompt(request, run_id, worker_handle, mentor_handle, contex
     return '\n'.join(lines)
 
 
+def _refusal_reason(response, fallback):
+    """Keep a refused RPC's own code in evidence instead of a bare fallback token (#560)."""
+    error = response.get('error') if isinstance(response, dict) else None
+    code = error.get('code') if isinstance(error, dict) else None
+    if not (isinstance(code, str) and code.strip()):
+        return fallback
+    data = error.get('data')
+    reason = data.get('reason') if isinstance(data, dict) else None
+    if isinstance(reason, str) and reason.strip():
+        return '%s:%s:%s' % (fallback, code, reason)
+    return '%s:%s' % (fallback, code)
+
+
 def mentored_degraded_prompt(reason, task_text):
     """Worker fallback when the pair could not be established (issue #526)."""
     return ('Mentored pairing could not be established (%s); continue as the '
@@ -1765,9 +1778,10 @@ class Round:
                                {'objective': 'Mentored pair: ' + self.params['name'],
                                 'from': worker_handle}, args.timeout)
             rpc.require(isinstance(run, dict) and run.get('ok') is not False,
-                        'run_create_refused')
+                        _refusal_reason(run, 'run_create_refused'))
             run_id = ((run.get('result') or {}).get('run') or {}).get('id')
-            rpc.require(isinstance(run_id, str) and run_id, 'run_create_refused')
+            rpc.require(isinstance(run_id, str) and run_id,
+                        _refusal_reason(run, 'run_create_refused'))
             receipt['runId'] = run_id
             created = self._invoke(guarded, 'terminal.create',
                                    {'worktree': 'id:' + wid,
@@ -1779,11 +1793,11 @@ class Round:
                                     'clientMutationId': request['attemptId'] + '-mentor'},
                                    args.timeout)
             rpc.require(isinstance(created, dict) and created.get('ok') is not False,
-                        'mentor_terminal_refused')
+                        _refusal_reason(created, 'mentor_terminal_refused'))
             terminal = (created.get('result') or {}).get('terminal') or {}
             mentor_handle = terminal.get('handle')
             rpc.require(isinstance(mentor_handle, str) and mentor_handle,
-                        'mentor_terminal_refused')
+                        _refusal_reason(created, 'mentor_terminal_refused'))
             receipt['mentorHandle'] = mentor_handle
             self._await_agent_state(guarded, mentor_handle, ready=True)
             context = getattr(self, 'mentor_context', {}) or {}
