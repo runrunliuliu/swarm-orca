@@ -42,10 +42,11 @@ import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_plan as planner
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _HELD = "slot = 'held' OR reservation = 'held'"
 
 STORE_RELATIVE = Path('scheduler') / 'state.sqlite3'
+WRITER_BUSY_LOG_NAME = 'writer-busy.jsonl'
 
 DEPENDENCY_STATES_CACHE_NAME = 'dependency-states.json'
 DEPENDENCY_STATES_SCHEMA_VERSION = 1
@@ -82,6 +83,7 @@ STOP_CODES = frozenset({
     'takeover_process_unknown', 'reconcile_blocked',
     'window_missing', 'window_unknown', 'window_below_reserve',
     'in_flight_unattributed', 'snapshot_expired', 'snapshot_from_future',
+    'outcome_unknown',
 })
 RUNTIME_MISMATCH_STOP_REASON = 'runtime differs from authorization'
 
@@ -128,6 +130,77 @@ LAUNCH_MODES = frozenset({'single', 'mentored'})
 # ``mentoredFailureThreshold`` or plan authorization ``mentored.failureThreshold``.
 DEFAULT_MENTORED_FAILURE_THRESHOLD = 2
 MENTORED_FALLBACK_REASON = 'mentored_circuit_open'
+
+# Issue #566: bounded candidate loop, per-issue cooldown and failure
+# classification. At most CANDIDATE_CHECK_MAX distinct candidates are checked
+# per round and the check phase never outlives CANDIDATE_ROUND_BUDGET_MS; a
+# local-determinate block cools the issue for a capped exponential backoff
+# that is never shorter than one scheduling period.
+CANDIDATE_CHECK_MAX = 5
+CANDIDATE_ROUND_BUDGET_MS = 15 * 60 * 1000
+CANDIDATE_COOLDOWN_BASE_MS = 60 * 1000
+CANDIDATE_COOLDOWN_MAX_MS = 6 * 60 * 60 * 1000
+DEFAULT_TICK_PERIOD_MS = 60 * 1000
+UNKNOWN_RESULT_STOP_CODE = 'outcome_unknown'
+
+# send-uncertain attempt states: a task_key holding one of these is the only
+# kind of live occupancy an unknown-result freeze may bind to a single task.
+_UNCERTAIN_STATES = frozenset({'Reserved', 'Starting', 'Unconfirmed', 'Reconciling'})
+
+_TRANSIENT_DRIFT_CODES = frozenset({
+    'issue_changed', 'recommendation_changed',
+    'quota_recommendation_refused', 'auto_admission_unavailable',
+    'invalid_quota_recommendation', 'task_tier_not_honored',
+    # The plan's pinned candidate and the quota response disagree: snapshot
+    # drift, rechecked next round without cooling the issue.
+    'explicit_candidate_unsupported', 'explicit_candidate_mismatch',
+    'explicit_candidate_not_selected', 'explicit_candidate_not_admitted',
+    'invalid_auto_evolve_candidate'})
+
+_POOL_FAILURE_CODES = POOL_STOP_CODES | frozenset({
+    'window_missing', 'window_unknown', 'window_below_reserve',
+    'quota_skip', 'quota_candidate_ineligible', 'concurrency_full'})
+
+_GLOBAL_FAILURE_CODES = frozenset({
+    'user_pause', 'human_backlog', 'human_activity', 'consecutive_failures',
+    'duplicate_start', 'authorization_expired', 'authorization_missing',
+    'authorization_changed', 'authorization_identity_mismatch',
+    'config_mismatch', 'runtime_identity_mismatch', 'capability_missing',
+    'launch_file_required', 'authorization_write_scope_invalid',
+    'active_claim_held', 'worktree_scope_incomplete',
+    'snapshot_expired', 'snapshot_from_future', 'start_limit_reached',
+    'repo_not_authorized', 'schema_not_current',
+    # Baseline resolution is shared launch configuration: every candidate
+    # fails identically, so the round stops instead of cooling each issue.
+    'base_fetch_failed', 'base_resolution_failed', 'base_config_conflict',
+    'base_ref_invalid', 'base_ref_cleanup_failed',
+    # Launch-file/agent configuration is shared across candidates: every
+    # candidate fails identically, so the round stops instead of freezing.
+    'single_only', 'startup_prompt_required',
+    'distinct_absolute_directories_required', 'agent_authorization_required',
+    'invalid_allowed_agents', 'invalid_startup_agent',
+    'startup_agent_not_allowed',
+    # Unattributed in-flight occupancy is a domain-wide ambiguity, not a
+    # pool-scoped limit: the round stops instead of skipping candidates.
+    'in_flight_unattributed'})
+
+_LOCAL_BLOCK_CODES = frozenset({
+    'already_bound', 'attempt_in_flight', 'manual_takeover', 'retry_not_allowed',
+    'process_not_terminated', 'workspace_undisposed', 'unversioned_attempt',
+    'claim_held', 'issue_brief_write_failed',
+    # The recommended agent is outside this launch's whitelist: a
+    # per-candidate refusal — another candidate's agent may be allowed.
+    'agent_not_authorized'})
+
+# Identity or shared-storage anomalies always freeze the whole scheduling
+# domain; every other unknown freezes the repo unless the single-task proof
+# in ``_unknown_freeze_scope`` narrows it to one task_key.
+_IDENTITY_OR_STORAGE_CODES = frozenset({
+    'repo_identity_mismatch', 'provider_identity_mismatch',
+    'task_key_identity_mismatch', 'issue_identity_mismatch',
+    'request_identity_mismatch', 'attempt_id_reused',
+    'authorization_identity_mismatch', 'schema_not_current'})
+
 MENTORED_DEGRADATION_REASONS = frozenset({
     MENTORED_FALLBACK_REASON,
     'mentor_unavailable_fallback_single',
@@ -337,6 +410,58 @@ def normalize_launch_outcome(value):
             **({'launchReceipt': result['launchReceipt']} if 'launchReceipt' in result else {})}
 
 
+def _issue_evidence_digest(issue):
+    """Digest of the frozen issue facts a candidate check actually compared.
+
+    Any change to these fields is the early-invalidation signal that clears a
+    persisted cooldown before ``next_check_at`` (issue #566).
+    """
+    return lifecycle.digest(lifecycle.canonical({
+        key: issue.get(key) for key in
+        ('number', 'url', 'title', 'labels', 'state', 'assignees')}))
+
+
+def classify_candidate_failure(code, *, stop=None):
+    """Map one candidate-check refusal to its blast radius (issue #566).
+
+    Returns one of ``local`` (determinate, cool the issue), ``pool`` (pool or
+    path-scoped limit, skip the pool and continue), ``transient`` (snapshot
+    drift, recheck next round), ``global`` (stop the round) or ``unknown``
+    (conservative freeze of the affected scheduling domain). An
+    unrecognized code is ``unknown``, never silently local.
+    """
+    if isinstance(stop, dict):
+        scope = stop.get('scope')
+        if scope in ('global', 'user'):
+            return 'global'
+        if scope == 'pool':
+            return 'pool'
+        if scope == 'repo':
+            # A persisted repo stop is a determinate block, not an unknown
+            # result: it stops this round's domain without freezing it.
+            return 'global'
+        if scope == 'path':
+            return 'local'
+        return 'unknown'
+    if code in _TRANSIENT_DRIFT_CODES:
+        return 'transient'
+    if code in _POOL_FAILURE_CODES:
+        return 'pool'
+    if code in _GLOBAL_FAILURE_CODES:
+        return 'global'
+    if code in _LOCAL_BLOCK_CODES:
+        return 'local'
+    return 'unknown'
+
+
+def _cooldown_ms(skip_count, *, period_ms):
+    """Capped exponential backoff, floored at one scheduling period."""
+    floor = period_ms if type(period_ms) is int and period_ms > 0 \
+        else DEFAULT_TICK_PERIOD_MS
+    backoff = CANDIDATE_COOLDOWN_BASE_MS * (2 ** min(max(skip_count - 1, 0), 10))
+    return min(CANDIDATE_COOLDOWN_MAX_MS, max(floor, backoff))
+
+
 def build_launch_request(authorization, recommended, issue, attempt_id):
     """The plain request handed to the injected launch adapter."""
     require(isinstance(authorization, dict), 'authorization_missing')
@@ -388,7 +513,8 @@ def build_launch_request(authorization, recommended, issue, attempt_id):
         # through the same verified autoEvolveCandidate binding an explicit
         # selection uses, or admission would re-rank to a different candidate.
         **({'autoEvolveCandidate': {key: recommended[key] for key in planner.CANDIDATE_FIELDS}}
-           if recommended.get('selection') == 'explicit' or launch_mode == 'mentored' else {}),
+           if recommended.get('selection') in ('explicit', 'pool_fallback')
+           or launch_mode == 'mentored' else {}),
         'agent': recommended.get('agent'),
         'profile': recommended.get('profile'),
         'modelId': recommended.get('modelId'),
@@ -754,6 +880,23 @@ class SchedulerStore:
                          'reconciled' if terminal else 'pending_reconcile',
                          latest['created_at'], now))
                 version = '3'
+            if version == '3':
+                # v4 adds per-issue candidate-check cooldown/fairness state
+                # (issue #566). Existing stores start with an empty table:
+                # no candidate is cooled until a real check records a skip.
+                connection.execute(
+                    '''CREATE TABLE IF NOT EXISTS candidate_checks (
+                           task_key TEXT PRIMARY KEY,
+                           repo TEXT NOT NULL,
+                           issue INTEGER NOT NULL,
+                           category TEXT NOT NULL,
+                           reason TEXT NOT NULL,
+                           next_check_at INTEGER NOT NULL,
+                           skip_count INTEGER NOT NULL DEFAULT 0,
+                           first_blocked_at INTEGER NOT NULL,
+                           evidence_digest TEXT,
+                           updated_at INTEGER NOT NULL)''')
+                version = '4'
             if version is None:
                 connection.execute('INSERT INTO meta(key, value) VALUES (?, ?)',
                                    ('schemaVersion', str(SCHEMA_VERSION)))
@@ -2475,8 +2618,8 @@ class SchedulerStore:
                            evidence={'delivery': outcome.get('delivery')}, at=at)
 
     def tick(self, snapshot, *, launch, runtime_id, facts=None, attempt_id=None,
-             retry_authorized=False, prepare=None, commit=None,
-             reconciliation=None):
+             retry_authorized=False, prepare=None, commit=None, finalize=None,
+             expected_period_ms=None, reconciliation=None):
         # The writer lease spans fact collection and delivery. A second trigger
         # must not settle an in-progress call as never-started. Process exit
         # releases the lease, while SQLite retains all uncertain reservations.
@@ -2487,8 +2630,15 @@ class SchedulerStore:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'action': 'no_launch', 'reason': 'writer_busy'}
+            round_started = self.clock()
             result = self._round(snapshot, launch, runtime_id, facts, attempt_id,
-                                 retry_authorized, prepare, commit)
+                                 retry_authorized, prepare, commit, finalize,
+                                 expected_period_ms)
+            round_finished = self.clock()
+            result.setdefault('roundStartedAt', round_started)
+            result['roundFinishedAt'] = round_finished
+            result['roundDurationMs'] = round_finished - round_started
+            result.setdefault('expectedPeriodMs', expected_period_ms)
             self.record_tick_event(result, mode='execute',
                                    reconciliation=reconciliation)
             return result
@@ -2551,12 +2701,36 @@ class SchedulerStore:
         }
         if result.get('candidateSupply') is not None:
             detail['candidateSupply'] = result['candidateSupply']
+        # Issue #566 §4: fields the independent watchdog consumes. ``repo``
+        # is the authorized repository identity; ``domain`` is this store's
+        # scheduling-domain root (one scheduler store = one domain), so a
+        # watchdog can keep per-domain cursors without parsing paths.
+        # ``expectedPeriodMs`` stays null when the external schedule does
+        # not configure a period — heartbeat loss is then "unknown", never
+        # inferred. Missing round/slot fields read as unknown, not zero.
+        auth = self.authorization()
+        detail['repo'] = auth['repo'] if auth is not None else None
+        detail['domain'] = str(self.directory)
+        detail['runtimeId'] = auth['runtimeId'] if auth is not None else None
+        detail['roundStartedAt'] = result.get('roundStartedAt')
+        detail['roundFinishedAt'] = result.get('roundFinishedAt')
+        detail['roundDurationMs'] = result.get('roundDurationMs')
+        detail['expectedPeriodMs'] = result.get('expectedPeriodMs')
+        checks = result.get('candidateChecks')
+        if isinstance(checks, list):
+            detail['candidateChecks'] = checks[:CANDIDATE_CHECK_MAX]
+        concurrency = plan.get('concurrency')
+        if isinstance(concurrency, dict):
+            detail['slots'] = {key: concurrency.get(key)
+                               for key in ('maxActive', 'currentActive',
+                                           'available')}
         with self._transaction(write=True) as connection:
             self._event(connection, 'tick', attempt_id=result.get('attemptId'),
                         at=at, **detail)
 
     def _round(self, snapshot, launch, runtime_id, facts, attempt_id,
-               retry_authorized, prepare, commit=None):
+               retry_authorized, prepare, commit=None, finalize=None,
+               expected_period_ms=None):
         """One refill round: settle, refresh, re-check, then launch at most one.
 
         ``snapshot`` may be a frozen mapping or a callable returning one; a
@@ -2643,23 +2817,38 @@ class SchedulerStore:
         if cached_states:
             plan_snapshot['dependencyStates'] = merge_dependency_states(
                 fresh.get('dependencyStates'), cached_states)
-        plan = planner.build_plan(plan_snapshot,
-                                  goals=goals_doc, goals_error=goals_error)
+        # Issue #566: persisted per-issue cooldowns and fairness hints shape
+        # the first plan; the candidate loop below extends the exclusion sets.
+        check_states = self.candidate_check_states(
+            auth['repo'], fresh.get('issues'), at=at)
+        cooled_issues = {number for number, state in check_states.items()
+                         if state['cooled']}
+        fairness = {number: {'waitedMs': state['waitedMs'],
+                             'skipCount': state['skipCount']}
+                    for number, state in check_states.items()}
+        plan = planner.build_plan(
+            plan_snapshot, goals=goals_doc, goals_error=goals_error,
+            exclude_issues=cooled_issues or None, fairness=fairness or None)
         fallback = policy.get('mentoredFallback')
         if isinstance(fallback, dict) and fallback.get('active') is True:
             self._record_mentored_fallback(auth, fallback, at=at)
         self._evaluate_plan_stops(plan, at=at)
         recommended = plan.get('recommended')
-        pool_id = (recommended['poolId'] if isinstance(recommended, dict)
-                   else plan['concurrency'].get('poolId'))
-        stop = self._blocking_stop_for(pool_id, repo=auth['repo'])
-        if stop is not None:
-            if stop.get('scope') == 'pool':
-                self._record_plan_blocked_snapshot(fresh, plan, auth, stop=stop, at=at)
-            return {'action': 'paused', 'reason': stop['code'], 'stop': stop,
-                    'plan': _plan_summary(plan), 'settled': settled, 'at': at}
-        if (plan.get('status') != 'ready' or plan.get('launchable', 0) <= 0
-                or not isinstance(recommended, dict)):
+        plan_ready = (plan.get('status') == 'ready'
+                      and plan.get('launchable', 0) > 0
+                      and isinstance(recommended, dict))
+        if not plan_ready:
+            # With no candidate to iterate, an existing stop is still the more
+            # informative signal — preserve the pre-#566 paused-first order.
+            pool_id = (recommended['poolId'] if isinstance(recommended, dict)
+                       else plan['concurrency'].get('poolId'))
+            stop = self._blocking_stop_for(pool_id, repo=auth['repo'])
+            if stop is not None:
+                if stop.get('scope') == 'pool':
+                    self._record_plan_blocked_snapshot(
+                        fresh, plan, auth, stop=stop, at=at)
+                return {'action': 'paused', 'reason': stop['code'], 'stop': stop,
+                        'plan': _plan_summary(plan), 'settled': settled, 'at': at}
             self._record_plan_blocked_snapshot(fresh, plan, auth, at=at)
             reasons = plan.get('reasons') or []
             return {'action': 'no_launch',
@@ -2667,155 +2856,392 @@ class SchedulerStore:
                     **({'candidateSupply': planner.candidate_supply(plan)} if not reasons else {}),
                     'plan': _plan_summary(plan), 'settled': settled, 'at': at}
 
-        pool_snapshot = _pool_snapshot(fresh, pool_id)
-        if pool_snapshot is None:
-            stop = self.pause(scope='pool', target=pool_id,
-                              code='pool_snapshot_missing',
-                              reason='recommended pool snapshot missing', at=at)
-            return {'action': 'paused', 'reason': 'pool_snapshot_missing',
-                    'stop': stop, 'plan': _plan_summary(plan), 'settled': settled,
-                    'at': at}
-        constraint = policy['parallelConstraint']
-        window_reasons = _window_reasons(pool_snapshot, auth['scope'], at, max_age,
-                                         pool_id=pool_id, constraint=constraint)
-        if window_reasons:
-            code = window_reasons[0]['code']
-            stop = self.pause(scope='pool', target=pool_id, code=code,
-                              reason='necessary window/buffer check failed',
-                              evidence={'reasons': window_reasons}, at=at)
-            self._record_ledger_snapshot(
-                auth=auth, recommended=recommended,
-                attempt_id='quota-blocked:%s:%s' % (auth['authId'], pool_id),
-                phase='closing', pool_snapshot=pool_snapshot, at=at)
-            return {'action': 'paused', 'reason': code, 'stop': stop,
-                    'reasons': window_reasons, 'plan': _plan_summary(plan),
-                    'settled': settled, 'at': at}
+        # Issue #566: bounded candidate loop on one authorization and one
+        # frozen snapshot. Every skip rebuilds the plan with the checked
+        # issues and scheduler-excluded pools removed, so ranking, tier and
+        # pool admission are re-derived — never patched — each time. At most
+        # CANDIDATE_CHECK_MAX candidates or the round budget, first success
+        # wins, and only one create request is ever sent.
+        issue_records = {item['number']: item for item in fresh.get('issues') or []
+                         if isinstance(item, dict)}
+        exclude_issues = set(cooled_issues)
+        exclude_pools = set()
+        checks = []
+        round_deadline = at + CANDIDATE_ROUND_BUDGET_MS
+        current = plan
+        limits = planner.concurrency_limits(snapshot_auth)
+        attempt_id_used = False
+        last_abort = {}
 
-        # Issue #526: a mentored launch must clear the mentor pool's own
-        # snapshot/window/admission checks before any reservation. The mentor
-        # holds no execution slot, so no parallel constraint applies; an
-        # unattributed in-flight observation fails closed here exactly as it
-        # does for the worker pool.
-        mentor_pool_snapshot = None
-        mentor_pool_id = None
-        if (auth['launchMode'] == 'mentored'
-                and recommended.get('launchMode') == 'mentored'
-                and isinstance(recommended.get('mentor'), dict)):
-            mentor_pool_id = recommended['mentor'].get('poolId')
-            mentor_pool_snapshot = _pool_snapshot(fresh, mentor_pool_id)
-            if mentor_pool_snapshot is None:
-                stop = self.pause(scope='pool', target=mentor_pool_id,
-                                  code='pool_snapshot_missing',
-                                  reason='mentor pool snapshot missing', at=at)
-                return {'action': 'paused', 'reason': 'pool_snapshot_missing',
-                        'stop': stop, 'plan': _plan_summary(plan),
-                        'settled': settled, 'at': at}
-            mentor_reasons = _window_reasons(mentor_pool_snapshot, auth['scope'], at,
-                                             max_age, pool_id=mentor_pool_id)
-            if mentor_reasons:
-                code = mentor_reasons[0]['code']
-                stop = self.pause(scope='pool', target=mentor_pool_id, code=code,
-                                  reason='mentor pool window/buffer check failed',
-                                  evidence={'reasons': mentor_reasons}, at=at)
-                return {'action': 'paused', 'reason': code, 'stop': stop,
-                        'reasons': mentor_reasons, 'plan': _plan_summary(plan),
-                        'settled': settled, 'at': at}
-            mentor_stop = self._blocking_stop_for(mentor_pool_id, repo=auth['repo'])
-            if mentor_stop is not None:
-                return {'action': 'no_launch', 'reason': 'scheduler_paused',
-                        'detail': mentor_stop, 'plan': _plan_summary(plan),
-                        'settled': settled, 'at': at}
+        def rebuild_plan():
+            rebuilt = planner.build_plan(
+                plan_snapshot, goals=goals_doc, goals_error=goals_error,
+                exclude_issues=exclude_issues or None,
+                exclude_pools=exclude_pools or None,
+                fairness=fairness or None)
+            self._evaluate_plan_stops(rebuilt, at=self.clock())
+            return rebuilt
 
-        issue = recommended['issue']
-        task_key = lifecycle.task_key(auth['repo'], auth['providerIdentity'], issue)
-        attempt_id = attempt_id or uuid.uuid4().hex
-        request = build_launch_request(auth, recommended, issue, attempt_id)
-        request['reservation'] = _reservation_buffers(pool_snapshot, auth['scope'],
-                                                      pool_id=pool_id)
-        try:
-            # A live adapter can bind quota and validate the handoff under the
-            # writer lease. Refusals here consume neither claim nor start.
-            limits = planner.concurrency_limits(snapshot_auth)
-            if prepare is not None:
-                with self._transaction() as connection:
-                    current = self._active_authorization(connection)
-                    require(current is not None and current['auth_id'] == auth['authId'],
-                            'authorization_changed')
-                    self._check_capacity(connection, current, pool_id, limits, at,
-                                         pool_snapshot=pool_snapshot, max_age=max_age)
-                prepared_pool = prepare(request, auth, recommended)
-                if prepared_pool is not None:
-                    pool_snapshot = prepared_pool
-                at = self.clock()
-                require(at - snapshot_at <= max_age, 'snapshot_expired')
-            self.reserve(attempt_id=attempt_id, request=request, issue=issue,
-                         task_key=task_key, pool_id=pool_id,
-                         retry_authorized=retry_authorized, at=at,
-                         limits=limits, pool_snapshot=pool_snapshot, max_age=max_age,
-                         mentor_pool_snapshot=mentor_pool_snapshot)
-        except SchedulerError as error:
-            return {'action': 'no_launch', 'reason': error.code,
-                    'detail': error.detail, 'plan': _plan_summary(plan),
-                    'settled': settled, 'at': at}
-        if commit is not None:
-            # Crash-consistent order: SQLite reserve -> ledger reserve ->
-            # per-attempt intent -> SQLite start -> ledger Starting -> RPC.
+        def record_skip(issue, task_key, category, code, *, pool_to_exclude=None,
+                        consumed=False):
+            prior = (check_states.get(issue) or {}).get('skipCount', 0)
+            skip_count = prior + 1
+            period = expected_period_ms
+            period = period if type(period) is int and period > 0 \
+                else DEFAULT_TICK_PERIOD_MS
+            if category == 'local' and not consumed:
+                next_at = at + _cooldown_ms(skip_count, period_ms=period)
+            else:
+                # Pool, transient, unknown and consumed local skips are
+                # gated by their own mechanism — the persisted stop or
+                # freeze, the fresh snapshot, or the retry license — so the
+                # issue stays eligible and nothing is double-penalized.
+                next_at = at
+            record = issue_records.get(issue) or {}
+            self.record_candidate_check(
+                repo=auth['repo'], issue=issue, task_key=task_key,
+                category=category, reason=code, next_check_at=next_at,
+                evidence_digest=_issue_evidence_digest(record), at=self.clock())
+            checks.append({'issue': issue, 'taskKey': task_key,
+                           'category': category, 'reason': code,
+                           'poolId': pool_to_exclude or None})
+            if pool_to_exclude:
+                # A pool-scoped skip excludes only the pool: the same issue
+                # stays eligible and may win on a healthy pool this round.
+                exclude_pools.add(pool_to_exclude)
+            else:
+                exclude_issues.add(issue)
+
+        def candidate_failure(error, *, task_key, issue, pool_id, consumed=False):
+            """Classify one refusal; returns ('continue',) or ('return', result)."""
+            code = error.code if isinstance(error, SchedulerError) else None
+            detail = error.detail if isinstance(error, SchedulerError) else None
+            stop = detail if isinstance(detail, dict) and detail.get('scope') \
+                else (detail.get('stop') if isinstance(detail, dict) else None)
+            category = classify_candidate_failure(code, stop=stop)
+            if category == 'transient':
+                record_skip(issue, task_key, 'transient', code)
+                return 'continue'
+            if category == 'local':
+                record_skip(issue, task_key, 'local', code, consumed=consumed)
+                return 'continue'
+            if category == 'pool':
+                pool_target = pool_id
+                if isinstance(stop, dict) and stop.get('scope') == 'pool':
+                    pool_target = stop.get('target') or pool_id
+                if (not isinstance(stop, dict) and code in STOP_CODES
+                        and pool_target):
+                    self.pause(scope='pool', target=pool_target, code=code,
+                               reason='candidate pool check failed', at=self.clock())
+                record_skip(issue, task_key, 'pool', code,
+                            pool_to_exclude=pool_target)
+                return 'continue'
+            if category == 'global':
+                return ('return', {'action': 'no_launch', 'reason': code,
+                                   'detail': detail, 'candidateChecks': checks,
+                                   'plan': _plan_summary(current),
+                                   'settled': settled, 'at': self.clock()})
+            if category == 'unknown':
+                # Unknown result: conservatively freeze the affected
+                # scheduling domain (issue #566). Identity/storage anomalies
+                # always freeze globally inside ``_unknown_freeze_scope``; a
+                # provably isolated single task may freeze only its own
+                # task_key scope and the round continues.
+                freeze = self.freeze_unknown_outcome(
+                    code=code or 'candidate_check_unknown', task_key=task_key,
+                    repo=auth['repo'], reason=code, at=self.clock())
+                record_skip(issue, task_key, 'unknown', code,
+                            consumed=consumed)
+                if freeze.get('scope') == 'path':
+                    return 'continue'
+                return ('return', {'action': 'paused',
+                                   'reason': UNKNOWN_RESULT_STOP_CODE,
+                                   'stop': freeze, 'candidateChecks': checks,
+                                   'plan': _plan_summary(current),
+                                   'settled': settled, 'at': self.clock()})
+            # Unreachable while ``classify_candidate_failure`` returns one of
+            # the five categories; fail closed with the same freeze anyway.
+            freeze = self.freeze_unknown_outcome(
+                code=code or 'candidate_check_unknown', task_key=task_key,
+                repo=auth['repo'], reason=code, at=self.clock())
+            record_skip(issue, task_key, 'unknown',
+                        code or 'candidate_check_unknown', consumed=consumed)
+            return ('return', {'action': 'paused',
+                               'reason': UNKNOWN_RESULT_STOP_CODE,
+                               'stop': freeze, 'candidateChecks': checks,
+                               'plan': _plan_summary(current),
+                               'settled': settled, 'at': self.clock()})
+
+        while len(checks) < CANDIDATE_CHECK_MAX and self.clock() < round_deadline:
+            if current is None:
+                current = rebuild_plan()
+            recommended = current.get('recommended')
+            if not isinstance(recommended, dict):
+                break
+            issue = recommended['issue']
+            pool_id = recommended['poolId']
+            task_key = lifecycle.task_key(auth['repo'], auth['providerIdentity'], issue)
+            candidate_attempt = (attempt_id if attempt_id and not attempt_id_used
+                                 else uuid.uuid4().hex)
+
+            stop = self._blocking_stop_for(pool_id, repo=auth['repo'])
+            if stop is not None:
+                category = classify_candidate_failure(stop.get('code'), stop=stop)
+                if category == 'pool':
+                    self._record_plan_blocked_snapshot(
+                        fresh, current, auth, stop=stop, at=self.clock())
+                    record_skip(issue, task_key, 'pool', stop['code'],
+                                pool_to_exclude=pool_id)
+                    current = None
+                    continue
+                self._record_plan_blocked_snapshot(
+                    fresh, current, auth, stop=stop, at=self.clock())
+                return {'action': 'paused', 'reason': stop['code'], 'stop': stop,
+                        'candidateChecks': checks, 'plan': _plan_summary(current),
+                        'settled': settled, 'at': self.clock()}
+
+            pool_snapshot = _pool_snapshot(fresh, pool_id)
+            if pool_snapshot is None:
+                self.pause(scope='pool', target=pool_id,
+                           code='pool_snapshot_missing',
+                           reason='recommended pool snapshot missing',
+                           at=self.clock())
+                record_skip(issue, task_key, 'pool', 'pool_snapshot_missing',
+                            pool_to_exclude=pool_id)
+                current = None
+                continue
+            constraint = policy['parallelConstraint']
+            window_reasons = _window_reasons(pool_snapshot, auth['scope'], at,
+                                             max_age, pool_id=pool_id,
+                                             constraint=constraint)
+            if window_reasons:
+                code = window_reasons[0]['code']
+                stop = self.pause(scope='pool', target=pool_id, code=code,
+                                  reason='necessary window/buffer check failed',
+                                  evidence={'reasons': window_reasons}, at=self.clock())
+                self._record_ledger_snapshot(
+                    auth=auth, recommended=recommended,
+                    attempt_id='quota-blocked:%s:%s' % (auth['authId'], pool_id),
+                    phase='closing', pool_snapshot=pool_snapshot, at=self.clock())
+                if classify_candidate_failure(code) == 'global':
+                    return {'action': 'paused', 'reason': code, 'stop': stop,
+                            'reasons': window_reasons, 'candidateChecks': checks,
+                            'plan': _plan_summary(current), 'settled': settled,
+                            'at': self.clock()}
+                record_skip(issue, task_key, 'pool', code,
+                            pool_to_exclude=pool_id)
+                current = None
+                continue
+
+            # Issue #526: a mentored launch must clear the mentor pool's own
+            # snapshot/window/admission checks before any reservation.
+            mentor_pool_snapshot = None
+            mentor_pool_id = None
+            if (auth['launchMode'] == 'mentored'
+                    and recommended.get('launchMode') == 'mentored'
+                    and isinstance(recommended.get('mentor'), dict)):
+                mentor_pool_id = recommended['mentor'].get('poolId')
+                mentor_pool_snapshot = _pool_snapshot(fresh, mentor_pool_id)
+                if mentor_pool_snapshot is None:
+                    self.pause(scope='pool', target=mentor_pool_id,
+                               code='pool_snapshot_missing',
+                               reason='mentor pool snapshot missing',
+                               at=self.clock())
+                    record_skip(issue, task_key, 'pool', 'pool_snapshot_missing',
+                                pool_to_exclude=mentor_pool_id)
+                    current = None
+                    continue
+                mentor_reasons = _window_reasons(mentor_pool_snapshot, auth['scope'],
+                                                 at, max_age, pool_id=mentor_pool_id)
+                if mentor_reasons:
+                    code = mentor_reasons[0]['code']
+                    stop = self.pause(scope='pool', target=mentor_pool_id, code=code,
+                                      reason='mentor pool window/buffer check failed',
+                                      evidence={'reasons': mentor_reasons},
+                                      at=self.clock())
+                    if classify_candidate_failure(code) == 'global':
+                        return {'action': 'paused', 'reason': code, 'stop': stop,
+                                'reasons': mentor_reasons,
+                                'candidateChecks': checks,
+                                'plan': _plan_summary(current), 'settled': settled,
+                                'at': self.clock()}
+                    record_skip(issue, task_key, 'pool', code,
+                                pool_to_exclude=mentor_pool_id)
+                    current = None
+                    continue
+                mentor_stop = self._blocking_stop_for(mentor_pool_id,
+                                                      repo=auth['repo'])
+                if mentor_stop is not None:
+                    mentor_category = classify_candidate_failure(
+                        mentor_stop.get('code'), stop=mentor_stop)
+                    if mentor_category == 'pool':
+                        record_skip(issue, task_key, 'pool', mentor_stop['code'],
+                                    pool_to_exclude=mentor_pool_id)
+                        current = None
+                        continue
+                    return {'action': 'no_launch', 'reason': 'scheduler_paused',
+                            'detail': mentor_stop, 'candidateChecks': checks,
+                            'plan': _plan_summary(current), 'settled': settled,
+                            'at': self.clock()}
+
+            request = build_launch_request(auth, recommended, issue,
+                                           candidate_attempt)
+            request['reservation'] = _reservation_buffers(
+                pool_snapshot, auth['scope'], pool_id=pool_id)
             try:
-                commit(request, auth=auth, recommended=recommended,
-                       attempt_id=attempt_id, pool_snapshot=pool_snapshot)
-            except Exception as error:
+                # A live adapter can bind quota and validate the handoff under
+                # the writer lease. Refusals here consume neither claim nor
+                # start; a refusal is a candidate failure, not a round end.
+                if prepare is not None:
+                    with self._transaction() as connection:
+                        current_auth = self._active_authorization(connection)
+                        require(current_auth is not None
+                                and current_auth['auth_id'] == auth['authId'],
+                                'authorization_changed')
+                        self._check_capacity(connection, current_auth, pool_id,
+                                             limits, at,
+                                             pool_snapshot=pool_snapshot,
+                                             max_age=max_age)
+                    prepared_pool = prepare(request, auth, recommended)
+                    if prepared_pool is not None:
+                        pool_snapshot = prepared_pool
+                    at = self.clock()
+                    require(at - snapshot_at <= max_age, 'snapshot_expired')
+                self.reserve(attempt_id=candidate_attempt, request=request,
+                             issue=issue, task_key=task_key, pool_id=pool_id,
+                             retry_authorized=retry_authorized, at=at,
+                             limits=limits, pool_snapshot=pool_snapshot,
+                             max_age=max_age,
+                             mentor_pool_snapshot=mentor_pool_snapshot)
+            except SchedulerError as error:
+                attempt_id_used = True
+                verdict = candidate_failure(
+                    error, task_key=task_key, issue=issue, pool_id=pool_id)
+                if verdict == 'continue':
+                    current = None
+                    continue
+                return verdict[1]
+            attempt_id_used = True
+            attempt_id = candidate_attempt
+            self.clear_candidate_check(task_key)
+            if finalize is not None:
+                # Commit preparation (issue brief etc.) runs only for the
+                # selected candidate, after reserve and before the ledger
+                # commit; a refusal aborts the reservation like commit_refused.
+                try:
+                    finalize(request, auth=auth, recommended=recommended,
+                             attempt_id=attempt_id, pool_snapshot=pool_snapshot)
+                except Exception as error:
+                    code = getattr(error, 'code', None) or type(error).__name__
+                    aborted = self.abort_reservation(
+                        attempt_id, reason='finalize_refused',
+                        proof='finalize_failed:' + code,
+                        allow_auto_retry=True, at=self.clock())
+                    last_abort.update(attemptId=attempt_id, aborted=aborted)
+                    self._cancel_ledger_reserved(task_key, attempt_id,
+                                                 at=self.clock())
+                    record_skip(issue, task_key, 'local',
+                                'finalize_refused:' + code, consumed=True)
+                    current = None
+                    continue
+            if commit is not None:
+                # Crash-consistent order: SQLite reserve -> ledger reserve ->
+                # per-attempt intent -> SQLite start -> ledger Starting -> RPC.
+                try:
+                    commit(request, auth=auth, recommended=recommended,
+                           attempt_id=attempt_id, pool_snapshot=pool_snapshot)
+                except Exception as error:
+                    aborted = self.abort_reservation(
+                        attempt_id, reason='commit_refused',
+                        proof='ledger_commit_failed:' + (
+                            getattr(error, 'code', None) or type(error).__name__),
+                        allow_auto_retry=True, at=self.clock())
+                    last_abort.update(attemptId=attempt_id, aborted=aborted)
+                    self._cancel_ledger_reserved(task_key, attempt_id,
+                                                 at=self.clock())
+                    verdict = candidate_failure(
+                        error if isinstance(error, SchedulerError) else
+                        SchedulerError(getattr(error, 'code', None)
+                                       or type(error).__name__),
+                        task_key=task_key, issue=issue, pool_id=pool_id,
+                        consumed=True)
+                    if verdict == 'continue':
+                        current = None
+                        continue
+                    return verdict[1]
+            try:
+                if self.clock() >= (snapshot_auth.get('expiresAt')
+                                    or auth['deadlineAt']):
+                    raise SchedulerError('authorization_expired')
+                started = self.start(attempt_id)
+            except SchedulerError as error:
                 aborted = self.abort_reservation(
-                    attempt_id, reason='commit_refused',
-                    proof='ledger_commit_failed:' + (
-                        getattr(error, 'code', None) or type(error).__name__),
-                    allow_auto_retry=True, at=at)
-                self._cancel_ledger_reserved(task_key, attempt_id, at=at)
-                return {'action': 'no_launch', 'reason': 'commit_refused',
-                        'detail': getattr(error, 'code', None)
-                        or type(error).__name__,
-                        'attemptId': attempt_id, 'aborted': aborted,
-                        'settled': settled, 'at': at}
-        try:
-            if self.clock() >= (snapshot_auth.get('expiresAt') or auth['deadlineAt']):
-                raise SchedulerError('authorization_expired')
-            started = self.start(attempt_id)
-        except SchedulerError as error:
-            aborted = self.abort_reservation(
-                attempt_id, reason='start_refused_' + error.code,
-                proof='launch_not_sent:' + error.code, allow_auto_retry=True, at=at)
-            self._cancel_ledger_reserved(task_key, attempt_id, at=at)
+                    attempt_id, reason='start_refused_' + error.code,
+                    proof='launch_not_sent:' + error.code, allow_auto_retry=True,
+                    at=self.clock())
+                last_abort.update(attemptId=attempt_id, aborted=aborted)
+                self._cancel_ledger_reserved(task_key, attempt_id, at=self.clock())
+                self._record_ledger_snapshot(
+                    auth=auth, recommended=recommended, attempt_id=attempt_id,
+                    phase='closing', pool_snapshot=pool_snapshot, at=self.clock())
+                verdict = candidate_failure(
+                    error, task_key=task_key, issue=issue, pool_id=pool_id,
+                    consumed=True)
+                if verdict == 'continue':
+                    current = None
+                    continue
+                return verdict[1]
+            if started.get('duplicate'):
+                # A repeated start already granted (or may still hold) send
+                # rights; launching again could double-send, so this round
+                # does nothing.
+                return {'action': 'no_launch', 'reason': 'duplicate_start',
+                        'attemptId': attempt_id, 'candidateChecks': checks,
+                        'settled': settled, 'at': self.clock()}
+
+            try:
+                outcome = launch(request)
+            except Exception as error:
+                outcome = {'status': 'unknown', 'reason': 'launch_outcome_unknown',
+                           'evidence': {'error': type(error).__name__}}
+            try:
+                normalized = normalize_launch_outcome(outcome)
+            except SchedulerError:
+                normalized = normalize_launch_outcome(None)
+            self.record_launch(attempt_id, normalized, at=self.clock())
+            final = self._apply_outcome(attempt_id, normalized, at=self.clock())
             self._record_ledger_snapshot(
                 auth=auth, recommended=recommended, attempt_id=attempt_id,
-                phase='closing', pool_snapshot=pool_snapshot, at=at)
-            return {'action': 'no_launch', 'reason': error.code,
-                    'detail': error.detail, 'attemptId': attempt_id,
-                    'aborted': aborted, 'settled': settled, 'at': at}
-        if started.get('duplicate'):
-            # A repeated start already granted (or may still hold) send rights;
-            # launching again could double-send, so this round does nothing.
-            return {'action': 'no_launch', 'reason': 'duplicate_start',
-                    'attemptId': attempt_id, 'settled': settled, 'at': at}
+                phase='opening', pool_snapshot=pool_snapshot, at=self.clock(),
+                if_absent=True)
+            return {'action': 'launched', 'reason': final['state'],
+                    'attemptId': attempt_id, 'state': final['state'],
+                    'refunded': final.get('refunded', False),
+                    'occupancy': final.get('occupancy'), 'launch': normalized,
+                    'candidateChecks': checks,
+                    'expectedPeriodMs': expected_period_ms,
+                    'plan': _plan_summary(current), 'settled': settled,
+                    'authorization': self.authorization(), 'at': self.clock()}
 
-        try:
-            outcome = launch(request)
-        except Exception as error:
-            outcome = {'status': 'unknown', 'reason': 'launch_outcome_unknown',
-                       'evidence': {'error': type(error).__name__}}
-        try:
-            normalized = normalize_launch_outcome(outcome)
-        except SchedulerError:
-            normalized = normalize_launch_outcome(None)
-        self.record_launch(attempt_id, normalized, at=at)
-        final = self._apply_outcome(attempt_id, normalized, at=at)
-        self._record_ledger_snapshot(
-            auth=auth, recommended=recommended, attempt_id=attempt_id,
-            phase='opening', pool_snapshot=pool_snapshot, at=at, if_absent=True)
-        return {'action': 'launched', 'reason': final['state'],
-                'attemptId': attempt_id, 'state': final['state'],
-                'refunded': final.get('refunded', False),
-                'occupancy': final.get('occupancy'), 'launch': normalized,
-                'plan': _plan_summary(plan), 'settled': settled,
-                'authorization': self.authorization(), 'at': at}
+        if checks:
+            if current is None:
+                # The bound/deadline exit can land right after a skip
+                # invalidated the plan; rebuild once so the blocked snapshot
+                # and summary still describe a real plan.
+                current = rebuild_plan()
+            self._record_plan_blocked_snapshot(fresh, current, auth, at=self.clock())
+            return {'action': 'no_launch', 'reason': 'all_candidates_blocked',
+                    'candidateChecks': checks[:CANDIDATE_CHECK_MAX],
+                    'expectedPeriodMs': expected_period_ms,
+                    **last_abort,
+                    'plan': _plan_summary(current), 'settled': settled,
+                    'at': self.clock()}
+        # Unreachable while the early return above holds (no recommended
+        # means no loop iteration); kept fail-closed for direct callers.
+        return {'action': 'no_launch', 'reason': 'no_candidate',
+                'expectedPeriodMs': expected_period_ms,
+                'plan': _plan_summary(current), 'settled': settled,
+                'at': self.clock()}
 
     # ------------------------------------------------- dependency state cache
 
@@ -3035,6 +3461,122 @@ class SchedulerStore:
                         'reason': 'workspace_undisposed'}
         return {**verdict, 'allowed': True, 'reason': 'eligible'}
 
+    # ------------------------------------------- candidate check cooldowns
+
+    def candidate_check_states(self, repo, issues, *, at):
+        """Cooldown/fairness view for this round's candidates (issue #566).
+
+        Returns ``{issue: {'taskKey', 'cooled', 'waitedMs', 'skipCount',
+        'category', 'reason'}}`` for every persisted row whose issue is still
+        in the snapshot. A row whose stored ``evidence_digest`` no longer
+        matches the fresh issue facts is refreshed in place with
+        ``next_check_at = at`` — evidence change is the early-invalidation
+        mechanism and never waits for the backoff to expire.
+        """
+        digests = {}
+        for issue in issues or []:
+            if isinstance(issue, dict) and type(issue.get('number')) is int:
+                digests[issue['number']] = _issue_evidence_digest(issue)
+        with self._transaction(write=True) as connection:
+            try:
+                rows = connection.execute(
+                    'SELECT * FROM candidate_checks WHERE repo = ?',
+                    (repo,)).fetchall()
+            except sqlite3.OperationalError:
+                return {}
+            states = {}
+            for row in rows:
+                number = row['issue']
+                fresh = digests.get(number)
+                if fresh is None:
+                    continue
+                if row['evidence_digest'] != fresh:
+                    connection.execute(
+                        '''UPDATE candidate_checks SET evidence_digest = ?,
+                               next_check_at = ?, updated_at = ?
+                           WHERE task_key = ?''',
+                        (fresh, at, at, row['task_key']))
+                    row = {**dict(row), 'evidence_digest': fresh,
+                           'next_check_at': at}
+                states[number] = {
+                    'taskKey': row['task_key'],
+                    'cooled': row['next_check_at'] > at,
+                    'waitedMs': max(0, at - row['first_blocked_at']),
+                    'skipCount': row['skip_count'],
+                    'category': row['category'],
+                    'reason': row['reason'],
+                }
+            return states
+
+    def record_candidate_check(self, *, repo, issue, task_key, category,
+                               reason, next_check_at, evidence_digest, at):
+        """Upsert one per-issue skip record; ``skip_count`` feeds fairness."""
+        with self._transaction(write=True) as connection:
+            row = connection.execute(
+                'SELECT skip_count, first_blocked_at FROM candidate_checks'
+                ' WHERE task_key = ?', (task_key,)).fetchone()
+            skip_count = (row['skip_count'] + 1) if row is not None else 1
+            first_blocked = (row['first_blocked_at']
+                             if row is not None else at)
+            connection.execute(
+                '''INSERT INTO candidate_checks(
+                       task_key, repo, issue, category, reason, next_check_at,
+                       skip_count, first_blocked_at, evidence_digest, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(task_key) DO UPDATE SET
+                       repo = excluded.repo,
+                       issue = excluded.issue,
+                       category = excluded.category,
+                       reason = excluded.reason,
+                       next_check_at = excluded.next_check_at,
+                       skip_count = excluded.skip_count,
+                       first_blocked_at = excluded.first_blocked_at,
+                       evidence_digest = excluded.evidence_digest,
+                       updated_at = excluded.updated_at''',
+                (task_key, repo, issue, category, reason, next_check_at,
+                 skip_count, first_blocked, evidence_digest, at))
+
+    def clear_candidate_check(self, task_key):
+        """Drop the skip record once the issue owns an attempt again."""
+        with self._transaction(write=True) as connection:
+            connection.execute(
+                'DELETE FROM candidate_checks WHERE task_key = ?', (task_key,))
+
+    def _unknown_freeze_scope(self, connection, *, code, task_key, repo):
+        """Blast radius for an unknown-result failure (issue #566).
+
+        Identity or shared-storage anomalies always freeze the whole domain.
+        A single-task freeze is allowed only when the uncertain occupancy is
+        provably bound to this one ``task_key``: it holds a send-uncertain
+        attempt and no *other* task does — every other task's state is then
+        independently known. Anything less freezes the repo domain.
+        """
+        if code in _IDENTITY_OR_STORAGE_CODES:
+            return 'global', ''
+        placeholders = ','.join('?' for _ in _UNCERTAIN_STATES)
+        mine = connection.execute(
+            'SELECT 1 FROM attempts WHERE task_key = ? AND state IN (%s)'
+            ' LIMIT 1' % placeholders,
+            (task_key, *_UNCERTAIN_STATES)).fetchone()
+        others = connection.execute(
+            'SELECT DISTINCT task_key FROM attempts'
+            ' WHERE state IN (%s) AND task_key != ?' % placeholders,
+            (*_UNCERTAIN_STATES, task_key)).fetchall()
+        if mine is not None and not others:
+            return 'path', task_key
+        return 'repo', repo
+
+    def freeze_unknown_outcome(self, *, code, task_key, repo, reason, at):
+        """Persist the conservative unknown-result freeze and return the stop."""
+        with self._transaction(write=True) as connection:
+            scope, target = self._unknown_freeze_scope(
+                connection, code=code, task_key=task_key, repo=repo)
+            return self._pause_locked(
+                connection, scope=scope, target=target,
+                code=UNKNOWN_RESULT_STOP_CODE,
+                reason=reason or code,
+                evidence={'failureCode': code, 'taskKey': task_key}, at=at)
+
     def events(self):
         with self._transaction() as connection:
             rows = connection.execute('SELECT * FROM events ORDER BY seq').fetchall()
@@ -3046,7 +3588,7 @@ class SchedulerStore:
         with self._transaction() as connection:
             version = connection.execute(
                 "SELECT value FROM meta WHERE key = 'schemaVersion'").fetchone()
-            require(version and version['value'] in ('1', '2', str(SCHEMA_VERSION)),
+            require(version and version['value'] in ('1', '2', '3', str(SCHEMA_VERSION)),
                     'scheduler_schema_unsupported')
             auth = self._active_authorization(connection)
             attempts = [_attempt_row(row) for row in connection.execute(
@@ -3619,6 +4161,19 @@ CREATE TABLE IF NOT EXISTS stops (
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_stop
     ON stops(scope, target) WHERE active = 1;
 
+CREATE TABLE IF NOT EXISTS candidate_checks (
+    task_key TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    category TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    next_check_at INTEGER NOT NULL,
+    skip_count INTEGER NOT NULL DEFAULT 0,
+    first_blocked_at INTEGER NOT NULL,
+    evidence_digest TEXT,
+    updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     at INTEGER NOT NULL,
@@ -3627,6 +4182,34 @@ CREATE TABLE IF NOT EXISTS events (
     detail TEXT NOT NULL
 );
 '''
+
+
+def record_writer_busy(directory, *, at=None):
+    """Append one lock-free ``writer_busy`` observation line (issue #566).
+
+    A refused tick never held the writer lease, so this record must not
+    depend on ``writer.lock`` or a SQLite write: one O_APPEND JSONL line
+    under the scheduler directory that an independent watchdog can tail
+    while the writer is still busy. ``O_NOFOLLOW`` keeps a planted symlink
+    from redirecting the append outside the state directory.
+    """
+    path = Path(directory) / WRITER_BUSY_LOG_NAME
+    line = (_json({'at': at, 'kind': 'writer_busy'}) + '\n').encode('utf-8')
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+                 0o600)
+    try:
+        view = memoryview(line)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+    return path
 
 
 def open_store(state_dir, *, clock=lifecycle.now_ms):

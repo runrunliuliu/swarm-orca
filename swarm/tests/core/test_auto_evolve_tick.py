@@ -1,8 +1,10 @@
 """One live round with native-shaped RPCs and real private stores."""
 import copy
+import fcntl
 import hashlib
 import io
 import json
+import os
 import stat
 import subprocess
 from contextlib import redirect_stdout
@@ -212,7 +214,10 @@ class TickTests(LifecycleCase):
         preview = self.run_tick()['plan']
         self.assertEqual((preview['launchable'], preview['recommended']['issue']), (1, 2))
         wrong_tier = True
-        self.assertEqual(self.run_tick('--execute')['result']['reason'], 'task_tier_not_honored')
+        # Issue #566: the tier drift skips the candidate; per-item reasons
+        # live in candidateChecks.
+        self.assertEqual(self.run_tick('--execute')['result']['reason'],
+                         'all_candidates_blocked')
         self.assertEqual(self.store.authorization()['startsUsed'], 1)
         self.assertEqual(len(self.creates), 1)
         wrong_tier = False
@@ -229,6 +234,26 @@ class TickTests(LifecycleCase):
         self.assertCountEqual([row['attemptId'] for row in report['reconciliation']],
                               [first['attemptId'], second['attemptId']])
         self.assertEqual(len(self.creates), 2)
+
+    def test_writer_busy_is_recorded_lock_free(self):
+        # Issue #566: a tick refused by the writer lease writes no tick
+        # event; the outer caller still records the busy signal as one
+        # append-only JSONL line the watchdog can tail.
+        self.authorize()
+        fd = os.open(self.store.directory / 'writer.lock',
+                     os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            report = self.run_tick('--execute')
+        finally:
+            os.close(fd)
+        self.assertEqual(report['result']['reason'], 'writer_busy')
+        log = self.store.directory / tick.scheduler.WRITER_BUSY_LOG_NAME
+        lines = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([row['kind'] for row in lines], ['writer_busy'])
+        self.assertEqual(lines[0]['at'], self.at)
+        self.assertFalse([event for event in self.store.events()
+                          if event['kind'] == 'tick'])
 
     def test_goals_judge_annotates_snapshot_and_goals_store_is_read_once(self):
         tick.goals_module.save(
@@ -953,7 +978,7 @@ class TickTests(LifecycleCase):
         self.authorize()
         self.fake.quota['rankedCandidates'][0]['agent'] = 'codex'
         self.assertEqual(self.run_tick('--execute')['result']['reason'],
-                         'agent_not_authorized')
+                         'all_candidates_blocked')
         self.assertFalse(self.creates or self.store.attempts())
 
     def test_allowed_agents_refuses_agent_outside_whitelist_at_launch(self):
@@ -961,7 +986,7 @@ class TickTests(LifecycleCase):
         self.config = self.launch_config(drop=('startupAgent',),
                                          allowedAgents=['devin', 'antigravity'])
         self.assertEqual(self.run_tick('--execute')['result']['reason'],
-                         'agent_not_authorized')
+                         'all_candidates_blocked')
         self.assertFalse(self.creates or self.store.attempts())
 
     def test_explicit_binds_same_candidate_and_attempt(self):
@@ -979,7 +1004,8 @@ class TickTests(LifecycleCase):
         self.authorize()
         candidate = self.explicit()
         self.fake.quota['autoEvolveCandidate'] = dict(candidate, modelId='other')
-        self.assertEqual(self.run_tick('--execute')['result']['reason'], 'explicit_candidate_mismatch')
+        self.assertEqual(self.run_tick('--execute')['result']['reason'],
+                         'explicit_candidate_mismatch')
         self.fake.quota['autoEvolveCandidate'] = candidate
         self.fake.quota['rankedCandidates'][0].update(eligible=False, skipReasons=['pool_admission_held'])
         self.assertIn('pool_admission_held', json.dumps(self.run_tick('--execute')['plan']['agents']))
@@ -1032,7 +1058,7 @@ class TickTests(LifecycleCase):
 
         with patch.object(self, 'transport', drift):
             self.assertEqual(self.run_tick('--execute')['result']['reason'],
-                             'explicit_candidate_mismatch')
+                             'all_candidates_blocked')
         self.assertEqual(self.store.authorization()['startsUsed'], 0)
         self.assertFalse(self.creates or self.store.attempts())
 
@@ -2266,13 +2292,24 @@ class TickTests(LifecycleCase):
         with patch.object(tick.scheduler.SchedulerStore, 'start', refusing):
             report = self.run_tick('--execute')
         result = report['result']
+        # Issue #566: an unclassified start refusal is an unknown result —
+        # the round freezes the repo domain while the aborted attempt is
+        # still a clean never-sent Cancelled row.
         self.assertEqual((result['action'], result['reason']),
-                         ('no_launch', 'injected_start_refusal'))
-        row = self.store.attempt(result['attemptId'])
-        self.assertEqual((row['state'], row['termination'], row['allowAutoRetry']),
-                         ('Cancelled', 'never_started', True))
+                         ('paused', 'outcome_unknown'))
+        cancelled = [row for row in self.store.attempts()
+                     if row['state'] == 'Cancelled']
+        self.assertEqual(len(cancelled), 1)
+        row = cancelled[0]
+        self.assertEqual((row['termination'], row['allowAutoRetry']),
+                         ('never_started', True))
         self.assertEqual(self.creates, [])
-        return result['attemptId']
+        # Operator resume clears the freeze so the recovery ticks proceed.
+        self.store.resume(scope='repo', target=self.auth['repo'],
+                          actor='operator', reason='test resume',
+                          recovery_basis='injected refusal was determinate',
+                          recheck=lambda: True)
+        return row['attemptId']
 
     def crash_then_recover(self, inject):
         """Inject a hard crash mid-commit, then let the next tick recover.
@@ -2788,7 +2825,10 @@ class TickTests(LifecycleCase):
         wt, head = self.settle_ready()
         self.calls.clear()
         with patch.object(tick.Round, 'collect', side_effect=AssertionError('collect')), \
-                patch.object(tick.Round, 'prepare', side_effect=AssertionError('prepare')), \
+                patch.object(tick.Round, 'check_candidate',
+                             side_effect=AssertionError('check_candidate')), \
+                patch.object(tick.Round, 'commit_prepare',
+                             side_effect=AssertionError('commit_prepare')), \
                 patch.object(tick.Round, 'launch', side_effect=AssertionError('launch')), \
                 patch.object(type(self.store), 'tick', side_effect=AssertionError('tick')):
             report = self.run_reconcile_only()

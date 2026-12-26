@@ -714,19 +714,36 @@ def _candidate_reasons(row, pools, now, max_age):
     return reasons
 
 
-def _select_agent(quota, now, max_age):
+def _select_agent(quota, now, max_age, exclude_pools=frozenset()):
     evaluated = []
     for row in quota['rankedCandidates']:
         reasons = _candidate_reasons(row, quota['poolSnapshots'], now, max_age)
-        evaluated.append({**row, 'admitted': not reasons, 'reasons': reasons})
+        pool_excluded = row.get('poolId') in exclude_pools
+        if pool_excluded:
+            reasons = reasons + [_reason('pool_excluded_by_scheduler', row['poolId'])]
+        evaluated.append({**row, 'admitted': not reasons, 'reasons': reasons,
+                          '_poolExcluded': pool_excluded})
     selected_id = quota['selectedCandidateId']
     # A null selection means the host admitted no candidate. Picking the first
     # admitted row here would invent a recommendation the host did not make.
     selected = None
     if selected_id is not None:
         matches = [row for row in evaluated if row['candidateId'] == selected_id]
-        if len(matches) == 1 and matches[0]['admitted']:
-            selected = matches[0]
+        if len(matches) == 1:
+            row = matches[0]
+            if row['admitted']:
+                selected = row
+            elif (row['_poolExcluded'] and row['reasons']
+                  and all(reason['code'] == 'pool_excluded_by_scheduler'
+                          for reason in row['reasons'])):
+                # Issue #566: the host's pick is healthy except that the
+                # scheduler excluded its pool this round. Fall back to the
+                # first admitted row in host rank order — never when the row
+                # failed admission on its own, and never for a null selection.
+                selected = next((item for item in evaluated if item['admitted']),
+                                None)
+                if selected is not None:
+                    selected = {**selected, 'poolFallback': True}
     return evaluated, selected
 
 
@@ -873,7 +890,8 @@ def _evaluate_issue(issue, authorization, indexes):
     for label in authorization['labels']:
         if label.casefold() not in labels:
             excluded.append(_reason('missing_label', label))
-    if issue['number'] in authorization['excludeIssues']:
+    if issue['number'] in authorization['excludeIssues'] \
+            or issue['number'] in indexes['exclude_issues']:
         excluded.append(_reason('excluded_issue', issue['number']))
     # Auto-discovered issues (AE-13/AE-16) stay out of the launch queue until
     # a human applies the explicit `triaged` label. Detection uses the ae-fp
@@ -947,7 +965,8 @@ def candidate_supply(plan):
     }
 
 
-def build_plan(value, goals=None, goals_error=None):
+def build_plan(value, goals=None, goals_error=None, *, exclude_issues=None,
+               exclude_pools=None, fairness=None):
     """Build the read-only plan; ``goals`` is the AE-14 comparison input.
 
     ``goals`` is the normalized current goals document (or None for
@@ -955,6 +974,13 @@ def build_plan(value, goals=None, goals_error=None):
     config failed to parse. The comparison annotates the output; only a
     goals version marked ``authoritative`` lets the validated agent ranking
     pick ``recommended`` — every other state keeps the rule baseline.
+
+    Issue #566 scheduler inputs (all optional, all read-only):
+    ``exclude_issues`` drops already-checked issue numbers from this round's
+    candidate set; ``exclude_pools`` marks those pools' quota candidates
+    ineligible so a healthy pool can be selected; ``fairness`` maps an issue
+    number to ``{'waitedMs', 'skipCount'}`` and only reorders items inside an
+    equal ``priorityRank`` — it can never overtake a higher priority.
     """
     snapshot = normalize_snapshot(value)
     at = snapshot['at']
@@ -1010,6 +1036,10 @@ def build_plan(value, goals=None, goals_error=None):
         'worktrees': _worktree_index(snapshot['worktrees']),
         'pull_requests': _pull_request_index(snapshot['pullRequests']),
         'dependency_states': snapshot['dependencyStates'],
+        # Scheduler-checked issues stay in the dependency graph — an excluded
+        # open issue must still count as a dependency of its dependents —
+        # they are excluded inside ``_evaluate_issue`` instead (issue #566).
+        'exclude_issues': frozenset(exclude_issues or ()),
     }
 
     items = []
@@ -1028,15 +1058,26 @@ def build_plan(value, goals=None, goals_error=None):
             'reasons': excluded + item_waiting,
             'dependencies': issue['dependencies'],
         })
-    items.sort(key=lambda item: (item['priorityRank'], tuple(item['fifo']), item['issue']))
+    fairness = fairness or {}
+
+    def _fairness_key(item):
+        entry = fairness.get(item['issue'])
+        waited = entry.get('waitedMs') if isinstance(entry, dict) else None
+        return -(waited if type(waited) is int and waited > 0 else 0)
+
+    items.sort(key=lambda item: (item['priorityRank'], _fairness_key(item),
+                                 tuple(item['fifo']), item['issue']))
 
     eligible = [item for item in items if item['state'] == 'eligible']
-    agents, selected_agent = _select_agent(quota, at, authorization['maxSnapshotAgeMs'])
+    agents, selected_agent = _select_agent(
+        quota, at, authorization['maxSnapshotAgeMs'],
+        exclude_pools=exclude_pools or frozenset())
     worker_quota = snapshot.get('workerQuotaDecision')
     worker_agents = agents
     if worker_quota is not None:
-        worker_agents, _ = _select_agent(worker_quota, at,
-                                         authorization['maxSnapshotAgeMs'])
+        worker_agents, _ = _select_agent(
+            worker_quota, at, authorization['maxSnapshotAgeMs'],
+            exclude_pools=exclude_pools or frozenset())
 
     # Issue #525: mentored is an opt-in plan annotation. Without the policy
     # key every item keeps the pre-mentored shape — no launchMode, no
@@ -1161,6 +1202,9 @@ def build_plan(value, goals=None, goals_error=None):
         # A mentored recommendation launches through its worker candidate;
         # every other shape keeps the host's selected candidate.
         launch_agent = selected_agent
+        pool_fallback = (chosen.get('launchMode') != 'mentored'
+                         and isinstance(selected_agent, dict)
+                         and selected_agent.get('poolFallback') is True)
         if mentored is not None and chosen.get('launchMode') == 'mentored':
             launch_agent = mentored_pair['worker']
         recommended = {
@@ -1177,7 +1221,8 @@ def build_plan(value, goals=None, goals_error=None):
                        'baseline_fallback': 'goal_ranking_baseline_fallback',
                        'baseline': 'highest_priority_fifo_with_admitted_agent'
                        }[selection_source],
-            **({'selection': 'explicit'} if explicit else {}),
+            **({'selection': 'explicit'} if explicit
+               else {'selection': 'pool_fallback'} if pool_fallback else {}),
         }
         if mentored is not None:
             recommended['launchMode'] = chosen['launchMode']

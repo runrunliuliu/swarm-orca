@@ -86,6 +86,8 @@ def blocking_stops(stops, request):
             continue
         if scope == 'pool' and stop.get('target') not in pools:
             continue
+        if scope == 'path' and stop.get('target') != request.get('taskKey'):
+            continue
         result.append(stop)
     return result
 
@@ -1540,12 +1542,19 @@ class Round:
         summary['capped'] = len(candidates) > TASK_TIER_LABEL_BACKFILL_LIMIT
         self.report['taskTierLabelBackfill'] = summary
 
-    def prepare(self, request, auth, recommended):
+    def check_candidate(self, request, auth, recommended):
+        """Side-effect-free candidate gate for the bounded scheduler loop.
+
+        Everything here is a read or an evidence/cache write that must stay
+        timely (pool pause, dependency/retry evidence). Launch-side effects —
+        the issue brief and mentor context — moved to ``commit_prepare``,
+        which runs once for the selected candidate (issue #566).
+        """
         scheduler.require(not self.snapshot['schedulerOccupancyBlocked'], 'active_claim_held')
         constraint = self.snapshot['authorization'].get('parallelConstraint')
         stops = blocking_stops(self.store.active_stops(), request)
         if stops:
-            raise scheduler.SchedulerError(stops[0]['code'])
+            raise scheduler.SchedulerError(stops[0]['code'], stops[0])
         scheduler.require(self.args.launch_file, 'launch_file_required')
         scheduler.require(self.snapshot['authorization'].get('writeScope', 'worktree') == 'worktree',
                           'authorization_write_scope_invalid')
@@ -1650,10 +1659,23 @@ class Round:
                 auth=auth, recommended=recommended,
                 attempt_id='quota-blocked:%s:%s' % (auth['authId'], request['poolId']),
                 phase='closing', pool_snapshot=self.admission['snapshot'], at=at)
-            raise scheduler.SchedulerError(code)
+            raise scheduler.SchedulerError(code, {'scope': 'pool',
+                                                  'target': request['poolId'],
+                                                  'code': code})
         self.auth = auth
-        # Last gate before reserve: the brief must exist before the prompt that
-        # names it can be sent, so a failed write refuses the launch here.
+        self._check_repo = repo
+        return self.admission['snapshot']
+
+    def commit_prepare(self, request, *, auth, recommended, attempt_id,
+                       pool_snapshot):
+        """Post-selection commit preparation (issue #566).
+
+        Runs once for the candidate that won the bounded loop, after the
+        scheduler reserve: the issue brief is the launch's private side
+        effect and must exist before the prompt naming it can be sent, so a
+        failed write refuses here and the reservation is aborted.
+        """
+        config = json.loads(Path(self.args.launch_file).read_text())
         frozen = next(i for i in self.snapshot['issues']
                       if i['number'] == request['issue'])
         normalized = plan.planner.normalize_snapshot(self.snapshot)
@@ -1668,13 +1690,13 @@ class Round:
                                            type(error).__name__) from error
         self.report['issueBrief'] = str(self.issue_brief_path)
         if request.get('launchMode') == 'mentored':
+            repo = self._check_repo or {}
             self.mentor_context = {
                 'issueUrl': request.get('url'), 'repoPath': repo.get('path'),
                 'baseRef': self.baseline['sha'],
                 'briefPath': str(self.issue_brief_path),
                 'archiveDir': request['settle']['archiveDir'],
                 'deadlineAt': auth.get('deadlineAt')}
-        return self.admission['snapshot']
 
     def _probe_retry_evidence(self, gate):
         """Satisfy missing retry proofs with fresh read-only observations.
@@ -2260,10 +2282,20 @@ class Round:
                     reconciliation=self.report['reconciliation'],
                 )
         elif self.store:
-            result = self.store.tick(self.collect, facts=self.reconcile, prepare=self.prepare,
+            result = self.store.tick(self.collect, facts=self.reconcile,
+                                     prepare=self.check_candidate,
+                                     finalize=self.commit_prepare,
                                      launch=self.launch, commit=self.commit_request,
                                      runtime_id=self.args.runtime_id,
+                                     expected_period_ms=getattr(
+                                         self.args, 'expected_period_ms', None),
                                      reconciliation=self.report['reconciliation'])
+            if (isinstance(result, dict)
+                    and result.get('reason') == 'writer_busy'):
+                # Issue #566: a refused tick holds no lease and writes no
+                # tick event, so the busy signal is observed lock-free.
+                scheduler.record_writer_busy(self.store.directory,
+                                             at=self.clock())
             status = self.store.status()
             self.report.update(result=result, stops=status['stops'], occupancy=status['occupancy'])
             # Issue #555: the scheduler has already validated authorization and
@@ -2288,6 +2320,10 @@ def run(argv=None, *, transport=call, clock=ledger.now_ms, monotonic=time.monoto
                         help='Plan authorization JSON (required unless --reconcile-only)')
     parser.add_argument('--launch-file', help='Private single-agent handoff JSON for execution')
     parser.add_argument('--host-config', help='Orca auto-evolve-host.json (live.goals.judge)')
+    parser.add_argument('--expected-period-ms', type=int, default=None,
+                        help='Expected tick period in ms from the external schedule '
+                             '(env AUTO_EVOLVE_TICK_PERIOD_MS); recorded on tick events, '
+                             'never inferred when absent')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--dry-run', dest='mode', action='store_const', const='dry-run')
     mode.add_argument('--execute', dest='mode', action='store_const', const='execute')
@@ -2298,6 +2334,13 @@ def run(argv=None, *, transport=call, clock=ledger.now_ms, monotonic=time.monoto
                         delivery_poll=rpc.DEFAULT_DELIVERY_POLL,
                         identity_timeout=rpc.DEFAULT_IDENTITY_TIMEOUT)
     parsed = parser.parse_args(argv)
+    if parsed.expected_period_ms is None:
+        env_period = os.environ.get('AUTO_EVOLVE_TICK_PERIOD_MS')
+        if env_period is not None:
+            try:
+                parsed.expected_period_ms = int(env_period)
+            except ValueError:
+                parsed.expected_period_ms = None
     parsed.execute = parsed.mode == 'execute'
     parsed.reconcile_only = parsed.mode == 'reconcile-only'
     if not parsed.reconcile_only and not parsed.authorization_file:
