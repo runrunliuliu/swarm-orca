@@ -33,6 +33,11 @@ export class OrcaRuntimeWithGetOrchestrationDispatchAuthority extends OrcaRuntim
     if (pty?.paneKey && parsePaneKey(pty.paneKey)) {
       paneKeys.add(pty.paneKey)
     }
+    // Issue #587: status rows can still sit under the immutable spawn pane key
+    // until the drift alias converges them; exit cleanup must cover both.
+    if (pty?.spawnPaneKey && parsePaneKey(pty.spawnPaneKey)) {
+      paneKeys.add(pty.spawnPaneKey)
+    }
     const receipt = this.restoredOrchestrationAuthorityByPtyId.get(ptyId)
     if (receipt?.paneKey && parsePaneKey(receipt.paneKey)) {
       paneKeys.add(receipt.paneKey)

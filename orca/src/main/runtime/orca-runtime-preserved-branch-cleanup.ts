@@ -6,6 +6,7 @@ import type {
   AgentSessionCreateOperation,
   OrchestrationCompatibilitySshAttachmentAuthority,
   RestoredOrchestrationAuthorityReceipt,
+  RuntimePtyPaneKeyAuthorityEvent,
   RuntimeTerminalAgentStatusEvent
 } from './runtime-terminal-contracts'
 import type { TerminalSideEffectBatch } from '../../shared/terminal-side-effect-facts'
@@ -57,6 +58,10 @@ export class OrcaRuntimeWithPreservedBranchCleanup extends OrcaRuntimeWithTermin
 
   protected readonly onTerminalAgentStatus:
     | ((event: RuntimeTerminalAgentStatusEvent) => void)
+    | null
+
+  protected readonly onPtyPaneKeyAuthorityDrift:
+    | ((event: RuntimePtyPaneKeyAuthorityEvent) => void)
     | null
 
   protected readonly onTerminalSideEffects: ((batch: TerminalSideEffectBatch) => void) | null

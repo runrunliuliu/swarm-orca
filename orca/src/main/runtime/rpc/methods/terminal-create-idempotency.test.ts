@@ -139,6 +139,48 @@ describe('terminal.create RPC idempotency', () => {
     )
   })
 
+  it('forwards surfaceOwner only when the caller asks for the silent-visible create', async () => {
+    const createTerminal = vi.fn(async () => ({ handle: 'terminal-silent' }))
+    const dedupeTerminalCreate = vi.fn(
+      async (
+        _owner: string,
+        _worktree: string | undefined,
+        _mutationId: string | undefined,
+        _reconcile: boolean,
+        run: (worktree: string | undefined, handle: string | undefined) => Promise<unknown>
+      ) => run('id:worktree-1', undefined)
+    )
+    const runtime = { createTerminal, dedupeTerminalCreate }
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the stub implements only the runtime surface terminal.create reaches, matching the file's existing RpcContext casts.
+    const context = { runtime } as unknown as RpcContext
+    const method = eraseRpcMethods(TERMINAL_METHODS).find(
+      (candidate) => candidate.name === 'terminal.create'
+    )
+    if (!method) {
+      throw new Error('terminal.create method missing')
+    }
+
+    await method.handler(
+      { worktree: 'id:worktree-1', startupAgent: 'codex', surfaceOwner: false },
+      context,
+      vi.fn()
+    )
+    expect(createTerminal).toHaveBeenCalledWith(
+      'id:worktree-1',
+      expect.objectContaining({ surfaceOwner: false })
+    )
+
+    await method.handler(
+      { worktree: 'id:worktree-1', startupAgent: 'codex', surfaceOwner: true },
+      context,
+      vi.fn()
+    )
+    expect(createTerminal).toHaveBeenLastCalledWith(
+      'id:worktree-1',
+      expect.not.objectContaining({ surfaceOwner: expect.anything() })
+    )
+  })
+
   it('passes startup agent launch options through to the runtime', async () => {
     const terminal = { handle: 'terminal-agent', worktreeId: 'worktree-1', title: null }
     const createTerminal = vi.fn(async () => terminal)

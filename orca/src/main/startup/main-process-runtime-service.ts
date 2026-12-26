@@ -86,6 +86,8 @@ export function initializeMainProcessRuntime(): OrcaRuntimeService {
     getSshProvider: (connectionId) => getSshPtyProvider(connectionId),
     onPtyStopped: clearProviderPtyState,
     onTerminalAgentStatus: (event) => agentHookServer.ingestTerminalStatus(event),
+    // Why: hooks keep posting the immutable spawn pane key; verified drift aliases it onto the live pane authority (#587).
+    onPtyPaneKeyAuthorityDrift: (event) => agentHookServer.applyPtyPaneKeyAuthorityDrift(event),
     // Why: serve can be promoted in place, so wire the listener from startup; runtime enables desktop-only scanners only for a ready renderer.
     onTerminalSideEffects: (batch: TerminalSideEffectBatch) => {
       if (state.mainWindow && !state.mainWindow.isDestroyed()) {

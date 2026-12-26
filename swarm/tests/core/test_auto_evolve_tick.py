@@ -3208,6 +3208,10 @@ class MentoredTickTests(TickTests):
             'candidateId': 'b', 'agent': 'codex', 'profile': 'default',
             'modelId': 'model2', 'poolId': 'pool2'})
         self.assertTrue(create_params['orchestrate'])
+        # Issue #587: silent-visible tab create — never the focus-skipping
+        # `presentation: 'background'` that split the pane identity on reattach.
+        self.assertIs(create_params['surfaceOwner'], False)
+        self.assertNotIn('presentation', create_params)
         self.assertEqual(create_params['clientMutationId'],
                          result['attemptId'] + '-mentor')
         mentor_send, worker_send = (p for _, p in self.pair_calls[2:4])

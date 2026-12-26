@@ -11,7 +11,6 @@
  * Chromium proves available at startup.
  */
 import process from 'node:process'
-import { join } from 'node:path'
 import { HEADLESS_RUNTIME_WINDOW_ID } from '../../shared/runtime-types'
 import type { PlannedSuccessor } from './orcad-planned-successor'
 import {
@@ -19,11 +18,11 @@ import {
   fencePlannedRestartStartup,
   type PlannedRestartMaintenance
 } from '../runtime/rpc/planned-restart-admission'
-import { setAppEnvironment, type AppEnvironment } from '../../shared/app-environment'
+import { setAppEnvironment } from '../../shared/app-environment'
 import { setSecretStore } from '../../shared/secret-store'
 import { createNodeSecretStore } from './orcad-node-secret-store'
 import type { ServeReadiness } from '../server/serve-readiness'
-import { resolveOrcadInstallRoot, resolveOrcadPath, resolveUserDataPath } from './orcad-app-paths'
+import { resolveOrcadInstallRoot, resolveUserDataPath } from './orcad-app-paths'
 import { describeOrcadBindExposure, resolveOrcadBindHost } from './orcad-bind-address'
 import {
   flushOrcadProfileStoreForShutdown,
@@ -35,41 +34,9 @@ import {
   changedAiVaultSearchSettings,
   type AiVaultSearchSettings
 } from '../../shared/ai-vault-search-settings'
+import { createNodeAppEnvironment, runOrcadQuitHandlers } from './orcad-node-app-environment'
 
 export { parseArgs }
-
-let runOrcadQuitHandlers = (): void => {}
-
-function createNodeAppEnvironment(): AppEnvironment {
-  const quitHandlers: (() => void)[] = []
-  // The main signal handler awaits runtime and browser teardown before process.exit.
-  // Keep will-quit callbacks synchronous, but never let them pre-empt that async barrier.
-  runOrcadQuitHandlers = (): void => {
-    for (const handler of quitHandlers.splice(0)) {
-      try {
-        handler()
-      } catch (error) {
-        console.error('[orcad] shutdown handler failed:', error)
-      }
-    }
-  }
-  return {
-    getPath: resolveOrcadPath,
-    getAppPath: () => resolveOrcadInstallRoot(),
-    getCliEntryPath: () => join(resolveOrcadInstallRoot(), 'cli', 'index.cjs'),
-    getVersion: () => process.env.ORCA_VERSION ?? '0.0.0-orcad',
-    // Why still true: consumers read this as "production build, not a dev checkout" —
-    // it gates HTTPS-only skill downloads, the real CLI command name, and shell-PATH
-    // hydration. Answering false to satisfy a path resolver would relax a security
-    // posture. Layout questions must ask whether the app root is an asar archive
-    // instead (see parcel-watcher-entry-path.ts).
-    isPackaged: () => true,
-    onWillQuit: (handler) => quitHandlers.push(handler),
-    exit: (code = 0) => process.exit(code),
-    // Why []: there are no Chromium processes on this host to measure.
-    getAppMetrics: () => []
-  }
-}
 
 export function installOrcadHostAdapters(): void {
   setAppEnvironment(createNodeAppEnvironment())
@@ -250,6 +217,8 @@ async function startOrcadRuntime(
     // PTY agent on this host, and the store is the only place `worktree.ps` and the mobile
     // projection read from — unwired, orcad lists no PTY agents at all.
     onTerminalAgentStatus: (event) => agentHookServer.ingestTerminalStatus(event),
+    // Why: hooks keep posting the immutable spawn pane key; verified drift aliases it onto the live pane authority (#587).
+    onPtyPaneKeyAuthorityDrift: (event) => agentHookServer.applyPtyPaneKeyAuthorityDrift(event),
     // Why here too and not only on the desktop: orcad serves `worktree.ps` and `agentSession.*`,
     // so without these a headless host publishes its structured chats nowhere and lists no agents.
     getAgentStatusSnapshot: () =>

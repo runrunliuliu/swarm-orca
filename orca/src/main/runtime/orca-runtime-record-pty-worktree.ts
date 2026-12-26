@@ -8,7 +8,7 @@ import { cloneAgentSessionOwnerBinding } from '../../shared/claimed-agent-pty-ow
 import { advertisedUrlWatcher } from '../ports/advertised-url-watcher'
 import { maxTimestamp } from './runtime-worktree-status-projection'
 import type { RuntimeSyncedLeaf } from '../../shared/runtime-types'
-import { isTerminalLeafId, makePaneKey } from '../../shared/stable-pane-id'
+import { isTerminalLeafId, makePaneKey, parsePaneKey } from '../../shared/stable-pane-id'
 import { inferWorktreeIdFromPtyId } from './runtime-worktree-path-identity'
 import {
   recordPtySurfaceClaim,
@@ -61,6 +61,9 @@ export class OrcaRuntimeWithRecordPtyWorktree extends OrcaRuntimeWithRefreshRepo
         wslDistro,
         tabId: state.tabId ?? null,
         paneKey: state.paneKey ?? null,
+        spawnPaneKey: null,
+        spawnPaneKeyIncarnationId: null,
+        spawnPaneKeyAliasTarget: null,
         // A PTY the runtime is meeting for the first time has no prior observation for a graph
         // statement to contradict, and the leaf map cannot answer for a pane no statement has ever
         // named — a headless workspace has no renderer graph at all. The next statement decides it.
@@ -118,6 +121,16 @@ export class OrcaRuntimeWithRecordPtyWorktree extends OrcaRuntimeWithRefreshRepo
       advertisedUrlWatcher.bindPty(ptyId, worktreeId)
       return pty
     }
+
+    // Snapshot before the writes below: the drift guard compares the claim being
+    // applied against the identity the record carried into this call.
+    const previousWorktreeId = pty.worktreeId
+    const previousPaneKey = pty.paneKey
+    const previousIncarnationId = pty.incarnationId
+    const incarnationChanged =
+      state.incarnationId !== undefined &&
+      previousIncarnationId !== null &&
+      state.incarnationId !== previousIncarnationId
 
     pty.worktreeId = worktreeId
     if (
@@ -186,9 +199,54 @@ export class OrcaRuntimeWithRecordPtyWorktree extends OrcaRuntimeWithRefreshRepo
       pty.titleUpdatedAt = observedAt
       this.setPtyManagementTitleFromObservedTitle(pty, state.title, observedAt)
     }
+    this.maybeReportPtyPaneKeyAuthorityDrift(pty, ptyId, {
+      paneKeyChanged: state.paneKey !== undefined && pty.paneKey !== previousPaneKey,
+      incarnationChanged,
+      worktreeChanged: previousWorktreeId !== worktreeId
+    })
     // Why: recordPtyWorktree is the common lifecycle point for every path that resolves a PTY's worktree (renderer restore, controller list).
     advertisedUrlWatcher.bindPty(ptyId, worktreeId)
     return pty
+  }
+
+  /**
+   * Issue #587: a background PTY keeps posting hooks under its immutable spawn
+   * `paneKey` (`ORCA_PANE_KEY`) while `paneKey` may be remapped by a later
+   * renderer surface claim. When that drift is verified — same live record, no
+   * incarnation or worktree change, a genuinely different stable pane key —
+   * report it once per target so the host can converge pane authority.
+   */
+  protected maybeReportPtyPaneKeyAuthorityDrift(
+    pty: RuntimePtyWorktreeRecord,
+    ptyId: string,
+    change: { paneKeyChanged: boolean; incarnationChanged: boolean; worktreeChanged: boolean }
+  ): void {
+    const report = this.onPtyPaneKeyAuthorityDrift
+    if (!report || !change.paneKeyChanged || change.incarnationChanged || change.worktreeChanged) {
+      return
+    }
+    const spawnPaneKey = pty.spawnPaneKey
+    const livePaneKey = pty.paneKey
+    if (
+      !pty.connected ||
+      !spawnPaneKey ||
+      !parsePaneKey(spawnPaneKey) ||
+      !livePaneKey ||
+      livePaneKey === spawnPaneKey ||
+      !parsePaneKey(livePaneKey) ||
+      pty.spawnPaneKeyAliasTarget === livePaneKey
+    ) {
+      return
+    }
+    pty.spawnPaneKeyAliasTarget = livePaneKey
+    report({
+      ptyId,
+      kind: 'alias',
+      spawnPaneKey,
+      livePaneKey,
+      worktreeId: pty.worktreeId,
+      incarnationId: pty.incarnationId ?? null
+    })
   }
 
   protected makeRuntimePaneKey(
