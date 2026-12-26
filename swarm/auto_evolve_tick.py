@@ -40,6 +40,14 @@ CAPABILITIES = {'worktree.create-idempotency.v1', 'task-source-context.v1',
 # historical turn-end row used only when the freshness-gated live status cannot
 # answer. Older hosts never advertise it and the attempt simply keeps holding.
 TURN_EVIDENCE_CAPABILITY = 'terminal.agent-turn-evidence.v1'
+# Host capability for managed prompt receipts on `terminal.send` (issue #586):
+# a host that advertises it always returns `send.prompt` for an `agentPrompt`
+# send, so a missing receipt is a failed delivery, not an older host's silence.
+PROMPT_DELIVERY_CAPABILITY = 'terminal.prompt-delivery.v1'
+# `terminal.wait --for tui-idle` is the host's own composer-readiness verdict;
+# the bounds mirror the startup-followup runner's two-attempt/60s window (#586).
+MENTOR_TUI_IDLE_WAIT_ATTEMPTS = 2
+MENTOR_TUI_IDLE_WAIT_TIMEOUT_MS = 60_000
 ACTIVE = {'Starting', 'Unconfirmed', 'Reconciling', 'Running', 'Validating'}
 
 # Bounds for the frozen issue brief materialized beside the task working
@@ -1868,19 +1876,34 @@ class Round:
         return invoke(self.args.metadata, self.args.runtime_id, method, params, timeout)
 
     def _send_agent_prompt(self, invoke, handle, text, timeout):
-        """Deliver one agent prompt and require the host's accepted receipt."""
+        """Deliver one agent prompt and require the host's accepted receipt.
+
+        Returns the prompt-delivery receipt dict when the host sent one. A host
+        advertising `terminal.prompt-delivery.v1` must always return one, so a
+        missing receipt there is a refused delivery, not an older host's
+        silence — the swallowed-paste bug this guards against (#586).
+        """
         wait_ms = int(min(self.args.delivery_timeout, 120.0) * 1000)
-        response = self._invoke(invoke, 'terminal.send',
-                                {'terminal': handle, 'text': text, 'enter': True,
-                                 'agentPrompt': True, 'waitSubmitMs': wait_ms}, timeout)
+        response = self._invoke(
+            invoke, 'terminal.send',
+            {'terminal': handle, 'text': text, 'enter': True,
+             'agentPrompt': True, 'waitSubmitMs': wait_ms},
+            # The settled path observes for up to waitSubmitMs; the socket
+            # deadline must outlive that window or the call dies as
+            # runtime_timeout before the receipt can arrive (#586).
+            min(600.0, max(timeout, wait_ms / 1000.0 + 15.0)))
         rpc.require(isinstance(response, dict) and response.get('ok') is not False,
                     'agent_prompt_refused')
         send = (response.get('result') or {}).get('send')
         rpc.require(isinstance(send, dict) and send.get('handle') == handle
                     and send.get('accepted') is True, 'agent_prompt_refused')
         prompt = send.get('prompt')
-        if isinstance(prompt, dict) and isinstance(prompt.get('stages'), list):
-            rpc.require('input_accepted' in prompt['stages'], 'agent_prompt_not_submitted')
+        stages = prompt.get('stages') if isinstance(prompt, dict) else None
+        if PROMPT_DELIVERY_CAPABILITY in self._status_capabilities() \
+                or isinstance(stages, list):
+            rpc.require(isinstance(stages, list) and 'input_accepted' in stages,
+                        'agent_prompt_not_submitted')
+        return prompt if isinstance(prompt, dict) else None
 
     def _agent_status(self, invoke, handle):
         response = self._invoke(invoke, 'terminal.agentStatus',
@@ -1912,6 +1935,67 @@ class Round:
                         'agent_not_ready' if ready else 'agent_turn_not_started')
             self.sleep(min(self.args.delivery_poll,
                            max(0.0, deadline - self.monotonic())))
+
+    def _await_mentor_tui_idle(self, invoke, handle):
+        """Wait for the Mentor composer to become sendable before prompting.
+
+        `terminal.agentStatus` can report a running agent while its TUI is
+        still booting, so the prompt used to be pasted into a composer that
+        did not exist yet (#586). `terminal.wait --for tui-idle` is the host's
+        readiness verdict: satisfied means the composer is open, an
+        unsatisfied wait means something else owns the screen (never write
+        into it), and a timeout gets the same single bounded retry the
+        startup-followup runner uses — gated on the Mentor process still
+        being alive, so a dead pane degrades immediately instead of waiting
+        out a second window.
+        """
+        deadline = self.monotonic() + self.args.delivery_timeout
+        last_reason = 'mentor_not_ready'
+        for attempt in range(1, MENTOR_TUI_IDLE_WAIT_ATTEMPTS + 1):
+            remaining_ms = int(max(0.0, deadline - self.monotonic()) * 1000)
+            rpc.require(remaining_ms > 0, last_reason)
+            wait_ms = min(MENTOR_TUI_IDLE_WAIT_TIMEOUT_MS, remaining_ms)
+            response = self._invoke(
+                invoke, 'terminal.wait',
+                {'terminal': handle, 'for': 'tui-idle', 'timeoutMs': wait_ms},
+                min(600.0, max(self.args.timeout, wait_ms / 1000.0 + 15.0)))
+            if isinstance(response, dict) and response.get('ok') is not False:
+                wait = (response.get('result') or {}).get('wait')
+                if isinstance(wait, dict) and wait.get('handle') == handle \
+                        and wait.get('condition') == 'tui-idle' \
+                        and isinstance(wait.get('satisfied'), bool):
+                    if wait['satisfied']:
+                        return
+                    reason = wait.get('blockedReason') or wait.get('status') \
+                        or 'unknown'
+                    raise RpcError('mentor_tui_idle_blocked: %s' % reason)
+                raise RpcError('mentor_wait_refused')
+            else:
+                error = response.get('error') if isinstance(response, dict) else None
+                code = error.get('code') if isinstance(error, dict) else None
+                last_reason = 'mentor_wait_refused:%s' % (code or 'unknown')
+                timed_out = code == 'timeout' or (
+                    isinstance(error, dict) and error.get('message') == 'timeout')
+                if not timed_out or attempt >= MENTOR_TUI_IDLE_WAIT_ATTEMPTS:
+                    raise RpcError(last_reason)
+                # A timed-out wait wrote nothing, so one bounded retry is safe
+                # only while the launched Mentor still owns the PTY — the same
+                # expectedProcessActive gate the startup-followup runner uses
+                # (#586). An unreadable status counts as gone: fail closed.
+                try:
+                    status = self._agent_status(invoke, handle)
+                except (RpcError, ValueError, OSError, KeyError, TypeError):
+                    status = {}
+                rpc.require(status.get('isRunningAgent') is True,
+                            'mentor_process_not_running')
+            self.sleep(min(self.args.delivery_poll,
+                           max(0.0, deadline - self.monotonic())))
+        raise RpcError(last_reason)
+
+    @staticmethod
+    def _prompt_turn_started(prompt):
+        stages = prompt.get('stages') if isinstance(prompt, dict) else None
+        return isinstance(stages, list) and 'turn_started' in stages
 
     def _confirm_bootstrap_ready(self, args, response):
         """Mentored Worker bootstrap: prove the pane is ready for the real prompt.
@@ -2052,12 +2136,17 @@ class Round:
             rpc.require(isinstance(mentor_handle, str) and mentor_handle,
                         _refusal_reason(created, 'mentor_terminal_refused'))
             receipt['mentorHandle'] = mentor_handle
-            self._await_agent_state(guarded, mentor_handle, ready=True)
+            self._await_mentor_tui_idle(guarded, mentor_handle)
             context = getattr(self, 'mentor_context', {}) or {}
-            self._send_agent_prompt(
+            mentor_prompt = self._send_agent_prompt(
                 guarded, mentor_handle,
                 mentored_mentor_prompt(request, run_id, worker_handle, mentor_handle,
                                        context), args.timeout)
+            # The pair is only 'active' once the Mentor's turn is proven to
+            # have started: a settled receipt's `turn_started` stage is the
+            # host's own verdict, otherwise poll the agent status (#586).
+            if not self._prompt_turn_started(mentor_prompt):
+                self._await_agent_state(guarded, mentor_handle, ready=False)
             self._send_agent_prompt(
                 guarded, worker_handle,
                 mentored_worker_prompt(getattr(self, 'task_prompt', ''), run_id,

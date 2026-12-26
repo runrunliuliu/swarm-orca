@@ -16,7 +16,7 @@ import {
 } from './terminal-input-delivery'
 import { updateViewportForClient } from './terminal-viewport-update'
 import {
-  ensureUnsupportedTerminalPromptReceipt,
+  ensureAgentPromptObservationReceipt,
   observeReplayedTerminalPrompt
 } from './terminal-prompt-receipt'
 
@@ -190,12 +190,15 @@ export const TERMINAL_SEND_METHODS = [
           markMutationEffectPossible?.()
         }
       }
+      // Why: agentPrompt is the caller's explicit managed-delivery declaration, so it is not a
+      // desktop-only privilege — CLI, control-plane and clientless local RPCs take the same settled
+      // route. Mobile keeps raw sends: its floor and query-reply contracts own that path (#586).
       const useSettledAgentPrompt =
         params.agentPrompt === true &&
         hasText &&
         params.enter === true &&
         params.interrupt !== true &&
-        params.client?.type === 'desktop' &&
+        params.client?.type !== 'mobile' &&
         (await runtime.isTerminalRunningSettledPromptAgent(params.terminal))
       const reserveWrite =
         params.inputKind !== 'query-reply' && leaf?.ptyId && mobileFloorClientId
@@ -225,7 +228,12 @@ export const TERMINAL_SEND_METHODS = [
                       recordMutationReceipt?.(acceptedPromptCheckpoint)
                     }
                   }
-                : {})
+                : params.waitSubmitMs
+                  ? // Why: a non-mutation caller that asked to observe submission gets the same
+                    // bounded verification window; without acceptQueued the write stays strict and
+                    // returns its receipt instead of registering a replayable request (#586).
+                    { observationTimeoutMs: params.waitSubmitMs }
+                  : {})
             })
           : await runtime.sendTerminal(
               params.terminal,
@@ -283,11 +291,17 @@ export const TERMINAL_SEND_METHODS = [
       ) {
         runtime.notifyNativeChatLaunchDraftResolved(params.terminal, params.resolvedLaunchDraft)
       }
-      if (orchestrationMutation && params.agentPrompt === true && !result.prompt) {
-        result = ensureUnsupportedTerminalPromptReceipt(
+      if (
+        result.accepted === true &&
+        params.agentPrompt === true &&
+        !result.prompt &&
+        (orchestrationMutation !== undefined ||
+          (params.enter === true && (params.waitSubmitMs ?? 0) > 0))
+      ) {
+        result = ensureAgentPromptObservationReceipt(
           runtime,
           params.terminal,
-          orchestrationMutation.requestId,
+          orchestrationMutation?.requestId,
           result
         )
       }

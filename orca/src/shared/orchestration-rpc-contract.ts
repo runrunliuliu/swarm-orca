@@ -117,7 +117,9 @@ export function isTerminalPromptMutation(method: string, params: unknown): boole
     value.text.length > 0 &&
     value.enter === true &&
     value.interrupt !== true &&
-    client?.type === 'desktop'
+    // Same boundary as terminal.send's settled route (#586): managed prompt delivery is for
+    // every non-mobile caller, not only desktop-typed ones.
+    client?.type !== 'mobile'
   )
 }
 
