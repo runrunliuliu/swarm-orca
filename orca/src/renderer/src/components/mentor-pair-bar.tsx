@@ -32,17 +32,48 @@ export function MentoredPairBar({
 }: {
   worktreeId: string | null
 }): React.JSX.Element | null {
+  // The action guard outlives the keyed content so switching worktrees cannot
+  // reset it while an async action is still running for the previous worktree.
+  const [busyAction, setBusyAction] = useState<{
+    worktreeId: string
+    action: BarAction
+  } | null>(null)
+  const setBusy = useCallback(
+    (action: BarAction | null) => {
+      setBusyAction((current) => {
+        if (action !== null) {
+          return worktreeId ? { worktreeId, action } : current
+        }
+        return current && worktreeId && current.worktreeId === worktreeId ? null : current
+      })
+    },
+    [worktreeId]
+  )
   if (!worktreeId) {
     return null
   }
-  return <MentoredPairBarContent key={worktreeId} worktreeId={worktreeId} />
+  return (
+    <MentoredPairBarContent
+      key={worktreeId}
+      worktreeId={worktreeId}
+      busy={busyAction?.worktreeId === worktreeId ? busyAction.action : null}
+      onBusyChange={setBusy}
+    />
+  )
 }
 
-function MentoredPairBarContent({ worktreeId }: { worktreeId: string }): React.JSX.Element | null {
+function MentoredPairBarContent({
+  worktreeId,
+  busy,
+  onBusyChange
+}: {
+  worktreeId: string
+  busy: BarAction | null
+  onBusyChange: (action: BarAction | null) => void
+}): React.JSX.Element | null {
   const pair = useMentoredPair(worktreeId)
   const [collapsed, setCollapsed] = useState(false)
   const [turns, setTurns] = useState<number | null>(null)
-  const [busy, setBusy] = useState<BarAction | null>(null)
   const [actionFailed, setActionFailed] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [reenableOpen, setReenableOpen] = useState(false)
@@ -110,10 +141,10 @@ function MentoredPairBarContent({ worktreeId }: { worktreeId: string }): React.J
 
   const runAction = useCallback(
     async (action: BarAction) => {
-      if (!worktreeId || busy !== null) {
+      if (busy !== null) {
         return
       }
-      setBusy(action)
+      onBusyChange(action)
       setActionFailed(null)
       try {
         const outcome =
@@ -136,13 +167,13 @@ function MentoredPairBarContent({ worktreeId }: { worktreeId: string }): React.J
         console.warn('Mentored bar: action failed', error)
         setActionFailed('failed')
       } finally {
-        setBusy(null)
+        onBusyChange(null)
       }
     },
-    [worktreeId, busy, reenableLayout, reenableModel]
+    [worktreeId, busy, onBusyChange, reenableLayout, reenableModel]
   )
 
-  if (!worktreeId || !pair || pair.barDismissed) {
+  if (!pair || pair.barDismissed) {
     return null
   }
 

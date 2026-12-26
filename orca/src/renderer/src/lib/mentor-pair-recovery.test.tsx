@@ -7,13 +7,18 @@ import { MentoredPairBar } from '@/components/mentor-pair-bar'
 import { submitTaskWorkbenchDeliver } from './task-workbench/task-workbench-deliver-submit'
 import { recoverMentoredPair } from './mentor-pair-recovery'
 import { readSavedMentoredPairs, saveMentoredPair } from './mentor-pair-persistence'
-import { _resetMentoredPairsForTest, getMentoredPair } from './mentor-pair-state'
+import { _resetMentoredPairsForTest, getMentoredPair, upsertMentoredPair } from './mentor-pair-state'
 
-const { callRpc, launchDelivery, route, state } = vi.hoisted(() => ({
+const { callRpc, degradePair, launchDelivery, route, state } = vi.hoisted(() => ({
   callRpc: vi.fn(),
+  degradePair: vi.fn(),
   launchDelivery: vi.fn(),
   route: vi.fn(),
   state: { terminalStartupRestorationReady: true }
+}))
+vi.mock('@/lib/mentor-pair-lifecycle', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/mentor-pair-lifecycle')>()),
+  degradeMentoredPairToSingleAgent: degradePair
 }))
 vi.mock('@/store', () => ({
   useAppStore: Object.assign((selector: (s: typeof state) => unknown) => selector(state), {
@@ -347,6 +352,52 @@ describe('after a renderer reload', () => {
           'Could not re-enable Mentor; failed to create a new collaboration Run.'
         )
       ).toBeTruthy()
+    })
+  })
+
+  it('keeps the in-flight action guard across a worktree switch', async () => {
+    const otherWorktreeId = 'repo-1::/tmp/wt-other'
+    upsertMentoredPair({
+      worktreeId,
+      runId: 'run_1',
+      workerHandle: terminals[0].handle,
+      workerPtyId: terminals[0].ptyId,
+      mentorHandle: terminals[1].handle,
+      mentorPtyId: terminals[1].ptyId,
+      workerTabId: null,
+      mentorTabId: null,
+      mentorSurfaceRemote: false,
+      workerAgent: 'pi',
+      mentorAgent: 'claude',
+      layout: 'split',
+      status: 'mentor-failed',
+      workerPromptDelivered: false,
+      retry: null,
+      createdAt: 42
+    })
+    let finishDegrade: ((value: unknown) => void) | undefined
+    degradePair.mockImplementation(
+      () => new Promise((resolve) => { finishDegrade = resolve })
+    )
+    callRpc.mockResolvedValue({ count: 0, messages: [] })
+
+    const { rerender } = render(<MentoredPairBar worktreeId={worktreeId} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Continue as single agent' }))
+    expect(degradePair).toHaveBeenCalledTimes(1)
+
+    rerender(<MentoredPairBar worktreeId={otherWorktreeId} />)
+    rerender(<MentoredPairBar worktreeId={worktreeId} />)
+    expect(
+      screen.getByRole('button', { name: 'Continue as single agent' }).hasAttribute('disabled')
+    ).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Continue as single agent' }))
+    expect(degradePair).toHaveBeenCalledTimes(1)
+
+    finishDegrade?.({ ok: true })
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Continue as single agent' }).hasAttribute('disabled')
+      ).toBe(false)
     })
   })
 })
