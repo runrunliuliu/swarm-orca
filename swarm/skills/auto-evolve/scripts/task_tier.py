@@ -370,6 +370,34 @@ def _read_labels(transport, args, repo, number):
     return labels
 
 
+def _apply_labels_plan(args, transport, labels, tier, *, execute):
+    """Plan or apply the tier write against an already-read label set.
+
+    The caller owns the live read so a guard decision and the update it
+    authorizes can never observe two different label sets (issue #555).
+    """
+    plan = label_plan(labels, tier)
+    if plan['unchanged']:
+        return {'mode': 'unchanged', 'issue': args.issue, 'tier': tier,
+                'verified': True}
+    if not execute:
+        return {'mode': 'preview', 'issue': args.issue, 'tier': tier,
+                'plan': plan, 'sent': False}
+    response = transport(args.metadata, args.runtime_id, 'github.updateIssue',
+                         {'repo': args.repo, 'number': args.issue,
+                          'updates': {'addLabels': plan['addLabels'],
+                                      'removeLabels': plan['removeLabels']}},
+                         args.timeout)
+    if not isinstance(response, dict) or response.get('ok') is not True:
+        raise TierError('label_write_refused',
+                        str(((response or {}).get('error') or {}).get('code')))
+    after = _read_labels(transport, args, args.repo, args.issue)
+    verified = labels_verified(after, tier)
+    return {'mode': 'applied', 'issue': args.issue, 'tier': tier,
+            'plan': plan, 'verified': verified,
+            'labelsAfter': sorted(after)}
+
+
 def apply_labels(args, transport, *, execute=False):
     """Plan or apply the single ``task-tier:*`` write for one issue.
 
@@ -383,26 +411,55 @@ def apply_labels(args, transport, *, execute=False):
     require(isinstance(repo, str) and repo.strip(), 'repo_required')
     require(type(args.issue) is int and args.issue > 0, 'positive_issue_required')
     labels = _read_labels(transport, args, repo, args.issue)
-    plan = label_plan(labels, args.tier)
-    if plan['unchanged']:
-        return {'mode': 'unchanged', 'issue': args.issue, 'tier': args.tier,
-                'verified': True}
-    if not execute:
-        return {'mode': 'preview', 'issue': args.issue, 'tier': args.tier,
-                'plan': plan, 'sent': False}
-    response = transport(args.metadata, args.runtime_id, 'github.updateIssue',
-                         {'repo': repo, 'number': args.issue,
-                          'updates': {'addLabels': plan['addLabels'],
-                                      'removeLabels': plan['removeLabels']}},
-                         args.timeout)
-    if not isinstance(response, dict) or response.get('ok') is not True:
-        raise TierError('label_write_refused',
-                        str(((response or {}).get('error') or {}).get('code')))
-    after = _read_labels(transport, args, repo, args.issue)
-    verified = labels_verified(after, args.tier)
-    return {'mode': 'applied', 'issue': args.issue, 'tier': args.tier,
-            'plan': plan, 'verified': verified,
-            'labelsAfter': sorted(after)}
+    return _apply_labels_plan(args, transport, labels, args.tier, execute=execute)
+
+
+def backfill_tier(args, transport, *, tier, execute=False, write_guard=None):
+    """Write ``task-tier:<tier>`` only when the issue has no valid tier label.
+
+    The unattended ``goals.judge`` hint backfill (issue #555) reuses the one
+    write path but must never replace an existing classification: the single
+    live read that guards the decision is the same read the update is built
+    from, so a ``task-tier:*`` label that lands between a precheck and the
+    write cannot be overwritten. Any valid tier label — unique, conflicting,
+    or mixed with invalid ``task-tier:*`` names — reports ``unchanged``;
+    invalid tier labels alone do not count as a classification and are cleaned
+    by the usual plan. ``write_guard``, when given, runs after that live read
+    and immediately before ``github.updateIssue``; a non-None return value
+    refuses the write and reports ``skipped`` with the reason, so a caller
+    driving a batch can re-validate authorization per write. ``verify_failed``
+    is a reported status, not an exception; only transport/usage failures
+    raise ``TierError``.
+    """
+    require(isinstance(tier, str) and tier in TIERS, 'invalid_tier', repr(tier))
+    repo = args.repo
+    require(isinstance(repo, str) and repo.strip(), 'repo_required')
+    require(type(args.issue) is int and args.issue > 0, 'positive_issue_required')
+    labels = _read_labels(transport, args, repo, args.issue)
+    valid, _invalid = tier_labels(labels)
+    if valid:
+        return {'ok': True, 'status': 'unchanged', 'issue': args.issue,
+                'tier': sorted(valid)[0] if len(valid) == 1 else None,
+                'labelTiers': sorted(valid)}
+    if execute and write_guard is not None:
+        refusal = write_guard()
+        if refusal is not None:
+            return {'ok': True, 'status': 'skipped', 'issue': args.issue,
+                    'tier': tier, 'reason': refusal}
+    outcome = _apply_labels_plan(args, transport, labels, tier, execute=execute)
+    if outcome['mode'] == 'unchanged':
+        return {'ok': True, 'status': 'unchanged', 'issue': args.issue,
+                'tier': tier}
+    if outcome['mode'] == 'preview':
+        return {'ok': True, 'status': 'planned', 'issue': args.issue,
+                'tier': tier, 'plan': outcome.get('plan')}
+    verified = outcome.get('verified') is True
+    result = {'ok': True,
+              'status': 'classified' if verified else 'verify_failed',
+              'issue': args.issue, 'tier': tier, 'verified': verified}
+    if not verified:
+        result['labelsAfter'] = outcome.get('labelsAfter')
+    return result
 
 
 def _load_json(path, code):

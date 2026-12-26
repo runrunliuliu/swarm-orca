@@ -223,6 +223,94 @@ class ApplyLabelsTests(unittest.TestCase):
         self.assertFalse(result['verified'])
 
 
+class BackfillTierTests(unittest.TestCase):
+    """``backfill_tier`` — the judge-hint write that never overwrites (#555)."""
+
+    def setUp(self):
+        self.labels = ['bug']
+        self.writes = []
+
+    def transport(self, metadata, runtime_id, method, params, timeout):
+        if method == 'github.workItem':
+            return {'ok': True, 'result': {'labels': list(self.labels)}}
+        if method == 'github.updateIssue':
+            self.writes.append(params)
+            updates = params['updates']
+            self.labels = [l for l in self.labels
+                           if l not in (updates.get('removeLabels') or [])]
+            self.labels += [l for l in (updates.get('addLabels') or [])
+                            if l not in self.labels]
+            return {'ok': True, 'result': {}}
+        raise AssertionError('unexpected %s' % method)
+
+    def args(self, **overrides):
+        base = {'metadata': 'm', 'runtime_id': 'rt', 'repo': 'id:repo', 'issue': 7,
+                'tier': 'heavy', 'timeout': 30}
+        base.update(overrides)
+        return SimpleNamespace(**base)
+
+    def test_execute_classifies_unlabeled_issue(self):
+        result = task_tier.backfill_tier(self.args(), self.transport,
+                                         tier='heavy', execute=True)
+        self.assertEqual(result['status'], 'classified')
+        self.assertTrue(result['verified'])
+        self.assertEqual(len(self.writes), 1)
+        self.assertEqual(self.writes[0]['updates'],
+                         {'addLabels': ['task-tier:heavy'], 'removeLabels': []})
+        self.assertEqual(self.labels, ['bug', 'task-tier:heavy'])
+
+    def test_preview_never_writes(self):
+        result = task_tier.backfill_tier(self.args(), self.transport,
+                                         tier='heavy')
+        self.assertEqual(result['status'], 'planned')
+        self.assertEqual(self.writes, [])
+
+    def test_existing_valid_label_is_never_replaced(self):
+        self.labels = ['bug', 'task-tier:light']
+        result = task_tier.backfill_tier(self.args(), self.transport,
+                                         tier='heavy', execute=True)
+        self.assertEqual(result['status'], 'unchanged')
+        self.assertEqual(result['tier'], 'light')
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.labels, ['bug', 'task-tier:light'])
+
+    def test_conflicting_valid_labels_are_never_arbitrated(self):
+        self.labels = ['task-tier:light', 'task-tier:heavy']
+        result = task_tier.backfill_tier(self.args(), self.transport,
+                                         tier='standard', execute=True)
+        self.assertEqual(result['status'], 'unchanged')
+        self.assertIsNone(result['tier'])
+        self.assertEqual(result['labelTiers'], ['heavy', 'light'])
+        self.assertEqual(self.writes, [])
+
+    def test_invalid_tier_labels_alone_do_not_count_as_classification(self):
+        self.labels = ['bug', 'task-tier:bogus']
+        result = task_tier.backfill_tier(self.args(), self.transport,
+                                         tier='heavy', execute=True)
+        self.assertEqual(result['status'], 'classified')
+        updates = self.writes[0]['updates']
+        self.assertEqual(updates['addLabels'], ['task-tier:heavy'])
+        self.assertEqual(updates['removeLabels'], ['task-tier:bogus'])
+
+    def test_verify_mismatch_is_reported_not_raised(self):
+        def stubborn(metadata, runtime_id, method, params, timeout):
+            if method == 'github.workItem':
+                return {'ok': True, 'result': {'labels': ['bug']}}
+            return {'ok': True, 'result': {}}
+        result = task_tier.backfill_tier(self.args(), stubborn,
+                                         tier='heavy', execute=True)
+        self.assertEqual(result['status'], 'verify_failed')
+        self.assertFalse(result['verified'])
+        self.assertEqual(result['labelsAfter'], ['bug'])
+
+    def test_out_of_contract_tier_rejected(self):
+        with self.assertRaises(task_tier.TierError) as ctx:
+            task_tier.backfill_tier(self.args(), self.transport,
+                                    tier='extreme', execute=True)
+        self.assertEqual(ctx.exception.code, 'invalid_tier')
+        self.assertEqual(self.writes, [])
+
+
 class RefillCandidateTierTests(unittest.TestCase):
     """rpc.refill_candidate forwards taskTier and records its source."""
 

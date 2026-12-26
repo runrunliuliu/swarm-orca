@@ -848,6 +848,11 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     authorization = json.loads(Path(args.authorization_file).read_text())
     if not isinstance(authorization, dict):
         raise RpcError('authorization_object_required')
+    # Issue #555: the judge-hint label backfill is an explicit opt-in; a
+    # present-but-non-bool value fails closed before any RPC, in every mode.
+    if 'autoLabelTaskTier' in authorization \
+            and not isinstance(authorization['autoLabelTaskTier'], bool):
+        raise RpcError('authorization_auto_label_task_tier_invalid')
     repo = authorization.get('repo')
     if not isinstance(repo, str) or not repo.startswith('id:'):
         raise RpcError('explicit_repo_id_required')

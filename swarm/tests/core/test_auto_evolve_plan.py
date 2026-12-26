@@ -961,6 +961,19 @@ class LiveEntryTests(unittest.TestCase):
             self.entry.collect_snapshot(args, transport, clock=lambda: 1_700_000_000.0)
         self.assertEqual(transport.calls, [])
 
+    def test_non_bool_auto_label_task_tier_fails_closed_before_any_rpc(self):
+        # Issue #555: the judge-hint label opt-in must be a real bool; any
+        # other present value rejects the authorization before the first RPC.
+        transport = FakeTransport()
+        args = self.live_args()
+        Path(args.authorization_file).write_text(json.dumps(
+            authorization(autoLabelTaskTier='yes')))
+        with self.assertRaisesRegex(self.entry.RpcError,
+                                    'authorization_auto_label_task_tier_invalid'):
+            self.entry.collect_snapshot(args, transport,
+                                        clock=lambda: 1_700_000_000.0)
+        self.assertEqual(transport.calls, [])
+
     def test_body_dependency_is_not_queried_outside_authorization(self):
         transport = FakeTransport(details={1: {
             'body': '实施范围与验收标准\n- 完成\n\n依赖 #99',
