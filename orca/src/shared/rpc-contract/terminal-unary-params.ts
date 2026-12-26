@@ -206,6 +206,9 @@ export const TerminalCreateParams = z
     rendererBacked: z.unknown().optional(),
     activate: z.unknown().optional(),
     presentation: z.enum(['background', 'focused']).optional(),
+    // Issue #587: `false` asks for the silent-visible create (persisted tab, no focus steal)
+    // that `presentation` cannot express; the runtime already honors `surfaceOwner: false`.
+    surfaceOwner: z.boolean().optional(),
     tabId: OptionalString,
     leafId: OptionalString,
     // Issue #237 direction D: give the new agent pane its own `auto_pane` Run so mail addressed to

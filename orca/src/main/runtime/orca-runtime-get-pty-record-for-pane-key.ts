@@ -45,7 +45,10 @@ export class OrcaRuntimeWithGetPtyRecordForPaneKey extends OrcaRuntimeWithPruneM
     let newestMatch: RuntimePtyWorktreeRecord | null = null
     for (const pty of this.ptysById.values()) {
       const ptyPane = parsePaneKey(pty.paneKey ?? '')
-      if (pty.paneKey === paneKey || (parsed && ptyPane && parsed.leafId === ptyPane.leafId)) {
+      const leafIdMatch = Boolean(parsed && ptyPane && parsed.leafId === ptyPane.leafId)
+      // Issue #587: agents keep posting the immutable spawn pane key after a
+      // renderer remount rewrote `paneKey`; the spawn key still names this PTY.
+      if (pty.paneKey === paneKey || pty.spawnPaneKey === paneKey || leafIdMatch) {
         if (pty.connected) {
           return pty
         }

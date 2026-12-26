@@ -154,4 +154,72 @@ describe('AgentHookServer pane authority', () => {
       ])
     )
   })
+
+  // #587: the runtime reports verified spawn-key drift; the host converges hook
+  // authority through this one entry point on both desktop and orcad.
+  it('aliases a drifted spawn pane key onto the live pane and keeps routing later hooks', () => {
+    const server = new AgentHookServer()
+    server.ingestTerminalStatus({
+      paneKey: SOURCE,
+      tabId: 'tab-source',
+      worktreeId: 'wt-1',
+      payload: { state: 'working', prompt: 'spawned' }
+    })
+
+    server.applyPtyPaneKeyAuthorityDrift({
+      ptyId: 'pty-1',
+      kind: 'alias',
+      spawnPaneKey: SOURCE,
+      livePaneKey: TARGET
+    })
+
+    expect(server.getStatusSnapshot()).toEqual([
+      expect.objectContaining({ paneKey: TARGET, tabId: 'tab-target', prompt: 'spawned' })
+    ])
+
+    // The agent keeps posting ORCA_PANE_KEY=SOURCE; the verified alias must resolve it to TARGET.
+    server.ingestTerminalStatus({
+      paneKey: SOURCE,
+      tabId: 'tab-source',
+      worktreeId: 'wt-1',
+      payload: { state: 'working', prompt: 'still spawning key' }
+    })
+    expect(server.getStatusSnapshot()).toEqual([
+      expect.objectContaining({ paneKey: TARGET, prompt: 'still spawning key' })
+    ])
+  })
+
+  it('drops the retired incarnation’s aliases on reset so the spawn key stands alone again', () => {
+    const server = new AgentHookServer()
+    server.applyPtyPaneKeyAuthorityDrift({
+      ptyId: 'pty-1',
+      kind: 'alias',
+      spawnPaneKey: SOURCE,
+      livePaneKey: TARGET
+    })
+    server.ingestTerminalStatus({
+      paneKey: SOURCE,
+      tabId: 'tab-source',
+      worktreeId: 'wt-1',
+      payload: { state: 'working', prompt: 'before reset' }
+    })
+    expect(server.getStatusSnapshot()).toEqual([expect.objectContaining({ paneKey: TARGET })])
+
+    server.applyPtyPaneKeyAuthorityDrift({
+      ptyId: 'pty-1',
+      kind: 'reset',
+      spawnPaneKey: SOURCE,
+      livePaneKey: null
+    })
+    server.ingestTerminalStatus({
+      paneKey: SOURCE,
+      tabId: 'tab-source',
+      worktreeId: 'wt-1',
+      payload: { state: 'working', prompt: 'after reset' }
+    })
+
+    expect(server.getStatusSnapshot()).toEqual([
+      expect.objectContaining({ paneKey: SOURCE, prompt: 'after reset' })
+    ])
+  })
 })

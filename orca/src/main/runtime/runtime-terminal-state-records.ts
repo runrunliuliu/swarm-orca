@@ -55,6 +55,13 @@ export type RuntimePtyWorktreeRecord = RuntimeTerminalTailState & {
   wslDistro: string | null
   tabId: string | null
   paneKey: string | null
+  /** Issue #587: the pane key this incarnation spawned under (`ORCA_PANE_KEY`), immutable
+   *  for the incarnation; `paneKey` may later name a renderer-remounted surface. */
+  spawnPaneKey: string | null
+  /** Incarnation `spawnPaneKey` was bound under; a new incarnation rebinds it. */
+  spawnPaneKeyIncarnationId: PtyIncarnationId | null
+  /** Live pane key the authority-drift hook already reported for `spawnPaneKey`. */
+  spawnPaneKeyAliasTarget: string | null
   /**
    * `graphSequence` when `paneKey` was last written. A surface recorded since the last graph
    * statement has not yet been offered one that could contradict it — see

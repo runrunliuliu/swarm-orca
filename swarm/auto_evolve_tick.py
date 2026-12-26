@@ -2041,7 +2041,7 @@ class Round:
                                     'startupAgent': mentor['agent'],
                                     'autoEvolveCandidate': {
                                         key: mentor[key] for key in rpc.CANDIDATE_FIELDS},
-                                    'title': 'Mentor', 'presentation': 'background',
+                                    'title': 'Mentor', 'surfaceOwner': False,
                                     'orchestrate': True,
                                     'clientMutationId': request['attemptId'] + '-mentor'},
                                    args.timeout)

@@ -92,6 +92,7 @@ export class OrcaRuntimeWithRegisterPty extends OrcaRuntimeWithInvalidateAllHand
         : {}),
       ...(binding?.incarnationId ? { incarnationId: binding.incarnationId } : {})
     })
+    this.bindPtySpawnPaneKey(pty, paneKey, ptyId)
     const hostScope = this.getOrchestrationCompatibilityHostScope(pty)
     if (paneKey && binding?.incarnationId && hostScope) {
       this._orchestrationDb?.retainReplacedWorkerTerminalResources({
@@ -164,6 +165,43 @@ export class OrcaRuntimeWithRegisterPty extends OrcaRuntimeWithInvalidateAllHand
         this.registerPreAllocatedHandleForPty(ptyId, replacementHandle)
       }
       this.ensurePtyBackedMobileSurfaceForRendererTab(worktreeId, binding.tabId)
+    }
+  }
+
+  /**
+   * Issue #587: `spawnPaneKey` is the pane key this incarnation spawned under —
+   * the immutable `ORCA_PANE_KEY` agents keep posting hooks with — so it is bound
+   * once per incarnation and never rewritten by later surface claims. A new
+   * incarnation retires the old spawn identity (`reset`) before rebinding.
+   */
+  protected bindPtySpawnPaneKey(
+    pty: {
+      spawnPaneKey: string | null
+      spawnPaneKeyIncarnationId: PtyIncarnationId | null
+      spawnPaneKeyAliasTarget: string | null
+      paneKey: string | null
+      worktreeId: string
+      incarnationId: PtyIncarnationId | null
+    },
+    paneKey: string | null,
+    ptyId: string
+  ): void {
+    const incarnationId = pty.incarnationId ?? null
+    const rotated = pty.spawnPaneKeyIncarnationId !== incarnationId
+    if (pty.spawnPaneKey !== null && rotated) {
+      this.onPtyPaneKeyAuthorityDrift?.({
+        ptyId,
+        kind: 'reset',
+        spawnPaneKey: pty.spawnPaneKey,
+        livePaneKey: pty.paneKey,
+        worktreeId: pty.worktreeId,
+        incarnationId
+      })
+    }
+    if (rotated || (pty.spawnPaneKey === null && paneKey !== null)) {
+      pty.spawnPaneKey = paneKey
+      pty.spawnPaneKeyIncarnationId = incarnationId
+      pty.spawnPaneKeyAliasTarget = null
     }
   }
 

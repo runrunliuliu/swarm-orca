@@ -1,3 +1,4 @@
+import type { PtyIncarnationId } from '../../shared/pty-incarnation'
 import type { ParsedAgentStatusPayload } from '../../shared/agent-status-types'
 import type { TraeIdleRevalidationRequest } from '../agent-hooks/trae-idle-revalidation'
 import type {
@@ -159,6 +160,32 @@ export type RuntimeTerminalAgentStatusEvent = {
   yieldsToHookSince?: number
   traeIdleRevalidation?: TraeIdleRevalidationRequest
 }
+
+/**
+ * Issue #587: a live PTY surface claimed a pane key other than the one it spawned under
+ * (`ORCA_PANE_KEY`), or a new incarnation invalidated that spawn identity. The runtime has
+ * already verified same ptyId + incarnation + worktreeId; the host wiring converges the
+ * agent-hook pane authority onto the live key (`alias`) or drops the dead mapping (`reset`).
+ */
+export type RuntimePtyPaneKeyAuthorityEvent = {
+  ptyId: string
+  worktreeId: string
+  incarnationId: PtyIncarnationId | null
+} & (
+  | {
+      kind: 'alias'
+      /** The immutable spawn-time pane key hooks still post under. */
+      spawnPaneKey: string
+      /** The live pane key the surface now reports. */
+      livePaneKey: string
+    }
+  | {
+      kind: 'reset'
+      /** The retired spawn identity; `livePaneKey` is whatever the record now names. */
+      spawnPaneKey: string
+      livePaneKey: string | null
+    }
+)
 
 export type HookLiveAgentRow = Pick<
   RuntimeAgentRowSnapshot,

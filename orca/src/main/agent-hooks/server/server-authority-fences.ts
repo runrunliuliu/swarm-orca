@@ -8,6 +8,28 @@ import type {
 } from './server-types'
 
 export abstract class AgentHookServerAuthorityFences extends AgentHookServerAuthorityAliases {
+  /**
+   * Issue #587: the runtime verified a live PTY's pane key drifted from the
+   * immutable spawn key its hooks keep posting under. `alias` moves the status
+   * row and registers an authority-verified alias so later hook posts under the
+   * spawn key resolve to the live pane; `reset` drops every alias the retired
+   * incarnation left behind.
+   */
+  applyPtyPaneKeyAuthorityDrift(event: {
+    ptyId: string
+    kind: 'alias' | 'reset'
+    spawnPaneKey: string
+    livePaneKey: string | null
+  }): void {
+    if (event.kind === 'alias' && event.livePaneKey !== null) {
+      this.transferPaneAuthority(event.spawnPaneKey, event.livePaneKey, event.ptyId, Date.now(), {
+        authorityVerified: true
+      })
+    } else {
+      this.clearPaneKeyAliasesForPty(event.ptyId)
+    }
+  }
+
   // Why: retirement fences a pane and every alias of it, then deletes those aliases.
   retirePaneAuthority(paneKey: string, retirementId?: string): void {
     const ownerPaneKey = this.resolvePaneKeyAlias(paneKey)
