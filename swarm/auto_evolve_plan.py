@@ -198,9 +198,11 @@ def _normalize_mentored(value):
 
     ``tiers`` names which ``task_tier`` dispatch tiers may launch mentored;
     ``excludeLabels`` opts labeled issues out; ``workerAgents`` /
-    ``mentorAgents`` optionally restrict which quota candidate agents may
-    fill each role (absent means unconstrained — the pairing still requires
-    two admitted candidates on different pools).
+    ``mentorAgents`` (or the granular ``workerCandidates`` /
+    ``mentorCandidates``, issue #561 — mutually exclusive per role) optionally
+    restrict which quota candidate agents or ``agent:modelId``/candidateId
+    entries may fill each role (absent means unconstrained — the pairing
+    still requires two admitted candidates on different pools).
     """
     require(isinstance(value, dict), 'authorization_mentored_invalid')
     enabled = value.get('enabled', True)
@@ -228,6 +230,15 @@ def _normalize_mentored(value):
                                       'authorization_mentored_invalid')
                          if value.get('mentorAgents') is not None else None),
     }
+    for role in ('worker', 'mentor'):
+        agents_key = role + 'Agents'
+        candidates_key = role + 'Candidates'
+        require(not (value.get(agents_key) is not None
+                     and value.get(candidates_key) is not None),
+                'authorization_mentored_invalid', candidates_key)
+        if value.get(candidates_key) is not None:
+            result[candidates_key] = _string_list(value[candidates_key],
+                                                  'authorization_mentored_invalid')
     # Issue #527: consecutive mentored launch/communication failures open the
     # fallback breaker. Only carried when explicitly configured so the default
     # normalized shape/inputDigest stays unchanged.
@@ -625,6 +636,11 @@ def normalize_snapshot(value):
         'quotaDecision': _normalize_quota(value.get('quotaDecision')),
         'coverage': _normalize_coverage(value.get('coverage')),
     }
+    # Issue #561: a mentored heavy dispatch may carry the stepped-down Worker
+    # ranking beside the issue-tier Mentor/single ranking.
+    if value.get('workerQuotaDecision') is not None:
+        snapshot['workerQuotaDecision'] = _normalize_quota(
+            value['workerQuotaDecision'])
     # AE-G2: optional rank annotations; absent on pre-judge snapshots, which
     # keep their previous normalized shape and inputDigest.
     if value.get('goalRanking') is not None:
@@ -734,11 +750,41 @@ def _mentored_intent(issue, policy):
     return 'single', 'task_tier_not_mentored' if tier is not None else 'task_tier_unresolved'
 
 
-def _mentored_pair(agents, policy):
+def mentored_worker_tier(tier):
+    """The quota tier a mentored Worker is ranked under (issue #561).
+
+    Only ``heavy`` steps down, to ``standard``; every other tier keeps the
+    issue's own tier, and the single/fallback path never uses this value.
+    """
+    return 'standard' if tier == 'heavy' else tier
+
+
+def _role_selectors(policy, role):
+    candidates = policy.get(role + 'Candidates')
+    return candidates if candidates is not None else policy.get(role + 'Agents')
+
+
+def _role_allowed(row, selectors):
+    if selectors is None:
+        return True
+    model_id = row.get('modelId')
+    agent_model = ('%s:%s' % (row['agent'], model_id)
+                   if isinstance(model_id, str) and model_id else None)
+    for selector in selectors:
+        if ':' in selector:
+            if row['candidateId'] == selector or agent_model == selector:
+                return True
+        elif row['agent'] == selector:
+            return True
+    return False
+
+
+def _mentored_pair(worker_agents, mentor_agents, policy):
     """Pick the worker/mentor pair from admitted quota candidates, or name the gap.
 
-    ``agents`` is the evaluated ``rankedCandidates`` list in host quota rank
-    order. Each admitted worker-role candidate is tried in rank order; the
+    ``worker_agents`` and ``mentor_agents`` are the evaluated candidate lists in
+    host quota rank order; they may come from different tier decisions (issue
+    #561). Each admitted worker-role candidate is tried in rank order; the
     mentor is the first admitted mentor-role candidate that is a different
     candidate *and* a different pool — a shared or held pool can never stand
     in for the mentor, and a worker that would consume the only legal mentor
@@ -747,19 +793,16 @@ def _mentored_pair(agents, policy):
     candidate exists, or ``(None, 'mentor')`` when workers exist but none
     pairs.
     """
-    admitted = [row for row in agents if row['admitted']]
-
-    def allowed(row, names):
-        return names is None or row['agent'] in names
-
-    workers = [row for row in admitted if allowed(row, policy.get('workerAgents'))]
+    workers = [row for row in worker_agents
+               if row['admitted'] and _role_allowed(row, _role_selectors(policy, 'worker'))]
     if not workers:
         return None, 'worker'
+    mentors = [row for row in mentor_agents
+               if row['admitted'] and _role_allowed(row, _role_selectors(policy, 'mentor'))]
     for worker in workers:
-        mentor = next((row for row in admitted
+        mentor = next((row for row in mentors
                        if row['candidateId'] != worker['candidateId']
-                       and row['poolId'] != worker['poolId']
-                       and allowed(row, policy.get('mentorAgents'))), None)
+                       and row['poolId'] != worker['poolId']), None)
         if mentor is not None:
             return {'worker': worker, 'mentor': mentor}, None
     return None, 'mentor'
@@ -989,6 +1032,11 @@ def build_plan(value, goals=None, goals_error=None):
 
     eligible = [item for item in items if item['state'] == 'eligible']
     agents, selected_agent = _select_agent(quota, at, authorization['maxSnapshotAgeMs'])
+    worker_quota = snapshot.get('workerQuotaDecision')
+    worker_agents = agents
+    if worker_quota is not None:
+        worker_agents, _ = _select_agent(worker_quota, at,
+                                         authorization['maxSnapshotAgeMs'])
 
     # Issue #525: mentored is an opt-in plan annotation. Without the policy
     # key every item keeps the pre-mentored shape — no launchMode, no
@@ -1010,7 +1058,8 @@ def build_plan(value, goals=None, goals_error=None):
                 else _mentored_intent(issues_by_number[item['issue']], mentored))
         if not explicit_conflict and any(
                 mode == 'mentored' for mode, _basis in mentored_modes.values()):
-            mentored_pair, mentored_missing = _mentored_pair(agents, mentored)
+            mentored_pair, mentored_missing = _mentored_pair(
+                worker_agents, agents, mentored)
         fallback = authorization.get('mentoredFallback')
         fallback_active = isinstance(fallback, dict) and fallback.get('active') is True
         for item in items:

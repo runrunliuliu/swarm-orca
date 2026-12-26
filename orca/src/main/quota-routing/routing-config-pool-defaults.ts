@@ -202,19 +202,14 @@ export function devinModelDefaults(
   'allowedTaskTiers' | 'taskAffinity' | 'resetFitBonus' | 'capabilities'
 > {
   const lower = model.toLowerCase()
-  // Preserve existing admission; "mini" inside "gemini" is not a light-model preference.
-  const lightOnly = lower.includes('flash') || lower.includes('mini') || lower.includes('lite')
-  const preferLight = /(?:^|[^a-z0-9])(?:flash|mini|lite)(?:$|[^a-z0-9])/.test(lower)
-  const resetFitBonus = preferLight
-    ? { light: 8, standard: 4 }
-    : lightOnly
-      ? { light: 6, standard: 3 }
-      : { standard: 4, heavy: 8 }
+  // "mini" inside "gemini" is not a light-model preference; match whole tokens only.
+  const lightOnly = /(?:^|[^a-z0-9])(?:flash|mini|lite)(?:$|[^a-z0-9])/.test(lower)
+  const resetFitBonus = lightOnly ? { light: 8, standard: 4 } : { standard: 4, heavy: 8 }
   return {
     allowedTaskTiers: lightOnly ? ['light', 'standard'] : ['light', 'standard', 'heavy'],
-    taskAffinity: preferLight
+    taskAffinity: lightOnly
       ? { light: 82, standard: 78 }
-      : { light: 75, standard: 85, ...(lightOnly ? {} : { heavy: 88 }) },
+      : { light: 75, standard: 85, heavy: 88 },
     resetFitBonus,
     capabilities: lightOnly ? ['code'] : ['code', 'review']
   }

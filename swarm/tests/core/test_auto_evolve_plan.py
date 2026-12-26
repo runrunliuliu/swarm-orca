@@ -573,6 +573,172 @@ class PlanMentoredTests(unittest.TestCase):
         self.assertEqual(recommended['mentor']['candidateId'], 'a')
         self.assertEqual(recommended['mentor']['poolId'], 'pool')
 
+    def test_candidate_granular_selectors_pair_models(self):
+        # Issue #561: `agent:modelId` entries select one model under an agent,
+        # not every candidate that agent owns.
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(workerAgents=None, mentorAgents=None,
+                                        workerCandidates=['pi:model'],
+                                        mentorCandidates=['codex:model2']),
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        recommended = plan['recommended']
+        self.assertEqual(recommended['launchMode'], 'mentored')
+        self.assertEqual(recommended['worker']['candidateId'], 'a')
+        self.assertEqual(recommended['mentor']['candidateId'], 'b')
+        self.assertEqual(recommended['mentor']['modelId'], 'model2')
+
+        # A `:` entry also matches candidateId verbatim, even when it is not
+        # the `agent:modelId` spelling.
+        rows = [
+            {'candidateId': 'worker:cand', 'agent': 'devin', 'profile': 'default',
+             'modelId': 'swe-2-flash', 'poolId': 'pool', 'eligible': True,
+             'skipReasons': [], 'summary': 'fast'},
+            {'candidateId': 'mentor:cand', 'agent': 'codex', 'profile': 'deep',
+             'modelId': 'gpt-strong', 'poolId': 'pool2', 'eligible': True,
+             'skipReasons': [], 'summary': 'strong'},
+        ]
+        decision = quota(selected='worker:cand', rankedCandidates=rows)
+        granular = planner.build_plan(snapshot(
+            authorization=self.mentored(workerAgents=None, mentorAgents=None,
+                                        workerCandidates=['worker:cand'],
+                                        mentorCandidates=['mentor:cand']),
+            quotaDecision=decision,
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        recommended = granular['recommended']
+        self.assertEqual(recommended['launchMode'], 'mentored')
+        self.assertEqual(recommended['worker']['candidateId'], 'worker:cand')
+        self.assertEqual(recommended['mentor']['candidateId'], 'mentor:cand')
+        self.assertEqual(recommended['mentor']['profile'], 'deep')
+
+    def test_candidate_selector_forms(self):
+        # `agent:modelId` and bare `agent` both name the worker row.
+        for selector in ('pi:model', 'pi'):
+            with self.subTest(selector=selector):
+                plan = planner.build_plan(snapshot(
+                    authorization=self.mentored(workerAgents=None,
+                                                workerCandidates=[selector]),
+                    issues=[issue(1, taskTier={'tier': 'heavy',
+                                               'source': 'label'})]))
+                self.assertEqual(plan['recommended']['launchMode'], 'mentored')
+                self.assertEqual(plan['recommended']['worker']['candidateId'], 'a')
+
+    def test_candidate_selector_without_match_falls_back(self):
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(workerAgents=None,
+                                        workerCandidates=['pi:other-model']),
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        self.assertEqual(plan['recommended']['launchMode'], 'single')
+        self.assertEqual(plan['recommended']['launchModeReason']['detail'], 'worker')
+
+    def test_worker_quota_decision_supplies_stepped_down_candidates(self):
+        # Issue #561: the Worker half of a mentored pair comes from the
+        # stepped-down quota decision while the Mentor stays on the issue tier.
+        heavy = quota(selected='b', rankedCandidates=[
+            {'candidateId': 'b', 'agent': 'codex', 'profile': 'default',
+             'modelId': 'model2', 'poolId': 'pool2', 'eligible': True,
+             'skipReasons': [], 'summary': 'mentor-only'}])
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(tiers=['heavy']),
+            quotaDecision=heavy, workerQuotaDecision=quota(),
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        recommended = plan['recommended']
+        self.assertEqual(recommended['launchMode'], 'mentored')
+        self.assertEqual(recommended['candidateId'], 'a')
+        self.assertEqual(recommended['worker']['candidateId'], 'a')
+        self.assertEqual(recommended['mentor']['candidateId'], 'b')
+        self.assertEqual(recommended['taskTier']['tier'], 'heavy')
+
+    @staticmethod
+    def _devin_rows():
+        # Issue #561 AC#2: one agent may staff both roles when the models and
+        # pools differ — devin:swe-2-flash works, devin:gemini-4-neon mentors.
+        flash = {'candidateId': 'devin-flash', 'agent': 'devin',
+                 'profile': 'default', 'modelId': 'swe-2-flash',
+                 'poolId': 'devin_free_models', 'eligible': True,
+                 'skipReasons': [], 'summary': 'fast worker'}
+        neon = {'candidateId': 'devin-neon', 'agent': 'devin',
+                'profile': 'default', 'modelId': 'gemini-4-neon',
+                'poolId': 'devin_code_plan', 'eligible': True,
+                'skipReasons': [], 'summary': 'strong mentor'}
+        return flash, neon
+
+    @staticmethod
+    def _devin_pool(pool_id):
+        return {'poolId': pool_id, 'observedAt': NOW - 1000,
+                'source': 'live_quota', 'isStale': False, 'activeInFlight': 0,
+                'admission': {'status': 'admitted'},
+                'primaryWindow': None, 'secondaryWindow': None}
+
+    def _devin_decision(self, selected, rows, tier='standard'):
+        return quota(selected=selected, taskTier=tier, rankedCandidates=rows,
+                     poolSnapshots={pool_id: self._devin_pool(pool_id)
+                                    for pool_id in
+                                    {row['poolId'] for row in rows}})
+
+    def test_same_agent_models_pair_across_pools_and_tiers(self):
+        flash, neon = self._devin_rows()
+        policy = self.mentored(tiers=['standard', 'heavy'], workerAgents=None,
+                               mentorAgents=None,
+                               workerCandidates=['devin:swe-2-flash'],
+                               mentorCandidates=['devin:gemini-4-neon'])
+        # standard: both candidates sit in the one issue-tier decision and the
+        # host's own top-1 is the mentor candidate.
+        standard = self._devin_decision('devin-neon', [neon, flash])
+        plan = planner.build_plan(snapshot(
+            authorization=policy, quotaDecision=standard,
+            issues=[issue(1, taskTier={'tier': 'standard', 'source': 'label'})]))
+        recommended = plan['recommended']
+        self.assertEqual(recommended['launchMode'], 'mentored')
+        self.assertEqual(recommended['candidateId'], 'devin-flash')
+        self.assertEqual(recommended['worker']['candidateId'], 'devin-flash')
+        self.assertEqual(recommended['worker']['modelId'], 'swe-2-flash')
+        self.assertEqual(recommended['mentor']['candidateId'], 'devin-neon')
+        self.assertEqual(recommended['mentor']['modelId'], 'gemini-4-neon')
+        self.assertEqual(recommended['mentor']['poolId'], 'devin_code_plan')
+        # heavy: the Worker half comes from the stepped-down decision while
+        # the Mentor stays on the heavy one.
+        heavy = self._devin_decision('devin-neon', [neon], tier='heavy')
+        stepped = self._devin_decision('devin-flash', [flash, neon])
+        plan = planner.build_plan(snapshot(
+            authorization=policy, quotaDecision=heavy,
+            workerQuotaDecision=stepped,
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        recommended = plan['recommended']
+        self.assertEqual(recommended['launchMode'], 'mentored')
+        self.assertEqual(recommended['candidateId'], 'devin-flash')
+        self.assertEqual(recommended['worker']['candidateId'], 'devin-flash')
+        self.assertEqual(recommended['mentor']['candidateId'], 'devin-neon')
+        self.assertEqual(recommended['taskTier']['tier'], 'heavy')
+
+    def test_heavy_pair_failure_degrades_to_heavy_tier_candidate(self):
+        # Issue #561 AC#4: when the mentored pair cannot form on a heavy
+        # dispatch, the single fallback keeps the issue-tier (heavy) quota
+        # decision — a standard-only Worker candidate must never leak onto
+        # the heavy single launch.
+        flash, _neon = self._devin_rows()
+        heavy_only = {'candidateId': 'heavy-codex', 'agent': 'codex',
+                      'profile': 'default', 'modelId': 'gpt-heavy',
+                      'poolId': 'pool2', 'eligible': True,
+                      'skipReasons': [], 'summary': 'heavy only'}
+        heavy = self._devin_decision('heavy-codex', [heavy_only], tier='heavy')
+        stepped = self._devin_decision('devin-flash', [flash])
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(tiers=['heavy'], workerAgents=None,
+                                        mentorAgents=None,
+                                        workerCandidates=['devin:swe-2-flash'],
+                                        mentorCandidates=['devin:gemini-4-neon']),
+            quotaDecision=heavy, workerQuotaDecision=stepped,
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        recommended = plan['recommended']
+        self.assertEqual(recommended['launchMode'], 'single')
+        self.assertEqual(recommended['launchModeReason']['code'],
+                         'mentor_unavailable_fallback_single')
+        self.assertEqual(recommended['candidateId'], 'heavy-codex')
+        self.assertEqual(recommended['agent'], 'codex')
+        self.assertEqual(recommended['poolId'], 'pool2')
+        self.assertNotIn('worker', recommended)
+        self.assertNotIn('mentor', recommended)
+
     def test_explicit_candidate_forces_single_without_overriding(self):
         # explicitCandidate pins the launch candidate; mentored must fail
         # closed to single rather than silently substituting the pair's
@@ -606,6 +772,11 @@ class PlanMentoredTests(unittest.TestCase):
     def test_mentored_policy_is_validated(self):
         for bad in ({'tiers': ['enormous']}, {'tiers': []},
                     {'tiers': ['heavy'], 'workerAgents': 'pi'},
+                    {'tiers': ['heavy'], 'workerCandidates': 'pi'},
+                    {'tiers': ['heavy'], 'workerAgents': ['pi'],
+                     'workerCandidates': ['a']},
+                    {'tiers': ['heavy'], 'mentorAgents': ['codex'],
+                     'mentorCandidates': ['b']},
                     {'enabled': 'yes', 'tiers': ['heavy']},
                     'mentored'):
             with self.subTest(bad=bad):
@@ -1267,6 +1438,41 @@ class LiveEntryTests(unittest.TestCase):
                 self.assertNotIn('launchModeOverride', row)
                 off_plan = planner.build_plan(off, goals=goals)
                 self.assertNotIn('launchMode', off_plan['recommended'])
+
+    def test_mentored_heavy_reads_worker_quota_one_tier_down(self):
+        # Issue #561: a mentored heavy dispatch pays a second quota read at
+        # standard for the Worker; the Mentor and single fallback stay heavy.
+        transport = FakeTransport(issues=self.issue_items(
+            1, overrides={1: {'labels': ['agent-ready', 'task-tier:heavy']}}))
+        args = self.live_args()
+        Path(args.authorization_file).write_text(json.dumps(
+            authorization(mentored={'tiers': ['heavy']})))
+        snapshot = self.entry.collect_snapshot(
+            args, transport, clock=lambda: 1_700_000_001.0)
+        self.assertEqual(snapshot['dispatchTier']['tier'], 'heavy')
+        self.assertEqual(snapshot['issues'][0]['taskTier']['tier'], 'heavy')
+        recommends = [params for method, params in transport.calls
+                      if method == 'agent.quota.recommend']
+        self.assertEqual([params.get('taskTier') for params in recommends],
+                         [None, 'heavy', 'standard'])
+        self.assertEqual(snapshot['workerQuotaDecision']['taskTier'], 'standard')
+        plan = planner.build_plan(snapshot)
+        self.assertEqual(plan['recommended']['launchMode'], 'mentored')
+        self.assertEqual(plan['recommended']['worker']['agent'], 'pi')
+        self.assertEqual(plan['recommended']['mentor']['agent'], 'codex')
+
+        # Opted-out mentored never pays the stepped-down read.
+        mark = len(transport.calls)
+        off_args = self.live_args()
+        Path(off_args.authorization_file).write_text(json.dumps(
+            authorization(mentored={'enabled': False, 'tiers': ['heavy']})))
+        off = self.entry.collect_snapshot(
+            off_args, transport, clock=lambda: 1_700_000_050.0)
+        self.assertNotIn('workerQuotaDecision', off)
+        off_recommends = [params.get('taskTier') for method, params in
+                          transport.calls[mark:]
+                          if method == 'agent.quota.recommend']
+        self.assertEqual(off_recommends, [None, 'heavy'])
 
     def test_old_cache_entry_without_tier_gets_one_budgeted_backfill(self):
         import auto_evolve_goal_judge as goal_judge

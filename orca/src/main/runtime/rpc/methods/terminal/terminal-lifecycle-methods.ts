@@ -77,6 +77,9 @@ export const TERMINAL_LIFECYCLE_METHODS = [
             ...(params.launchAgent ? { launchAgent: params.launchAgent } : {}),
             ...(params.startupAgent ? { startupAgent: params.startupAgent } : {}),
             ...(params.agentArgs !== undefined ? { agentArgs: params.agentArgs } : {}),
+            ...(params.autoEvolveCandidate
+              ? { autoEvolveCandidate: params.autoEvolveCandidate }
+              : {}),
             ...(params.launchPreferences ? { launchPreferences: params.launchPreferences } : {}),
             ...(params.terminalKittyKeyboardProtocol === true
               ? { terminalKittyKeyboardProtocol: true }

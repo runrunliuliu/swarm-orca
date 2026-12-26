@@ -383,8 +383,12 @@ def build_launch_request(authorization, recommended, issue, attempt_id):
         'issue': issue,
         'title': recommended.get('title'),
         'url': recommended.get('url'),
+        # Issue #561: a mentored launch's top-level fields are the plan's Worker
+        # candidate, which the host's own ranking need not have picked — pin it
+        # through the same verified autoEvolveCandidate binding an explicit
+        # selection uses, or admission would re-rank to a different candidate.
         **({'autoEvolveCandidate': {key: recommended[key] for key in planner.CANDIDATE_FIELDS}}
-           if recommended.get('selection') == 'explicit' else {}),
+           if recommended.get('selection') == 'explicit' or launch_mode == 'mentored' else {}),
         'agent': recommended.get('agent'),
         'profile': recommended.get('profile'),
         'modelId': recommended.get('modelId'),
@@ -446,12 +450,18 @@ def _pool_windows(pool):
 
 
 def _pool_snapshot(snapshot, pool_id):
-    quota = snapshot.get('quotaDecision') or {}
-    pools = quota.get('poolSnapshots') or {}
-    if not isinstance(pools, dict):
-        return None
-    value = pools.get(pool_id)
-    return value if isinstance(value, dict) else None
+    # Issue #561: a mentored heavy Worker is ranked under the stepped-down
+    # workerQuotaDecision, so its pool snapshot can live there instead of (or
+    # fresher than) the issue-tier quotaDecision.
+    for key in ('quotaDecision', 'workerQuotaDecision'):
+        quota = snapshot.get(key) or {}
+        pools = quota.get('poolSnapshots') or {}
+        if not isinstance(pools, dict):
+            continue
+        value = pools.get(pool_id)
+        if isinstance(value, dict):
+            return value
+    return None
 
 
 def _plan_summary(plan):

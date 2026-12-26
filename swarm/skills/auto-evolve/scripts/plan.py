@@ -1125,7 +1125,42 @@ def _with_dispatch_tier(args, transport, clock, snapshot, authorization=None,
                                     snapshot['capabilities'])
     recommend_params['taskTier'] = decision['tier']
     quota = _read(transport, args, 'agent.quota.recommend', recommend_params)
-    return {**annotated, 'quotaDecision': quota, 'at': int(clock() * 1000)}
+    tiered = {**annotated, 'quotaDecision': quota, 'at': int(clock() * 1000)}
+    worker_tier = _mentored_worker_quota_tier(
+        authorization or snapshot['authorization'], target, decision['tier'])
+    if worker_tier is None:
+        return tiered
+    worker_params = quota_params(authorization or snapshot['authorization'],
+                                 snapshot['capabilities'])
+    worker_params['taskTier'] = worker_tier
+    worker_quota = _read(transport, args, 'agent.quota.recommend', worker_params)
+    return {**tiered, 'workerQuotaDecision': worker_quota}
+
+
+def _mentored_worker_quota_tier(authorization, target, tier):
+    """The stepped-down Worker tier for a mentored heavy dispatch, or None.
+
+    The issue-tier decision above still ranks the Mentor and every single
+    fallback; this second read only supplies the Worker half of a mentored
+    pair (issue #561).
+    """
+    if tier != 'heavy':
+        return None
+    mentored = authorization.get('mentored')
+    if not isinstance(mentored, dict) or mentored.get('enabled') is False:
+        return None
+    if isinstance(authorization.get('mentoredFallback'), dict) \
+            and authorization['mentoredFallback'].get('active') is True:
+        return None
+    if planner.explicit_candidate(authorization.get('explicitCandidate')) is not None:
+        return None
+    policy = planner._normalize_mentored(mentored)
+    if policy is None:
+        return None
+    mode, _basis = planner._mentored_intent(target, policy)
+    if mode != 'mentored':
+        return None
+    return planner.mentored_worker_tier(tier)
 
 
 def _goals_document(path):

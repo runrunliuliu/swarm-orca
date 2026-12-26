@@ -68,6 +68,14 @@ export type TerminalCreateOptions = {
    * the runtime still builds, so overriding them does not take the launch away from it.
    */
   agentArgs?: string | null
+  /** Verified auto-evolve candidate; the host maps it to this agent's launch args. */
+  autoEvolveCandidate?: {
+    candidateId: string
+    agent: string
+    profile: string
+    modelId: string
+    poolId: string
+  }
   /** Internal constraint; revalidated against the settings used to build the actual launch. */
   traeWorkspaceWrite?: Awaited<ReturnType<typeof prepareTraeWorkerWorkspaceWrite>>
   launchPreferences?: AgentLaunchPreferences

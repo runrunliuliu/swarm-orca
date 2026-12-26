@@ -1,0 +1,10 @@
+{
+  "mentored": {
+    "enabled": true,
+    "tiers": ["standard", "heavy"],
+    "excludeLabels": ["documentation"],
+    "workerCandidates": ["devin:swe-2-flash", "devin:deepseek-v4.1-flash"],
+    "mentorCandidates": ["codex:deep", "devin:gemini-4-neon"],
+    "failureThreshold": 3
+  }
+}

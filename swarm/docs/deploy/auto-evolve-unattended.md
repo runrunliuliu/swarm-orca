@@ -68,20 +68,36 @@ repo / issue ID、凭据或私有策略；私有配置文件一律落在**仓库
 `authorization_mentored_invalid`）时计划与派发行为与之前完全一致（一律 `single`，
 规范化后不保留该键，inputDigest 零变化）。
 配置形如 `{"tiers": ["standard", "heavy"], "excludeLabels": ["documentation"],
-"workerAgents": ["<agent>"], "mentorAgents": ["<agent>"]}`——`tiers` 必填且只能取
+"workerCandidates": ["devin:swe-2-flash", "devin:deepseek-v4.1-flash"],
+"mentorCandidates": ["codex:deep", "devin:gemini-4-neon"]}`——`tiers` 必填且只能取
 `light`/`standard`/`heavy`，命中 `task_tier.resolve_dispatch` 分档且不在
-`excludeLabels` 的 issue 在计划中标注 `launchMode: "mentored"`；`workerAgents`/
-`mentorAgents` 可选，缺省不限制角色候选。collect 会把每个 issue 的分档决策
-（tier 与来源）和 `launch.json` `facts.<issue>.launchMode`（`single`/`mentored`，
-其他值 fail-closed 为 `single`）写进快照，`build_plan` 据此透出 `launchMode`、
-`taskTier` 与 worker/mentor 配对（按 admitted 候选配额序回溯选择，不同
-candidateId 且不同 poolId；同时配置 `explicitCandidate` 时 mentored fail-closed
-为 `single` 并记 `explicit_candidate_forces_single`）；任一角色无可用 admitted
-候选或无合法配对时按 `mentor_unavailable_fallback_single` 降级为 `single` 并在
-item/recommended 的 `launchModeReason` 记录原因（正常路径记录分流依据
-`explicit_override`/`excluded_label`/`task_tier`/`task_tier_not_mentored`/
-`task_tier_unresolved`）。该形态只出现在
-只读计划里，调度器授权仍只接受 `single`，执行路径不变。
+`excludeLabels` 的 issue 在计划中标注 `launchMode: "mentored"`。角色选择器有两种
+粒度（issue #561）：`workerCandidates`/`mentorCandidates` 每项含 `:` 时精确匹配
+`candidateId` 或 `agent:modelId`（如 `devin:swe-2-flash`、`codex:deep`），不含 `:`
+的裸 agent 名匹配该 agent 的任意候选；旧键 `workerAgents`/`mentorAgents` 是等价
+别名，与同角色新键同配时报 `authorization_mentored_invalid`。缺省不限制角色候选。
+collect 会把每个 issue 的分档决策（tier 与来源）和 `launch.json`
+`facts.<issue>.launchMode`（`single`/`mentored`，其他值 fail-closed 为 `single`）
+写进快照，`build_plan` 据此透出 `launchMode`、`taskTier` 与 worker/mentor 配对
+（按 admitted 候选配额序回溯选择，不同 candidateId 且不同 poolId；同时配置
+`explicitCandidate` 时 mentored fail-closed 为 `single` 并记
+`explicit_candidate_forces_single`）；任一角色无可用 admitted 候选或无合法配对时
+按 `mentor_unavailable_fallback_single` 降级为 `single` 并在 item/recommended 的
+`launchModeReason` 记录原因（正常路径记录分流依据 `explicit_override`/
+`excluded_label`/`task_tier`/`task_tier_not_mentored`/`task_tier_unresolved`）。
+
+分档准入按角色拆分（issue #561）：Mentor 必须满足 issue 自身的 `taskTier`；
+mentored Worker 在 `heavy` issue 上可降一档按 `standard` 评估（collect 为 Worker
+单独再读一次 `agent.quota.recommend`，快照记为 `workerQuotaDecision`），因此
+`allowedTaskTiers: ['light','standard']` 的快速模型仍可担任 heavy issue 的
+Worker 而永不单独跑 heavy；一旦配对失败或降级 `single`，单 Agent 选择仍严格使用
+issue 原 `taskTier`。prepare 的准入读同样按 Worker 档位发出，账本 `taskTier`
+记录 issue 原档、`admissionTaskTier` 记录实际准入档。Mentor 终端创建时经
+`terminal.create` 的 `autoEvolveCandidate` 五字段带上选中候选，host 用与
+`worktree.create` 相同的 per-agent 参数构造器钉住 profile/model；回执与账本记录
+`mentorCandidateId`/`mentorProfile`/`mentorModelId`。公共安全参考配置见
+[`examples/auto-evolve-mentored-authorization.example.json`](../../examples/auto-evolve-mentored-authorization.example.json)；
+主机私有配置（host 路径、密钥、私有 ID）不进仓库。
 
 ### 1.2 启动交接 `launch.json`（`--launch-file`，仅 `--execute` 需要）
 
@@ -130,7 +146,7 @@ item/recommended 的 `launchModeReason` 记录原因（正常路径记录分流�
 `maxStarts`、`deadlineAt`（epoch 毫秒，距签发不超过 12 小时
 `AUTHORIZATION_MAX_MS`）、`reservePercent` 等窗口策略，且同一时刻只允许一份
 active 授权（`authorization_active`）。`max_starts` 上限为 5
-（`MAX_STARTS`），`launch_mode` 只接受 `"single"`，`write_scope` 只接受
+（`MAX_STARTS`），`launch_mode` 接受 `"single"`（默认）或 `"mentored"`，`write_scope` 只接受
 `"worktree"`。签发不续期、不重置：暂停、重启、恢复都不延长期限或名额。
 
 当前没有对应的 CLI 子命令；从 `$CODE_ROOT` 用 Python 标准库调用：
