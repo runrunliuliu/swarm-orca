@@ -26,6 +26,11 @@ REPRODUCED_CASES = frozenset(
 
 _CLOCK = {'source': 'epoch_ms'}
 
+# Snapshot steps carry realistic epoch-ms clocks: the quota detector judges
+# freshness at each snapshot's own decision time, so fixture timestamps must
+# be plausible epoch milliseconds rather than fixture-scale ordinals.
+_EPOCH_MS = 1_700_000_000_000
+
 
 def _step(seq, kind, at, **fields):
     # seq is positional convenience for readers; normalize_step renumbers.
@@ -42,19 +47,23 @@ def _transition(seq, at, to, reason=None, **fields):
     return _step(seq, 'transition', at, to=to, detail=detail, **fields)
 
 
-def _snapshot(seq, at, pool_id='pool-a', observed=900_000, is_stale=False,
+def _snapshot(seq, at, pool_id='pool-a', observed=None, is_stale=False,
               used=50, minutes=300, resets=1_000_000, attributed=True,
               in_flight=0):
-    return _step(seq, 'snapshot', at, detail={'phase': 'opening',
+    # ``at`` stays the caller's fixture offset; the recorded decision clock
+    # and the host observation are shifted onto a plausible epoch-ms axis.
+    decision_at = _EPOCH_MS + at
+    observed_at = _EPOCH_MS + (at if observed is None else observed)
+    return _step(seq, 'snapshot', decision_at, detail={'phase': 'opening',
         'snapshot': {
-            'poolId': pool_id, 'observedAt': observed, 'source': 'live_quota',
+            'poolId': pool_id, 'observedAt': observed_at, 'source': 'live_quota',
             'isStale': is_stale, 'observationIsAttributed': attributed,
             'activeInFlight': in_flight,
             'primaryWindow': {'usedPercent': used, 'windowMinutes': minutes,
-                              'resetsAt': resets, 'observedAt': observed},
+                              'resetsAt': resets, 'observedAt': observed_at},
             'secondaryWindow': {'usedPercent': used, 'windowMinutes': 10080,
                                 'resetsAt': resets + 10080 * 60000,
-                                'observedAt': observed},
+                                'observedAt': observed_at},
         }})
 
 
@@ -255,6 +264,36 @@ def _quota_no_snapshot():
     return _mk_trace('5' * 64, 311, [_mk_attempt('att-nosnap', steps, 'Blocked')])
 
 
+def _long_task_archive_failure():
+    """Long task: fresh opening snapshot at launch, runs ~30 min, then fails
+    at archive. The startup snapshot must not expire against the trace-end
+    clock, and the settle-time closing snapshot cannot retro-judge admission —
+    quota_admission stays a miss (no quota false positive)."""
+    t0 = _EPOCH_MS + 12000
+    end = t0 + 30 * 60 * 1000
+    opening = _snapshot(0, 12000, used=40)
+    opening_snapshot = opening['detail']['snapshot']
+    closing_snapshot = dict(
+        opening_snapshot, observedAt=end,
+        primaryWindow=dict(opening_snapshot['primaryWindow'],
+                           observedAt=end),
+        secondaryWindow=dict(opening_snapshot['secondaryWindow'],
+                             observedAt=end))
+    closing = _step(0, 'snapshot', end + 2000,
+                    detail={'phase': 'closing', 'snapshot': closing_snapshot})
+    steps = [
+        _step(1, 'attempt-opened', t0),
+        opening,
+        _delivery(0, t0 + 1, 'development_started'),
+        _transition(2, t0 + 2, 'Running', 'launch_confirmed'),
+        _transition(3, end, 'Validating', 'development_completed'),
+        _transition(4, end + 1000, 'Failed', 'archive_failed'),
+        closing,
+    ]
+    return _mk_trace('4' * 64, 313,
+                     [_mk_attempt('att-long-archive', steps, 'Failed')])
+
+
 #: (case name, builder). Order is stable for reports.
 FIXTURE_BUILDERS = {
     'startup-lost-task': _startup_lost_task,
@@ -269,6 +308,10 @@ FIXTURE_BUILDERS = {
     'quota-stale-evidence': _quota_stale_evidence,
     'quota-healthy': _quota_healthy,
     'quota-no-snapshot': _quota_no_snapshot,
+    # ``_long_task_archive_failure`` stays unregistered: it is a detector
+    # regression sample (no quota false positive on a long task), not a
+    # labelled replay case — registering it would add a ``missed_failure``
+    # counterexample for a mechanism no detector claims to cover.
 }
 
 

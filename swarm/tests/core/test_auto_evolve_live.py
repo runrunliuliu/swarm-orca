@@ -444,8 +444,10 @@ class BaselineReproductionCase(unittest.TestCase):
         self._git('add', '-A')
         self._git('commit', '-qm', message)
 
-    def _verdict(self, observed, current, mechanism='launch_command_ineffective',
-                 repo_path=None, include_repo_path=True, extra_config=None):
+    def _candidate(self, observed, current,
+                   mechanism='launch_command_ineffective',
+                   repo_path=None, include_repo_path=True,
+                   extra_config=None):
         config = {'baselines': {'example/project': {'baselineSha': current}},
                   'host': None, **(extra_config or {})}
         meta = {'repo': 'example/project'}
@@ -454,7 +456,14 @@ class BaselineReproductionCase(unittest.TestCase):
         candidate = {'repo': 'example/project', 'mechanism': mechanism,
                      'observedBaselineSha': observed}
         return live._with_reproduction(
-            candidate, {'meta': meta}, config)['reproducibleOnBaseline']
+            candidate, {'meta': meta}, config)
+
+    def _verdict(self, observed, current, mechanism='launch_command_ineffective',
+                 repo_path=None, include_repo_path=True, extra_config=None):
+        return self._candidate(
+            observed, current, mechanism=mechanism, repo_path=repo_path,
+            include_repo_path=include_repo_path,
+            extra_config=extra_config)['reproducibleOnBaseline']
 
     def test_equal_sha_still_true(self):
         self.assertIs(self._verdict(self.head, self.head), True)
@@ -479,6 +488,46 @@ class BaselineReproductionCase(unittest.TestCase):
                                         include_repo_path=False))
         self.assertIsNone(self._verdict(self.sha1, self.head,
                                         repo_path=self.root / 'missing'))
+
+    def test_baseline_check_reports_reason_codes(self):
+        # Every unverified/reproduced outcome carries a named reason so
+        # analysis rows can be counted by cause instead of merged silently.
+        cases = [
+            (self._candidate(self.sha1, self.head)['baselineCheck'],
+             ('reproduced', 'static_equivalent')),
+            (self._candidate(self.sha1, self.fix)['baselineCheck'],
+             ('changed', 'paths_changed')),
+            (self._candidate(None, self.head)['baselineCheck'],
+             ('unverified', 'baseline_sha_missing')),
+            (self._candidate(self.sha1, self.head,
+                             mechanism='unmapped_mechanism')['baselineCheck'],
+             ('unverified', 'mechanism_mapping_missing')),
+            (self._candidate(self.fix, self.head)['baselineCheck'],
+             ('unverified', 'not_ancestor')),
+            (self._candidate(self.sha1, self.head,
+                             repo_path=self.root / 'missing')['baselineCheck'],
+             ('unverified', 'no_checkout')),
+        ]
+        for check, expected in cases:
+            self.assertEqual((check['result'], check['reason']), expected,
+                             check)
+
+    def test_subdirectory_checkout_agrees_with_repo_root(self):
+        # A meta repoPath pointing into a subdirectory must resolve the same
+        # toplevel and produce the same verdict as the root checkout.
+        subdir = self.repo / 'swarm' / 'skills'
+        subdir.mkdir(parents=True, exist_ok=True)
+        for observed, current, expected in (
+                (self.sha1, self.head, True),
+                (self.sha1, self.fix, False)):
+            root = self._candidate(observed, current,
+                                   repo_path=self.repo)
+            nested = self._candidate(observed, current,
+                                     repo_path=subdir)
+            self.assertEqual(root['reproducibleOnBaseline'], expected)
+            self.assertEqual(nested['reproducibleOnBaseline'], expected)
+            self.assertEqual(nested['baselineCheck']['reason'],
+                             root['baselineCheck']['reason'])
 
     def test_project_injected_mechanism_paths_override_defaults(self):
         injected = {'mechanismPaths': {'launch_command_ineffective': ['other.txt'],
@@ -520,6 +569,137 @@ class BaselineReproductionCase(unittest.TestCase):
         group = report['groupsDetail'][0]
         self.assertTrue(group['admission']['admitted'])
         self.assertEqual(group['admission']['independentTasks'], 2)
+
+
+class PerAttemptBaselineTests(unittest.TestCase):
+    """#582: observed baselines stay per-attempt; quota hits split per
+    (attempt, mechanism) so placeholder and dev attempts never merge."""
+
+    def _doc(self, attempts, task_extra=None):
+        task = {'taskKey': 'k' * 8, 'repo': 'example/project', 'issue': 1}
+        task.update(task_extra or {})
+        return {'task': task,
+                'attempts': [{'attemptId': aid, 'baselineSha': sha}
+                             for aid, sha in attempts]}
+
+    def test_observed_baseline_never_borrows_across_attempts(self):
+        doc = self._doc([('quota-blocked:a:pool', None),
+                         ('att-dev', 'b' * 40)])
+        both = [{'attemptId': 'quota-blocked:a:pool'},
+                {'attemptId': 'att-dev'}]
+        self.assertIsNone(live._observed_baseline(doc, both))
+        self.assertEqual(live._observed_baseline(
+            doc, [{'attemptId': 'att-dev'}]), 'b' * 40)
+        self.assertIsNone(live._observed_baseline(
+            doc, [{'attemptId': 'quota-blocked:a:pool'}]))
+
+    def test_observed_baseline_task_fallback_only_for_lone_attempt(self):
+        doc = self._doc([('att-x', None)],
+                        {'baselineSha': 'c' * 40})
+        self.assertEqual(live._observed_baseline(
+            doc, [{'attemptId': 'att-x'}]), 'c' * 40)
+        blocked = self._doc([('quota-blocked:a:pool', None)],
+                            {'baselineSha': 'c' * 40})
+        self.assertIsNone(live._observed_baseline(
+            blocked, [{'attemptId': 'quota-blocked:a:pool'}]))
+        multi = self._doc([('att-x', None), ('att-y', 'd' * 40)],
+                          {'baselineSha': 'c' * 40})
+        self.assertIsNone(live._observed_baseline(
+            multi, [{'attemptId': 'att-x'}, {'attemptId': 'att-y'}]))
+
+    def _quota_hit_doc(self):
+        import auto_evolve_detector as failure_detector
+        import auto_evolve_trace as trace
+        import auto_evolve_replay as replay
+        doc = trace.normalize_trace({
+            'schemaVersion': trace.TRACE_SCHEMA_VERSION,
+            'task': {'taskKey': 'k', 'repo': 'example/project', 'issue': 1,
+                     'baselineSha': 'e' * 40},
+            'evidenceSource': {'kind': 'fixture', 'ref': 'x'},
+            'clock': {'source': 'epoch_ms'},
+            'coverage': {'eventCount': 0, 'attemptCount': 2, 'taskCount': 1,
+                         'sources': [], 'truncated': False},
+            'attempts': [
+                {'attemptId': 'quota-blocked:a:pool', 'origin': 'auto_refill',
+                 'baselineSha': 'f' * 40, 'finalState': None,
+                 'steps': [
+                     {'seq': 1, 'at': replay._EPOCH_MS, 'kind': 'snapshot',
+                      'clockSource': 'epoch_ms', 'missing': [],
+                      'detail': {'phase': 'closing', 'snapshot': {
+                          'poolId': 'pool', 'observedAt': replay._EPOCH_MS,
+                          'source': 'live_quota', 'isStale': True,
+                          'observationIsAttributed': True,
+                          'activeInFlight': 0}}}],
+                 'humanInterventions': {'count': 0, 'source': 'recorded'},
+                 'evidenceRefs': []},
+                {'attemptId': 'att-dev', 'origin': 'auto_refill',
+                 'baselineSha': 'b' * 40, 'finalState': 'Blocked',
+                 'steps': [
+                     {'seq': 1, 'at': replay._EPOCH_MS + 1000,
+                      'kind': 'snapshot', 'clockSource': 'epoch_ms',
+                      'missing': [],
+                      'detail': {'phase': 'closing', 'snapshot': {
+                          'poolId': 'pool',
+                          'observedAt': replay._EPOCH_MS + 1000,
+                          'source': 'live_quota', 'isStale': False,
+                          'observationIsAttributed': True,
+                          'activeInFlight': 0,
+                          'primaryWindow': {'usedPercent': 92,
+                                            'windowMinutes': 300}}}},
+                     {'seq': 2, 'at': replay._EPOCH_MS + 2000,
+                      'kind': 'transition', 'to': 'Blocked',
+                      'clockSource': 'epoch_ms', 'missing': [],
+                      'detail': {'reason': 'window_below_reserve'}}],
+                 'humanInterventions': {'count': 0, 'source': 'recorded'},
+                 'evidenceRefs': []},
+            ]})
+        doc['outcome'] = trace.classify_trace(doc)
+        return doc, failure_detector.detect_all(doc)
+
+    def test_quota_hit_splits_into_per_attempt_candidates(self):
+        doc, detections = self._quota_hit_doc()
+        candidates = live._failure_candidates(doc, detections, {})
+        quota = [c for c in candidates
+                 if c['detector'] == 'quota_admission']
+        self.assertEqual(len(quota), 2)
+        by_attempt = {c['attemptId']: c for c in quota}
+        self.assertEqual(set(by_attempt),
+                         {'quota-blocked:a:pool', 'att-dev'})
+        self.assertEqual(by_attempt['quota-blocked:a:pool']['mechanism'],
+                         'stale_activity_evidence')
+        self.assertEqual(by_attempt['quota-blocked:a:pool']
+                         ['observedBaselineSha'], 'f' * 40)
+        self.assertEqual(by_attempt['att-dev']['mechanism'],
+                         'quota_below_reserve')
+        self.assertEqual(by_attempt['att-dev']['observedBaselineSha'],
+                         'b' * 40)
+        # Per-attempt outcomes: the placeholder is 'unknown', the dev
+        # attempt 'blocked' — neither inherits the rolled-up task label.
+        self.assertEqual(by_attempt['quota-blocked:a:pool']['outcome'],
+                         'unknown')
+        self.assertEqual(by_attempt['att-dev']['outcome'], 'blocked')
+
+    def test_trace_row_cache_key_tracks_detector_versions(self):
+        import auto_evolve_detector as failure_detector
+        doc, _ = self._quota_hit_doc()
+        doc['traceId'] = 'trace-versions'
+        source = {'trace': doc, 'kind': 'fixture', 'ref': 'x',
+                  'inputDigest': 'd' * 64, 'persist': True,
+                  'meta': {'repo': 'example/project'}}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            live._trace_row(state, source)
+            cached = list((state / live.LIVE_DIR / 'traces').glob('*.json'))
+            self.assertEqual(len(cached), 1)
+            # Same inputs, detector version bump -> a fresh analysis row is
+            # computed instead of serving the stale cached one.
+            bumped = dict(failure_detector.detector_versions())
+            bumped['quota_admission'] = 'quota_admission.v2-test'
+            with patch.object(failure_detector, 'detector_versions',
+                              return_value=bumped):
+                live._trace_row(state, source)
+            cached = list((state / live.LIVE_DIR / 'traces').glob('*.json'))
+            self.assertEqual(len(cached), 2)
 
 
 class LongSessionsReportTests(unittest.TestCase):

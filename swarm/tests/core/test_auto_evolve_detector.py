@@ -72,9 +72,9 @@ class QuotaAdmissionTests(DetectorCase):
         self.assertEqual(detector.detect(
             'quota_admission', doc('quota-no-snapshot'))['status'],
             'insufficient_evidence')
-        # A fresh snapshot with no usable window rows is an evidence gap,
-        # never a headroom "miss".
-        bare = trace.normalize_trace(replay.FIXTURE_BUILDERS['quota-healthy']())
+        # A denied-admission snapshot with no usable window rows is an
+        # evidence gap, never a headroom "miss".
+        bare = trace.normalize_trace(replay.FIXTURE_BUILDERS['quota-insufficient']())
         for step in bare['attempts'][0]['steps']:
             if step['kind'] == 'snapshot':
                 snapshot = step['detail']['snapshot']
@@ -85,7 +85,7 @@ class QuotaAdmissionTests(DetectorCase):
 
 
 class SchedulerLedgerQuotaAdmissionTests(DetectorCase):
-    """End-to-end: scheduler -> ledger -> trace_collect -> quota_admission.v1."""
+    """End-to-end: scheduler -> ledger -> trace_collect -> quota_admission.v2."""
 
     def _run_scheduler_and_detect(self, name, mutate=None):
         import auto_evolve_scheduler as scheduler
@@ -156,6 +156,145 @@ class SchedulerLedgerQuotaAdmissionTests(DetectorCase):
                          ('no_launch', 'all_candidates_blocked'))
         self.assertEqual((detection['status'], detection['mechanism']),
                          ('hit', 'quota_below_reserve'))
+
+    def test_long_task_archive_failure_has_no_quota_false_positive(self):
+        # Fresh opening snapshot at launch; the task runs ~30 min and fails
+        # at archive. Judged at each snapshot's own decision clock the
+        # opening snapshot stays fresh and the closing snapshot cannot
+        # retro-judge admission: quota_admission must miss (issue #582).
+        document = trace.normalize_trace(replay._long_task_archive_failure())
+        document['outcome'] = trace.classify_trace(document)
+        result = detector.detect('quota_admission', document)
+        self.assertEqual(result['status'], 'miss')
+        self.assertNotEqual(result.get('mechanism'), 'quota_below_reserve')
+        self.assertNotEqual(result.get('mechanism'), 'stale_activity_evidence')
+
+    def test_launched_attempt_snapshots_are_not_denial_evidence(self):
+        # Same fresh-but-below-reserve snapshot on a *launched* attempt:
+        # admission succeeded, so no quota mechanism may be claimed even
+        # though the windows look short (causality stays with the attempt's
+        # own decision/termination chain).
+        document = trace.normalize_trace(replay.FIXTURE_BUILDERS['quota-insufficient']())
+        for attempt in document['attempts']:
+            attempt['finalState'] = 'Failed'
+            for step in attempt['steps']:
+                if step['kind'] == 'transition' and step.get('to') == 'Blocked':
+                    step['to'] = 'Failed'
+                    (step.get('detail') or {}).pop('reason', None)
+        document = trace.normalize_trace(document)
+        document['outcome'] = trace.classify_trace(document)
+        result = detector.detect('quota_admission', document)
+        self.assertEqual(result['status'], 'miss')
+
+    def test_closing_snapshot_on_launched_denied_attempt_cannot_retro_judge(self):
+        # Launched attempt, healthy opening snapshot at admission, later
+        # Blocked on a quota reason, and a stale closing snapshot at settle:
+        # the closing snapshot is settle-time evidence and must not produce
+        # stale_activity_evidence against the opening admission.
+        doc = trace.normalize_trace({
+            'schemaVersion': trace.TRACE_SCHEMA_VERSION,
+            'task': {'taskKey': 'k', 'repo': 'r', 'issue': 1},
+            'evidenceSource': {'kind': 'fixture', 'ref': 'x'},
+            'clock': {'source': 'epoch_ms'},
+            'coverage': {'eventCount': 0, 'attemptCount': 1, 'taskCount': 1,
+                         'sources': [], 'truncated': False},
+            'attempts': [
+                {'attemptId': 'att-launched', 'origin': 'auto_refill',
+                 'finalState': 'Blocked',
+                 'steps': [
+                     {'seq': 1, 'at': replay._EPOCH_MS, 'kind': 'snapshot',
+                      'clockSource': 'epoch_ms', 'missing': [],
+                      'detail': {'phase': 'opening', 'snapshot': {
+                          'poolId': 'pool', 'observedAt': replay._EPOCH_MS,
+                          'source': 'live_quota', 'isStale': False,
+                          'observationIsAttributed': True,
+                          'activeInFlight': 0,
+                          'primaryWindow': {'usedPercent': 40,
+                                            'windowMinutes': 300}}}},
+                     {'seq': 2, 'at': replay._EPOCH_MS + 1000,
+                      'kind': 'delivery', 'clockSource': 'epoch_ms',
+                      'missing': [],
+                      'detail': {'verdict': 'development_started'}},
+                     {'seq': 3, 'at': replay._EPOCH_MS + 2000,
+                      'kind': 'transition', 'to': 'Running',
+                      'clockSource': 'epoch_ms', 'missing': [], 'detail': {}},
+                     {'seq': 4, 'at': replay._EPOCH_MS + 300000,
+                      'kind': 'transition', 'to': 'Blocked',
+                      'clockSource': 'epoch_ms', 'missing': [],
+                      'detail': {'reason': 'window_below_reserve'}},
+                     {'seq': 5, 'at': replay._EPOCH_MS + 300000,
+                      'kind': 'snapshot', 'clockSource': 'epoch_ms',
+                      'missing': [],
+                      'detail': {'phase': 'closing', 'snapshot': {
+                          'poolId': 'pool',
+                          'observedAt': replay._EPOCH_MS + 300000,
+                          'source': 'live_quota', 'isStale': True,
+                          'observationIsAttributed': True,
+                          'activeInFlight': 0}}}],
+                 'humanInterventions': {'count': 0, 'source': 'recorded'},
+                 'evidenceRefs': []},
+            ]})
+        result = detector.detect('quota_admission', doc)
+        self.assertEqual(result['status'], 'miss')
+        for item in result.get('evidence') or []:
+            self.assertNotEqual(
+                (item.get('note') or ''), 'phase=closing')
+
+    def test_per_snapshot_reasons_and_mechanisms_stay_separate(self):
+        # A placeholder attempt (quota-blocked:) with a stale snapshot and a
+        # dev attempt blocked on real scarcity: each evidence row keeps its
+        # own mechanism and reasons instead of merging onto the first hit.
+        doc = trace.normalize_trace({
+            'schemaVersion': trace.TRACE_SCHEMA_VERSION,
+            'task': {'taskKey': 'k', 'repo': 'r', 'issue': 1},
+            'evidenceSource': {'kind': 'fixture', 'ref': 'x'},
+            'clock': {'source': 'epoch_ms'},
+            'coverage': {'eventCount': 0, 'attemptCount': 2, 'taskCount': 1,
+                         'sources': [], 'truncated': False},
+            'attempts': [
+                {'attemptId': 'quota-blocked:a:pool', 'origin': 'auto_refill',
+                 'finalState': None,
+                 'steps': [
+                     {'seq': 1, 'at': replay._EPOCH_MS, 'kind': 'snapshot',
+                      'clockSource': 'epoch_ms', 'missing': [],
+                      'detail': {'phase': 'closing', 'snapshot': {
+                          'poolId': 'pool', 'observedAt': replay._EPOCH_MS,
+                          'source': 'live_quota', 'isStale': True,
+                          'observationIsAttributed': True,
+                          'activeInFlight': 0}}}],
+                 'humanInterventions': {'count': 0, 'source': 'recorded'},
+                 'evidenceRefs': []},
+                {'attemptId': 'att-dev', 'origin': 'auto_refill',
+                 'finalState': 'Blocked',
+                 'steps': [
+                     {'seq': 1, 'at': replay._EPOCH_MS + 1000,
+                      'kind': 'snapshot', 'clockSource': 'epoch_ms',
+                      'missing': [],
+                      'detail': {'phase': 'closing', 'snapshot': {
+                          'poolId': 'pool',
+                          'observedAt': replay._EPOCH_MS + 1000,
+                          'source': 'live_quota', 'isStale': False,
+                          'observationIsAttributed': True,
+                          'activeInFlight': 0,
+                          'primaryWindow': {'usedPercent': 92,
+                                            'windowMinutes': 300}}}},
+                     {'seq': 2, 'at': replay._EPOCH_MS + 2000,
+                      'kind': 'transition', 'to': 'Blocked',
+                      'clockSource': 'epoch_ms', 'missing': [],
+                      'detail': {'reason': 'window_below_reserve'}}],
+                 'humanInterventions': {'count': 0, 'source': 'recorded'},
+                 'evidenceRefs': []},
+            ]})
+        result = detector.detect('quota_admission', doc)
+        self.assertEqual(result['status'], 'hit')
+        rows = {(item.get('attemptId'), item.get('mechanism'))
+                for item in result['evidence']}
+        self.assertEqual(rows, {
+            ('quota-blocked:a:pool', 'stale_activity_evidence'),
+            ('att-dev', 'quota_below_reserve')})
+        stale_row = next(item for item in result['evidence']
+                         if item.get('mechanism') == 'stale_activity_evidence')
+        self.assertIn('isStale=True', stale_row.get('reasons') or [])
 
 
 class HypothesisTests(DetectorCase):

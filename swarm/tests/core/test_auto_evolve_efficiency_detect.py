@@ -26,6 +26,17 @@ def detect_one(case, detector_id, policy=None):
     return detect.detect(detector_id, dataset()[case], policy=policy)
 
 
+class DetectorVersionTests(unittest.TestCase):
+    def test_duplicate_read_reports_v2(self):
+        # The write-segmented algorithm is v2: the registry entry feeds
+        # detector_versions() (live cache keys) and results stamp 'v2',
+        # matching the quota_admission.v2 convention.
+        self.assertEqual(detect.detector_versions()['duplicate_read'],
+                         'duplicate_read.v2')
+        result = detect.detect('duplicate_read', dataset()['eff-dup-read-a'])
+        self.assertEqual(result['detectorVersion'], 'v2')
+
+
 class DuplicateReadTests(unittest.TestCase):
     def test_verified_duplicate_on_success_task(self):
         # Waste exists in successful work; the outcome label is not the gate.
@@ -282,13 +293,60 @@ class RealShapeBoundaryTests(unittest.TestCase):
         result = detect.detect('duplicate_read', document)
         self.assertEqual(result['status'], 'hit')
 
-    def test_write_between_reads_never_hits_even_before_a_later_read(self):
-        # R, write, R, R: every read after the write is a legitimate re-read,
-        # not a pair with the pre-write read.
+    def test_write_ends_segment_and_post_edit_pair_hits(self):
+        # R, write, R, R: the edit ends the old segment; the two post-edit
+        # reads form one duplicate group (issue #582 — the first post-edit
+        # read heads the new segment instead of being dropped).
         document = observer_doc(
             [_read_step(), _edit_step(), _read_step(), _read_step()])
         result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'hit')
+        group = result['candidates'][0]
+        self.assertEqual(group['reads'], 2)
+        self.assertEqual(result['counts']['verifiedGroups'], 1)
+
+    def test_single_post_edit_read_stays_miss(self):
+        # R, write, R: one re-read after the edit is legitimate verification.
+        document = observer_doc([_read_step(), _edit_step(), _read_step()])
+        result = detect.detect('duplicate_read', document)
         self.assertEqual(result['status'], 'miss')
+
+    def test_write_to_other_path_does_not_break_segment(self):
+        # A write proven to target a different file is irrelevant to this
+        # read key: R(x), edit(y), R(x), R(x) still groups the x reads.
+        def other_edit():
+            step = _edit_step(path='src/other.py')
+            step['readScope'] = {'kind': 'file', 'path': 'src/other.py',
+                                 'selector': 'all'}
+            return step
+        document = observer_doc(
+            [_read_step(), other_edit(), _read_step(), _read_step()])
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'hit')
+        self.assertEqual(result['candidates'][0]['reads'], 3)
+
+    def test_unknown_write_scope_breaks_every_segment(self):
+        # An edit with no structured path is conservatively an episode
+        # boundary for every read key.
+        def blind_edit():
+            return {'tool': 'Edit', 'object': 'src/x.py',
+                    'detail': {'canonicalKind': 'edit'}}
+        document = observer_doc(
+            [_read_step(), blind_edit(), _read_step(), _read_step()])
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'hit')
+        self.assertEqual(result['candidates'][0]['reads'], 2)
+
+    def test_segments_on_both_sides_of_write_each_count(self):
+        # R,R,edit,R,R: both unchanged runs are duplicate groups.
+        document = observer_doc(
+            [_read_step(), _read_step(), _edit_step(),
+             _read_step(), _read_step()])
+        result = detect.detect('duplicate_read', document)
+        self.assertEqual(result['status'], 'hit')
+        self.assertEqual(result['counts']['verifiedGroups'], 2)
+        self.assertEqual(sorted(c['reads'] for c in result['candidates']),
+                         [2, 2])
 
     def test_unknown_write_state_stays_pending(self):
         document = observer_doc([
