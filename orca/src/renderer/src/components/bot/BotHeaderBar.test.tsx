@@ -1,5 +1,10 @@
 // @vitest-environment happy-dom
 
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { BotContextStore } from '../../../../main/bot-context-store'
+import type { BotContext, BotContextAction } from '../../../../shared/bot-context'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,6 +24,24 @@ const mocks = vi.hoisted(() => {
   }
 })
 
+vi.mock('@/runtime/sync-runtime-graph/graph-state', () => ({
+  findRegisteredTerminalTab: () => ({
+    tab: {
+      getManager: () => ({
+        getActivePane: () => ({
+          terminal: {
+            buffer: {
+              active: {
+                length: 1,
+                getLine: () => ({ translateToString: () => 'Decision: use OIDC' })
+              }
+            }
+          }
+        })
+      })
+    }
+  })
+}))
 vi.mock('@/store', () => {
   const useAppStore = Object.assign(
     (selector: (state: typeof mocks.state) => unknown) => selector(mocks.state),
@@ -246,4 +269,54 @@ describe('BotHeaderBar', () => {
     const button = container!.querySelector('button[aria-label="Open Quota Routing"]')
     expect(button).not.toBeNull()
   })
+})
+
+it('persists Tasks menu creation, conversation capture, switching and archive through the store', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'bot-header-'))
+  const store = new BotContextStore(home)
+  let pending: Promise<BotContext> | undefined
+  Reflect.set(window, 'api', {
+    app: {
+      botContext: (id: string, action: BotContextAction) => {
+        pending = store.run(id, action)
+        return pending
+      }
+    }
+  })
+  const session = join(home, 'sessions', 't1.json')
+  const binding = async () => JSON.parse(await readFile(session, 'utf8')).taskId
+  async function click(label: string) {
+    const button = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes(label)
+    )
+    expect(button, label).toBeDefined()
+    await act(async () => {
+      button!.click()
+      await pending
+    })
+  }
+  try {
+    render()
+    await act(async () => {
+      await pending
+    })
+    await click('Tasks')
+    await click('New task')
+    const first = await binding()
+    await click('Save chat as task')
+    const second = await binding()
+    expect(second).not.toBe(first)
+    expect(await readFile(join(home, 'tasks', second, 'CONTEXT.md'), 'utf8')).toContain(
+      'Decision: use OIDC'
+    )
+    await click('· active')
+    expect(await binding()).toBe(first)
+    await click('Finish & archive')
+    await expect(readFile(session)).rejects.toMatchObject({ code: 'ENOENT' })
+    const board = await readFile(join(home, 'SCOREBOARD.md'), 'utf8')
+    expect(board).toContain(second)
+    expect(board).not.toContain(first)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
 })

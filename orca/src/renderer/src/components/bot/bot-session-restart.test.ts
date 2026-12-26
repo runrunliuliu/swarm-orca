@@ -115,3 +115,17 @@ describe('runBotSessionRestart', () => {
     expect(releaseTarget).not.toHaveBeenCalled()
   })
 })
+
+it('keeps the old PTY alive when the durable checkpoint fails asynchronously', async () => {
+  const { deps: d } = deps({
+    releaseTarget: vi.fn(),
+    snapshot: async () => {
+      throw new Error('disk full')
+    }
+  })
+  await expect(runBotSessionRestart({ tabId: 't1', tab: TAB, deps: d })).rejects.toThrow(
+    'disk full'
+  )
+  expect(d.stopTab).not.toHaveBeenCalled()
+  expect(d.releaseTarget).toHaveBeenCalledWith(AGENT_TARGET)
+})

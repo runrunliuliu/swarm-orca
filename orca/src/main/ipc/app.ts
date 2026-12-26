@@ -22,7 +22,7 @@ import {
   resolveFloatingTerminalCwd
 } from './floating-workspace-directory'
 import { ensureTaskDraftDirectory } from './task-draft-directory'
-import { resolveBotWorkspaceDirectories } from './bot-workspace'
+import { registerBotWorkspaceHandlers } from './bot-workspace'
 import { isMarkdownDocumentName, markdownDocumentFromFilePath } from './markdown-documents'
 import { registerMacSymbolicHotkeysProbeHandler } from './macos-symbolic-hotkeys-probe'
 import { registerRendererShutdownCheckpointHandler } from './renderer-shutdown-checkpoint'
@@ -326,9 +326,7 @@ export function registerAppHandlers(store: Store, options: RegisterAppHandlersOp
 
   ipcMain.handle('app:getFloatingMarkdownDirectory', () => ensureDefaultFloatingWorkspacePath())
 
-  ipcMain.handle('app:getBotWorkspaceDirectories', (_event, configuredBotCwd?: string | null) =>
-    resolveBotWorkspaceDirectories(store, configuredBotCwd)
-  )
+  registerBotWorkspaceHandlers(store)
 
   ipcMain.handle('app:getTaskDraftDirectory', (_event, args: { draftKey: string }) =>
     ensureTaskDraftDirectory(args?.draftKey)

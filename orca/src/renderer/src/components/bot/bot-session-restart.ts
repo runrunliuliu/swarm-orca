@@ -11,7 +11,7 @@ export type BotSessionRestartDeps = {
   /** Resolves (and reserves, for recommended targets) the next launch target. */
   resolveTarget: () => Promise<BotLaunchTarget>
   /** Pre-kill hook: persist whatever the v1.1 task layer needs; v1.0 records metadata. */
-  snapshot: (tab: TerminalTab | undefined) => void
+  snapshot: (tab: TerminalTab | undefined) => void | Promise<void>
   stopTab: (tabId: string) => void
   launch: (target: BotLaunchTarget) => Promise<TerminalTab | null>
   /** Releases the pool reservation a resolved recommended target holds when the
@@ -35,7 +35,7 @@ export async function runBotSessionRestart(args: {
     return { status: 'unavailable', target }
   }
   try {
-    deps.snapshot(tab)
+    await deps.snapshot(tab)
     deps.stopTab(tabId)
     const launched = await deps.launch(target)
     if (!launched) {

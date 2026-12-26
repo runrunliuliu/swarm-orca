@@ -12,6 +12,7 @@ import {
   loadBotWorkspaceDirectories,
   resolveBotExecutionDirectory
 } from '@/lib/bot-workspace-directories'
+import { BotTasks } from './BotTasks'
 import { useBotTabLaunchInfo } from './bot-tab-launch-info'
 
 function AgentModelPoolBadge({
@@ -171,6 +172,13 @@ export function BotHeaderBar({
       <div className="flex h-9 min-w-0 items-center gap-2 px-2">
         <AgentModelPoolBadge tab={activeTab} launchInfo={launchInfo} />
         <BotCwdLabel tab={activeTab} />
+        {isActive && !restartingTabId && (
+          <BotTasks
+            key={activeTab.id}
+            tabId={activeTab.id}
+            defaultTitle={activeTab.customTitle ?? activeTab.title ?? 'BOT'}
+          />
+        )}
         <div className="flex-1" />
         {recommendationChanged && topCandidate ? (
           <span

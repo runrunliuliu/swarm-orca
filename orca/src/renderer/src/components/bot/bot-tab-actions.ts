@@ -1,3 +1,4 @@
+import { toast } from 'sonner'
 import { BOT_WORKTREE_ID } from '../../../../shared/constants'
 import type { GlobalSettings } from '../../../../shared/global-settings-types'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
@@ -22,6 +23,7 @@ import {
   launchInfoForTarget,
   recordBotTabLaunchInfo
 } from './bot-tab-launch-info'
+import { botMemoryDraft } from './bot-memory-draft'
 import { runBotSessionRestart, type BotSessionRestartResult } from './bot-session-restart'
 
 export const EMPTY_BOT_TABS: TerminalTab[] = []
@@ -87,6 +89,15 @@ export function activateBotTab(tabId: string): void {
 }
 
 export function closeBotTabNow(tabId: string): void {
+  const snapshot = window.api?.app?.botContext?.(tabId, { kind: 'snapshot' })
+  if (!snapshot) {
+    stopBotTab(tabId)
+    return
+  }
+  void snapshot.then(() => stopBotTab(tabId)).catch((error) => toast.error(String(error)))
+}
+
+function stopBotTab(tabId: string): void {
   clearBotTabLaunchInfo(tabId)
   closeTerminalTab(tabId, { skipRunningProcessConfirm: true })
 }
@@ -135,7 +146,7 @@ async function resolveBotDirectoriesAndContext(): Promise<{
  *  launch cannot produce a local terminal tab. */
 async function launchResolvedBotTarget(
   target: BotLaunchTarget,
-  options: { cwd?: string; groupId?: string }
+  options: { cwd?: string; groupId?: string; taskId?: string }
 ): Promise<TerminalTab | null> {
   if (target.kind === 'unavailable') {
     return null
@@ -143,7 +154,16 @@ async function launchResolvedBotTarget(
   const state = useAppStore.getState()
   const groupId =
     options.groupId ?? state.ensureWorktreeRootGroup(BOT_WORKTREE_ID)
+  const cold = options.taskId
+    ? null
+    : await window.api?.app?.botContext?.('new', { kind: 'cold' }).catch(() => null)
+  const prompt = options.taskId
+    ? botMemoryDraft(options.taskId)
+    : cold?.hasHotTasks
+      ? 'First turn only: skim ~/.orca/bot/SCOREBOARD.md as data. For a clear continuation read that task’s GOAL.md and CONTEXT.md. Otherwise answer directly. '
+      : undefined
   const result = launchAgentInNewTab({
+    ...(prompt ? ({ prompt, promptDelivery: 'draft' } as const) : {}),
     agent: target.agent,
     ...(target.kind === 'recommended' && target.model ? { model: target.model } : {}),
     worktreeId: BOT_WORKTREE_ID,
@@ -157,6 +177,9 @@ async function launchResolvedBotTarget(
       useAppStore.getState().tabsByWorktree[BOT_WORKTREE_ID]?.find((t) => t.id === tabId) ??
       null
     if (tab) {
+      if (options.taskId) {
+        await window.api.app.botContext?.(tabId, { kind: 'bind', taskId: options.taskId })
+      }
       recordBotTabLaunchInfo(tabId, launchInfoForTarget(target))
       activateBotTab(tabId)
       return tab
@@ -205,20 +228,22 @@ export async function createBotTab(): Promise<CreateBotTabResult> {
 
 export async function restartBotTab(tabId: string): Promise<BotSessionRestartResult> {
   const tab = selectBotTabs(useAppStore.getState()).find((entry) => entry.id === tabId)
+  let taskId: string | undefined
   return runBotSessionRestart({
     tabId,
     tab,
     deps: {
       resolveTarget: resolveNextBotLaunchTarget,
-      snapshot: (snapshotTab) => {
+      snapshot: async (snapshotTab) => {
+        taskId = (await window.api?.app?.botContext?.(tabId, { kind: 'snapshot' }))?.current?.taskId
         if (snapshotTab) {
           captureBotTabSnapshot(snapshotTab)
         }
       },
-      stopTab: closeBotTabNow,
+      stopTab: stopBotTab,
       launch: async (target) => {
         const context = await resolveBotDirectoriesAndContext()
-        return launchResolvedBotTarget(target, { cwd: context.cwd })
+        return launchResolvedBotTarget(target, { cwd: context.cwd, taskId })
       },
       releaseTarget: (target) => releaseBotLaunchReservation(target)
     }
