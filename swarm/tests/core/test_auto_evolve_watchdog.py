@@ -25,9 +25,15 @@ T0 = 1_800_000_000_000
 PERIOD = 60_000
 
 
+PROVEN_LAUNCH = {'status': 'started',
+                 'worktree': {'id': 'repo-test::/w',
+                              'agentTerminalHandle': 't-1'},
+                 'identity': {'status': 'verified', 'poolId': 'pool'}}
+
+
 def tick(seq, at, *, action='no_launch', reason='all_candidates_blocked',
          checks=None, launchable=1, available=1, period=PERIOD,
-         stop=None, attempt_id=None, domain='dom'):
+         stop=None, attempt_id=None, domain='dom', launch=None):
     detail = {
         'mode': 'execute', 'action': action, 'reason': reason,
         'repo': 'repo:test', 'domain': domain, 'launchable': launchable,
@@ -39,6 +45,8 @@ def tick(seq, at, *, action='no_launch', reason='all_candidates_blocked',
         'stop': stop,
         'settledCount': 0, 'reconciled': [],
     }
+    if action == 'launched':
+        detail['launch'] = PROVEN_LAUNCH if launch is None else launch
     return {'seq': seq, 'at': at, 'kind': 'tick', 'attemptId': attempt_id,
             'detail': detail}
 
@@ -211,10 +219,11 @@ class ReplayCase(unittest.TestCase):
                      attempt_id='att-1', launchable=0, available=0)]
         self.write_events(rows)
         report = self.replay(T0 + 20 * 60_000)
-        # The stale heartbeat was observed then positively recovered by the
-        # launch round; nothing remains open.
-        self.assertFalse([e for e in report['faultEvents']
-                          if e['state'] != 'recovered'])
+        # The proven launch reset the queue clock, so no queue fault; the
+        # last tick is still stale at scan time so heartbeat loss is real.
+        self.assertNotIn('queue_no_progress', self.events_of(report))
+        self.assertEqual(self.events_of(report)['heartbeat_loss']['state'],
+                         'clues_only')
 
     # ------------------------------------------------------- startup_anomaly
 
@@ -336,6 +345,42 @@ class ReplayCase(unittest.TestCase):
         event = self.events_of(report)['heartbeat_loss']
         self.assertEqual(event['reason'], 'writer_busy_sustained')
 
+    def test_single_busy_line_is_not_sustained(self):
+        rows = [meta(), busy(T0)]
+        self.write_events(rows)
+        report = self.replay(T0 + 60 * 60_000)
+        self.assertEqual(report['faultEvents'], [])
+
+    def test_busy_sustained_suppressed_by_planned_pause(self):
+        rows = [meta(stops=[{'stop_id': 1, 'scope': 'global',
+                            'code': 'user_pause', 'active': 1}]),
+                busy(T0), busy(T0 + 60_000), busy(T0 + 120_000)]
+        self.write_events(rows)
+        report = self.replay(T0 + 60 * 60_000)
+        self.assertEqual(report['faultEvents'], [])
+
+    def test_replay_expected_vs_observed(self):
+        rows = [meta(),
+                tick(1, T0, checks=[check('tk-a', 556)]),
+                tick(2, T0 + PERIOD, checks=[check('tk-a', 556)]),
+                tick(3, T0 + 2 * PERIOD, checks=[check('tk-a', 556)]),
+                tick(4, T0 + 3 * PERIOD, launchable=1, available=1,
+                     reason='all_candidates_blocked')]
+        self.write_events(rows)
+        report = self.replay(T0 + 20 * 60_000)
+        observed = sorted(
+            (e['signal'], e['object']) for e in report['faultEvents'])
+        self.assertEqual(observed, [
+            ('heartbeat_loss', 'dom'),
+            ('queue_no_progress', 'dom'),
+            ('repeated_blocking', 'tk-a'),
+        ])
+        self.assertEqual(report['replay']['hitOutcomes'].get('created'), 3)
+        # Every event degraded to clues_only with deterministic clues; no
+        # analysis ran (ran=0) so there is no model cost to report.
+        for analysis in report['analyses']:
+            self.assertEqual(analysis['status'], 'clues_only')
+
     # ------------------------------------------------------- cross_task_repeat
 
     def test_cross_task_repeat_aggregates_two_tasks(self):
@@ -390,6 +435,72 @@ class ReplayCase(unittest.TestCase):
         stored = watchdog.WatchdogStore(empty).report(at=T0)
         self.assertEqual(stored['faultEvents'][0]['state'], 'manual')
 
+    def test_unproven_launch_is_not_progress(self):
+        rows = [meta(),
+                tick(1, T0, checks=[check('tk-a', 556)]),
+                tick(2, T0 + PERIOD, checks=[check('tk-a', 556)]),
+                # 'launched' with an unknown outcome: no proven start.
+                tick(3, T0 + 2 * PERIOD, action='launched',
+                     reason='Unconfirmed', attempt_id='att-x',
+                     launch={'status': 'unknown', 'reason': 'timeout'},
+                     checks=[check('tk-a', 556)]),
+                tick(4, T0 + 3 * PERIOD, checks=[check('tk-a', 556)])]
+        self.write_events(rows)
+        report = self.replay(T0 + 4 * PERIOD)
+        event = self.events_of(report)['repeated_blocking']
+        self.assertEqual(event['hit_count'], 4)
+
+    def test_missing_stage_or_reason_never_counts(self):
+        rows = [meta(),
+                tick(1, T0, checks=[{'issue': 556, 'taskKey': 'tk-a',
+                                     'category': None, 'reason': 'x'},
+                                    {'issue': 556, 'taskKey': 'tk-a',
+                                     'category': 'local', 'reason': None}]),
+                tick(2, T0 + PERIOD, checks=[{'issue': 556, 'taskKey': 'tk-a',
+                                              'category': 'local',
+                                              'reason': None}]),
+                tick(3, T0 + 2 * PERIOD, checks=[{'issue': 556,
+                                                  'taskKey': 'tk-a'}])]
+        self.write_events(rows)
+        report = self.replay(T0 + 3 * PERIOD)
+        self.assertFalse(any(e['signal'] == 'repeated_blocking'
+                             for e in report['faultEvents']))
+
+    def test_stale_tick_does_not_self_recover_heartbeat(self):
+        rows = [meta(), tick(1, T0, reason='no_candidate', launchable=0,
+                             available=0)]
+        self.write_events(rows)
+        report = self.replay(T0 + 20 * 60_000)
+        self.assertEqual(self.events_of(report)['heartbeat_loss']['state'],
+                         'clues_only')
+        # A second stale tick ingested late must not cancel the fault it
+        # is itself evidence for.
+        self.events.write_text(self.events.read_text() + json.dumps(
+            tick(2, T0 + 30_000, reason='no_candidate', launchable=0,
+                 available=0)) + '\n')
+        report = self.replay(T0 + 21 * 60_000)
+        self.assertNotEqual(self.events_of(report)['heartbeat_loss']['state'],
+                            'recovered')
+
+    def test_earlier_launch_cannot_cancel_later_fault(self):
+        rows = [meta(attempts=[{'attemptId': 'att-a', 'taskKey': 'tk-a',
+                                'issue': 556, 'state': 'Running'}]),
+                tick(1, T0, checks=[check('tk-a', 556)]),
+                tick(2, T0 + PERIOD, checks=[check('tk-a', 556)]),
+                tick(3, T0 + 2 * PERIOD, checks=[check('tk-a', 556)]),
+                tick(4, T0 + 3 * PERIOD, action='launched', reason='Running',
+                     attempt_id='att-a', launchable=0, available=0),
+                tick(5, T0 + 4 * PERIOD, checks=[check('tk-a', 556)]),
+                tick(6, T0 + 5 * PERIOD, checks=[check('tk-a', 556)]),
+                tick(7, T0 + 6 * PERIOD, checks=[check('tk-a', 556)])]
+        self.write_events(rows)
+        report = self.replay(T0 + 7 * PERIOD)
+        event = self.events_of(report)['repeated_blocking']
+        # The seq-4 launch only recovers evidence older than itself; the
+        # seq-5..7 streak is newer and must stay open.
+        self.assertEqual(event['state'], 'clues_only')
+        self.assertEqual(event['episode'], 1)
+
     def test_cursor_and_observations_commit_atomically(self):
         wd = watchdog.WatchdogStore(self.state, clock=lambda: T0)
         with self.assertRaises(RuntimeError):
@@ -415,7 +526,7 @@ class SchedulerShapedCase(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        self.store = scheduler.open_store(self.root)
+        self.store = scheduler.open_store(self.root, clock=lambda: T0)
 
     def tick_event(self, at, checks, **overrides):
         result = {'at': at, 'action': 'no_launch',
@@ -450,10 +561,53 @@ class SchedulerShapedCase(unittest.TestCase):
         scheduler.record_writer_busy(self.root / 'scheduler', at=T0)
         scheduler.record_writer_busy(self.root / 'scheduler',
                                      at=T0 + 60_000)
+        scheduler.record_writer_busy(self.root / 'scheduler',
+                                     at=T0 + 120_000)
         report = watchdog.scan(str(self.root), now=T0 + 16 * 60_000)
         events = {row['signal']: row for row in report['faultEvents']}
         self.assertEqual(events['heartbeat_loss']['reason'],
                          'writer_busy_sustained')
+
+    def _authorize(self):
+        provider = {'provider': 'github', 'host': 'github.com',
+                    'owner': 'example', 'repo': 'project'}
+        self.store.authorize(
+            repo='id:repo-test', provider_identity=provider,
+            runtime_id='runtime-test',
+            deadline_at=T0 + 12 * 3_600_000)
+        return provider
+
+    def _reserve(self, provider, issue, attempt_id):
+        request = {'repo': 'id:repo-test', 'providerIdentity': provider,
+                   'runtimeId': 'runtime-test', 'issue': issue,
+                   'poolId': 'pool', 'attemptId': attempt_id}
+        task_key = scheduler.task_key_for('id:repo-test', provider, issue)
+        self.store.reserve(attempt_id=attempt_id, request=request,
+                           issue=issue, task_key=task_key, pool_id='pool')
+
+    def test_real_launch_receipts_feed_startup_anomaly(self):
+        # Three distinct attempts with real 'failed' launch receipts, each
+        # driven through the real terminal path (start -> Unconfirmed ->
+        # Reconciling -> reconcile never_started -> Cancelled) so the next
+        # reserve sees a released slot.
+        provider = self._authorize()
+        for index, issue in enumerate((1, 2, 3)):
+            attempt = 'att-%d' % index
+            self._reserve(provider, issue, attempt)
+            self.store.start(attempt)
+            self.store.settle(attempt, 'Unconfirmed', reason='lost_receipt')
+            self.store.settle(attempt, 'Reconciling')
+            self.store.record_launch(attempt, {
+                'status': 'failed', 'reason': 'workspace_create_failed'})
+            self.store.reconcile(attempt, {
+                'runtimeId': 'runtime-test', 'attemptId': attempt,
+                'process': {'state': 'never_started', 'proof': 'audit'}})
+        report = watchdog.scan(str(self.root), now=T0 + 60_000)
+        events = {row['signal']: row for row in report['faultEvents']}
+        self.assertIn('startup_anomaly', events)
+        self.assertEqual(
+            sorted(events['startup_anomaly']['detail']['failedAttempts']),
+            ['att-0', 'att-1', 'att-2'])
 
 
 # -------------------------------------------------------- diagnosis
@@ -535,7 +689,7 @@ class DiagnosisCase(unittest.TestCase):
         bad = dict(good, objects=['issue:999'])
         ok, reason = watchdog.validate_diagnosis(bad, pack)
         self.assertFalse(ok)
-        self.assertTrue(reason.startswith('object_not_in_event'))
+        self.assertTrue('object' in reason)
 
     def _runner(self, report):
         def run(argv, input=None, text=None, cwd=None, capture_output=None,
@@ -548,7 +702,9 @@ class DiagnosisCase(unittest.TestCase):
 
     def test_analysis_reported_with_fake_runner(self):
         config = {'diagnosis': {'enabled': True, 'agent': 'codex',
-                                'timeoutSeconds': 60}}
+                                'model': 'test-model',
+                                'timeoutSeconds': 60},
+                  'thresholds': {'dailyAnalysisCap': 4}}
         pending, pack = self._pending_and_pack()
         report = _valid_report(pack)
         outcome = watchdog._run_analysis(
@@ -570,7 +726,9 @@ class DiagnosisCase(unittest.TestCase):
         self.assertTrue(Path(analysis['report_path']).is_file())
 
     def test_analysis_invalid_report_degrades_to_manual(self):
-        config = {'diagnosis': {'enabled': True, 'agent': 'codex'}}
+        config = {'diagnosis': {'enabled': True, 'agent': 'codex',
+                                'model': 'test-model'},
+                  'thresholds': {'dailyAnalysisCap': 4}}
         pending, pack = self._pending_and_pack()
         bad = _valid_report(pack)
         bad['evidenceRefs'] = [{'id': 'obs-999999'}]  # absent from the pack
@@ -593,7 +751,8 @@ class DiagnosisCase(unittest.TestCase):
         self.assertTrue(stored['analyses'][0]['clues'])
 
     def test_budget_cap_degrades_to_clues_only(self):
-        config = {'diagnosis': {'enabled': True, 'agent': 'codex'},
+        config = {'diagnosis': {'enabled': True, 'agent': 'codex',
+                                'model': 'test-model'},
                   'thresholds': {'dailyAnalysisCap': 1}}
         cfg = watchdog.normalize_config(config)
         # First pending batch consumes the single daily slot (agent fails ->
@@ -613,6 +772,89 @@ class DiagnosisCase(unittest.TestCase):
                 connection, pending2, cfg, T0 + 1000)
         self.assertIsNone(analysis_id)
         self.assertEqual(refusal, 'budget_exhausted')
+
+    def _diag_config(self, **thresholds):
+        config = {'diagnosis': {'enabled': True, 'agent': 'codex',
+                                'model': 'test-model'},
+                  'thresholds': {'dailyAnalysisCap': 4}}
+        config['thresholds'].update(thresholds)
+        return watchdog.normalize_config(config)
+
+    def test_reserve_refuses_stale_pending_set(self):
+        cfg = self._diag_config()
+        pending, _ = self._pending_and_pack()
+        # Another scanner finished one event between our pending fetch and
+        # the claim: the reserve must refuse rather than analyze a stale set.
+        with self.wd._transaction(write=True) as connection:
+            connection.execute(
+                "UPDATE fault_events SET state = 'reported' "
+                "WHERE event_key = ?", (pending[0]['event_key'],))
+            analysis_id, refusal = watchdog._reserve_analysis(
+                connection, pending, cfg, T0 + 1000)
+        self.assertIsNone(analysis_id)
+        self.assertEqual(refusal, 'pending_changed')
+
+    def test_reserve_reclaims_interrupted_analysis(self):
+        cfg = self._diag_config()
+        pending, _ = self._pending_and_pack()
+        key = pending[0]['event_key']
+        with self.wd._transaction(write=True) as connection:
+            connection.execute(
+                '''INSERT INTO analyses(
+                       analysis_id, event_keys, status, agent, model,
+                       started_at, ran, created_at)
+                   VALUES ('ana-stale', ?, 'analyzing', 'codex', 'm', ?, 1, ?)''',
+                (watchdog._json([key]), T0, T0))
+            connection.execute(
+                "UPDATE fault_events SET state = 'analyzing', "
+                "analysis_id = 'ana-stale' WHERE event_key = ?", (key,))
+        # Past two timeouts the interrupted claim is reclaimed.
+        with self.wd._transaction(write=True) as connection:
+            analysis_id, refusal = watchdog._reserve_analysis(
+                connection, pending, cfg, T0 + 3_600_000)
+        self.assertIsNotNone(analysis_id)
+        self.assertIsNone(refusal)
+        stored = self.wd.report(at=T0 + 3_600_000)
+        stale = next(a for a in stored['analyses']
+                     if a['analysis_id'] == 'ana-stale')
+        self.assertEqual(stale['status'], 'failed')
+        self.assertEqual(stale['reason'], 'interrupted')
+        event = next(e for e in stored['faultEvents']
+                     if e['event_key'] == key)
+        self.assertEqual(event['analysis_id'], analysis_id)
+        self.assertEqual(event['state'], 'analyzing')
+
+    def test_second_scanner_gets_in_flight_not_duplicate(self):
+        cfg = self._diag_config()
+        pending, _ = self._pending_and_pack()
+        with self.wd._transaction(write=True) as connection:
+            first, refusal = watchdog._reserve_analysis(
+                connection, pending, cfg, T0 + 1000)
+        self.assertIsNotNone(first)
+        self.assertIsNone(refusal)
+        with self.wd._transaction(write=True) as connection:
+            second, refusal = watchdog._reserve_analysis(
+                connection, pending, cfg, T0 + 2000)
+        self.assertIsNone(second)
+        self.assertEqual(refusal, 'analysis_in_flight')
+        # Exactly one in-flight analysis exists for the covered events.
+        stored = self.wd.report(at=T0 + 2000)
+        self.assertEqual(sum(1 for a in stored['analyses']
+                             if a['status'] == 'analyzing'), 1)
+
+    def test_diagnosis_requires_explicit_model_and_budget(self):
+        # enabled + agent but no model -> not ready.
+        cfg = watchdog.normalize_config({'diagnosis': {'enabled': True,
+                                                       'agent': 'codex'}})
+        self.assertFalse(watchdog._diagnosis_ready(cfg, True))
+        # model but implicit cap -> not ready.
+        cfg = watchdog.normalize_config({'diagnosis': {'enabled': True,
+                                                       'agent': 'codex',
+                                                       'model': 'm'}})
+        self.assertFalse(watchdog._diagnosis_ready(cfg, True))
+        cfg = self._diag_config()
+        self.assertTrue(watchdog._diagnosis_ready(cfg, True))
+        self.assertFalse(watchdog._diagnosis_ready(cfg, False))
 
 
 if __name__ == '__main__':

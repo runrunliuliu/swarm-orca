@@ -178,6 +178,7 @@ def normalize_config(raw):
     thresholds = raw.get('thresholds') if isinstance(raw.get('thresholds'), dict) else {}
     diagnosis = raw.get('diagnosis') if isinstance(raw.get('diagnosis'), dict) else {}
     config = dict(DEFAULT_THRESHOLDS)
+    explicit = set()
     for key in ('blockThreshold', 'queueStallMs', 'startupWindowMs',
                 'startupThreshold', 'crossTaskWindowMs', 'stallDeadlineMs',
                 'stallScans', 'heartbeatPeriods', 'heartbeatGraceMs',
@@ -185,17 +186,35 @@ def normalize_config(raw):
         value = thresholds.get(key)
         if type(value) is int and value >= 0:
             config[key] = value
+            explicit.add(key)
     timeout = diagnosis.get('timeoutSeconds')
     if type(timeout) is int and timeout > 0:
         config['analysisTimeoutSeconds'] = min(
             timeout, config['analysisTimeoutMaxSeconds'])
+        explicit.add('analysisTimeoutSeconds')
     agent = diagnosis.get('agent')
     if isinstance(agent, str) and agent.strip():
         config['agent'] = agent.strip()
+        explicit.add('agent')
     model = diagnosis.get('model')
     config['model'] = model.strip() if isinstance(model, str) and model.strip() else None
+    if config['model']:
+        explicit.add('model')
     config['diagnosisEnabled'] = diagnosis.get('enabled') is True
+    config['_explicit'] = explicit
     return config
+
+
+def _diagnosis_ready(config, diagnose):
+    """Analysis requires an explicit authorized model AND explicit budget.
+
+    A missing ``diagnosis.model`` or an implicit default ``dailyAnalysisCap``
+    must degrade to ``clues_only`` — never run unbudgeted.
+    """
+    return (bool(diagnose) and config['diagnosisEnabled']
+            and config['agent'] in SUPPORTED_AGENTS
+            and bool(config.get('model'))
+            and 'dailyAnalysisCap' in config.get('_explicit', ()))
 
 
 # ------------------------------------------------------------------ store
@@ -470,22 +489,44 @@ def _read_scheduler_rows(state_dir, after_seq):
         connection.close()
 
 
-def _read_busy_lines(state_dir, offset):
-    """Return (new_offset, [(at, 'writer_busy')]) for bytes past ``offset``."""
+def _busy_cursor_parse(raw):
+    """Cursor value is '<ino>:<byte offset>'; legacy ints parse as offset 0."""
+    if isinstance(raw, str) and ':' in raw:
+        ino, _, off = raw.partition(':')
+        try:
+            return int(ino), int(off)
+        except ValueError:
+            return None, 0
+    try:
+        return None, int(raw) if raw else 0
+    except (TypeError, ValueError):
+        return None, 0
+
+
+def _read_busy_lines(state_dir, cursor):
+    """Return (cursor_string, [(at, 'writer_busy')]) for bytes past cursor.
+
+    The cursor binds inode+offset so a rotated/replaced log restarts at 0
+    instead of trusting a stale byte offset into different bytes.
+    """
     path = Path(state_dir) / scheduler.STORE_RELATIVE.parent / BUSY_LOG_NAME
     if path.is_symlink() or not path.is_file():
-        return offset, []
+        return cursor, []
+    ino = path.stat().st_ino
+    known_ino, offset = _busy_cursor_parse(cursor)
+    if known_ino is not None and known_ino != ino:
+        offset = 0
     size = path.stat().st_size
     if offset > size:
         offset = 0
     if offset == size:
-        return offset, []
+        return '%d:%d' % (ino, offset), []
     with open(path, 'rb') as stream:
         stream.seek(offset)
         data = stream.read()
     end = data.rfind(b'\n')
     if end < 0:
-        return offset, []
+        return '%d:%d' % (ino, offset), []
     complete = data[:end + 1]
     lines = []
     for raw in complete.splitlines():
@@ -496,7 +537,7 @@ def _read_busy_lines(state_dir, offset):
         if isinstance(item, dict) and item.get('kind') == 'writer_busy':
             at = item.get('at')
             lines.append((at if type(at) is int else None, 'writer_busy'))
-    return offset + len(complete), lines
+    return '%d:%d' % (ino, offset + len(complete)), lines
 
 
 def _ledger_state(state_dir, task_key, attempt_id):
@@ -556,7 +597,26 @@ def _tick_payload(detail):
             if isinstance(item, dict)],
         'settledCount': detail.get('settledCount'),
         'candidateSupply': detail.get('candidateSupply'),
+        'launchProven': _launch_proven(detail.get('launch')),
     }
+
+
+def _launch_proven(launch):
+    """A 'launched' tick action is only progress on *proven* start evidence.
+
+    The scheduler records ``action='launched'`` even when the normalized
+    outcome is ``unknown``/``failed``/``unconfirmed``; only ``started``/
+    ``development_completed`` — or a receipt carrying workspace/verified
+    identity — counts as a proven start for streak/queue recovery.
+    """
+    if not isinstance(launch, dict):
+        return False
+    if launch.get('status') in STARTUP_OK_STATUSES:
+        return True
+    if isinstance(launch.get('worktree'), dict):
+        return True
+    identity = launch.get('identity')
+    return isinstance(identity, dict) and identity.get('status') == 'verified'
 
 
 def _event_domain(detail, fallback):
@@ -609,6 +669,10 @@ def _ingest_observation(connection, wd, row, domain_default, at, snapshot,
 def _upsert_block_streak(connection, domain, check, seq, at):
     task_key = check.get('taskKey')
     if not isinstance(task_key, str) or not task_key:
+        return None
+    # A check missing stage or reason is unknown evidence, never a known
+    # repeated block.
+    if not check.get('category') or not check.get('reason'):
         return None
     stage = _norm(check.get('category'))
     reason = _norm(check.get('reason'))
@@ -693,10 +757,13 @@ def _ingest_tick(connection, wd, seq, domain, repo, attempt_id, at, payload,
     action = payload.get('action')
     checks = payload.get('candidateChecks') or []
     stop = payload.get('stop') or {}
+    proven = action == 'launched' and payload.get('launchProven') is True
 
-    if action == 'launched':
-        # Positive progress: queue and cross-task patterns recover; the
-        # launched candidate's own block streak is broken by its success.
+    if proven:
+        # Positive progress on a *proven* start: queue and cross-task
+        # patterns recover; the launched candidate's own block streak is
+        # broken by its success. An unproven 'launched' (unknown/failed
+        # outcome) is not progress evidence.
         recoveries.append(('queue_no_progress', domain, None, seq))
         recoveries.append(('cross_task_repeat', domain, None, seq))
         task_key = _launched_task_key(snapshot, attempt_id or payload.get('attemptId'),
@@ -725,8 +792,9 @@ def _ingest_tick(connection, wd, seq, domain, repo, attempt_id, at, payload,
                  'stage': _norm(check.get('category'))},
                 streak['seqs']))
 
-    # Queue-without-progress watch.
-    if action in ('launched', 'paused'):
+    # Queue-without-progress watch: only a proven launch or a pause resets
+    # the clock; an unproven 'launched' keeps timing like any other round.
+    if action == 'paused' or proven:
         connection.execute(
             '''INSERT INTO queue_watch(domain, since_at, updated_at)
                VALUES (?, NULL, ?)
@@ -810,17 +878,26 @@ def _ingest_busy(connection, domain, at, at_now):
 
 # ------------------------------------------------------------- detection
 
+def _latest_obs_seq(connection, domain):
+    row = connection.execute(
+        'SELECT MAX(seq) FROM observations WHERE domain = ?',
+        (domain,)).fetchone()
+    return row[0] if row is not None and type(row[0]) is int else None
+
+
 def _detect_queue(connection, wd, domain, at, hits):
     row = connection.execute(
         'SELECT since_at FROM queue_watch WHERE domain = ?', (domain,)).fetchone()
     if row is None or row['since_at'] is None:
         return
     if at - row['since_at'] >= wd.config['queueStallMs']:
+        seq = _latest_obs_seq(connection, domain)
         hits.append(_hit(
             'queue_no_progress', domain, None, 'queue', 'no_progress',
-            domain, at, None,
+            domain, at, seq,
             {'sinceAt': row['since_at'],
-             'elapsedMs': at - row['since_at']}, []))
+             'elapsedMs': at - row['since_at']},
+            [seq] if seq is not None else []))
 
 
 def _detect_startup(connection, wd, domain, at, hits):
@@ -858,12 +935,14 @@ def _detect_cross_task(connection, wd, domain, at, hits):
            GROUP BY stage, reason
            HAVING tasks >= 2''', (domain, at - window)).fetchall()
     for row in rows:
+        seq = _latest_obs_seq(connection, domain)
         hits.append(_hit(
             'cross_task_repeat', domain, None, row['stage'], row['reason'],
-            '', at, None,
+            '', at, seq,
             {'taskKeys': sorted((row['keys'] or '').split(',')),
              'taskCount': row['tasks'], 'windowMs': window,
-             'lastAt': row['last_at']}, []))
+             'lastAt': row['last_at']},
+            [seq] if seq is not None else []))
 
 
 def _detect_stall(connection, wd, snapshot, domain, at, hits, recoveries,
@@ -946,24 +1025,33 @@ def _detect_heartbeat(connection, wd, snapshot, domain, at, hits):
     period = row['last_period_ms'] if row is not None else None
     round_ms = row['last_round_ms'] if row is not None else None
     streak_start = busy['streak_start_at'] if busy is not None else None
-
-    busy_sustained = (streak_start is not None
-                      and at - streak_start >= wd.config['writerBusyMs']
-                      and (last_tick is None or last_tick < streak_start))
-    if busy_sustained:
-        hits.append(_hit(
-            'heartbeat_loss', domain, None, 'heartbeat',
-            'writer_busy_sustained', domain, at,
-            row['last_seq'] if row is not None else None,
-            {'streakStartAt': streak_start, 'lastTickAt': last_tick,
-             'busyMs': at - streak_start}, []))
-        return
+    last_seq = row['last_seq'] if row is not None else None
 
     if planned:
+        # 主动暂停是计划内停机：心跳与 writer_busy 都不计故障。
         if row is not None:
             connection.execute(
                 'UPDATE heartbeat SET unknown_reason = ? WHERE domain = ?',
                 ('planned_downtime', domain))
+        return
+
+    # Sustained writer_busy is itself heartbeat-loss evidence, but only on
+    # *repeated* marks — a single stale line is not a sustained outage.
+    busy_sustained = False
+    if streak_start is not None \
+            and at - streak_start >= wd.config['writerBusyMs'] \
+            and (last_tick is None or last_tick < streak_start):
+        marks = connection.execute(
+            'SELECT COUNT(*) FROM busy_marks WHERE domain = ? AND at >= ?',
+            (domain, streak_start)).fetchone()[0]
+        busy_sustained = marks >= 3
+    if busy_sustained:
+        hits.append(_hit(
+            'heartbeat_loss', domain, None, 'heartbeat',
+            'writer_busy_sustained', domain, at, last_seq,
+            {'streakStartAt': streak_start, 'lastTickAt': last_tick,
+             'busyMs': at - streak_start},
+            [last_seq] if type(last_seq) is int else []))
         return
     if last_tick is None:
         return
@@ -989,26 +1077,39 @@ def _detect_heartbeat(connection, wd, snapshot, domain, at, hits):
     if at - last_tick > threshold:
         hits.append(_hit(
             'heartbeat_loss', domain, None, 'heartbeat', 'heartbeat_lost',
-            domain, at, row['last_seq'],
+            domain, at, last_seq,
             {'lastTickAt': last_tick, 'expectedPeriodMs': period,
-             'thresholdMs': threshold, 'elapsedMs': at - last_tick}, []))
+             'thresholdMs': threshold, 'elapsedMs': at - last_tick},
+            [last_seq] if type(last_seq) is int else []))
 
 
 def _apply_recoveries(connection, recoveries, at, cooldown_ms):
+    """Apply positive-evidence recovery in seq order.
+
+    A recovery carrying scheduler ``seq`` S only recovers an event whose own
+    evidence seqs are all older than S — stale evidence ingested late can
+    never cancel a fault observed from newer evidence. ``seq=None`` marks
+    current-state verification (e.g. a consistent reconcile re-check) and
+    always applies.
+    """
     for signal, domain, obj, seq in recoveries:
         if obj is None:
             rows = connection.execute(
-                '''SELECT event_key FROM fault_events
+                '''SELECT event_key, evidence_seqs FROM fault_events
                    WHERE signal = ? AND domain = ?
                    AND state NOT IN ('recovered', 'analyzing')''',
                 (signal, domain)).fetchall()
         else:
             rows = connection.execute(
-                '''SELECT event_key FROM fault_events
+                '''SELECT event_key, evidence_seqs FROM fault_events
                    WHERE signal = ? AND domain = ? AND object = ?
                    AND state NOT IN ('recovered', 'analyzing')''',
                 (signal, domain, obj)).fetchall()
         for row in rows:
+            evidence = _load(row['evidence_seqs']) or []
+            evidence = [s for s in evidence if type(s) is int]
+            if seq is not None and evidence and max(evidence) >= seq:
+                continue
             connection.execute(
                 '''UPDATE fault_events SET state = 'recovered',
                        cooldown_until = ?, updated_at = ?
@@ -1408,22 +1509,66 @@ def validate_diagnosis(report, pack):
     objects = report['objects']
     if not isinstance(objects, list) or not objects:
         return False, 'objects_empty'
-    allowed = set()
-    for event in pack.get('events') or []:
-        allowed.add(event.get('object'))
+    # Per-event binding: every covered event must contribute at least one
+    # cited ref from its own core evidence and at least one reported object
+    # from its own faulted-object set — a report cannot pass on refs and
+    # objects borrowed from a different event in the same batch.
+    events = pack.get('events') or []
+    for event in events:
+        core = set(event.get('evidenceIds') or [])
+        # Events without sequence evidence (stall marks, busy-only domains)
+        # still bind on objects; sequence-backed events must cite their own
+        # core set.
+        if core and not any(_ref_id(item) in core for item in refs):
+            return False, 'event_evidence_unbound:' + str(
+                event.get('signal'))
         detail = event.get('detail') or {}
+        allowed = {event.get('object')}
         if detail.get('taskKey'):
             allowed.add(detail['taskKey'])
         if type(detail.get('issue')) is int:
             allowed.add('issue:%d' % detail['issue'])
+        if not any(isinstance(obj, str) and obj in allowed for obj in objects):
+            return False, 'event_object_unbound:' + str(event.get('signal'))
+    allowed_all = set()
+    for event in events:
+        allowed_all.add(event.get('object'))
+        detail = event.get('detail') or {}
+        if detail.get('taskKey'):
+            allowed_all.add(detail['taskKey'])
+        if type(detail.get('issue')) is int:
+            allowed_all.add('issue:%d' % detail['issue'])
     for obj in objects:
-        if not isinstance(obj, str) or obj not in allowed:
+        if not isinstance(obj, str) or obj not in allowed_all:
             return False, 'object_not_in_event:' + str(obj)
     return True, 'structural_pass'
 
 
 def _reserve_analysis(connection, pending, config, at):
-    """Reserve one analysis slot atomically; (id, None) or (None, reason)."""
+    """Reserve one analysis slot atomically; (id, None) or (None, reason).
+
+    Runs entirely inside the caller's write transaction: interrupted
+    ``analyzing`` rows older than two timeouts are failed and their events
+    returned to ``pending_analysis``; the claimed event set is re-read and
+    must still match ``pending`` exactly, so a stale claimant (e.g. a second
+    scanner whose pending list predates another finisher) is refused rather
+    than double-analyzed.
+    """
+    stale_before = at - 2 * config['analysisTimeoutSeconds'] * 1000
+    stale = connection.execute(
+        "SELECT analysis_id, event_keys FROM analyses "
+        "WHERE status = 'analyzing' AND started_at < ?",
+        (stale_before,)).fetchall()
+    for row in stale:
+        connection.execute(
+            "UPDATE analyses SET status = 'failed', reason = 'interrupted', "
+            "finished_at = ? WHERE analysis_id = ? AND status = 'analyzing'",
+            (at, row['analysis_id']))
+        connection.execute(
+            "UPDATE fault_events SET state = 'pending_analysis', "
+            "analysis_id = NULL, updated_at = ? "
+            "WHERE analysis_id = ? AND state = 'analyzing'",
+            (at, row['analysis_id']))
     event_keys = [row['event_key'] for row in pending]
     ran = connection.execute(
         'SELECT COUNT(*) FROM analyses WHERE ran = 1 AND created_at >= ?',
@@ -1437,6 +1582,12 @@ def _reserve_analysis(connection, pending, config, at):
             ('%"' + key + '"%',)).fetchone()
         if row is not None:
             return None, 'analysis_in_flight'
+    marks = ','.join('?' for _ in event_keys)
+    fresh = connection.execute(
+        "SELECT event_key FROM fault_events WHERE state = 'pending_analysis' "
+        "AND event_key IN (%s)" % marks, tuple(event_keys)).fetchall()
+    if {row['event_key'] for row in fresh} != set(event_keys):
+        return None, 'pending_changed'
     analysis_id = 'ana-' + hashlib.sha256(
         _json(sorted(event_keys) + [str(at), os.getpid(),
                                     os.urandom(8).hex()]).encode()
@@ -1689,8 +1840,7 @@ def _pending_events(wd):
 def _analyze_pending(wd, pending, snapshot, config, at, diagnose, runner):
     if not pending:
         return []
-    diagnosis_ready = (diagnose and config['diagnosisEnabled']
-                       and config['agent'] in SUPPORTED_AGENTS)
+    diagnosis_ready = _diagnosis_ready(config, diagnose)
     outcomes = []
     if not diagnosis_ready:
         reason = ('diagnosis_disabled' if not diagnose
@@ -1725,12 +1875,12 @@ def scan(state_dir, *, config=None, diagnose=False, clock=None, now=None,
     cursor_kind = 'events:' + domain_default
     busy_kind = 'busy:' + domain_default
     after_seq = int(wd.cursor(cursor_kind) or 0)
-    busy_offset = int(wd.cursor(busy_kind) or 0)
+    busy_cursor_raw = wd.cursor(busy_kind)
 
-    rows, snapshot, busy_lines, new_busy_offset, store_error = [], {
+    rows, snapshot, busy_lines, new_busy_cursor, store_error = [], {
         'attempts': {}, 'stops': [], 'authorization': None,
         'schemaVersion': None, 'schedulerDir': domain_default,
-        'ledgerStates': {}}, [], busy_offset, None
+        'ledgerStates': {}}, [], busy_cursor_raw, None
     try:
         read = _read_scheduler_rows(root, after_seq)
         rows = read['events']
@@ -1740,10 +1890,13 @@ def scan(state_dir, *, config=None, diagnose=False, clock=None, now=None,
                     'schedulerDir': domain_default}
     except (sqlite3.Error, OSError, ValueError, WatchdogError) as error:
         store_error = getattr(error, 'code', None) or type(error).__name__
+    busy_error = None
     try:
-        new_busy_offset, busy_lines = _read_busy_lines(root, busy_offset)
-    except OSError:
-        pass
+        new_busy_cursor, busy_lines = _read_busy_lines(root, busy_cursor_raw)
+    except OSError as error:
+        # A busy log that cannot be read is a storage anomaly: explicit
+        # manual handoff, never silently swallowed.
+        busy_error = type(error).__name__
 
     if store_error is not None:
         # 写锁失效/共享存储异常：明确转人工，只写自己的 watchdog 目录。
@@ -1771,9 +1924,24 @@ def scan(state_dir, *, config=None, diagnose=False, clock=None, now=None,
                        for busy_at, kind in busy_lines]
     hits, outcomes = _consume(wd, rows, normalized_busy, snapshot, at,
                               ledger_states, runner, diagnose,
-                              busy_cursor=(busy_kind, new_busy_offset))
+                              busy_cursor=(busy_kind, new_busy_cursor))
     report['hitOutcomes'] = outcomes
     report['hitCount'] = len(hits)
+
+    if busy_error is not None:
+        with wd._transaction(write=True) as connection:
+            _upsert_fault_event(connection, wd, _hit(
+                'watchdog', domain_default, None, 'storage',
+                'busy_log_unreadable:' + busy_error, domain_default, at,
+                None, {'error': busy_error}, []), at)
+            connection.execute(
+                "UPDATE fault_events SET state = 'manual', updated_at = ? "
+                "WHERE signal = 'watchdog' AND domain = ? "
+                "AND state = 'pending_analysis'",
+                (at, domain_default))
+        report['manual'].append({'signal': 'watchdog',
+                                 'reason': 'busy_log_unreadable'})
+        report['ok'] = False
 
     pending = _pending_events(wd)
     report['analyses'] = _analyze_pending(wd, pending, snapshot, config, at,
