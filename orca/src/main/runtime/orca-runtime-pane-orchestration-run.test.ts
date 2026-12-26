@@ -25,7 +25,9 @@ function makeTerminal(overrides: Partial<RuntimeTerminalCreate> = {}): RuntimeTe
 function makeRuntime(db: OrchestrationDb) {
   return {
     getOrchestrationDb: () => db,
+    getExistingOrchestrationDb: () => db,
     handles: new Map(),
+    handleByPtyId: new Map<string, string>(),
     ptysById: new Map(),
     leaves: new Map()
   }
@@ -223,6 +225,57 @@ describe('ensurePaneOrchestrationRun (#237 Phase 3)', () => {
 
     expect(runId).toBeNull()
     expect(autoPaneRunCount(db)).toBe(0)
+  })
+})
+
+describe('reconcileBoundRunPaneKeyForPty (#585)', () => {
+  const REMINTED_PANE_KEY = 'tab_fg:22222222-2222-4222-8222-222222222222'
+
+  function reconcile(
+    runtime: ReturnType<typeof makeRuntime>,
+    ptyId: string,
+    previousPaneKey: string | null,
+    nextPaneKey: string | null
+  ): void {
+    OrcaRuntimeWithPaneOrchestrationRun.prototype.reconcileBoundRunPaneKeyForPty.call(
+      runtime as never,
+      ptyId,
+      previousPaneKey,
+      nextPaneKey
+    )
+  }
+
+  it('moves the Run bound to the pty handle onto the re-minted pane key', () => {
+    const db = new OrchestrationDb(':memory:')
+    const runtime = makeRuntime(db)
+    runtime.handleByPtyId.set('pty_agy', 'term_pane')
+    runtime.ptysById.set('pty_agy', { paneKey: PANE_KEY } as never)
+    const run = db.createRun({
+      objective: 'pane mailbox',
+      coordinatorHandle: 'term_pane',
+      coordinatorPaneKey: PANE_KEY,
+      kind: 'auto_pane'
+    })
+
+    reconcile(runtime, 'pty_agy', PANE_KEY, REMINTED_PANE_KEY)
+
+    expect(db.getRunRaw(run.id)?.coordinator_pane_key).toBe(REMINTED_PANE_KEY)
+  })
+
+  it('is a no-op when the graph repeats the same pane key', () => {
+    const db = new OrchestrationDb(':memory:')
+    const runtime = makeRuntime(db)
+    runtime.handleByPtyId.set('pty_agy', 'term_pane')
+    const run = db.createRun({
+      objective: 'pane mailbox',
+      coordinatorHandle: 'term_pane',
+      coordinatorPaneKey: PANE_KEY,
+      kind: 'auto_pane'
+    })
+
+    reconcile(runtime, 'pty_agy', PANE_KEY, PANE_KEY)
+
+    expect(db.getRunRaw(run.id)?.coordinator_pane_key).toBe(PANE_KEY)
   })
 })
 

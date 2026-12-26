@@ -153,4 +153,39 @@ export class OrcaRuntimeWithPaneOrchestrationRun extends OrcaRuntimeWithCreateTe
       console.warn('[runtime] auto_pane run retirement failed:', error)
     }
   }
+
+  /**
+   * #585: a live pane can be re-minted to a new `tabId:leafId` after its Run was created (renderer
+   * materialization, break-out). Follow the live key on the Run this PTY coordinates, so `check`
+   * keeps resolving through the mailbox `send` already routes to. Best-effort, like the rest of
+   * this file: a mailbox repair must never fail a graph statement.
+   */
+  reconcileBoundRunPaneKeyForPty(
+    ptyId: string,
+    previousPaneKey: string | null,
+    nextPaneKey: string | null
+  ): void {
+    if (!nextPaneKey || previousPaneKey === nextPaneKey) {
+      return
+    }
+    const handle = this.handleByPtyId.get(ptyId) ?? null
+    if (!handle && !previousPaneKey) {
+      return
+    }
+    // Why: a graph statement must not create orchestration.db (or start federation/repoints) on a
+    // runtime that never initialized orchestration; only an already-open DB is repaired.
+    const db = this.getExistingOrchestrationDb()
+    if (!db) {
+      return
+    }
+    try {
+      db.rekeyRunCoordinatorPaneKey({
+        handle,
+        previousPaneKey,
+        nextPaneKey
+      })
+    } catch (error) {
+      console.warn('[runtime] run pane-key rekey failed:', error)
+    }
+  }
 }

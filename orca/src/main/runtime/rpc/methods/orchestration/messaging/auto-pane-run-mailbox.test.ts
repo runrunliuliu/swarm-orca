@@ -9,6 +9,7 @@ import type { RuntimeTerminalCreate } from '../../../../../../shared/runtime-ter
 // which only a deployed build can show.
 
 const AGY_PANE_KEY = 'tab_agy:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const REMINTED_PANE_KEY = 'tab_fg:cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
 function agentPaneTerminal(): RuntimeTerminalCreate {
   return {
@@ -112,6 +113,33 @@ describe('auto_pane Run mailbox (#237 direction D)', () => {
 
     expect(sent.message.run_id).toBe('run_unbound')
     expect(sent.delivery).toBe('enqueue_only')
+  })
+
+  it('still delivers to a re-minted pane Run after its live pane key drifts (#585)', async () => {
+    const { db, runtime, ctx } = setupPane()
+    let livePaneKey = AGY_PANE_KEY
+    vi.mocked(runtime.getTerminalPaneKey).mockImplementation((handle) =>
+      handle === 'term_agy' ? livePaneKey : handle === 'term_a' ? 'tab_a:leaf_a' : null
+    )
+
+    const terminal = await runtime.createPaneOrchestrationRun(agentPaneTerminal())
+    const runId = terminal.orchestrationRunId as string
+    const sent = (await h.call(
+      'orchestration.send',
+      { from: 'term_a', to: 'term_agy', subject: 'ping', body: 'plan gate' },
+      ctx
+    )) as { message: { id: string } }
+
+    // The renderer materializes the background pane under a new tab/leaf, same terminal handle.
+    livePaneKey = REMINTED_PANE_KEY
+
+    const checked = (await h.call('orchestration.check', { terminal: 'term_agy' }, ctx)) as {
+      messages: { id: string }[]
+    }
+    expect(checked.messages.map((row) => row.id)).toEqual([sent.message.id])
+    // The binding followed the live key, so the next direct lookup resolves without repair.
+    expect(db.getRunRaw(runId)?.coordinator_pane_key).toBe(REMINTED_PANE_KEY)
+    expect(db.getCurrentRunForPane(REMINTED_PANE_KEY)?.id).toBe(runId)
   })
 
   it('refuses sends to a retired auto run and drops it from the pane-address fallback', async () => {

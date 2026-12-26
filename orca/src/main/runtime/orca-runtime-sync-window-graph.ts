@@ -151,14 +151,19 @@ export class OrcaRuntimeWithSyncWindowGraph extends OrcaRuntimeWithAttachWindow 
       })
 
       if (leaf.ptyId && connected) {
+        const previousPaneKey = this.ptysById.get(leaf.ptyId)?.paneKey ?? null
+        const nextPaneKey = this.makeRuntimePaneKey(leaf)
         this.recordPtyWorktree(leaf.ptyId, leaf.worktreeId, {
           connected: true,
           lastOutputAt: existing?.ptyId === leaf.ptyId ? existing.lastOutputAt : null,
           preview: existing?.ptyId === leaf.ptyId ? existing.preview : '',
           tabId: leaf.tabId,
-          paneKey: this.makeRuntimePaneKey(leaf),
+          paneKey: nextPaneKey,
           surfaceRecordedAtGraphSequence: this.graphSequence
         })
+        // #585: re-keying a live pane (renderer materializes a background tab, break-out) is the
+        // moment `runs.coordinator_pane_key` has to follow, or `check` stops seeing the Run.
+        this.reconcileBoundRunPaneKeyForPty(leaf.ptyId, previousPaneKey, nextPaneKey)
       }
 
       if (existing && (existing.ptyId !== ptyId || existing.ptyGeneration !== ptyGeneration)) {
