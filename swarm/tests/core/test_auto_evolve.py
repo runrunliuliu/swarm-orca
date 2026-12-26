@@ -1151,7 +1151,7 @@ class AutoEvolveAgentReceiptTests(unittest.TestCase):
 
 
 class AutoEvolveTransportTests(unittest.TestCase):
-    def exchange(self, respond, timeout=1):
+    def exchange(self, respond, timeout=1, method='status.get'):
         with tempfile.TemporaryDirectory(prefix='ae-', dir='/tmp') as folder:
             endpoint = str(Path(folder) / 'rpc.sock')
             metadata = Path(folder) / 'metadata.json'
@@ -1171,7 +1171,7 @@ class AutoEvolveTransportTests(unittest.TestCase):
                             with conn.makefile('rb') as stream:
                                 req = json.loads(stream.readline())
                             self.assertEqual(req['authToken'], 'fixture-secret')
-                            self.assertEqual(req['method'], 'status.get')
+                            self.assertEqual(req['method'], method)
                             respond(conn, req)
                     except Exception as error:
                         errors.append(error)
@@ -1179,7 +1179,7 @@ class AutoEvolveTransportTests(unittest.TestCase):
                 thread = threading.Thread(target=serve)
                 thread.start()
                 try:
-                    return call(metadata, 'runtime-test', 'status.get', {}, timeout)
+                    return call(metadata, 'runtime-test', method, {}, timeout)
                 finally:
                     thread.join(3)
                     self.assertFalse(thread.is_alive())
@@ -1190,6 +1190,28 @@ class AutoEvolveTransportTests(unittest.TestCase):
     def frame(req):
         return {'id': req['id'], 'ok': True, 'result': {'ready': True},
                 '_meta': {'runtimeId': 'runtime-test'}}
+
+    def test_orchestration_mutations_carry_the_contract_version(self):
+        for method in ('orchestration.runCreate', 'orchestration.runUnbind'):
+            seen = []
+
+            def respond(conn, req, method=method):
+                seen.append(req)
+                conn.sendall((json.dumps(self.frame(req)) + '\n').encode())
+
+            with self.subTest(method=method):
+                self.exchange(respond, method=method)
+                self.assertEqual(seen[0]['orchestrationContractVersion'], 1)
+
+    def test_non_orchestration_call_omits_the_contract_version(self):
+        seen = []
+
+        def respond(conn, req):
+            seen.append(req)
+            conn.sendall((json.dumps(self.frame(req)) + '\n').encode())
+
+        self.exchange(respond)
+        self.assertNotIn('orchestrationContractVersion', seen[0])
 
     def test_keepalive_and_split_frame(self):
         def respond(conn, req):

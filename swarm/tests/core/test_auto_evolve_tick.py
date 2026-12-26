@@ -2846,6 +2846,7 @@ class MentoredTickTests(TickTests):
         super().setUp()
         self.mentor_agent_status = 'idle'
         self.run_create_ok = True
+        self.run_create_error = None
         self.mentor_create_ok = True
         self.mentor_send_ok = True
         self.worker_send_ok = True
@@ -2881,7 +2882,8 @@ class MentoredTickTests(TickTests):
             self.calls.append(method)
             self.pair_calls.append(('runCreate', params))
             if not self.run_create_ok:
-                return {'ok': False, 'error': {'code': 'run_refused'}}
+                return {'ok': False,
+                        'error': self.run_create_error or {'code': 'run_refused'}}
             return {'ok': True, 'result': {'run': {'id': self.RUN}}}
         if method == 'terminal.create' and params.get('title') == 'Mentor':
             self.calls.append(method)
@@ -3118,7 +3120,7 @@ class MentoredTickTests(TickTests):
         self.assertIn('verification.json', send['text'])
         mentor, _ = self.mentor_receipt(result['attemptId'])
         self.assertEqual(mentor['status'], 'degraded')
-        self.assertEqual(mentor['reason'], 'run_create_refused')
+        self.assertEqual(mentor['reason'], 'run_create_refused:run_refused')
         self.assertEqual(mentor['workerPrompt'], 'degraded_single')
         self.assertIsNone(mentor['runId'])
         self.assertIsNone(mentor['mentorHandle'])
@@ -3133,16 +3135,32 @@ class MentoredTickTests(TickTests):
         self.assertEqual(attempt['workerPool'], 'pool')
         self.assertEqual(attempt['mentorPool'], 'pool2')
         self.assertIs(attempt['degradedToSingle'], True)
-        self.assertEqual(attempt['degradationReason'], 'run_create_refused')
+        self.assertEqual(attempt['degradationReason'],
+                         'run_create_refused:run_refused')
         view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
         item = view['items'][0]
         self.assertEqual(item['launchMode'], 'mentored')
         self.assertIs(item['degradedToSingle'], True)
-        self.assertEqual(item['degradationReason'], 'run_create_refused')
+        self.assertEqual(item['degradationReason'], 'run_create_refused:run_refused')
         self.assertEqual(item['mentorPool'], 'pool2')
         report = tick.ops.morning_report(self.state, at=self.at)
         self.assertIn('degradedToSingle=true', report)
         self.assertIn('run_create_refused', report)
+
+    def test_run_create_contract_refusal_keeps_its_code_in_evidence(self):
+        self.run_create_ok = False
+        self.run_create_error = {
+            'code': 'orchestration_migration_required',
+            'message': 'This orchestration mutation uses an obsolete contract.',
+            'data': {'reason': 'client_contract_missing', 'requiredContractVersion': 1}}
+        result, _ = self.mentored_launch()
+        expected = ('run_create_refused:orchestration_migration_required:'
+                    'client_contract_missing')
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['reason'], expected)
+        self.assertEqual(self.entry()['ledger']['degradationReason'], expected)
+        report = tick.ops.morning_report(self.state, at=self.at)
+        self.assertIn('client_contract_missing', report)
 
     def test_mentor_terminal_failure_cleans_run_and_degrades(self):
         self.mentor_create_ok = False
@@ -3152,7 +3170,7 @@ class MentoredTickTests(TickTests):
         self.assertEqual(self.pair_calls[2][1], {'run': self.RUN, 'from': 'term'})
         mentor, _ = self.mentor_receipt(result['attemptId'])
         self.assertEqual(mentor['status'], 'degraded')
-        self.assertEqual(mentor['reason'], 'mentor_terminal_refused')
+        self.assertEqual(mentor['reason'], 'mentor_terminal_refused:create_refused')
         self.assertTrue(mentor['runUnbound'])
         self.assertIsNone(mentor['mentorHandle'])
         self.assertEqual(self.entry()['schedulerState'], 'Running')

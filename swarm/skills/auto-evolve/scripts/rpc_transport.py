@@ -17,6 +17,10 @@ sys.dont_write_bytecode = True
 
 MAX_FRAME = 16 * 1024 * 1024
 
+# Must equal ORCHESTRATION_CONTRACT_VERSION in orca/src/shared/protocol-version.ts: the host's
+# orchestrationMigrationFence refuses any orchestration mutation whose envelope omits it (#560).
+ORCHESTRATION_CONTRACT_VERSION = 1
+
 
 class RpcError(ValueError):
     """A refusal or a failed call.
@@ -58,6 +62,8 @@ def call(metadata_path, runtime_id, method, params, timeout=60):
     endpoint, token = read_metadata(metadata_path, runtime_id)
     request_id = str(uuid.uuid4())
     request = {'id': request_id, 'authToken': token, 'method': method, 'params': params}
+    if method.startswith('orchestration.'):
+        request['orchestrationContractVersion'] = ORCHESTRATION_CONTRACT_VERSION
     wire = (json.dumps(request, ensure_ascii=False) + '\n').encode()
     deadline = time.monotonic() + timeout
     buffer = bytearray()
