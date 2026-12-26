@@ -229,6 +229,60 @@ describe('resolveBotLaunchTarget', () => {
     expect(qr.reserveLaunch).toHaveBeenCalledTimes(1)
   })
 
+  it('stops walking candidates when the decision expires during a reservation', async () => {
+    const rescuePriority = {
+      level: 'P0' as const,
+      windowMinutes: 5,
+      resetsAt: NOW + 60_000,
+      effectiveRemainingPercent: 90,
+      validUntil: NOW + 30_000
+    }
+    const qr = qrClient({
+      decisions: {
+        heavy: decision({
+          tier: 'heavy',
+          candidates: [
+            candidate({
+              candidateId: 'codex:rescue',
+              agent: 'codex',
+              priority: rescuePriority
+            }),
+            candidate({
+              candidateId: 'gemini:rescue',
+              agent: 'gemini',
+              priority: rescuePriority
+            })
+          ]
+        }),
+        standard: decision({
+          tier: 'standard',
+          candidates: [candidate({ candidateId: 'claude:pro', agent: 'claude' })]
+        })
+      },
+      status: loadedStatus()
+    })
+    let currentTime = NOW
+    qr.reserveLaunch.mockImplementationOnce(() => {
+      currentTime = NOW + 60_000
+      return Promise.reject(new Error('pool full'))
+    })
+
+    const resolved = await resolveBotLaunchTarget({
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => currentTime
+    })
+    if (resolved.kind !== 'recommended') {
+      throw new Error(`expected recommended target, got ${resolved.kind}`)
+    }
+    expect(resolved.tier).toBe('standard')
+    expect(resolved.degradedReason).toBe('heavy-decision-expired')
+    expect(qr.reserveLaunch.mock.calls.map(([poolId]) => poolId)).toEqual([
+      'codex_pool',
+      'claude_pool'
+    ])
+  })
+
   it('degrades to standard when heavy has no eligible candidate', async () => {
     const qr = qrClient({
       decisions: {

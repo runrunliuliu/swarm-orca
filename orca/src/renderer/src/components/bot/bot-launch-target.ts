@@ -172,6 +172,11 @@ async function attemptTier(args: {
     ) {
       continue
     }
+    // The reservation is async; a P0 rescue can expire while an earlier
+    // candidate's reservation is in flight, so re-check before each attempt.
+    if (now() >= decisionDeadline(decision)) {
+      return { ok: false, reason: `${tier}-decision-expired`, decision }
+    }
     const agent = candidate.agent
     const launchModel = quotaRoutingCandidateLaunchModel(agent, candidate)
     const trimmed = launchModel.trim()
