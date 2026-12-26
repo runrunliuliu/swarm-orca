@@ -192,6 +192,19 @@ describe('submitTaskWorkbenchDeliver', () => {
     expect(mocks.launchTaskWorkbenchDeliver).not.toHaveBeenCalled()
   })
 
+  it('skips auto-release and proceeds with delivery when the pair is already released', async () => {
+    upsertMentoredPair(pairRecord({ status: 'released', releasedAt: 100 }))
+
+    const result = await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex' }
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(mocks.releaseMentoredMentor).not.toHaveBeenCalled()
+    expect(mocks.launchTaskWorkbenchDeliver).toHaveBeenCalled()
+  })
+
   it('propagates the launcher refusal reasons unchanged', async () => {
     for (const reason of ['no-agent', 'already-delivering', 'agent-unavailable'] as const) {
       mocks.launchTaskWorkbenchDeliver.mockReturnValue({ ok: false, reason })

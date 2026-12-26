@@ -14,7 +14,7 @@ import type {
   AgentRowView,
   TaskWorkbenchView
 } from '@/components/task-workbench/task-workbench-view'
-import { useMentoredPairs } from '@/lib/mentor-pair-state'
+import { activeMentoredPairMentorHandle, useMentoredPairs } from '@/lib/mentor-pair-state'
 import { useAppStore } from '@/store'
 import { useWorktreeAgentRows } from './useWorktreeAgentRows'
 
@@ -158,8 +158,8 @@ export function useWorktreeContextMenuDeliverProjection(
     if (!active) {
       return undefined
     }
-    const pair = mentoredPairs.get(worktree.id)
-    return pair?.mentorHandle ? new Set([pair.mentorHandle]) : undefined
+    const handle = activeMentoredPairMentorHandle(mentoredPairs.get(worktree.id))
+    return handle ? new Set([handle]) : undefined
   }, [active, mentoredPairs, worktree.id])
   // The same dashboard context the cards read, gated on `active` so a closed row
   // subscribes to nothing. Passing the effective status and review is what lets

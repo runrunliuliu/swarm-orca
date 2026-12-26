@@ -269,6 +269,31 @@ export function getInbox(this: OrchestrationDb, limit = 20): MessageRow[] {
   )
 }
 
+// Why: read-only Run history survives runUnbind without flipping read/delivered bits or leaking across Runs.
+export function getMessagesForRun(
+  this: OrchestrationDb,
+  runId: string,
+  limit = 200,
+  toHandle?: string
+): MessageRow[] {
+  if (toHandle) {
+    return exposeMessageListTimestamps(
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: SELECT * FROM messages returns MessageRow rows matching the messages table schema.
+      this.db
+        .prepare(
+          'SELECT * FROM messages WHERE run_id = ? AND to_handle = ? ORDER BY sequence DESC LIMIT ?'
+        )
+        .all(runId, toHandle, limit) as MessageRow[]
+    )
+  }
+  return exposeMessageListTimestamps(
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: SELECT * FROM messages returns MessageRow rows matching the messages table schema.
+    this.db
+      .prepare('SELECT * FROM messages WHERE run_id = ? ORDER BY sequence DESC LIMIT ?')
+      .all(runId, limit) as MessageRow[]
+  )
+}
+
 // Why: read-only history for a handle — returns every message regardless of read/delivered state, never flips the read bit (§3.3).
 export function getAllMessagesForHandle(
   this: OrchestrationDb,
@@ -330,6 +355,7 @@ export type MessageInboxMethods = {
   areUnreadMessages: typeof areUnreadMessages
   markAsReadAndDelivered: typeof markAsReadAndDelivered
   getInbox: typeof getInbox
+  getMessagesForRun: typeof getMessagesForRun
   getAllMessagesForHandle: typeof getAllMessagesForHandle
   getThreadMessagesFor: typeof getThreadMessagesFor
 }
@@ -349,6 +375,7 @@ export function attachMessageInbox(ctor: { prototype: object }): void {
     areUnreadMessages,
     markAsReadAndDelivered,
     getInbox,
+    getMessagesForRun,
     getAllMessagesForHandle,
     getThreadMessagesFor
   })

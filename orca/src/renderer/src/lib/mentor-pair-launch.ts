@@ -168,7 +168,12 @@ async function ensureMentorPaneAndWorkerPrompt(
     fail('mentor-terminal')
     return
   }
-  patchMentoredPair(worktreeId, { mentorHandle: mentorTerminal.handle })
+  const mentorIdentity = mentoredTerminalIdentity(mentorTerminal, mentorTerminal.ptyId)
+  patchMentoredPair(worktreeId, {
+    mentorHandle: mentorTerminal.handle,
+    mentorPtyId: mentorTerminal.ptyId,
+    mentorIdentity
+  })
 
   // The Worker would block on checkpoints if the Mentor did not receive its prompt.
   if (mentorDeliveryResult) {
@@ -221,16 +226,22 @@ async function ensureMentorPaneAndWorkerPrompt(
       runtimeEnvironmentId: target.kind === 'environment' ? target.environmentId : null,
       runId,
       worker: current.workerIdentity,
-      mentor: mentoredTerminalIdentity(mentorTerminal, mentorTerminal.ptyId),
+      mentor: mentorIdentity,
       workerAgent: record.workerAgent,
       mentorAgent: record.mentorAgent,
+      mentorModel: record.mentorModel ?? null,
       layout: record.layout,
+      status: 'active',
+      releasedAt: null,
+      barDismissed: false,
       createdAt: record.createdAt
     })
   }
   patchMentoredPair(worktreeId, {
     status: 'active',
     failure: undefined,
+    releasedAt: null,
+    barDismissed: false,
     workerPromptDelivered: true
   })
   trackMentoredPair(

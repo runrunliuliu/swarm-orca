@@ -1,31 +1,111 @@
+import { z } from 'zod'
 import { callRuntimeRpc } from '@/runtime/runtime-rpc-client'
 import { useAppStore } from '@/store'
 import { runtimeTargetForWorktree } from '@/lib/mentor-pair-launch'
 import type { MentoredPairRecord } from '@/lib/mentor-pair-state'
 
+export type MentoredPairHistoryMessage = {
+  id: string
+  fromHandle: string
+  toHandle: string
+  type: string
+  subject: string
+  body: string
+  createdAt: string
+  sequence: number
+  threadId: string | null
+  runId: string
+}
+
+const rawHistoryMessageSchema = z.object({
+  id: z.string(),
+  run_id: z.string(),
+  from_handle: z.string().optional(),
+  to_handle: z.string().optional(),
+  type: z.string().optional(),
+  subject: z.string().optional(),
+  body: z.string().optional(),
+  created_at: z.string().optional(),
+  sequence: z.number().finite().optional(),
+  thread_id: z.string().nullable().optional()
+})
+
+function parseHistoryMessage(raw: unknown): MentoredPairHistoryMessage | null {
+  const parsed = rawHistoryMessageSchema.safeParse(raw)
+  if (!parsed.success) {
+    return null
+  }
+  const row = parsed.data
+  return {
+    id: row.id,
+    fromHandle: row.from_handle ?? '',
+    toHandle: row.to_handle ?? '',
+    type: row.type ?? 'status',
+    subject: row.subject ?? '',
+    body: row.body ?? '',
+    createdAt: row.created_at ?? '',
+    sequence: row.sequence ?? 0,
+    threadId: row.thread_id ?? null,
+    runId: row.run_id
+  }
+}
+
 /**
- * The collaboration bar's turn counter (issue #389). A "turn" is one mailbox
- * record on the pair's lightweight Run — the same `orchestration.check --all`
- * read the agents themselves use, so no protocol is extended and no message is
- * consumed: `all` returns the Run mailbox history without marking anything
- * read. The count is an upper bound on exchanges (notices included), which is
- * exactly what the >8-turn reminder needs — a gentle nudge, not an exact
- * protocol metric.
+ * Read-only Run mailbox history via `orchestration.inbox --run` (issue #552):
+ * works both while the pair is active and after `runUnbind` / app restart,
+ * never consumes unread state and never leaks across Runs.
+ */
+export async function fetchMentoredPairHistory(
+  worktreeId: string,
+  record: MentoredPairRecord,
+  limit = 200
+): Promise<MentoredPairHistoryMessage[]> {
+  if (!record.runId) {
+    return []
+  }
+  const state = useAppStore.getState()
+  const target = record.runtimeTarget ?? runtimeTargetForWorktree(state, worktreeId)
+  const result = await callRuntimeRpc<{ messages?: unknown }>(
+    target,
+    'orchestration.inbox',
+    { run: record.runId, limit },
+    { timeoutMs: 10_000 }
+  )
+  const rawList = Array.isArray(result.messages) ? result.messages : []
+  return rawList
+    .map(parseHistoryMessage)
+    .filter((msg): msg is MentoredPairHistoryMessage => msg !== null)
+    .sort((a, b) => a.sequence - b.sequence)
+}
+
+/**
+ * The collaboration bar's turn counter (issue #389, #552). Active pairs poll
+ * `orchestration.check --all` on the Run mailbox; released pairs read the
+ * unbound Run's history count via `orchestration.inbox --run` so `runUnbind`
+ * does not trip `consumer_fenced`.
  *
- * Returns null when the pair cannot answer yet (no Run, no Worker handle, or
- * the check failed) — the bar then shows the status without a number rather
- * than a fabricated 0.
+ * Returns null when the pair cannot answer yet — the bar then shows the status
+ * without a number rather than a fabricated 0.
  */
 export async function fetchMentoredPairTurnCount(
   worktreeId: string,
   record: MentoredPairRecord
 ): Promise<number | null> {
-  if (!record.runId || !record.workerHandle) {
+  if (!record.runId) {
     return null
   }
+  const state = useAppStore.getState()
+  const target = record.runtimeTarget ?? runtimeTargetForWorktree(state, worktreeId)
   try {
-    const state = useAppStore.getState()
-    const target = record.runtimeTarget ?? runtimeTargetForWorktree(state, worktreeId)
+    if (record.status === 'released' || !record.workerHandle) {
+      const result = await callRuntimeRpc<{ count?: unknown }>(
+        target,
+        'orchestration.inbox',
+        { run: record.runId, limit: 200 },
+        { timeoutMs: 10_000 }
+      )
+      return typeof result.count === 'number' && Number.isFinite(result.count) ? result.count : null
+    }
     const result = await callRuntimeRpc<{ count?: unknown }>(
       target,
       'orchestration.check',

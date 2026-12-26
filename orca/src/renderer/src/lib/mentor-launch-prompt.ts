@@ -88,6 +88,36 @@ export function buildMentoredLaunchPrompt(args: MentoredLaunchPromptArgs): strin
 }
 
 /**
+ * Continuation prompt when a Mentor is re-enabled on an existing workspace
+ * (issue #552): the Worker is already in flight, so the new read-only Mentor
+ * joins a fresh lightweight Run and reviews from the current worktree state.
+ */
+export function buildMentoredReenablePrompt(args: {
+  runId: string
+  peerHandle: string
+  previousRunId?: string | null
+  issueUrl?: string | null
+  repoPath?: string | null
+  baseRef?: string | null
+  note?: string | null
+}): string {
+  const lines = [
+    `以 Mentored 模式重新加入当前工作区：你是 Mentor（只读审查者，不写代码、不代交付）。先完整读取 ${MENTOR_MODE_SKILL_PATH} 再开始审查。`,
+    `新 Run：${args.runId.trim()}；对端（Worker）句柄：${args.peerHandle.trim()}。${
+      args.previousRunId?.trim() ? `（上一轮已释放 Run：${args.previousRunId.trim()}）` : ''
+    }`,
+    `${targetLine(args.issueUrl)}${locationLine(args)}`,
+    '请先只读检查当前工作区现状（如 git status、git diff、最近提交），基于现状继续等待 Worker 的检查点请求并给出 go|revise|stop|escalate 裁决。',
+    `检查点收发只走 ${MENTOR_MODE_CHECKPOINT_PATH}（send 确认 queued 才允许 await；不要手拼 orca orchestration send/check，不要把配对 Run 当 --run）。`
+  ]
+  const note = args.note?.trim()
+  if (note) {
+    lines.push('', note)
+  }
+  return lines.join('\n')
+}
+
+/**
  * The Worker prompt for the degraded path (issue #389): the Mentor never came
  * up and the user chose single-agent continuation, so the Worker gets the same
  * task context without the two-role protocol it cannot complete. Public-safe

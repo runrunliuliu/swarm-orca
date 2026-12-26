@@ -1,7 +1,11 @@
 import { useSyncExternalStore } from 'react'
 import type { TuiAgent } from '../../../shared/tui-agent'
 import type { RuntimeClientTarget } from '@/runtime/runtime-client-target'
-import { forgetSavedMentoredPairs, type SavedMentoredPair } from './mentor-pair-persistence'
+import {
+  forgetSavedMentoredPairs,
+  updateSavedMentoredPair,
+  type SavedMentoredPair
+} from './mentor-pair-persistence'
 import type { MentoredLaunchLayout } from './swarm-launch-prompt'
 
 export type MentoredPairStatus =
@@ -13,7 +17,7 @@ export type MentoredPairStatus =
   | 'mentor-failed'
   /** User chose single-agent continuation; the record is gone. */
   | 'degraded'
-  /** Mentor was released; the record is gone. */
+  /** Mentor was released; the record stays for history inspection and re-enable. */
   | 'released'
 
 export type MentoredPairFailure =
@@ -49,6 +53,9 @@ export type MentoredPairRecord = {
   workerPtyId: string | null
   workerIdentity?: SavedMentoredPair['worker']
   workerTabId: string | null
+  /** ptyId of the Mentor pane, for stopping its process while preserving scrollback. */
+  mentorPtyId?: string | null
+  mentorIdentity?: SavedMentoredPair['mentor']
   /** Renderer tab id of the Mentor surface; null for host-published launches. */
   mentorTabId: string | null
   mentorSurfaceRemote: boolean
@@ -59,6 +66,12 @@ export type MentoredPairRecord = {
   layout: MentoredLaunchLayout
   status: MentoredPairStatus
   failure?: MentoredPairFailure
+  /** Timestamp when the Mentor was released. */
+  releasedAt?: number | null
+  /** Last known Run mailbox turn count, preserved across release and reload. */
+  lastTurnCount?: number | null
+  /** True when the user hid the released bar via [×]; backend Run/history stays intact. */
+  barDismissed?: boolean
   /** True once the Worker received either its Mentored prompt or the degraded
    *  single-agent prompt — the flag that keeps retry/degrade from double-pasting. */
   workerPromptDelivered: boolean
@@ -98,10 +111,35 @@ export function getMentoredPair(worktreeId: string): MentoredPairRecord | undefi
   return state.pairs.get(worktreeId)
 }
 
-/** Records still worth showing or acting on. `released`/`degraded` records are
- *  removed at write time, so this is every live pair. */
+/** True when the pair has an active or launching Mentor that delivery gates must account for. */
+export function isMentoredPairActiveForGate(
+  pair: MentoredPairRecord | null | undefined
+): boolean {
+  return pair?.status === 'active' || pair?.status === 'launching'
+}
+
+/** The Mentor handle only while the pair is active or launching; released/degraded/failed pairs return null. */
+export function activeMentoredPairMentorHandle(
+  pair: MentoredPairRecord | null | undefined
+): string | null {
+  return isMentoredPairActiveForGate(pair) ? (pair?.mentorHandle ?? null) : null
+}
+
+/** Records with an un-released pair (excludes `released` and `degraded`). */
 export function listLiveMentoredPairs(): MentoredPairRecord[] {
-  return [...state.pairs.values()]
+  return [...state.pairs.values()].filter(
+    (pair) => pair.status !== 'released' && pair.status !== 'degraded'
+  )
+}
+
+/** Hide a released collaboration bar without deleting the backend Run or mailbox records. */
+export function dismissReleasedMentoredPairBar(worktreeId: string): void {
+  const current = state.pairs.get(worktreeId)
+  if (!current || current.status !== 'released') {
+    return
+  }
+  patchMentoredPair(worktreeId, { barDismissed: true })
+  updateSavedMentoredPair(worktreeId, { barDismissed: true })
 }
 
 export function upsertMentoredPair(record: MentoredPairRecord): void {

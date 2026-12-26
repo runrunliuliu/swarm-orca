@@ -1,7 +1,14 @@
 import { callRuntimeRpc } from '@/runtime/runtime-rpc-client'
 import { useAppStore } from '@/store'
+import { translate } from '@/i18n/i18n'
 import { deliverSubmittedLaunchPromptWhenReady } from '@/lib/swarm-launch-prompt-delivery'
 import { buildMentoredSingleAgentPrompt } from '@/lib/mentor-launch-prompt'
+import { fetchMentoredPairTurnCount } from '@/lib/mentor-pair-activity'
+import {
+  readSavedMentoredPairs,
+  saveMentoredPair,
+  updateSavedMentoredPair
+} from '@/lib/mentor-pair-persistence'
 import {
   getMentoredPair,
   patchMentoredPair,
@@ -110,25 +117,102 @@ function closeLocalMentorTab(mentorTabId: string): Promise<boolean> {
   })
 }
 
-async function closeMentorSurface(record: MentoredPairRecord): Promise<boolean> {
-  const { worktreeId, mentorTabId, mentorHandle, mentorSurfaceRemote } = record
-  if (mentorTabId && !mentorSurfaceRemote) {
-    return closeLocalMentorTab(mentorTabId)
+/**
+ * Stop a local Mentor PTY while preserving its terminal tab and scrollback
+ * (issue #552). Suppressing the PTY exit keeps `pty-exit-hibernate` from
+ * closing the tab; moving the tab back into the Worker's group collapses any
+ * side-by-side split and returns screen width.
+ */
+async function stopAndPreserveLocalMentorTab(record: MentoredPairRecord): Promise<boolean> {
+  const { worktreeId, mentorTabId, workerTabId } = record
+  if (!mentorTabId) {
+    return true
   }
-  if (mentorHandle) {
-    try {
-      const state = useAppStore.getState()
-      const target = record.runtimeTarget ?? runtimeTargetForWorktree(state, worktreeId)
-      const { close } = await callRuntimeRpc<{ close: RuntimeTerminalClose }>(
-        target,
-        'terminal.close',
-        { terminal: mentorHandle },
-        { timeoutMs: 10_000 }
-      )
-      return close.handle === mentorHandle && !close.ptyStopVerdict && !close.pendingKillRecorded
-    } catch {
-      return false
+  const state = useAppStore.getState()
+  const tabRow = (state.tabsByWorktree?.[worktreeId] ?? []).find((tab) => tab.id === mentorTabId)
+  const ptyIds = new Set<string>([
+    ...(state.ptyIdsByTabId?.[mentorTabId] ?? []),
+    ...(tabRow?.ptyId ? [tabRow.ptyId] : []),
+    ...(record.mentorPtyId ? [record.mentorPtyId] : [])
+  ])
+  const localPtyIds = [...ptyIds].filter((ptyId) => !ptyId.startsWith('remote:'))
+
+  const ptyKill = globalThis.window?.api?.pty?.kill
+  if (localPtyIds.length > 0 && ptyKill) {
+    for (const ptyId of localPtyIds) {
+      state.suppressPtyExit?.(ptyId)
+      try {
+        await ptyKill(ptyId, { keepHistory: true })
+      } catch {
+        state.consumeSuppressedPtyExit?.(ptyId)
+        return false
+      }
     }
+  }
+
+  const freshState = useAppStore.getState()
+  const unifiedTabs = freshState.unifiedTabsByWorktree?.[worktreeId] ?? []
+  const mentorUnified = unifiedTabs.find(
+    (tab) => tab.id === mentorTabId || tab.entityId === mentorTabId
+  )
+  if (mentorUnified) {
+    const workerUnified = workerTabId
+      ? unifiedTabs.find((tab) => tab.id === workerTabId || tab.entityId === workerTabId)
+      : undefined
+    const targetGroupId =
+      workerUnified && workerUnified.groupId !== mentorUnified.groupId
+        ? workerUnified.groupId
+        : (freshState.groupsByWorktree?.[worktreeId] ?? []).find(
+            (group) => group.id !== mentorUnified.groupId
+          )?.id
+    if (targetGroupId && targetGroupId !== mentorUnified.groupId) {
+      freshState.moveUnifiedTabToGroup?.(mentorUnified.id, targetGroupId, {
+        activate: false,
+        recordInteraction: false
+      })
+    }
+  }
+
+  freshState.setTabCustomTitle?.(
+    mentorTabId,
+    translate('auto.components.MentoredPairBar.stoppedMentorTabTitle', 'Mentor (stopped)'),
+    { recordInteraction: false }
+  )
+  return true
+}
+
+async function stopRemoteMentorHandle(record: MentoredPairRecord): Promise<boolean> {
+  const { worktreeId, mentorHandle } = record
+  if (!mentorHandle) {
+    return true
+  }
+  try {
+    const state = useAppStore.getState()
+    const target = record.runtimeTarget ?? runtimeTargetForWorktree(state, worktreeId)
+    const { close } = await callRuntimeRpc<{ close: RuntimeTerminalClose }>(
+      target,
+      'terminal.close',
+      { terminal: mentorHandle },
+      { timeoutMs: 10_000 }
+    )
+    return close.handle === mentorHandle && !close.ptyStopVerdict && !close.pendingKillRecorded
+  } catch {
+    return false
+  }
+}
+
+async function closeMentorSurface(
+  record: MentoredPairRecord,
+  mode: 'destroy' | 'preserve-local' = 'destroy'
+): Promise<boolean> {
+  const { mentorTabId, mentorSurfaceRemote } = record
+  if (mentorTabId && !mentorSurfaceRemote) {
+    return mode === 'preserve-local'
+      ? stopAndPreserveLocalMentorTab(record)
+      : closeLocalMentorTab(mentorTabId)
+  }
+  if (record.mentorHandle) {
+    return stopRemoteMentorHandle(record)
   }
   // No live Mentor surface was ever confirmed (mentor-failed before the pane
   // appeared): there is nothing left to close, which is a clean release.
@@ -150,7 +234,8 @@ async function closeMentoredPair(
     return { ok: false, reason: 'launching' }
   }
   if (!record.mentorSurfaceClosed) {
-    if (!(await closeMentorSurface(record))) {
+    const surfaceMode = action === 'degrade' ? 'destroy' : 'preserve-local'
+    if (!(await closeMentorSurface(record, surfaceMode))) {
       trackMentoredPair(record, action, record.status, 'close-failed')
       return { ok: false, reason: 'close-failed' }
     }
@@ -163,6 +248,42 @@ async function closeMentoredPair(
     return { ok: false, reason: 'unbind-failed' }
   }
   return { ok: true }
+}
+
+function persistReleasedPair(
+  record: MentoredPairRecord,
+  releasedAt: number,
+  lastTurnCount: number | null
+): void {
+  const existing = readSavedMentoredPairs().some((saved) => saved.worktreeId === record.worktreeId)
+  if (existing) {
+    updateSavedMentoredPair(record.worktreeId, {
+      status: 'released',
+      releasedAt,
+      lastTurnCount,
+      barDismissed: false
+    })
+    return
+  }
+  if (record.runId && record.workerIdentity && record.mentorIdentity) {
+    saveMentoredPair({
+      worktreeId: record.worktreeId,
+      runtimeEnvironmentId:
+        record.runtimeTarget?.kind === 'environment' ? record.runtimeTarget.environmentId : null,
+      runId: record.runId,
+      worker: record.workerIdentity,
+      mentor: record.mentorIdentity,
+      workerAgent: record.workerAgent,
+      mentorAgent: record.mentorAgent,
+      mentorModel: record.mentorModel ?? null,
+      layout: record.layout,
+      status: 'released',
+      releasedAt,
+      lastTurnCount,
+      barDismissed: false,
+      createdAt: record.createdAt
+    })
+  }
 }
 
 /**
@@ -191,7 +312,23 @@ export async function releaseMentoredMentor(
   const action = notice === 'deliver' ? 'deliver' : 'release'
   const outcome = await closeMentoredPair(record, action, subject, body)
   if (outcome.ok) {
-    removeMentoredPair(worktreeId)
+    const releasedAt = Date.now()
+    const lastTurnCount =
+      record.lastTurnCount ??
+      (record.runId
+        ? await fetchMentoredPairTurnCount(worktreeId, { ...record, status: 'released' }).catch(
+            () => null
+          )
+        : null)
+    patchMentoredPair(worktreeId, {
+      status: 'released',
+      failure: undefined,
+      releasedAt,
+      lastTurnCount,
+      barDismissed: false,
+      mentorSurfaceClosed: true
+    })
+    persistReleasedPair(record, releasedAt, lastTurnCount)
     trackMentoredPair(record, action, 'released')
   }
   return outcome

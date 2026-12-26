@@ -30,7 +30,7 @@ export const appOpenedSchema = z.object({ nth_repo_added: nthRepoAddedSchema }).
 
 export const mentoredPairLifecycleSchema = z
   .object({
-    action: z.enum(['launch', 'retry', 'release', 'deliver', 'degrade', 'restore']),
+    action: z.enum(['launch', 'retry', 'release', 'deliver', 'degrade', 'restore', 'reenable']),
     status: z.enum(['launching', 'active', 'mentor-failed', 'degraded', 'released']),
     layout: z.enum(['split', 'tabs']),
     worker_agent_kind: agentKindSchema,

@@ -103,6 +103,23 @@ describe('after a renderer reload', () => {
           return { run: activeRun, coordinatorPolicy: null }
         case 'orchestration.check':
           return { count: 1 }
+        case 'orchestration.inbox':
+          return {
+            count: 2,
+            messages: [
+              {
+                id: 'msg_1',
+                run_id: 'run_1',
+                from_handle: 'current-worker',
+                to_handle: 'current-mentor',
+                type: 'question',
+                subject: 'plan-gate',
+                body: 'ready',
+                created_at: '2026-12-26T00:00:00Z',
+                sequence: 1
+              }
+            ]
+          }
         case 'terminal.close':
           return { close: { handle: 'current-mentor', ptyKilled: true } }
         case 'orchestration.send':
@@ -122,7 +139,7 @@ describe('after a renderer reload', () => {
     vi.clearAllMocks()
   })
 
-  it('restores the collaboration bar at startup and releases the verified Mentor handle', async () => {
+  it('restores the collaboration bar at startup, releases into released state, and supports history + dismiss', async () => {
     writeSavedPair()
     render(<Surface />)
     const release = await screen.findByRole('button', { name: 'Release Mentor' })
@@ -137,6 +154,8 @@ describe('after a renderer reload', () => {
     fireEvent.click(release)
 
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Release Mentor' })).toBeNull())
+    expect(await screen.findByRole('button', { name: 'Re-enable Mentor' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'View history' })).toBeTruthy()
     expect(callRpc).toHaveBeenCalledWith(
       { kind: 'local' },
       'terminal.close',
@@ -149,14 +168,21 @@ describe('after a renderer reload', () => {
       { run: 'run_1', from: 'current-worker' },
       expect.anything()
     )
-    expect(readSavedMentoredPairs()).toEqual([])
+    expect(readSavedMentoredPairs()).toMatchObject([{ worktreeId, status: 'released' }])
+
+    // Dismissing hides the bar without deleting the saved released record.
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss released Mentor bar' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Re-enable Mentor' })).toBeNull())
+    expect(readSavedMentoredPairs()).toMatchObject([
+      { worktreeId, status: 'released', barDismissed: true }
+    ])
   })
 
   it('restores and releases on the owning runtime before delivery can launch', async () => {
     writeSavedPair('paired')
     route.mockReturnValue({ executionHostId: 'runtime:paired', runtimeEnvironmentId: 'paired' })
     launchDelivery.mockImplementation(() => {
-      expect(getMentoredPair(worktreeId)).toBeUndefined()
+      expect(getMentoredPair(worktreeId)?.status).toBe('released')
       expect(callRpc).toHaveBeenCalledWith(
         { kind: 'environment', environmentId: 'paired' },
         'orchestration.runUnbind',
@@ -173,19 +199,45 @@ describe('after a renderer reload', () => {
     ['unbound', null],
     ['retired', { ...activeRun, retired_at: '2026-01-01T00:00:00Z' }],
     ['replaced', { ...activeRun, id: 'another-run' }]
-  ])('discards a saved pair whose Run is %s', async (_name, run) => {
+  ])('degrades a saved pair to released when its Run is %s', async (_name, run) => {
     writeSavedPair()
     callRpc.mockResolvedValueOnce(list).mockResolvedValueOnce({ run, coordinatorPolicy: null })
     await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
-    expect(getMentoredPair(worktreeId)).toBeUndefined()
-    expect(readSavedMentoredPairs()).toEqual([])
+    expect(getMentoredPair(worktreeId)?.status).toBe('released')
+    expect(readSavedMentoredPairs()).toMatchObject([{ worktreeId, status: 'released' }])
     expect(callRpc.mock.calls.map((call) => call[1])).toEqual([
       'terminal.list',
       'orchestration.runCurrent'
     ])
   })
 
-  it('does not substitute a new Mentor PTY or discard its saved identity during host loss', async () => {
+  it('restores a saved released pair directly without querying live terminals', async () => {
+    saveMentoredPair({
+      worktreeId,
+      runtimeEnvironmentId: null,
+      runId: activeRun.id,
+      worker: { ...terminals[0], handle: 'old-worker' },
+      mentor: { ...terminals[1], handle: 'old-mentor' },
+      workerAgent: 'pi',
+      mentorAgent: 'claude',
+      layout: 'split',
+      status: 'released',
+      releasedAt: 99,
+      lastTurnCount: 4,
+      createdAt: 42
+    })
+    _resetMentoredPairsForTest()
+
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
+    expect(getMentoredPair(worktreeId)).toMatchObject({
+      status: 'released',
+      releasedAt: 99,
+      lastTurnCount: 4
+    })
+    expect(callRpc).not.toHaveBeenCalled()
+  })
+
+  it('does not substitute a new Mentor PTY or degrade its saved identity during host loss', async () => {
     writeSavedPair()
     const replacement = { ...terminals[1], incarnationId: 'different-incarnation' }
     callRpc.mockResolvedValueOnce({
@@ -203,7 +255,7 @@ describe('after a renderer reload', () => {
 
     callRpc.mockResolvedValueOnce({ ...list, terminals: [terminals[0], replacement] })
     await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
-    expect(getMentoredPair(worktreeId)).toBeUndefined()
-    expect(readSavedMentoredPairs()).toEqual([])
+    expect(getMentoredPair(worktreeId)?.status).toBe('released')
+    expect(readSavedMentoredPairs()).toMatchObject([{ worktreeId, status: 'released' }])
   })
 })
