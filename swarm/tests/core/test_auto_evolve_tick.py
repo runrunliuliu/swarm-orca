@@ -2007,6 +2007,242 @@ class TickTests(LifecycleCase):
         self.assertEqual(report['reconciliation'][0]['completion']['settled'],
                          'ReadyForReview')
 
+    # --------------------------- crash-consistent commit order (#565)
+
+    class _Crash(BaseException):
+        """A kill -9 stand-in: propagates through every ``except Exception``."""
+
+    def seed_never_sent_terminal(self):
+        """Attempt A: committed, then ``start`` refused — a clean never-sent abort.
+
+        Leaves a terminal ``Cancelled``/``never_started`` scheduler row with
+        ``allowAutoRetry`` and a mirrored ledger Cancelled, so the next
+        candidate is a genuine new-generation retry.
+        """
+        def refusing(store_self, attempt_id, **kwargs):
+            raise tick.scheduler.SchedulerError('injected_start_refusal')
+
+        with patch.object(tick.scheduler.SchedulerStore, 'start', refusing):
+            report = self.run_tick('--execute')
+        result = report['result']
+        self.assertEqual((result['action'], result['reason']),
+                         ('no_launch', 'injected_start_refusal'))
+        row = self.store.attempt(result['attemptId'])
+        self.assertEqual((row['state'], row['termination'], row['allowAutoRetry']),
+                         ('Cancelled', 'never_started', True))
+        self.assertEqual(self.creates, [])
+        return result['attemptId']
+
+    def crash_then_recover(self, inject):
+        """Inject a hard crash mid-commit, then let the next tick recover.
+
+        Returns ``(crashed_attempt_id, recovery_report)``. The recovering
+        tick must abort the Reserved row (refund + license release + ledger
+        cancel) and still launch the retry exactly once.
+        """
+        self.authorize(starts=3)
+        previous = self.seed_never_sent_terminal()
+        key = tick.scheduler.task_key_for(self.auth['repo'],
+                                          self.auth['providerIdentity'], 1)
+        with inject():
+            with self.assertRaises(self._Crash):
+                self.run_tick('--execute')
+        crashed = [row for row in self.store.attempts()
+                   if row['state'] == 'Reserved']
+        self.assertEqual(len(crashed), 1)
+        crashed_id = crashed[0]['attemptId']
+        self.assertNotEqual(crashed_id, previous)
+        # First tick after the crash: recovery aborts the Reserved row, then
+        # the occupancy-release tick boundary holds the launch one round.
+        recovered = self.run_tick('--execute')
+        self.assertNotEqual(recovered['result'].get('action'), 'launched')
+        row = self.store.attempt(crashed_id)
+        self.assertEqual((row['state'], row['termination'], row['refunded']),
+                         ('Cancelled', 'never_started', True))
+        self.assertEqual(self.creates, [])
+        # Next tick: the retry launches exactly once.
+        report = self.run_tick('--execute')
+        result = report['result']
+        self.assertEqual(result['action'], 'launched')
+        self.assertNotEqual(result['attemptId'], crashed_id)
+        self.assertEqual(len(self.creates), 1)
+        # Exactly one counted start survives: the recovered attempt refunded,
+        # the delivered one counts once — no double debit.
+        self.assertEqual(self.store.authorization()['startsUsed'], 1)
+        # The crashed attempt's license was released at abort; the delivered
+        # attempt consumed a fresh single-use license.
+        licenses = self.store.issue_retries(key)
+        self.assertEqual(
+            sorted((item['prevAttemptId'], item['status']) for item in licenses),
+            sorted([(previous, 'released'), (crashed_id, 'consumed')]))
+        return crashed_id, report
+
+    def test_crash_after_sqlite_reserve_recovers_and_retries_once(self):
+        # Point 1: SQLite reserve committed; the process dies before the
+        # ledger reserve inside commit_request.
+        def inject():
+            def boom(self_round, request, **kwargs):
+                raise self._Crash('crash before ledger reserve')
+            return patch.object(tick.Round, 'commit_request', boom)
+
+        self.crash_then_recover(inject)
+
+    def test_crash_after_ledger_reserve_recovers_and_retries_once(self):
+        # Point 2: the ledger Reserved row exists; the process dies before
+        # the per-attempt intent file is written.
+        real_record = tick.ledger.record_attempt_evidence
+
+        def inject():
+            def crashing(root, ref, name, value):
+                if name == 'intent':
+                    raise self._Crash('crash after ledger reserve')
+                return real_record(root, ref, name, value)
+            return patch.object(tick.ledger, 'record_attempt_evidence', crashing)
+
+        crashed_id, _ = self.crash_then_recover(inject)
+        # The orphaned ledger Reserved was cancelled by the same recovery.
+        ref = {'taskKey': tick.scheduler.task_key_for(
+                   self.auth['repo'], self.auth['providerIdentity'], 1),
+               'attemptId': crashed_id}
+        self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Cancelled')
+
+    def test_crash_after_intent_recovers_and_retries_once(self):
+        # Point 3: intent evidence is durable; the process dies before the
+        # SQLite start commit grants send rights.
+        def inject():
+            def crashing(store_self, attempt_id, **kwargs):
+                raise self._Crash('crash after intent, before start')
+            return patch.object(tick.scheduler.SchedulerStore, 'start', crashing)
+
+        crashed_id, _ = self.crash_then_recover(inject)
+        ref = {'taskKey': tick.scheduler.task_key_for(
+                   self.auth['repo'], self.auth['providerIdentity'], 1),
+               'attemptId': crashed_id}
+        self.assertEqual(tick.ledger.attempt_state(self.state, ref), 'Cancelled')
+
+    def test_crash_after_start_reconciles_without_resend(self):
+        # Point 4: SQLite start committed (send rights granted, license
+        # consumed); the process dies before the RPC. The next tick must
+        # treat the attempt as possibly-sent: read-only reconcile proves
+        # never_started, refunds once, and never resends or re-claims.
+        self.authorize(starts=2)
+        previous = self.seed_never_sent_terminal()
+        key = tick.scheduler.task_key_for(self.auth['repo'],
+                                          self.auth['providerIdentity'], 1)
+
+        def crashing_launch(self_round, request):
+            raise self._Crash('crash after start, before RPC')
+
+        with patch.object(tick.Round, 'launch', crashing_launch):
+            with self.assertRaises(self._Crash):
+                self.run_tick('--execute')
+        crashed = [row for row in self.store.attempts()
+                   if row['state'] == 'Starting']
+        self.assertEqual(len(crashed), 1)
+        crashed_id = crashed[0]['attemptId']
+        self.assertEqual(self.creates, [])
+        # Reconcile-only: with no recorded workspace the host cannot prove
+        # never_started, so the attempt stays in reconciliation — occupancy
+        # retained, nothing resent, no refund, license stays consumed.
+        self.terminal_missing = True
+        self.is_running_agent = False
+        report = self.run_tick('--execute')
+        self.assertNotEqual(report['result'].get('action'), 'launched')
+        self.assertEqual(self.creates, [])
+        facts, = report['reconciliation']
+        self.assertEqual(facts['attemptId'], crashed_id)
+        self.assertEqual(facts.get('error'), 'worktree_not_unique')
+        row = self.store.attempt(crashed_id)
+        self.assertIn(row['state'], ('Starting', 'Unconfirmed', 'Reconciling'))
+        self.assertEqual(row['reservation'], 'held')
+        self.assertEqual(self.store.authorization()['startsUsed'], 1)
+        licenses = self.store.issue_retries(key)
+        self.assertEqual(
+            [(item['prevAttemptId'], item['claimedAttemptId'], item['status'])
+             for item in licenses],
+            [(previous, crashed_id, 'consumed')])
+        # Repeated rounds keep it reconcile-only: never a silent resend.
+        again = self.run_tick('--execute')
+        self.assertNotEqual(again['result'].get('action'), 'launched')
+        self.assertEqual(self.creates, [])
+
+    def test_pause_between_commit_and_start_aborts_without_send(self):
+        # Pause lands after the ledger commit but before SQLite start: the
+        # reservation is aborted with never-sent proof, nothing is sent, and
+        # the counted start is refunded exactly once.
+        self.authorize(starts=2)
+        previous = self.seed_never_sent_terminal()
+        real_start = tick.scheduler.SchedulerStore.start
+
+        def pausing_start(store_self, attempt_id, **kwargs):
+            self.store.pause(scope='pool', target='pool', code='user_pause',
+                             reason='operator pause', recovery_basis='test')
+            return real_start(store_self, attempt_id, **kwargs)
+
+        with patch.object(tick.scheduler.SchedulerStore, 'start', pausing_start):
+            report = self.run_tick('--execute')
+        result = report['result']
+        self.assertEqual(result['action'], 'no_launch')
+        row = self.store.attempt(result['attemptId'])
+        self.assertEqual((row['state'], row['termination'], row['refunded']),
+                         ('Cancelled', 'never_started', True))
+        self.assertEqual(self.creates, [])
+        self.assertEqual(self.store.authorization()['startsUsed'], 0)
+        key = tick.scheduler.task_key_for(self.auth['repo'],
+                                          self.auth['providerIdentity'], 1)
+        licenses = self.store.issue_retries(key)
+        self.assertEqual(
+            sorted((item['prevAttemptId'], item['status']) for item in licenses),
+            [(previous, 'released')])
+
+    def test_556_retry_after_safe_terminal_cancel_launches_once(self):
+        # #556 regression: a cancelled, retry-allowed, workspace-disposed
+        # attempt must not block the next generation on legacy intent files.
+        wt, head, params = self.drive_repo_to_blocked(starts=3)
+        entry = self.entry()
+        aid, task_key = entry['scheduler']['attemptId'], entry['taskKey']
+        # Operator cancel with proven exit + explicit retry permission.
+        tick.ops.cancel(str(self.state), aid, termination='exited',
+                        proof='audit: agent terminal exited',
+                        reason='operator cancel for retry', allow_auto_retry=True)
+        row = self.store.attempt(aid)
+        self.assertEqual((row['state'], row['termination'], row['allowAutoRetry']),
+                         ('Cancelled', 'exited', True))
+        # Pre-v3 per-issue intent files: read-only evidence, never rewritten.
+        legacy = {'params': {'repo': self.auth['repo'], 'linkedIssue': 1,
+                             'clientMutationId': aid,
+                             'linkedTaskSourceContext': {
+                                 'providerIdentity': self.auth['providerIdentity']}}}
+        legacy_path = self.state / (task_key + '.json')
+        legacy_path.write_text(json.dumps(legacy))
+        (self.state / (task_key + '.response.json')).write_text(
+            json.dumps({'ok': True, 'result': {}}))
+        legacy_bytes = {p.name: p.read_bytes() for p in self.state.glob(task_key + '*')}
+        # Fresh read-only observations satisfy the disposition/process proofs.
+        self.tree['isArchived'] = True
+        self.is_running_agent = False
+        self.status = 'idle'
+        before = len(self.creates)
+        report = self.run_tick('--execute')
+        result = report['result']
+        self.assertEqual(result['action'], 'launched')
+        self.assertNotEqual(result['attemptId'], aid)
+        self.assertEqual(len(self.creates), before + 1)
+        # The old intent files are untouched and still parse.
+        for name, raw in legacy_bytes.items():
+            self.assertEqual((self.state / name).read_bytes(), raw)
+            json.loads(raw)
+        # The next round sees a live attempt: no duplicate send. Restore the
+        # running-agent facts first so the new attempt settles as live, not
+        # cancelled-and-retried again.
+        self.is_running_agent = True
+        self.status = 'working'
+        again = self.run_tick('--execute')
+        self.assertNotEqual(again['result'].get('action'), 'launched')
+        self.assertEqual(len(self.creates), before + 1)
+        self.assertNotIn(self.store.attempt(result['attemptId'])['state'],
+                         tick.ledger.TERMINAL_STATES)
+
     # ------------------------------------------- cross-restart gone terminal (#474)
 
     def drive_repo_to_blocked(self, *, starts=2, write_change=True):

@@ -42,7 +42,7 @@ import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_plan as planner
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _HELD = "slot = 'held' OR reservation = 'held'"
 
 STORE_RELATIVE = Path('scheduler') / 'state.sqlite3'
@@ -702,10 +702,8 @@ class SchedulerStore:
                     connection.execute(statement)
             row = connection.execute(
                 'SELECT value FROM meta WHERE key = ?', ('schemaVersion',)).fetchone()
-            if row is None:
-                connection.execute('INSERT INTO meta(key, value) VALUES (?, ?)',
-                                   ('schemaVersion', str(SCHEMA_VERSION)))
-            elif row['value'] == '1':
+            version = row['value'] if row is not None else None
+            if version == '1':
                 connection.execute('ALTER TABLE attempts ADD COLUMN slot_number INTEGER')
                 # A v1 store could represent only one occupied attempt. A split
                 # slot/reservation is contradictory and fails the unique backfill.
@@ -713,11 +711,59 @@ class SchedulerStore:
                     f'UPDATE attempts SET slot_number = 1 WHERE {_HELD}')
                 connection.execute('DROP INDEX one_held_slot')
                 connection.execute('DROP INDEX one_held_reservation')
-                connection.execute("UPDATE meta SET value = ? WHERE key = 'schemaVersion'",
-                                   (str(SCHEMA_VERSION),))
+                version = '2'
+            if version == '2':
+                # v3 makes each attempt's generation authoritative and adds the
+                # single-use retry license. Existing rows keep their history:
+                # generations are backfilled in (created_at, attempt_id) order
+                # and unresolved sends are marked for reconciliation, never
+                # silently retried.
+                columns = {item[1] for item in connection.execute(
+                    'PRAGMA table_info(attempts)')}
+                if 'generation' not in columns:
+                    connection.execute(
+                        'ALTER TABLE attempts ADD COLUMN generation INTEGER')
+                connection.execute(
+                    '''UPDATE attempts SET generation = (
+                        SELECT COUNT(*) FROM attempts older
+                        WHERE older.task_key = attempts.task_key
+                          AND (older.created_at < attempts.created_at
+                               OR (older.created_at = attempts.created_at
+                                   AND older.attempt_id <= attempts.attempt_id)))''')
+                now = self.clock()
+                for task_key_value, in connection.execute(
+                        'SELECT DISTINCT task_key FROM attempts').fetchall():
+                    latest = connection.execute(
+                        '''SELECT attempt_id, state, repo, issue, request,
+                                  created_at FROM attempts
+                           WHERE task_key = ?
+                           ORDER BY created_at DESC, attempt_id DESC LIMIT 1''',
+                        (task_key_value,)).fetchone()
+                    generation = connection.execute(
+                        'SELECT MAX(generation) FROM attempts WHERE task_key = ?',
+                        (task_key_value,)).fetchone()[0]
+                    terminal = latest['state'] in lifecycle.TERMINAL_STATES
+                    connection.execute(
+                        '''INSERT INTO issue_generations(
+                               task_key, repo, issue, generation, current_attempt_id,
+                               intent_digest, send_status, created_at, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                        (task_key_value, latest['repo'], latest['issue'],
+                         generation, latest['attempt_id'],
+                         lifecycle.digest(lifecycle.canonical(_load(latest['request']))),
+                         'reconciled' if terminal else 'pending_reconcile',
+                         latest['created_at'], now))
+                version = '3'
+            if version is None:
+                connection.execute('INSERT INTO meta(key, value) VALUES (?, ?)',
+                                   ('schemaVersion', str(SCHEMA_VERSION)))
             else:
-                require(row['value'] == str(SCHEMA_VERSION),
-                        'scheduler_schema_unsupported', row['value'])
+                require(version == str(SCHEMA_VERSION),
+                        'scheduler_schema_unsupported', version)
+                if row['value'] != str(SCHEMA_VERSION):
+                    connection.execute(
+                        "UPDATE meta SET value = ? WHERE key = 'schemaVersion'",
+                        (str(SCHEMA_VERSION),))
             connection.execute(
                 f'CREATE UNIQUE INDEX IF NOT EXISTS occupied_slot_number '
                 f'ON attempts(slot_number) WHERE {_HELD}')
@@ -1463,19 +1509,72 @@ class SchedulerStore:
                 "AND claim IN ('held', 'manual') LIMIT 1", (task_key,)).fetchone()
             if claim is not None:
                 raise SchedulerError('claim_held', claim['attempt_id'])
+            # The generation pointer is authoritative inside this transaction
+            # too: an unresolved send ('reserved'/'started'/'pending_reconcile')
+            # must be reconciled before any new generation may reserve, even
+            # when the caller skipped the read-only gate (issue #565).
+            generation_row = connection.execute(
+                'SELECT send_status FROM issue_generations WHERE task_key = ?',
+                (task_key,)).fetchone()
+            if (generation_row is not None
+                    and generation_row['send_status'] in (
+                        'reserved', 'started', 'pending_reconcile')):
+                raise SchedulerError('reconcile_required',
+                                     generation_row['send_status'])
+            # A row without a generation can only come from a pre-v3 writer
+            # still holding this store; new-generation retry stays off while
+            # such coexistence cannot be excluded (issue #565).
+            unversioned = connection.execute(
+                'SELECT attempt_id FROM attempts WHERE task_key = ? '
+                'AND generation IS NULL LIMIT 1', (task_key,)).fetchone()
+            if unversioned is not None:
+                raise SchedulerError('unversioned_attempt', unversioned['attempt_id'])
             terminal = self._latest_terminal_locked(connection, task_key)
             if (terminal is not None and not retry_authorized
                     and not terminal['allow_auto_retry']):
                 raise SchedulerError('retry_not_allowed', terminal['attempt_id'])
+            generation = connection.execute(
+                'SELECT COALESCE(MAX(generation), 0) + 1 FROM attempts '
+                'WHERE task_key = ?', (task_key,)).fetchone()[0]
+            intent_digest = lifecycle.digest(lifecycle.canonical(request))
             connection.execute(
                 '''INSERT INTO attempts(
                        attempt_id, auth_id, task_key, issue, repo, origin, state,
                        claim, slot, reservation, allow_auto_retry, counted, refunded,
-                       ever_started, slot_number, pool_id, request, created_at, updated_at)
+                       ever_started, slot_number, generation, pool_id, request,
+                       created_at, updated_at)
                    VALUES (?, ?, ?, ?, ?, ?, 'Reserved', 'held', 'held', 'held',
-                           NULL, 1, 0, 0, ?, ?, ?, ?, ?)''',
-                (attempt_id, auth['auth_id'], task_key, issue, repo, origin, slot_number, pool_id,
-                 _json(request), at, at))
+                           NULL, 1, 0, 0, ?, ?, ?, ?, ?, ?)''',
+                (attempt_id, auth['auth_id'], task_key, issue, repo, origin, slot_number,
+                 generation, pool_id, _json(request), at, at))
+            if terminal is not None:
+                # The retry license binds the previous terminal attempt, this
+                # target generation, the authorization and the terminal
+                # evidence. reserve claims it; start() consumes it permanently.
+                evidence_digest = lifecycle.digest(lifecycle.canonical({
+                    'attemptId': terminal['attempt_id'], 'state': terminal['state'],
+                    'allowAutoRetry': terminal['allow_auto_retry'],
+                    'updatedAt': terminal['updated_at']}))
+                connection.execute(
+                    '''INSERT INTO issue_retries(
+                           retry_id, task_key, prev_attempt_id, target_generation,
+                           authorization_id, authorization_version, evidence_digest,
+                           status, claimed_attempt_id, created_at, consumed_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'claimed', ?, ?, NULL)''',
+                    ('retry:' + attempt_id, task_key, terminal['attempt_id'],
+                     generation, auth['auth_id'], auth['version'], evidence_digest,
+                     attempt_id, at))
+            connection.execute(
+                '''INSERT INTO issue_generations(
+                       task_key, repo, issue, generation, current_attempt_id,
+                       intent_digest, send_status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, NULL, ?, 'reserved', ?, ?)
+                   ON CONFLICT(task_key) DO UPDATE SET
+                       generation = excluded.generation,
+                       intent_digest = excluded.intent_digest,
+                       send_status = 'reserved',
+                       updated_at = excluded.updated_at''',
+                (task_key, repo, issue, generation, intent_digest, at, at))
             connection.execute(
                 'UPDATE authorizations SET starts_used = starts_used + 1, '
                 'updated_at = ? WHERE auth_id = ?', (at, auth['auth_id']))
@@ -1517,6 +1616,18 @@ class SchedulerStore:
                 "UPDATE attempts SET state = 'Starting', last_reason = ?, "
                 'updated_at = ? WHERE attempt_id = ?',
                 ('intent_recorded', at, attempt_id))
+            # The generation pointer advances and the retry license is
+            # consumed in the same commit that grants send rights; a repeated
+            # start() returns duplicate above and never re-consumes.
+            connection.execute(
+                '''UPDATE issue_generations SET send_status = 'started',
+                       current_attempt_id = ?, updated_at = ?
+                   WHERE task_key = ?''',
+                (attempt_id, at, row['task_key']))
+            connection.execute(
+                '''UPDATE issue_retries SET status = 'consumed', consumed_at = ?
+                   WHERE claimed_attempt_id = ? AND status = 'claimed' ''',
+                (at, attempt_id))
             self._event(connection, 'started', attempt_id=attempt_id, at=at,
                         reason='intent_recorded', authId=auth['auth_id'])
             return {**_attempt_row(self._attempt_locked(connection, attempt_id)),
@@ -1562,6 +1673,18 @@ class SchedulerStore:
                 connection.execute('UPDATE attempts SET refunded = 1 '
                                    'WHERE attempt_id = ?', (attempt_id,))
                 refunded = True
+            # The start was never counted against a send, so the retry license
+            # is released independently of the start refund.
+            connection.execute(
+                '''UPDATE issue_retries SET status = 'released'
+                   WHERE claimed_attempt_id = ? AND status = 'claimed' ''',
+                (attempt_id,))
+            connection.execute(
+                '''UPDATE issue_generations SET send_status = 'aborted',
+                       updated_at = ?
+                   WHERE task_key = ? AND generation = (
+                       SELECT generation FROM attempts WHERE attempt_id = ?)''',
+                (at, row['task_key'], attempt_id))
             self._event(connection, 'aborted', attempt_id=attempt_id, at=at,
                         reason=reason, proof=proof, refunded=refunded)
             return {'attemptId': attempt_id, 'state': 'Cancelled',
@@ -1569,6 +1692,55 @@ class SchedulerStore:
                     'duplicate': False}
 
     # ------------------------------------------------------------- settlement
+
+    @staticmethod
+    def _retry_evidence_from(evidence):
+        """The only proofs the retry gate accepts (issue #565).
+
+        ``workspace`` must name an ``archived`` or ``removed`` disposition with
+        a non-empty proof; ``process`` must be an ``exited`` state with a proof.
+        Handle expiry, a missing workspace row, timeouts, cancel requests and
+        file age are deliberately not representable here.
+        """
+        evidence = evidence or {}
+        workspace = evidence.get('workspace')
+        process = evidence.get('process')
+        recorded = {}
+        if (isinstance(workspace, dict)
+                and workspace.get('disposition') in ('archived', 'removed')
+                and isinstance(workspace.get('proof'), str)
+                and workspace['proof'].strip()):
+            recorded['workspace'] = {'disposition': workspace['disposition'],
+                                     'proof': workspace['proof']}
+        if (isinstance(process, dict) and process.get('state') == 'exited'
+                and isinstance(process.get('proof'), str)
+                and process['proof'].strip()):
+            recorded['process'] = {'state': 'exited', 'proof': process['proof']}
+        return recorded or None
+
+    def _close_generation_locked(self, connection, row, at):
+        """Mark the attempt's generation reconciled once it settles terminal."""
+        if 'generation' not in row.keys() or row['generation'] is None:
+            return
+        try:
+            connection.execute(
+                '''UPDATE issue_generations SET send_status = 'reconciled',
+                       updated_at = ? WHERE task_key = ? AND generation = ?''',
+                (at, row['task_key'], row['generation']))
+        except sqlite3.OperationalError:
+            pass
+
+    def _merge_retry_evidence_locked(self, connection, row, evidence):
+        recorded = self._retry_evidence_from(evidence)
+        if recorded is None:
+            return
+        worktree = _load(row['worktree']) or {}
+        merged = dict(worktree.get('retryEvidence') or {})
+        merged.update(recorded)
+        worktree['retryEvidence'] = merged
+        connection.execute(
+            'UPDATE attempts SET worktree = ? WHERE attempt_id = ?',
+            (_json(worktree), row['attempt_id']))
 
     def _settle_locked(self, connection, attempt_id, to, *, reason=None, detail=None,
                        evidence=None, allow_auto_retry=None, termination=None, at=None,
@@ -1626,6 +1798,9 @@ class SchedulerStore:
              reason if to in {'Unconfirmed', 'Failed', 'Cancelled', 'Rejected',
                               'Blocked'} else row['launch_reason'],
              reason, at, attempt_id))
+        if to in lifecycle.TERMINAL_STATES:
+            self._close_generation_locked(connection, row, at)
+            self._merge_retry_evidence_locked(connection, row, evidence)
         refunded = False
         if (to == 'Cancelled' and termination == 'never_started'
                 and not started and row['counted'] and not row['refunded']):
@@ -1702,6 +1877,12 @@ class SchedulerStore:
                        ever_started = ?, updated_at = ? WHERE attempt_id = ?''',
                 (None if worktree is None else _json(worktree), identity_status,
                  normalized.get('reason'), int(started), at, attempt_id))
+            connection.execute(
+                '''UPDATE issue_generations SET send_status = 'receipt_recorded',
+                       updated_at = ?
+                   WHERE task_key = ? AND generation = (
+                       SELECT generation FROM attempts WHERE attempt_id = ?)''',
+                (at, row['task_key'], attempt_id))
             self._event(connection, 'launch-receipt', attempt_id=attempt_id, at=at,
                         outcome=normalized)
             return _attempt_row(self._attempt_locked(connection, attempt_id))
@@ -2069,6 +2250,54 @@ class SchedulerStore:
                 termination=item.get('termination'), at=item.get('at', at)))
         return settled
 
+    def _recover_reserved(self, *, at):
+        """Abort Reserved attempts a crash left before the SQLite start commit.
+
+        ``start()`` is the only commit that grants send rights, so a Reserved
+        row proves the launch was never sent. The abort refunds the counted
+        start and releases the retry license; a partially committed ledger
+        reservation is cancelled with the same never-started proof. Anything
+        past Reserved stays for ``reconcile`` — it may already be sent.
+        """
+        recovered = []
+        with self._transaction() as connection:
+            rows = connection.execute(
+                "SELECT * FROM attempts WHERE state = 'Reserved' "
+                'ORDER BY rowid').fetchall()
+        for row in rows:
+            attempt_id = row['attempt_id']
+            self._cancel_ledger_reserved(row['task_key'], attempt_id, at=at)
+            try:
+                recovered.append(self.abort_reservation(
+                    attempt_id, reason='reserved_crash_recovery',
+                    proof='state_reserved_launch_never_sent',
+                    allow_auto_retry=True, at=at))
+            except SchedulerError:
+                continue
+        return recovered
+
+    def _cancel_ledger_reserved(self, task_key, attempt_id, *, at):
+        """Cancel a ledger-side Reserved attempt a pre-start abort orphaned.
+
+        The ledger claim is what actually blocks the next reservation, so a
+        SQLite-only abort would leave it held forever. Only ``Reserved`` is
+        cancellable here: anything later may already be sent.
+        """
+        try:
+            ref = {'taskKey': task_key, 'attemptId': attempt_id}
+            if lifecycle.attempt_state(self.state_dir, ref) == 'Reserved':
+                try:
+                    lifecycle.transition(
+                        self.state_dir, ref, 'Cancelled',
+                        reason='reserved_aborted',
+                        evidence={'proof': 'scheduler_reserved_never_sent'},
+                        termination='never_started',
+                        allow_auto_retry=True, at=at)
+                except lifecycle.LifecycleError:
+                    pass
+        except lifecycle.LifecycleError:
+            pass
+
     def _record_ledger_snapshot(self, *, auth, recommended, attempt_id, phase,
                                 pool_snapshot, at, if_absent=False):
         """Record a normalized pool snapshot in the per-task ledger.
@@ -2246,7 +2475,8 @@ class SchedulerStore:
                            evidence={'delivery': outcome.get('delivery')}, at=at)
 
     def tick(self, snapshot, *, launch, runtime_id, facts=None, attempt_id=None,
-             retry_authorized=False, prepare=None, reconciliation=None):
+             retry_authorized=False, prepare=None, commit=None,
+             reconciliation=None):
         # The writer lease spans fact collection and delivery. A second trigger
         # must not settle an in-progress call as never-started. Process exit
         # releases the lease, while SQLite retains all uncertain reservations.
@@ -2257,7 +2487,8 @@ class SchedulerStore:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'action': 'no_launch', 'reason': 'writer_busy'}
-            result = self._round(snapshot, launch, runtime_id, facts, attempt_id, retry_authorized, prepare)
+            result = self._round(snapshot, launch, runtime_id, facts, attempt_id,
+                                 retry_authorized, prepare, commit)
             self.record_tick_event(result, mode='execute',
                                    reconciliation=reconciliation)
             return result
@@ -2324,7 +2555,8 @@ class SchedulerStore:
             self._event(connection, 'tick', attempt_id=result.get('attemptId'),
                         at=at, **detail)
 
-    def _round(self, snapshot, launch, runtime_id, facts, attempt_id, retry_authorized, prepare):
+    def _round(self, snapshot, launch, runtime_id, facts, attempt_id,
+               retry_authorized, prepare, commit=None):
         """One refill round: settle, refresh, re-check, then launch at most one.
 
         ``snapshot`` may be a frozen mapping or a callable returning one; a
@@ -2344,6 +2576,7 @@ class SchedulerStore:
                               reason=RUNTIME_MISMATCH_STOP_REASON)
             return {'action': 'paused', 'reason': 'runtime_identity_mismatch', 'stop': stop}
         settled = self._settle_phase(facts, at=self.clock())
+        settled += self._recover_reserved(at=self.clock())
         self._record_facts_dependency_states(
             facts, repo=auth['repo'] if auth else facts.get('repo'), at=self.clock())
         self._evaluate_stops(facts, at=self.clock(), repo=auth['repo'] if auth else None)
@@ -2524,20 +2757,44 @@ class SchedulerStore:
             return {'action': 'no_launch', 'reason': error.code,
                     'detail': error.detail, 'plan': _plan_summary(plan),
                     'settled': settled, 'at': at}
+        if commit is not None:
+            # Crash-consistent order: SQLite reserve -> ledger reserve ->
+            # per-attempt intent -> SQLite start -> ledger Starting -> RPC.
+            try:
+                commit(request, auth=auth, recommended=recommended,
+                       attempt_id=attempt_id, pool_snapshot=pool_snapshot)
+            except Exception as error:
+                aborted = self.abort_reservation(
+                    attempt_id, reason='commit_refused',
+                    proof='ledger_commit_failed:' + (
+                        getattr(error, 'code', None) or type(error).__name__),
+                    allow_auto_retry=True, at=at)
+                self._cancel_ledger_reserved(task_key, attempt_id, at=at)
+                return {'action': 'no_launch', 'reason': 'commit_refused',
+                        'detail': getattr(error, 'code', None)
+                        or type(error).__name__,
+                        'attemptId': attempt_id, 'aborted': aborted,
+                        'settled': settled, 'at': at}
         try:
             if self.clock() >= (snapshot_auth.get('expiresAt') or auth['deadlineAt']):
                 raise SchedulerError('authorization_expired')
-            self.start(attempt_id)
+            started = self.start(attempt_id)
         except SchedulerError as error:
             aborted = self.abort_reservation(
                 attempt_id, reason='start_refused_' + error.code,
-                proof='launch_not_sent:' + error.code, at=at)
+                proof='launch_not_sent:' + error.code, allow_auto_retry=True, at=at)
+            self._cancel_ledger_reserved(task_key, attempt_id, at=at)
             self._record_ledger_snapshot(
                 auth=auth, recommended=recommended, attempt_id=attempt_id,
                 phase='closing', pool_snapshot=pool_snapshot, at=at)
             return {'action': 'no_launch', 'reason': error.code,
                     'detail': error.detail, 'attemptId': attempt_id,
                     'aborted': aborted, 'settled': settled, 'at': at}
+        if started.get('duplicate'):
+            # A repeated start already granted (or may still hold) send rights;
+            # launching again could double-send, so this round does nothing.
+            return {'action': 'no_launch', 'reason': 'duplicate_start',
+                    'attemptId': attempt_id, 'settled': settled, 'at': at}
 
         try:
             outcome = launch(request)
@@ -2627,6 +2884,157 @@ class SchedulerStore:
                                      (attempt_id,)).fetchone()
             return _attempt_row(row) if row is not None else None
 
+    def issue_generation(self, task_key):
+        """The authoritative generation pointer for one task (v3 stores)."""
+        with self._transaction() as connection:
+            try:
+                row = connection.execute(
+                    'SELECT * FROM issue_generations WHERE task_key = ?',
+                    (task_key,)).fetchone()
+            except sqlite3.OperationalError:
+                return None
+            return None if row is None else {
+                'taskKey': row['task_key'], 'repo': row['repo'],
+                'issue': row['issue'], 'generation': row['generation'],
+                'currentAttemptId': row['current_attempt_id'],
+                'intentDigest': row['intent_digest'],
+                'sendStatus': row['send_status'],
+                'createdAt': row['created_at'], 'updatedAt': row['updated_at'],
+            }
+
+    def issue_retries(self, task_key):
+        """Retry licenses for one task; empty on pre-v3 stores."""
+        with self._transaction() as connection:
+            try:
+                rows = connection.execute(
+                    'SELECT * FROM issue_retries WHERE task_key = ? '
+                    'ORDER BY created_at, retry_id', (task_key,)).fetchall()
+            except sqlite3.OperationalError:
+                return []
+            return [{
+                'retryId': row['retry_id'], 'taskKey': row['task_key'],
+                'prevAttemptId': row['prev_attempt_id'],
+                'targetGeneration': row['target_generation'],
+                'authorizationId': row['authorization_id'],
+                'authorizationVersion': row['authorization_version'],
+                'evidenceDigest': row['evidence_digest'],
+                'status': row['status'],
+                'claimedAttemptId': row['claimed_attempt_id'],
+                'createdAt': row['created_at'], 'consumedAt': row['consumed_at'],
+            } for row in rows]
+
+    def record_retry_evidence(self, attempt_id, *, workspace=None, process=None,
+                              at=None):
+        """Attach accepted retry proofs to a terminal attempt (issue #565).
+
+        Only the shapes ``_retry_evidence_from`` accepts are recorded; anything
+        else is refused rather than silently stored. proofs live beside the
+        launch binding in ``worktree.retryEvidence`` so ``retry_gate`` can
+        re-check them without re-observing the host.
+        """
+        attempt_id = _text(attempt_id, 'attempt_id_required')
+        recorded = self._retry_evidence_from({'workspace': workspace,
+                                              'process': process})
+        require(recorded is not None, 'retry_evidence_invalid')
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            row = self._attempt_locked(connection, attempt_id)
+            require(row['state'] in lifecycle.TERMINAL_STATES,
+                    'retry_evidence_state_not_allowed', row['state'])
+            worktree = _load(row['worktree']) or {}
+            merged = dict(worktree.get('retryEvidence') or {})
+            merged.update(recorded)
+            worktree['retryEvidence'] = merged
+            connection.execute(
+                'UPDATE attempts SET worktree = ?, updated_at = ? '
+                'WHERE attempt_id = ?', (_json(worktree), at, attempt_id))
+            self._event(connection, 'retry-evidence', attempt_id=attempt_id,
+                        at=at, evidence=recorded)
+        return {'attemptId': attempt_id, 'evidence': merged}
+
+    def retry_gate(self, task_key):
+        """Read-only eligibility for a new generation on this task (issue #565).
+
+        A new attempt may be reserved only when the latest attempt is terminal,
+        its claim and occupancy are released, ``allowAutoRetry`` is set, the
+        generation is not awaiting reconciliation, and — when the attempt
+        actually started — recorded proof shows the process exited and the old
+        workspace was archived or removed. Handle expiry, a missing workspace
+        row, timeouts, cancel requests and file age are never accepted as
+        proof; missing proofs return a ``workspace_undisposed`` /
+        ``process_not_terminated`` verdict the caller may try to satisfy with
+        fresh read-only observations.
+        """
+        task_key = _text(task_key, 'task_key_required')
+        require(lifecycle.TASK_KEY.fullmatch(task_key), 'invalid_task_key',
+                task_key)
+        with self._transaction() as connection:
+            try:
+                version = connection.execute(
+                    "SELECT value FROM meta WHERE key = 'schemaVersion'"
+                ).fetchone()
+            except sqlite3.OperationalError:
+                version = None
+            schema_current = (version is not None
+                              and version['value'] == str(SCHEMA_VERSION))
+            rows = connection.execute(
+                'SELECT * FROM attempts WHERE task_key = ? ORDER BY rowid',
+                (task_key,)).fetchall()
+            try:
+                gen = connection.execute(
+                    'SELECT * FROM issue_generations WHERE task_key = ?',
+                    (task_key,)).fetchone()
+            except sqlite3.OperationalError:
+                gen = None
+        verdict = {'taskKey': task_key, 'allowed': True,
+                   'reason': 'no_prior_attempt', 'generation': None,
+                   'prevAttemptId': None, 'sendStatus': None}
+        if gen is not None:
+            verdict.update(generation=gen['generation'],
+                           sendStatus=gen['send_status'],
+                           prevAttemptId=gen['current_attempt_id'])
+        if not rows:
+            return verdict
+        if not schema_current:
+            # A store an older writer could still open cannot vouch for
+            # generation pointers or single-use licenses: retry stays off
+            # until the schema is current (issue #565).
+            return {**verdict, 'allowed': False,
+                    'reason': 'schema_not_current', 'state': None}
+        latest = _attempt_row(rows[-1])
+        verdict.update(prevAttemptId=latest['attemptId'],
+                       state=latest['state'],
+                       generation=latest.get('generation'))
+        if latest.get('generation') is None:
+            # Written by a pre-v3 writer that cannot honor licenses or
+            # generation pointers: new-generation retry stays disabled.
+            return {**verdict, 'allowed': False,
+                    'reason': 'unversioned_attempt'}
+        if latest['state'] not in lifecycle.TERMINAL_STATES:
+            return {**verdict, 'allowed': False, 'reason': 'attempt_in_flight'}
+        if gen is not None and gen['send_status'] == 'pending_reconcile':
+            return {**verdict, 'allowed': False, 'reason': 'reconcile_required'}
+        if latest['state'] == 'ManualTakeover':
+            return {**verdict, 'allowed': False, 'reason': 'manual_takeover'}
+        if latest.get('allowAutoRetry') is not True:
+            return {**verdict, 'allowed': False, 'reason': 'retry_not_allowed'}
+        worktree = latest.get('worktree') or {}
+        sent = (bool(latest.get('everStarted')) or bool(worktree.get('id'))
+                or latest.get('termination') == 'exited')
+        if sent:
+            evidence = worktree.get('retryEvidence') or {}
+            process = evidence.get('process') or {}
+            if not (latest.get('termination') == 'exited'
+                    or process.get('state') == 'exited'):
+                return {**verdict, 'allowed': False,
+                        'reason': 'process_not_terminated'}
+            workspace = evidence.get('workspace') or {}
+            if (workspace.get('disposition') not in ('archived', 'removed')
+                    or not str(workspace.get('proof') or '').strip()):
+                return {**verdict, 'allowed': False,
+                        'reason': 'workspace_undisposed'}
+        return {**verdict, 'allowed': True, 'reason': 'eligible'}
+
     def events(self):
         with self._transaction() as connection:
             rows = connection.execute('SELECT * FROM events ORDER BY seq').fetchall()
@@ -2638,7 +3046,7 @@ class SchedulerStore:
         with self._transaction() as connection:
             version = connection.execute(
                 "SELECT value FROM meta WHERE key = 'schemaVersion'").fetchone()
-            require(version and version['value'] in ('1', str(SCHEMA_VERSION)),
+            require(version and version['value'] in ('1', '2', str(SCHEMA_VERSION)),
                     'scheduler_schema_unsupported')
             auth = self._active_authorization(connection)
             attempts = [_attempt_row(row) for row in connection.execute(
@@ -3091,6 +3499,7 @@ def _attempt_row(row):
         'origin': row['origin'], 'state': row['state'], 'claim': row['claim'],
         'slot': row['slot'], 'reservation': row['reservation'],
         'slotNumber': row['slot_number'] if 'slot_number' in row.keys() else None,
+        'generation': row['generation'] if 'generation' in row.keys() else None,
         'allowAutoRetry': (None if row['allow_auto_retry'] is None
                            else bool(row['allow_auto_retry'])),
         'counted': bool(row['counted']), 'refunded': bool(row['refunded']),
@@ -3153,6 +3562,7 @@ CREATE TABLE IF NOT EXISTS attempts (
     pool_id TEXT,
     worktree TEXT,
     slot_number INTEGER,
+    generation INTEGER,
     request TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -3160,6 +3570,36 @@ CREATE TABLE IF NOT EXISTS attempts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_claim_per_task
     ON attempts(task_key) WHERE claim IN ('held', 'manual');
+
+CREATE TABLE IF NOT EXISTS issue_generations (
+    task_key TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    current_attempt_id TEXT,
+    intent_digest TEXT,
+    send_status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS issue_retries (
+    retry_id TEXT PRIMARY KEY,
+    task_key TEXT NOT NULL,
+    prev_attempt_id TEXT NOT NULL,
+    target_generation INTEGER NOT NULL,
+    authorization_id TEXT NOT NULL,
+    authorization_version TEXT,
+    evidence_digest TEXT NOT NULL,
+    status TEXT NOT NULL,
+    claimed_attempt_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    consumed_at INTEGER,
+    UNIQUE (task_key, target_generation)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_live_retry_per_previous
+    ON issue_retries(task_key, prev_attempt_id)
+    WHERE status IN ('claimed', 'consumed');
 
 CREATE TABLE IF NOT EXISTS stops (
     stop_id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 from pathlib import Path
 
@@ -364,7 +365,7 @@ def _ensure_task(root, task):
     for parent in (directory.parent, directory.parent.parent):
         _private_dir(parent)
     _private_dir(directory)
-    for child in ('events', 'releases', 'evidence'):
+    for child in ('events', 'releases', 'evidence', 'attempts'):
         _private_dir(directory / child)
     return directory
 
@@ -1255,3 +1256,218 @@ def status(root, task_key_value, policy=None):
             diagnostics.append({'code': 'claim_stale', 'attemptId': claim.get('attemptId')})
     return {'schemaVersion': SCHEMA_VERSION, 'task': task, 'claim': claim,
             'manualHold': hold, 'attempts': attempts, 'diagnostics': diagnostics}
+
+
+# ------------------------------------------------- per-attempt evidence (v3)
+
+ATTEMPT_EVIDENCE_NAMES = ('intent', 'request', 'response', 'delivery', 'identity')
+
+
+def _attempt_dir_name(attempt_id):
+    if isinstance(attempt_id, str) and re.fullmatch(
+            r'[A-Za-z0-9][A-Za-z0-9._-]{0,120}', attempt_id):
+        return attempt_id
+    return 'sha256-' + digest(str(attempt_id).encode())[:32]
+
+
+def attempt_evidence_dir(root, ref):
+    """The immutable per-attemptId evidence directory inside the task ledger."""
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    return Path(task_dir) / 'attempts' / _attempt_dir_name(ref.get('attemptId'))
+
+
+def record_attempt_evidence(root, ref, name, value):
+    """Write one immutable per-attempt evidence file; identical rewrites dedupe."""
+    require(name in ATTEMPT_EVIDENCE_NAMES, 'invalid_attempt_evidence', name)
+    directory = attempt_evidence_dir(root, ref)
+    _private_dir(directory)
+    path = directory / (name + '.json')
+    try:
+        _write_new(path, value)
+    except FileExistsError:
+        if _read(path) == value:
+            return {'recorded': False, 'duplicate': True, 'path': str(path)}
+        raise LifecycleError('attempt_evidence_conflict', name)
+    return {'recorded': True, 'duplicate': False, 'path': str(path)}
+
+
+def read_attempt_evidence(root, ref, name):
+    """Read one per-attempt evidence file; absent or unreadable returns None."""
+    require(name in ATTEMPT_EVIDENCE_NAMES, 'invalid_attempt_evidence', name)
+    path = attempt_evidence_dir(root, ref) / (name + '.json')
+    if not path.exists():
+        return None
+    try:
+        return _read(path)
+    except (OSError, ValueError):
+        return None
+
+
+def legacy_intent_state(state_dir, params):
+    """Read-only classification of the pre-v3 per-issue intent files.
+
+    Old writers stored ``<task_key>.json`` (plus ``.response``/``.delivery``/
+    ``.identity`` siblings) at the state-dir root, keyed by
+    issue. Those files are evidence only now: they are never rewritten or
+    deleted, and a new attempt may proceed only when the bound attempt is
+    ledger-terminal. The binding is repo+identity+issue (the taskKey) — a
+    retry legitimately carries a new ``clientMutationId``, so the bound
+    attempt is looked up under the *old* id, never the new one.
+    """
+    try:
+        ref = attempt_ref(params)
+    except (KeyError, TypeError):
+        return {'state': 'ambiguous', 'reason': 'intent_binding_unreadable'}
+    base = Path(state_dir) / (ref['taskKey'] + '.json')
+    paths = [base.with_name(ref['taskKey'] + suffix)
+             for suffix in ('.json', '.response.json', '.delivery.json',
+                            '.identity.json')]
+    present = [path for path in paths if path.exists()]
+    if not present:
+        return {'state': 'absent'}
+    record = {'state': 'present', 'files': [path.name for path in present]}
+    # Every sibling that exists must parse as JSON; a corrupt or ambiguous
+    # receipt is reconcile-only evidence, never a silent pass.
+    for path in present:
+        try:
+            json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            record.update(state='ambiguous', reason='legacy_evidence_corrupt',
+                          file=path.name)
+            return record
+    try:
+        intent = json.loads(base.read_bytes())
+    except (OSError, ValueError):
+        record.update(state='ambiguous', reason='intent_unreadable')
+        return record
+    bound = intent.get('params') if isinstance(intent, dict) else None
+    attempt_id = bound.get('clientMutationId') if isinstance(bound, dict) else None
+    record['attemptId'] = attempt_id
+    try:
+        same = (isinstance(bound, dict)
+                and task_key(bound['repo'],
+                             bound['linkedTaskSourceContext']['providerIdentity'],
+                             bound['linkedIssue']) == ref['taskKey'])
+    except (KeyError, TypeError):
+        same = False
+    if not same or not isinstance(attempt_id, str) or not attempt_id:
+        record.update(state='ambiguous', reason='intent_binding_mismatch')
+        return record
+    try:
+        rows = read_attempts(Path(state_dir), ref['taskKey'])
+    except LifecycleError:
+        rows = None
+    row = next((item for item in (rows or [])
+                if item.get('attemptId') == attempt_id), None)
+    if rows is None or row is None:
+        record.update(state='ambiguous', reason='ledger_attempt_missing')
+        return record
+    record['ledgerState'] = row.get('state')
+    record['allowAutoRetry'] = (row.get('occupancy') or {}).get('allowAutoRetry')
+    record['schedulerState'] = None
+    record['schedulerAllowAutoRetry'] = None
+    # The scheduler store is the authority for scheduler-managed attempts; a
+    # standalone rpc.py attempt has no row there and falls back to the ledger
+    # occupancy. Read-only: this never migrates or writes the database.
+    scheduler = _legacy_scheduler_attempt(state_dir, attempt_id)
+    if scheduler is not None:
+        record['schedulerState'] = scheduler.get('state')
+        record['schedulerAllowAutoRetry'] = scheduler.get('allowAutoRetry')
+        if scheduler.get('state') not in TERMINAL_STATES:
+            # The authoritative scheduler row is still live: this is
+            # reconcile-only evidence, never an explicit exclusion.
+            record['retryable'] = False
+            record['excluded'] = False
+            return record
+        allowed = scheduler.get('allowAutoRetry')
+        if _scheduler_disposition_pending(scheduler):
+            record['dispositionPending'] = True
+    else:
+        allowed = record['allowAutoRetry']
+        if _ledger_attempt_sent(row):
+            # No scheduler row records the workspace disposition, so a sent
+            # standalone attempt can never prove archived-or-removed here.
+            record['dispositionPending'] = True
+    terminal = record['ledgerState'] in TERMINAL_STATES
+    denied = (record['ledgerState'] == 'ManualTakeover' or allowed is not True)
+    pending_disposition = record.get('dispositionPending') is True
+    record['retryable'] = bool(terminal and not denied and not pending_disposition)
+    # A bound attempt that ended without retry permission is an explicit
+    # exclusion, not reconcile-only evidence: the candidate must not launch.
+    # A merely unproven disposition stays reconcile-only — fresh observations
+    # may still satisfy it.
+    record['excluded'] = bool(terminal and denied)
+    if record['excluded']:
+        record['excludedReason'] = ('manual_takeover'
+                                    if record['ledgerState'] == 'ManualTakeover'
+                                    else 'retry_not_allowed')
+    return record
+
+
+def _ledger_attempt_sent(row):
+    """Whether the folded ledger record proves the attempt ever launched."""
+    if row.get('worktree'):
+        return True
+    for transition in row.get('transitions') or []:
+        if transition.get('to') in ('Running', 'Validating', 'ReadyForReview'):
+            return True
+    return (row.get('delivery') or {}).get('verdict') == DELIVERY_STARTED
+
+
+def _scheduler_disposition_pending(scheduler_row):
+    """True when a sent scheduler attempt lacks exited+archived/removed proof.
+
+    Only recorded evidence counts: ``termination``/``retryEvidence.process``
+    for the process and ``retryEvidence.workspace`` for the disposition.
+    Handle expiry, a missing workspace row, timeouts and file age prove
+    nothing (issue #565).
+    """
+    worktree = scheduler_row.get('worktree') or {}
+    sent = (scheduler_row.get('everStarted') or bool(worktree.get('id'))
+            or scheduler_row.get('termination') == 'exited')
+    if not sent:
+        return False
+    evidence = worktree.get('retryEvidence') or {}
+    process = evidence.get('process') or {}
+    if not (scheduler_row.get('termination') == 'exited'
+            or process.get('state') == 'exited'):
+        return True
+    workspace = evidence.get('workspace') or {}
+    return not (workspace.get('disposition') in ('archived', 'removed')
+                and str(workspace.get('proof') or '').strip())
+
+
+def _legacy_scheduler_attempt(state_dir, attempt_id):
+    """Read the scheduler row bound to a legacy intent's attempt, if any."""
+    database = Path(state_dir) / 'scheduler' / 'state.sqlite3'
+    if not database.exists():
+        return None
+    try:
+        connection = sqlite3.connect(database.as_uri() + '?mode=ro', uri=True,
+                                     timeout=2.0)
+    except sqlite3.Error:
+        return None
+    try:
+        tables = {item[0] for item in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if 'attempts' not in tables:
+            return None
+        row = connection.execute(
+            'SELECT state, allow_auto_retry, ever_started, termination, worktree '
+            'FROM attempts WHERE attempt_id = ?', (attempt_id,)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        connection.close()
+    if row is None:
+        return None
+    worktree = None
+    if row[4]:
+        try:
+            worktree = json.loads(row[4])
+        except ValueError:
+            worktree = None
+    return {'state': row[0],
+            'allowAutoRetry': (None if row[1] is None else bool(row[1])),
+            'everStarted': bool(row[2]), 'termination': row[3],
+            'worktree': worktree if isinstance(worktree, dict) else None}
