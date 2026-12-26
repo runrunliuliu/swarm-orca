@@ -51,6 +51,10 @@ export class OrcaRuntimeWithRegisterPty extends OrcaRuntimeWithInvalidateAllHand
         replacementHandle.startsWith('term_') &&
         directHandle === replacementHandle &&
         !pendingReplacement?.staleHandles.has(replacementHandle)
+      // Reusing the direct alias cannot transfer a predecessor's waits to the new process.
+      if (incarnationChanged && canPreserveReplacementHandle) {
+        this.rejectWaitersForHandle(replacementHandle, 'terminal_handle_stale')
+      }
       const invalidated = this.invalidateAllHandlesForPty(
         ptyId,
         canPreserveReplacementHandle ? replacementHandle : undefined

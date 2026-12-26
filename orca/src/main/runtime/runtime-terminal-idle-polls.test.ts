@@ -223,14 +223,18 @@ describe('RuntimeTerminalIdlePolls timer budget', () => {
       resolve: (waiter) => resolved.push(waiter.handle)
     })
 
+    const detached = makeWaiter('detached')
     polls.startPty(makeWaiter('slow'), makePty('pty-slow', { lastOutputAt: Date.now() - 10_000 }))
     polls.startPty(makeWaiter('fast'), makePty('pty-fast', { lastOutputAt: Date.now() - 10_000 }))
 
+    polls.startPty(detached, makePty('pty-detached', { lastOutputAt: Date.now() - 10_000 }))
     vi.advanceTimersByTime(INTERVAL_MS)
-    // Both waiters issued their read in the same sweep — a sequential sweep would
+    // All waiters issued their read in the same sweep — a sequential sweep would
     // have blocked the second behind the first's unresolved promise.
-    expect(gates).toHaveLength(2)
+    expect(gates).toHaveLength(3)
 
+    detached.cancelIdlePoll?.()
+    gates[2]('node')
     gates[1]('node')
     await vi.advanceTimersByTimeAsync(0)
     expect(resolved).toEqual(['fast'])

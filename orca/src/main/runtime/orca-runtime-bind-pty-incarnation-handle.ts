@@ -149,7 +149,7 @@ export class OrcaRuntimeWithBindPtyIncarnationHandle extends OrcaRuntimeWithBuil
     }
   }
 
-  protected invalidateLeafHandle(leafKey: string): void {
+  protected invalidateLeafHandle(leafKey: string, detachedPtyId?: string | null): void {
     const handle = this.handleByLeafKey.get(leafKey)
     if (!handle) {
       return
@@ -160,6 +160,23 @@ export class OrcaRuntimeWithBindPtyIncarnationHandle extends OrcaRuntimeWithBuil
     }
     this.handleByLeafKey.delete(leafKey)
     this.handles.delete(handle)
+    // A renderer gap drops the leaf alias, but the spawned PTY still owns its direct handle.
+    const pty = detachedPtyId ? this.ptysById.get(detachedPtyId) : undefined
+    if (
+      pty?.connected &&
+      record?.ptyId === pty.ptyId &&
+      this.handleByPtyId.get(pty.ptyId) === handle
+    ) {
+      this.issuePtyHandle(pty)
+      // A later graph can reuse the old leaf key for an unrelated process.
+      for (const waiter of this.terminalWaiters.get(handle) ?? []) {
+        if (waiter.condition === 'tui-idle') {
+          waiter.cancelIdlePoll?.()
+          this.terminalIdlePolls.startPty(waiter, pty)
+        }
+      }
+      return
+    }
     this.syntheticTerminalHandles.delete(handle)
     this.rejectWaitersForHandle(handle, 'terminal_handle_stale')
   }
