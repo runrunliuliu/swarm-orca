@@ -5303,6 +5303,12 @@
           "822ff300ad": "关闭",
           "5bfd5c8779": "关闭安装脚本"
         },
+        "SidebarBotSection": {
+          "title": "BOT",
+          "status": "{{count}} 个 BOT 会话",
+          "cardTitle": "Deep Agent BOT",
+          "cardHint": "点击启动"
+        },
         "SidebarFeedbackDialog": {
           "8bf619e4cf": "取消",
           "8de03e23c5": "仅提交您输入的反馈，或连接“gh”以包含 GitHub 身份。",

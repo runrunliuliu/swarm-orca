@@ -5684,6 +5684,12 @@
           "822ff300ad": "Dismiss",
           "5bfd5c8779": "Dismiss setup scripts"
         },
+        "SidebarBotSection": {
+          "title": "BOT",
+          "status": "{{count}} BOT sessions",
+          "cardTitle": "Deep Agent BOT",
+          "cardHint": "Click to start"
+        },
         "SidebarFeedbackDialog": {
           "8bf619e4cf": "Cancel",
           "8de03e23c5": "Submit with your typed feedback only, or connect `gh` to include GitHub identity.",
