@@ -2625,6 +2625,13 @@ class MentoredTickTests(TickTests):
                      primaryWindow=window(20, 300, NOW + 3_600_000, NOW),
                      secondaryWindow=window(60, 10080, NOW + 86_400_000, NOW))
         self.config['allowedAgents'] = ['pi', 'codex']
+        # Issue #561: the plan's Worker is pinned through autoEvolveCandidate,
+        # so the admission read must echo it and the verified launch identity
+        # must carry its five fields — same contract as an explicit candidate.
+        worker = {key: self.fake.quota['rankedCandidates'][0][key]
+                  for key in tick.rpc.CANDIDATE_FIELDS}
+        self.fake.quota['autoEvolveCandidate'] = dict(worker)
+        self.identity.update(worker)
 
     def authorize(self, starts=2, scope=None, launch_mode='single'):
         self.store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
@@ -2766,6 +2773,10 @@ class MentoredTickTests(TickTests):
                      primaryWindow=window(20, 300, NOW + 3_600_000, NOW),
                      secondaryWindow=window(60, 10080, NOW + 86_400_000, NOW))
         self.config['allowedAgents'] = ['pi', 'codex']
+        worker = {key: self.fake.quota['rankedCandidates'][0][key]
+                  for key in tick.rpc.CANDIDATE_FIELDS}
+        self.fake.quota['autoEvolveCandidate'] = dict(worker)
+        self.identity.update(worker)
         standard = copy.deepcopy(self.fake.quota)
         standard['taskTier'] = 'standard'
         heavy = copy.deepcopy(self.fake.quota)
@@ -2793,6 +2804,73 @@ class MentoredTickTests(TickTests):
         mentor, _ = self.mentor_receipt(report['result']['attemptId'])
         self.assertEqual(mentor['status'], 'active')
         self.assertEqual(mentor['mentorCandidateId'], 'b')
+
+    def test_mentored_worker_candidate_binds_non_top_candidate(self):
+        # Issue #561: the plan's Worker need not be the host's top-1. The
+        # standard ranking puts the Mentor candidate first; the Worker is a
+        # different model on a different pool of the same agent, and a full
+        # execute must still launch Worker=devin:swe-2-flash paired with
+        # Mentor=devin:gemini-4-neon.
+        neon = {'candidateId': 'devin-neon', 'agent': 'devin',
+                'profile': 'default', 'modelId': 'gemini-4-neon',
+                'poolId': 'devin_code_plan', 'eligible': True,
+                'skipReasons': [], 'summary': 'mentor'}
+        flash = {'candidateId': 'devin-flash', 'agent': 'devin',
+                 'profile': 'default', 'modelId': 'swe-2-flash',
+                 'poolId': 'devin_free_models', 'eligible': True,
+                 'skipReasons': [], 'summary': 'worker'}
+
+        def devin_pool(pool_id):
+            return {'poolId': pool_id, 'observedAt': NOW, 'source': 'live_quota',
+                    'isStale': False, 'activeInFlight': 0,
+                    'admission': {'status': 'admitted'},
+                    'primaryWindow': window(20, 300, NOW + 3_600_000, NOW),
+                    'secondaryWindow': window(60, 10080, NOW + 86_400_000, NOW)}
+
+        decision = quota(selected='devin-neon', taskTier='standard',
+                         rankedCandidates=[neon, flash],
+                         poolSnapshots={'devin_code_plan': devin_pool('devin_code_plan'),
+                                        'devin_free_models': devin_pool('devin_free_models')})
+        self.fake.quota = decision
+        self.auth['mentored'] = {'tiers': ['standard'],
+                                 'workerCandidates': ['devin:swe-2-flash'],
+                                 'mentorCandidates': ['devin:gemini-4-neon']}
+        self.config['allowedAgents'] = ['pi', 'devin']
+
+        def router(params):
+            result = copy.deepcopy(decision)
+            candidate = params.get('autoEvolveCandidate')
+            if candidate is not None:
+                result['autoEvolveCandidate'] = dict(candidate)
+                result['selectedCandidateId'] = candidate['candidateId']
+            return result
+
+        self.fake.quota_router = router
+        self.authorize(starts=1, launch_mode='mentored')
+        flash_fields = {key: flash[key] for key in tick.rpc.CANDIDATE_FIELDS}
+        neon_fields = {key: neon[key] for key in tick.rpc.CANDIDATE_FIELDS}
+        self.identity.clear()
+        self.identity.update({'status': 'verified',
+                              'poolId': 'devin_free_models', **flash_fields})
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        attempt = self.entry()['ledger']
+        self.assertEqual(attempt['launchMode'], 'mentored')
+        self.assertEqual(attempt['workerPool'], 'devin_free_models')
+        self.assertEqual(attempt['mentorPool'], 'devin_code_plan')
+        self.assertEqual(attempt['mentorCandidateId'], 'devin-neon')
+        self.assertEqual(attempt['mentorModelId'], 'gemini-4-neon')
+        params, _ = self.creates[0]
+        self.assertEqual(params['startupAgent'], 'devin')
+        self.assertEqual(params['autoEvolveCandidate'], flash_fields)
+        creates = {kind: payload for kind, payload in self.pair_calls}
+        self.assertEqual(creates['mentorCreate']['startupAgent'], 'devin')
+        self.assertEqual(creates['mentorCreate']['autoEvolveCandidate'], neon_fields)
+        # The admission recommend carried the bound worker candidate.
+        bound = [payload for method, payload in self.fake.calls
+                 if method == 'agent.quota.recommend'
+                 and payload.get('autoEvolveCandidate') == flash_fields]
+        self.assertTrue(bound)
 
     def test_run_create_failure_degrades_to_single_without_orphans(self):
         self.run_create_ok = False

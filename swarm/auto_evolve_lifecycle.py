@@ -1063,6 +1063,7 @@ def _fold(task_dir, events, attempt_id):
         'launchMode': None, 'workerPool': None, 'mentorPool': None,
         'degradedToSingle': False, 'degradationReason': None,
         'workerAgent': None, 'mentorAgent': None,
+        'mentorCandidateId': None, 'mentorProfile': None, 'mentorModelId': None,
         'delivery': None, 'identity': None, 'worktree': None, 'timeline': {},
         'occupancy': None,
         'failure': None, 'transitions': [],

@@ -38,7 +38,12 @@ class SchedulerTests(LifecycleCase):
 
     def launch(self, request):
         self.calls.append(request)
-        return {'status': 'started', 'identity': {'status': 'verified', 'poolId': 'pool'},
+        candidate = request.get('autoEvolveCandidate')
+        identity = ({**candidate, 'status': 'verified'} if candidate
+                    else {'status': 'verified', 'poolId': 'pool'})
+        return {'status': 'started',
+                **({'launchReceipt': candidate} if candidate else {}),
+                'identity': identity,
                 'delivery': {'verdict': 'development_started'}}
 
     def tick(self, **kwargs):
@@ -1893,8 +1898,12 @@ class MentoredSchedulerTests(SchedulerTests):
 
     @staticmethod
     def _started(request):
+        candidate = request.get('autoEvolveCandidate')
+        identity = ({**candidate, 'status': 'verified'} if candidate
+                    else {'status': 'verified', 'poolId': 'pool'})
         return {'status': 'started',
-                'identity': {'status': 'verified', 'poolId': 'pool'},
+                **({'launchReceipt': candidate} if candidate else {}),
+                'identity': identity,
                 'delivery': {'verdict': 'development_started'}}
 
     def _seed_mentored_attempt(self, store, auth_id, issue, attempt_id, state,
