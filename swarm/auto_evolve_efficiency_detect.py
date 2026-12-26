@@ -3,11 +3,15 @@
 Two versioned detectors replay the *unlabeled* trace view, exactly like the
 AE-13 failure detectors:
 
-* ``duplicate_read.v1`` — same normalized path, same read range, same content
-  digest, no write between, inside one attempt. Segmented reads (different
-  ranges), post-change re-reads and declared forced re-verification are
-  excluded. When the digest or the write coverage is incomplete the group is
-  reported as ``pending_verification`` — counts are shown, no candidate.
+* ``duplicate_read.v2`` — same normalized path, same read range, same content
+  digest, inside one attempt, segmented at writes that may touch the path:
+  an edit ends the old segment and the next read heads a new one, so
+  read→edit→read→read still reports the post-edit pair. Writes proven to
+  target a different path are ignored for that key; unclear write scopes
+  break conservatively. Segmented reads (different ranges), single
+  post-change re-reads and declared forced re-verification are excluded.
+  When the digest or the write coverage is incomplete the group is reported
+  as ``pending_verification`` — counts are shown, no candidate.
 * ``no_progress_poll.v1`` — K or more consecutive same-kind queries on the
   same object whose status/progress digest never changed. ``K`` is a
   versioned policy parameter; unset, the detector reports counts only.
@@ -216,6 +220,22 @@ def _is_forced_recheck(step):
                 or detail.get('verification'))
 
 
+def _write_path(step):
+    """Normalized path a write step targets, or None when the scope is unclear.
+
+    Only structured path fields count: ``object`` may hold a command line for
+    collected calls, so an unrecognized write conservatively breaks every
+    read segment rather than being ignored as "irrelevant".
+    """
+    detail = step.get('detail') or {}
+    scope = step.get('readScope') or {}
+    for value in (detail.get('path'), scope.get('path')):
+        path = _norm_path(value)
+        if path:
+            return path
+    return None
+
+
 def _result(detector, version, status, mechanism=None, candidates=None,
             counts=None, rationale=None, gaps=None):
     require(status in RESULT_STATUSES, 'detector_result_invalid', status)
@@ -242,16 +262,20 @@ def _evidence(attempt, step, note=None):
 
 
 def _detect_duplicate_read(document):
-    version = 'v1'
+    version = 'v2'
     mechanism = MECHANISMS[DUPLICATE_READ]
     all_candidates = []
     pending = []
     total_reads = 0
     for attempt in document.get('attempts') or []:
         steps = attempt.get('steps') or []
-        # Index writes once: any write step between two reads of the same
-        # key breaks the "unchanged content" precondition for that pair.
-        write_seqs = [step.get('seq') for step in steps if _is_write(step)]
+        # Writes are episode boundaries, indexed once per attempt. A write
+        # whose path is proven different from a read key is irrelevant to
+        # that key; an unclear write scope conservatively breaks every key.
+        write_events = [(step.get('seq'), _write_path(step))
+                        for step in steps
+                        if _is_write(step)
+                        and isinstance(step.get('seq'), int)]
         groups = {}
         for step in steps:
             if step.get('kind') != 'tool':
@@ -268,66 +292,71 @@ def _detect_duplicate_read(document):
             if len(reads) < 2:
                 continue
             excluded = []
-            verified = []
+            kept = []
             for step in reads:
                 if _is_forced_recheck(step):
                     excluded.append({'seq': step.get('seq'),
                                      'reason': 'forced_recheck'})
                     continue
-                # A write anywhere between this read and the previous
-                # *verified* read invalidates the pair (content may have
-                # changed). A read excluded for that reason is not a kept
-                # baseline for the next read either.
-                if verified:
-                    last = verified[-1]
-                    between = [seq for seq in write_seqs
-                               if last.get('seq') < seq < step.get('seq')]
-                    if between:
-                        excluded.append({'seq': step.get('seq'),
-                                         'reason': 'write_between',
-                                         'writeSeqs': between})
+                kept.append(step)
+            # Segment the kept reads at writes that may touch this path: an
+            # edit ends the old segment and the next read becomes the new
+            # segment's head, so read→edit→read→read still surfaces the
+            # post-edit pair instead of dropping every read after the edit.
+            segments = [[]]
+            previous_seq = None
+            for step in kept:
+                current_seq = step.get('seq')
+                if isinstance(previous_seq, int) and isinstance(current_seq, int):
+                    broken = any(
+                        previous_seq < write_seq < current_seq
+                        and (write_path is None or write_path == path)
+                        for write_seq, write_path in write_events)
+                    if broken:
+                        segments.append([])
+                segments[-1].append(step)
+                if isinstance(current_seq, int):
+                    previous_seq = current_seq
+            for segment in segments:
+                # Split the seq-ordered reads into consecutive equal-digest
+                # runs. Only adjacent unchanged reads are a duplicate pair:
+                # a divergent (or unverified) read in the middle proves the
+                # content changed, so the same digest recurring on both
+                # sides is two episodes, not one unchanged group. A run of
+                # None digests stays pending.
+                runs = []
+                for step in segment:
+                    digest = step.get('contentDigest')
+                    if runs and runs[-1][0] == digest:
+                        runs[-1][1].append(step)
+                    else:
+                        runs.append((digest, [step]))
+                for digest, group in runs:
+                    if len(group) < 2:
                         continue
-                verified.append(step)
-            if len(verified) < 2:
-                continue
-            # Split the seq-ordered reads into consecutive equal-digest runs.
-            # Only adjacent unchanged reads are a duplicate pair: a divergent
-            # (or unverified) read in the middle proves the content changed, so
-            # the same digest recurring on both sides is two episodes, not one
-            # unchanged group. A run of None digests stays pending.
-            runs = []
-            for step in verified:
-                digest = step.get('contentDigest')
-                if runs and runs[-1][0] == digest:
-                    runs[-1][1].append(step)
-                else:
-                    runs.append((digest, [step]))
-            for digest, group in runs:
-                if len(group) < 2:
-                    continue
-                gaps = []
-                if digest is None:
-                    gaps.append('content_digest_missing_or_divergent')
-                writes_covered = all(
-                    (step.get('writes') or {}).get('covered') is True
-                    for step in group)
-                if not writes_covered:
-                    gaps.append('write_coverage_incomplete')
-                entry = {
-                    'path': path, 'range': selector,
-                    'reads': len(group),
-                    'firstSeq': group[0].get('seq'),
-                    'lastSeq': group[-1].get('seq'),
-                    'contentDigest': digest,
-                    'excluded': excluded,
-                    'evidence': [_evidence(attempt, step)
-                                 for step in group],
-                }
-                if gaps:
-                    entry['gaps'] = gaps
-                    pending.append(entry)
-                else:
-                    all_candidates.append(entry)
+                    gaps = []
+                    if digest is None:
+                        gaps.append('content_digest_missing_or_divergent')
+                    writes_covered = all(
+                        (step.get('writes') or {}).get('covered') is True
+                        for step in group)
+                    if not writes_covered:
+                        gaps.append('write_coverage_incomplete')
+                    entry = {
+                        'path': path, 'range': selector,
+                        'reads': len(group),
+                        'firstSeq': group[0].get('seq'),
+                        'lastSeq': group[-1].get('seq'),
+                        'contentDigest': digest,
+                        'excluded': excluded,
+                        'evidence': [_evidence(attempt, step)
+                                     for step in group],
+                    }
+                    if gaps:
+                        entry['gaps'] = gaps
+                        pending.append(entry)
+                    else:
+                        all_candidates.append(entry)
     counts = {'readSteps': total_reads,
               'verifiedGroups': len(all_candidates),
               'pendingGroups': len(pending)}
@@ -1143,7 +1172,7 @@ def _detect_long_session_span(document, policy):
 
 
 _DETECTORS = {
-    DUPLICATE_READ: (_detect_duplicate_read, 'duplicate_read.v1'),
+    DUPLICATE_READ: (_detect_duplicate_read, 'duplicate_read.v2'),
     NO_PROGRESS_POLL: (_detect_no_progress_poll, 'no_progress_poll.v1'),
     LARGE_OUTPUT: (_detect_large_output, 'large_output.v1'),
     LONG_WAIT: (_detect_long_wait, 'long_wait_or_sleep.v1'),

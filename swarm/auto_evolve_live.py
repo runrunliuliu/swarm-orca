@@ -538,12 +538,67 @@ def _entry_avoidable_ms(entry, index):
 
 
 def _observed_baseline(doc, evidence):
-    attempts = {a.get('attemptId'): a.get('baselineSha') for a in doc.get('attempts', [])}
-    if not any(attempts.values()):
-        return (doc.get('task') or {}).get('baselineSha')
-    ids = {item.get('attemptId') for item in evidence if isinstance(item, dict)}
-    values = {attempts.get(key) for key in ids} if ids else set(attempts.values())
-    return values.pop() if len(values) == 1 else None
+    """Baseline SHA proven by the cited attempts only — never borrowed.
+
+    The task-level baseline is a fallback only for a lone, non-placeholder
+    attempt that recorded none; ``quota-blocked:`` placeholders and
+    multi-attempt traces stay unknown rather than merging another attempt's
+    SHA into the evidence.
+    """
+    attempts = {a.get('attemptId'): a.get('baselineSha')
+                for a in doc.get('attempts', [])}
+    ids = {item.get('attemptId') for item in evidence
+           if isinstance(item, dict) and item.get('attemptId')}
+    cited = ids or set(attempts)
+    values = {attempts.get(key) for key in cited}
+    present = {value for value in values
+               if isinstance(value, str) and value}
+    if len(values) == 1 and len(present) == 1:
+        return present.pop()
+    if values and not present and len(attempts) == 1 \
+            and cited == set(attempts):
+        only = next(iter(attempts))
+        if not (isinstance(only, str) and only.startswith('quota-blocked:')):
+            return (doc.get('task') or {}).get('baselineSha')
+    return None
+
+
+def _attempt_outcome_label(doc, attempt_id, fallback):
+    """The attempt's own outcome label; task label only when unrecorded."""
+    for row in ((doc.get('outcome') or {}).get('attempts') or []):
+        if row.get('attemptId') == attempt_id:
+            label = (row.get('outcome') or {}).get('label')
+            if label:
+                return label
+    return fallback
+
+
+def _failure_candidate(doc, detector_id, result, mechanism, evidence,
+                       task, repo, meta, label):
+    first = evidence[0] if evidence and isinstance(evidence[0], dict) else {}
+    signature = detector.MECHANISM_SIGNATURES.get(mechanism) \
+        or result.get('signature')
+    attempt_id = first.get('attemptId')
+    outcome = _attempt_outcome_label(doc, attempt_id, label)
+    return {
+        'kind': 'failure', 'outcome': outcome, 'taskKey': task.get('taskKey'),
+        'attemptId': attempt_id,
+        'case': 'trace:%s' % str(doc.get('traceId'))[:12],
+        'mechanism': mechanism,
+        'detector': detector_id,
+        'detectorVersion': result.get('detectorVersion'),
+        'location': 'auto-evolve.%s' % mechanism,
+        'signature': signature,
+        'repo': repo,
+        'observedBaselineSha': _observed_baseline(doc, evidence),
+        'reproducibleOnBaseline': None,
+        'origin': meta.get('origin') or task.get('origin'),
+        'sourceIssueAutoDiscovered': (
+            meta.get('sourceIssueAutoDiscovered')
+            or task.get('sourceIssueAutoDiscovered')) is True,
+        'evidenceRefs': ['trace:%s' % doc.get('traceId')],
+        'observationGap': outcome == 'unknown',
+    }
 
 
 def _failure_candidates(doc, detections, meta):
@@ -555,27 +610,27 @@ def _failure_candidates(doc, detections, meta):
         result = detections[detector_id] or {}
         if result.get('status') != 'hit':
             continue
-        evidence = result.get('evidence') or []
-        first = evidence[0] if evidence and isinstance(evidence[0], dict) else {}
-        candidates.append({
-            'kind': 'failure', 'outcome': label, 'taskKey': task.get('taskKey'),
-            'attemptId': first.get('attemptId'),
-            'case': 'trace:%s' % str(doc.get('traceId'))[:12],
-            'mechanism': result.get('mechanism'),
-            'detector': detector_id,
-            'detectorVersion': result.get('detectorVersion'),
-            'location': 'auto-evolve.%s' % result.get('mechanism'),
-            'signature': result.get('signature'),
-            'repo': repo,
-            'observedBaselineSha': _observed_baseline(doc, evidence),
-            'reproducibleOnBaseline': None,
-            'origin': meta.get('origin') or task.get('origin'),
-            'sourceIssueAutoDiscovered': (
-                meta.get('sourceIssueAutoDiscovered')
-                or task.get('sourceIssueAutoDiscovered')) is True,
-            'evidenceRefs': ['trace:%s' % doc.get('traceId')],
-            'observationGap': label == 'unknown',
-        })
+        evidence = [item for item in (result.get('evidence') or [])
+                    if isinstance(item, dict)]
+        if detector_id == detector.QUOTA_ADMISSION and any(
+                item.get('mechanism') for item in evidence):
+            # Each snapshot is judged independently: split the merged hit
+            # back into per-(attempt, mechanism) candidates so a
+            # no-baseline quota placeholder and a later development attempt
+            # are evidenced — and baselined — separately.
+            groups = {}
+            for item in evidence:
+                key = (item.get('attemptId'),
+                       item.get('mechanism') or result.get('mechanism'))
+                groups.setdefault(key, []).append(item)
+            for (_attempt_id, mechanism), rows in groups.items():
+                candidates.append(_failure_candidate(
+                    doc, detector_id, result, mechanism, rows,
+                    task, repo, meta, label))
+            continue
+        candidates.append(_failure_candidate(
+            doc, detector_id, result, result.get('mechanism'), evidence,
+            task, repo, meta, label))
     return candidates
 
 
@@ -627,7 +682,8 @@ def _trace_row(state_dir, source):
     policy = source.get('detectorPolicy') or {}
     cache_key = lifecycle.digest(lifecycle.canonical(
         [LIVE_SCHEMA_VERSION, trace_id, source.get('inputDigest'),
-         source.get('meta'), policy]))
+         source.get('meta'), policy,
+         detector.detector_versions(), eff_detect.detector_versions()]))
     cache = Path(state_dir) / LIVE_DIR / 'traces' / (cache_key + '.json')
     if cache.is_file():
         return _read_json(cache)
@@ -757,10 +813,13 @@ def _git_run(repo_path, args, timeout=10):
     return completed.returncode, completed.stdout
 
 
-def _has_commit(repo_path, sha):
-    code, _ = _git_run(repo_path, ['rev-parse', '--verify', '--quiet',
-                                   '%s^{commit}' % sha])
-    return code == 0
+def _repo_toplevel(repo_path):
+    """The checkout's repo root, or None when it is not a git worktree."""
+    code, out = _git_run(repo_path, ['rev-parse', '--show-toplevel'])
+    if code != 0 or not out:
+        return None
+    top = out.strip()
+    return top or None
 
 
 def _baseline_repo_paths(repo, meta, config):
@@ -789,59 +848,119 @@ def _baseline_repo_paths(repo, meta, config):
 
 
 def _ancestor_reproduction(repo_path, observed, current, paths):
-    """True/False when the commits are present, else None (try next repo)."""
-    if not (_has_commit(repo_path, observed)
-            and _has_commit(repo_path, current)):
-        return None
-    code, _ = _git_run(repo_path, ['merge-base', '--is-ancestor',
-                                   observed, current])
+    """(verdict, reason): True/False/None plus why the check landed there.
+
+    The diff always runs from the repository root resolved through
+    ``rev-parse --show-toplevel``: a checkout pointing into a subdirectory
+    must produce the same verdict as the root, because git pathspecs are
+    prefix-relative to the ``-C`` directory.
+    """
+    if not Path(repo_path).is_dir():
+        return None, 'no_checkout'
+    top = _repo_toplevel(repo_path)
+    if top is None:
+        return None, 'no_checkout'
+    work = top
+    for sha in (observed, current):
+        code, _ = _git_run(work, ['rev-parse', '--verify', '--quiet',
+                                  '%s^{commit}' % sha])
+        if code is None:
+            return None, 'git_error'
+        if code != 0:
+            return None, 'object_missing'
+    code, _ = _git_run(work, ['merge-base', '--is-ancestor',
+                              observed, current])
+    if code is None:
+        return None, 'git_error'
+    if code == 1:
+        return None, 'not_ancestor'
     if code != 0:
-        return None
-    code, out = _git_run(repo_path, ['diff', '--name-only',
-                                     '%s..%s' % (observed, current), '--']
+        return None, 'git_error'
+    code, out = _git_run(work, ['diff', '--name-only',
+                                '%s..%s' % (observed, current), '--']
                          + list(paths))
     if code != 0:
-        return None
+        return None, 'git_error'
     changed = [line for line in (out or '').splitlines() if line.strip()]
-    return False if changed else True
+    if changed:
+        return False, 'paths_changed'
+    return True, 'static_equivalent'
 
 
-def _mechanism_paths(mechanism, config):
-    """Project-injected mechanism path prefixes, else swarm-orca defaults."""
+def _valid_mechanism_path(prefix):
+    """A repo-relative pathspec prefix, or None when it could escape the diff."""
+    if not isinstance(prefix, str) or not prefix:
+        return False
+    if prefix.startswith('/') or prefix.startswith(':'):
+        return False
+    parts = prefix.split('/')
+    return '..' not in parts
+
+
+def _mechanism_path_mapping(mechanism, config):
+    """(path prefixes, mapping source) or (None, reason) when unusable."""
     injected = (config or {}).get('mechanismPaths') if isinstance(config, dict) else None
     if isinstance(injected, dict) and mechanism in injected:
         value = injected[mechanism]
         if (isinstance(value, (list, tuple)) and value
-                and all(isinstance(item, str) and item for item in value)):
-            return tuple(value)
-        return None
-    return MECHANISM_PATHS.get(mechanism)
+                and all(_valid_mechanism_path(item) for item in value)):
+            return tuple(value), 'config'
+        return None, 'mechanism_paths_invalid'
+    paths = MECHANISM_PATHS.get(mechanism)
+    if paths is None:
+        return None, 'mechanism_mapping_missing'
+    if not all(_valid_mechanism_path(item) for item in paths):
+        return None, 'mechanism_paths_invalid'
+    return paths, 'default'
 
 
 def _reproduction_verdict(candidate, observed, current, meta, config, cache):
-    """True/False/None for reproducibleOnBaseline; None stays fail-closed."""
+    """(True/False/None, check record) for reproducibleOnBaseline.
+
+    None stays fail-closed; the check record names the reason code so
+    unverified baselines are counted by cause, never silently merged.
+    """
+    check = {'observedBaselineSha': observed, 'baselineSha': current,
+             'mechanism': candidate.get('mechanism'), 'repo': None,
+             'result': 'unverified', 'reason': None, 'mapping': None}
+
+    def done(verdict, reason, mapping=None):
+        check['result'] = {True: 'reproduced', False: 'changed',
+                           None: 'unverified'}[verdict]
+        check['reason'] = reason
+        check['mapping'] = mapping
+        return verdict, check
+
     if not observed or not current:
-        return None
+        return done(None, 'baseline_sha_missing')
     if observed == current:
-        return True
+        return done(True, 'same_baseline')
     if not (isinstance(observed, str) and isinstance(current, str)
             and SHA40.fullmatch(observed) and SHA40.fullmatch(current)):
-        return None
-    paths = _mechanism_paths(candidate.get('mechanism'), config)
-    if not paths:
-        return None
+        return done(None, 'baseline_sha_invalid')
+    paths, mapping = _mechanism_path_mapping(candidate.get('mechanism'), config)
+    if paths is None:
+        return done(None, mapping, None)
     repo = candidate.get('repo') or meta.get('repo')
+    check['repo'] = repo
     key = (repo, observed, current, candidate.get('mechanism'))
     if cache is not None and key in cache:
-        return cache[key]
-    verdict = None
-    for repo_path in _baseline_repo_paths(repo, meta, config):
-        verdict = _ancestor_reproduction(repo_path, observed, current, paths)
+        verdict, reason = cache[key]
+        return done(verdict, reason, mapping)
+    verdict, reason = None, 'no_checkout'
+    repo_paths = _baseline_repo_paths(repo, meta, config)
+    if not repo_paths:
+        verdict, reason = None, 'no_checkout'
+    for repo_path in repo_paths:
+        verdict, reason = _ancestor_reproduction(repo_path, observed, current,
+                                                 paths)
         if verdict is not None:
             break
+    # All candidate checkouts failed: keep the last checkout's reason so the
+    # count reflects the most trusted lookup that actually ran git.
     if cache is not None:
-        cache[key] = verdict
-    return verdict
+        cache[key] = (verdict, reason)
+    return done(verdict, reason, mapping)
 
 
 def _with_reproduction(candidate, row, config, cache=None):
@@ -852,8 +971,10 @@ def _with_reproduction(candidate, row, config, cache=None):
     current = current_baseline(repo, meta, config)
     candidate['repo'] = repo
     candidate['baselineSha'] = current or observed
-    candidate['reproducibleOnBaseline'] = _reproduction_verdict(
+    verdict, check = _reproduction_verdict(
         candidate, observed, current, meta, config, cache)
+    candidate['reproducibleOnBaseline'] = verdict
+    candidate['baselineCheck'] = check
     return candidate
 
 

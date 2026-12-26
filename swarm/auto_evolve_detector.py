@@ -148,19 +148,125 @@ def _detect_startup_delivery(document):
 
 
 # ---------------------------------------------------------------------------
-# quota_admission.v1 — "was admission denied by real scarcity or by stale
+# quota_admission.v2 — "was admission denied by real scarcity or by stale
 # activity evidence?"
 #
 # Reads the normalized pool snapshots the ledger recorded at attempt open/close.
-# A genuine shortage needs a fresh, attributed snapshot whose remaining window
-# budget is below reserve+buffer; anything else is an evidence problem.
+# Freshness is judged at each snapshot's own decision clock (the step's
+# epoch-ms ``at``), never at the trace end: a startup snapshot stays fresh for
+# a long-running task, and a closing snapshot cannot retro-judge the opening
+# admission. A snapshot only supports a quota hit when the same attempt shows
+# an admission denial — a ``quota-blocked:`` placeholder, a Blocked/Cancelled
+# transition carrying a quota stop reason, or a never-launched attempt that
+# still carries pool snapshot evidence. Snapshots on launched attempts are
+# launch/settlement observations, not denial evidence.
 # ---------------------------------------------------------------------------
+
+# Mirrors scheduler.DEFAULT_MAX_SNAPSHOT_AGE_MS / CLOCK_SKEW_MS: the pool
+# snapshot may be at most five minutes older than the decision it informs,
+# and a small future skew is tolerated before the clock reads as inverted.
+_SNAPSHOT_MAX_AGE_MS = 5 * 60 * 1000
+_SNAPSHOT_SKEW_MS = 60 * 1000
+# Epoch-ms plausibility floor: anything smaller is unit-ambiguous (epoch
+# seconds or fixture-scale numbers), so freshness stays unknown rather than
+# guessed (daily-discovery.md §2.1: 缺时钟、异常逆序或单位不明时记为未知).
+_EPOCH_MS_FLOOR = 100_000_000_000
+
+# Scheduler stop codes that deny or hold admission on quota/pool evidence.
+# A Blocked/Cancelled transition carrying one of these is the same-attempt
+# decision record a quota mechanism needs before it can be claimed.
+_QUOTA_DENIAL_REASONS = frozenset({
+    'pool_snapshot_missing', 'pool_snapshot_stale', 'pool_snapshot_expired',
+    'pool_snapshot_from_future', 'pool_held', 'admission_unverified',
+    'pool_cooldown', 'in_flight_unattributed', 'window_missing',
+    'window_unknown', 'window_below_reserve', 'snapshot_expired',
+    'snapshot_from_future', 'quota_skip', 'quota_candidate_ineligible',
+})
+
+_LAUNCHED_STATES = frozenset({
+    'Running', 'Validating', 'ReadyForReview', 'Accepted', 'Rejected',
+    'Failed', 'Cancelled', 'ManualTakeover',
+})
+
 
 def _snapshot_rows(document):
     for attempt, step in _steps(document, 'snapshot'):
         snapshot = (step.get('detail') or {}).get('snapshot')
         if isinstance(snapshot, dict):
             yield attempt, step, snapshot
+
+
+def _plausible_epoch_ms(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and value >= _EPOCH_MS_FLOOR)
+
+
+def _decision_clock(step):
+    """The epoch-ms clock this snapshot was decided at, or None."""
+    if step.get('clockSource') != 'epoch_ms':
+        return None
+    at = step.get('at')
+    return at if _plausible_epoch_ms(at) else None
+
+
+def _attempt_launched(attempt):
+    """Launch/settlement evidence: the attempt got past admission."""
+    for step in attempt.get('steps') or []:
+        kind = step.get('kind')
+        if kind in ('delivery', 'worktree', 'identity'):
+            return True
+        if kind == 'transition' and step.get('to') in _LAUNCHED_STATES:
+            return True
+    return False
+
+
+def _attempt_admission_denied(attempt):
+    """Same-attempt decision/termination evidence that admission was denied."""
+    attempt_id = attempt.get('attemptId')
+    if isinstance(attempt_id, str) and attempt_id.startswith('quota-blocked:'):
+        return True
+    launched = _attempt_launched(attempt)
+    saw_snapshot = False
+    for step in attempt.get('steps') or []:
+        kind = step.get('kind')
+        if kind == 'snapshot':
+            saw_snapshot = True
+            continue
+        if kind != 'transition':
+            continue
+        reason = (step.get('detail') or {}).get('reason')
+        if (step.get('to') in ('Blocked', 'Cancelled')
+                and reason in _QUOTA_DENIAL_REASONS):
+            return True
+    # A never-launched attempt carrying pool snapshot evidence is the
+    # scheduler's admission-denied placeholder even without the prefix.
+    return saw_snapshot and not launched
+
+
+def _assess_snapshot(step, snapshot):
+    """Per-snapshot freshness/attribution verdict; reasons stay distinct."""
+    reasons = []
+    stale = snapshot.get('isStale')
+    if stale is not False:
+        reasons.append('isStale=%r' % stale)
+    attributed = snapshot.get('observationIsAttributed')
+    if attributed is not True:
+        reasons.append('observationIsAttributed=%r' % attributed)
+    in_flight = snapshot.get('activeInFlight')
+    if not isinstance(in_flight, (int, float)) or isinstance(in_flight, bool) \
+            or in_flight != 0:
+        reasons.append('activeInFlight=%r' % in_flight)
+    observed = snapshot.get('observedAt')
+    decision_at = _decision_clock(step)
+    if not _plausible_epoch_ms(observed):
+        reasons.append('observedAt_missing_or_unit_unknown')
+    elif decision_at is None:
+        reasons.append('decision_clock_unknown')
+    elif observed > decision_at + _SNAPSHOT_SKEW_MS:
+        reasons.append('observedAt_from_future')
+    elif decision_at - observed > _SNAPSHOT_MAX_AGE_MS:
+        reasons.append('observedAt_expired')
+    return reasons
 
 
 def _window_rows(snapshot):
@@ -174,10 +280,28 @@ def _window_rows(snapshot):
     return (normalized or {}).get('windows') or []
 
 
-def _detect_quota_admission(document, at=None):
-    version = 'v1'
-    rows = list(_snapshot_rows(document))
+def _detect_quota_admission(document):
+    version = 'v2'
+    rows = []
+    for attempt, step, snapshot in _snapshot_rows(document):
+        if not _attempt_admission_denied(attempt):
+            continue
+        detail = step.get('detail') or {}
+        # A closing snapshot on an attempt that launched is settle-time
+        # evidence: it cannot retro-judge the opening admission. Placeholder
+        # attempts (quota-blocked:, never launched) close at the denial
+        # decision itself, so their closing snapshot stays admissible.
+        if detail.get('phase') == 'closing' and _attempt_launched(attempt):
+            continue
+        rows.append((attempt, step, snapshot))
     if not rows:
+        any_snapshots = any(True for _ in _snapshot_rows(document))
+        if any_snapshots:
+            return _result(QUOTA_ADMISSION, version, 'miss',
+                           rationale='pool snapshots exist but no attempt '
+                                     'records an admission denial; launch/'
+                                     'settlement observations cannot prove '
+                                     'a quota mechanism')
         return _result(QUOTA_ADMISSION, version, 'insufficient_evidence',
                        mechanism='quota_evidence_missing',
                        rationale='no pool snapshot recorded; admission cannot '
@@ -185,33 +309,24 @@ def _detect_quota_admission(document, at=None):
     hits = []
     saw_healthy = False
     for attempt, step, snapshot in rows:
-        evidence = [_evidence(attempt, step, 'phase=%s' % (
-            (step.get('detail') or {}).get('phase')))]
-        stale = snapshot.get('isStale')
-        observed = snapshot.get('observedAt')
-        attributed = snapshot.get('observationIsAttributed')
-        in_flight = snapshot.get('activeInFlight')
-        reasons = []
-        if stale is not False:
-            reasons.append('isStale=%r' % stale)
-        if not isinstance(observed, (int, float)) or isinstance(observed, bool):
-            reasons.append('observedAt_missing')
-        elif at is not None and observed < at - 5 * 60 * 1000:
-            reasons.append('observedAt_expired')
-        if attributed is not True:
-            reasons.append('observationIsAttributed=%r' % attributed)
-        if not isinstance(in_flight, (int, float)) or in_flight != 0:
-            reasons.append('activeInFlight=%r' % in_flight)
+        detail = step.get('detail') or {}
+        reasons = _assess_snapshot(step, snapshot)
+        row = _evidence(attempt, step, 'phase=%s' % detail.get('phase'))
+        row['mechanism'] = None
+        row['reasons'] = list(reasons)
+        evidence = [row]
         if reasons:
+            evidence[0]['mechanism'] = 'stale_activity_evidence'
             hits.append(_result(
                 QUOTA_ADMISSION, version, 'hit',
                 mechanism='stale_activity_evidence', evidence=evidence,
                 rationale='pool snapshot cannot prove current headroom: %s'
                           % ','.join(reasons)))
             continue
-        # Fresh and attributed: does any required window actually fall below
-        # reserve + buffer? 30% reserve + per-window buffer mirrors the
-        # scheduler's pilot defaults; the detector reports, never decides.
+        # Fresh and attributed at its own decision clock: does any required
+        # window actually fall below reserve + buffer? 30% reserve +
+        # per-window buffer mirrors the scheduler's pilot defaults; the
+        # detector reports, never decides.
         short = []
         usable = 0
         for window in _window_rows(snapshot):
@@ -226,6 +341,7 @@ def _detect_quota_admission(document, at=None):
                               'remainingPercent': 100 - used,
                               'requiredPercent': 30 + buffer})
         if short:
+            evidence[0]['mechanism'] = 'quota_below_reserve'
             hits.append(_result(
                 QUOTA_ADMISSION, version, 'hit',
                 mechanism='quota_below_reserve', evidence=evidence,
@@ -243,12 +359,13 @@ def _detect_quota_admission(document, at=None):
                        rationale='fresh snapshots show admission headroom')
     return _result(QUOTA_ADMISSION, version, 'insufficient_evidence',
                    mechanism='quota_evidence_missing',
-                   rationale='snapshots exist but carry no usable windows')
+                   rationale='denied-admission snapshots exist but carry no '
+                             'usable windows')
 
 
 _DETECTORS = {
     STARTUP_DELIVERY: (_detect_startup_delivery, 'startup_delivery.v1'),
-    QUOTA_ADMISSION: (_detect_quota_admission, 'quota_admission.v1'),
+    QUOTA_ADMISSION: (_detect_quota_admission, 'quota_admission.v2'),
 }
 
 
@@ -259,22 +376,16 @@ def detector_versions():
 def detect(detector_id, trace_document, *, at=None):
     """Run one detector on the unlabeled view of a trace.
 
-    ``at`` is the analysis clock (epoch ms) used only for snapshot freshness;
-    it defaults to the newest step timestamp so replay is deterministic.
+    ``at`` is accepted for call-site compatibility; freshness is judged per
+    snapshot step at its own recorded decision clock (v2), so the analysis
+    clock no longer expires startup snapshots on long tasks.
     """
     require(detector_id in _DETECTORS, 'unknown_detector', detector_id)
     require(isinstance(trace_document, dict)
             and trace_document.get('schemaVersion') == trace.TRACE_SCHEMA_VERSION,
             'trace_schema_version')
     view = trace.unlabeled(trace_document)
-    if at is None:
-        stamps = [step.get('at') for attempt in view.get('attempts') or []
-                  for step in attempt.get('steps') or []
-                  if isinstance(step.get('at'), (int, float))]
-        at = max(stamps) if stamps else None
     function, version = _DETECTORS[detector_id]
-    if detector_id == QUOTA_ADMISSION:
-        return function(view, at=at)
     return function(view)
 
 
