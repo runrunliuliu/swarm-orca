@@ -35,11 +35,12 @@ export const ORCHESTRATION_CHECK_METHODS = [
       const handle = params.terminal ?? 'unknown'
       const typeFilter = parseMessageTypes(params.types)
 
+      // Why: a live runtime handle is authoritative; pane metadata is only the restart fallback.
+      const livePaneKey = runtime.getTerminalPaneKey(handle)
       const caller = orchestrationCallerIdentity(runtime, {
         handle,
         session: orchestrationCaller,
-        // Why: a live runtime handle is authoritative; pane metadata is only the restart fallback.
-        paneKey: runtime.getTerminalPaneKey(handle) ?? params.terminalPaneKey
+        paneKey: livePaneKey ?? params.terminalPaneKey
       })
       const paneKey = caller.paneKey ?? undefined
       const boundRun = hasRunBindingKey(caller) ? db.getCurrentRunForCoordinator(caller) : undefined
@@ -98,6 +99,33 @@ export const ORCHESTRATION_CHECK_METHODS = [
             }),
           recordMutationReceipt
         })
+      }
+      // #585: the live pane key can drift from the Run's stored key when the renderer re-mints a
+      // background pane. `send` still reaches the Run through handle ownership, so falling through
+      // to an empty direct mailbox would strand mail silently. Repair the unique live binding and
+      // read that mailbox now. Dispatch-owned panes already returned above and structured sessions
+      // resolve by session id, so neither is touched here.
+      if (!params.run && params.terminal && livePaneKey && caller.orcaSessionId === null) {
+        const reconciled = db.rekeyRunCoordinatorPaneKey({
+          handle: params.terminal,
+          nextPaneKey: livePaneKey
+        })
+        if (reconciled) {
+          return checkRunMailbox({
+            params,
+            runtime,
+            db,
+            handle,
+            paneKey: livePaneKey,
+            callerSession: orchestrationCaller,
+            typeFilter,
+            signal,
+            legacyCoordinatorRunId,
+            revalidateLegacyCoordinator,
+            orchestrationCompatibilityEvidence,
+            recordMutationReceipt
+          })
+        }
       }
       const consumingCheck = params.peek !== true && params.all !== true && params.unread !== false
       // Why: an empty consuming check is the worker contract's "checkpoint, not a failure", so a

@@ -46,6 +46,7 @@ import type { RunCoordinatorMailRoutingMethods } from './runs/run-coordinator-ma
 import type { RunCreateMethods } from './runs/run-create'
 import type { RunDeliveryMethods } from './runs/run-delivery'
 import type { RunLookupMethods } from './runs/run-lookup'
+import type { RunPaneKeyDriftMethods } from './runs/run-pane-key-drift'
 import type { RunRetireMethods } from './runs/run-retire'
 import type { LegacyCoordinatorMailTakeoverMethods } from './runs/legacy-coordinator-mail-takeover'
 import type { AdoptLegacyRunMethods } from './schema/adopt-legacy-run'
@@ -95,6 +96,7 @@ export type OrchestrationDbMethods = AttemptObservationStoreMethods &
   RunCreateMethods &
   RunBindingMethods &
   RunLookupMethods &
+  RunPaneKeyDriftMethods &
   RunRetireMethods &
   RunCoordinatorMailRoutingMethods &
   LegacyCoordinatorMailTakeoverMethods &
