@@ -2703,6 +2703,9 @@ class MentoredTickTests(TickTests):
         create_params = self.pair_calls[1][1]
         self.assertEqual(create_params['worktree'], 'id:repo-test::/test')
         self.assertEqual(create_params['startupAgent'], 'codex')
+        self.assertEqual(create_params['autoEvolveCandidate'], {
+            'candidateId': 'b', 'agent': 'codex', 'profile': 'default',
+            'modelId': 'model2', 'poolId': 'pool2'})
         self.assertTrue(create_params['orchestrate'])
         self.assertEqual(create_params['clientMutationId'],
                          result['attemptId'] + '-mentor')
@@ -2722,6 +2725,9 @@ class MentoredTickTests(TickTests):
                           mentor['workerHandle']), (self.RUN, self.MENTOR, 'term'))
         self.assertEqual(mentor['mentorAgent'], 'codex')
         self.assertEqual(mentor['mentorPoolId'], 'pool2')
+        self.assertEqual(mentor['mentorCandidateId'], 'b')
+        self.assertEqual(mentor['mentorProfile'], 'default')
+        self.assertEqual(mentor['mentorModelId'], 'model2')
 
     def test_mentored_launch_records_ledger_and_center_launch_metadata(self):
         result, _ = self.mentored_launch()
@@ -2730,6 +2736,9 @@ class MentoredTickTests(TickTests):
         self.assertEqual(attempt['launchMode'], 'mentored')
         self.assertEqual(attempt['workerPool'], 'pool')
         self.assertEqual(attempt['mentorPool'], 'pool2')
+        self.assertEqual(attempt['mentorCandidateId'], 'b')
+        self.assertEqual(attempt['mentorProfile'], 'default')
+        self.assertEqual(attempt['mentorModelId'], 'model2')
         self.assertIs(attempt['degradedToSingle'], False)
         self.assertIsNone(attempt['degradationReason'])
         view = center.execute([self.state], {'action': 'snapshot'}, now=lambda: self.at)
@@ -2743,6 +2752,47 @@ class MentoredTickTests(TickTests):
         self.assertIn('launchMode=mentored', report)
         self.assertIn('workerPool=`pool`', report)
         self.assertIn('mentorPool=`pool2`', report)
+
+    def test_mentored_heavy_worker_admission_steps_down_one_tier(self):
+        # Issue #561: the Worker quota read runs at standard while the Mentor
+        # and the recorded dispatch tier stay heavy.
+        labeled = dict(issue(1, labels=['agent-ready', 'task-tier:heavy']),
+                       type='issue')
+        self.fake.issues[0] = labeled
+        self.fake.pr_states[1] = labeled
+        self.auth['mentored'] = {'tiers': ['heavy']}
+        pool2 = self.fake.quota['poolSnapshots']['pool2']
+        pool2.update(observedAt=NOW,
+                     primaryWindow=window(20, 300, NOW + 3_600_000, NOW),
+                     secondaryWindow=window(60, 10080, NOW + 86_400_000, NOW))
+        self.config['allowedAgents'] = ['pi', 'codex']
+        standard = copy.deepcopy(self.fake.quota)
+        standard['taskTier'] = 'standard'
+        heavy = copy.deepcopy(self.fake.quota)
+        heavy['taskTier'] = 'heavy'
+        heavy['rankedCandidates'] = [dict(heavy['rankedCandidates'][1])]
+        heavy['selectedCandidateId'] = 'b'
+        seen = []
+
+        def router(params):
+            seen.append(params.get('taskTier'))
+            return heavy if params.get('taskTier') == 'heavy' else standard
+
+        self.fake.quota_router = router
+        self.authorize(starts=1, launch_mode='mentored')
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        attempt = self.entry()['ledger']
+        self.assertEqual(attempt['launchMode'], 'mentored')
+        self.assertEqual(attempt['taskTier']['tier'], 'heavy')
+        self.assertEqual(attempt['admissionTaskTier']['tier'], 'standard')
+        self.assertEqual(attempt['workerPool'], 'pool')
+        self.assertEqual(attempt['mentorPool'], 'pool2')
+        # collect: untiered + heavy dispatch + standard worker; prepare: standard.
+        self.assertEqual(seen, [None, 'heavy', 'standard', 'standard'])
+        mentor, _ = self.mentor_receipt(report['result']['attemptId'])
+        self.assertEqual(mentor['status'], 'active')
+        self.assertEqual(mentor['mentorCandidateId'], 'b')
 
     def test_run_create_failure_degrades_to_single_without_orphans(self):
         self.run_create_ok = False

@@ -22,6 +22,8 @@ import { resolveBareAgentLaunchCommand } from './runtime-agent-launch-resolution
 import { buildAgentStartupPlan } from '../../shared/tui-agent-startup'
 import { resolveAgentStartupPlanInputs } from '../../shared/agent-startup-plan-inputs'
 import { agentStartedTelemetry } from '../agent-launch/agent-started-telemetry'
+import { autoEvolveLaunchAgentArgs } from '../quota-routing/auto-evolve-launch-args'
+import { hasAutoEvolveLaunchSpec } from '../../shared/auto-evolve-agent-launch-spec'
 import { assertTraeWorkerWorkspaceWriteOptions } from './trae-worker-workspace-write'
 import { OrchestrationError } from './orchestration/orchestration-error'
 import { CONTROLLER_LAUNCH_UNSUPPORTED_CODE } from '../../shared/controller-launch'
@@ -245,12 +247,33 @@ export class OrcaRuntimeWithResolveWorktreeRemovalTarget extends OrcaRuntimeWith
       return opts
     }
 
+    let agentArgsOverride = opts.agentArgs
+    if (opts.autoEvolveCandidate) {
+      const candidate = opts.autoEvolveCandidate
+      if (
+        !opts.startupAgent ||
+        opts.agentArgs !== undefined ||
+        opts.launchPreferences !== undefined ||
+        candidate.agent !== agent ||
+        !hasAutoEvolveLaunchSpec(agent)
+      ) {
+        throw new Error(
+          'autoEvolveCandidate requires startupAgent for the same agent and cannot combine with agentArgs or launchPreferences.'
+        )
+      }
+      const candidateArgs = autoEvolveLaunchAgentArgs(agent, candidate)
+      if (candidateArgs === null) {
+        throw new Error(`Agent ${agent} has no auto-evolve launch spec.`)
+      }
+      agentArgsOverride = candidateArgs
+    }
+
     const startupInputs = resolveAgentStartupPlanInputs({
       agent,
       settings: { ...settings, agentCmdOverrides: { ...settings.agentCmdOverrides } },
       platform,
       isRemote,
-      ...(opts.agentArgs !== undefined ? { agentArgs: opts.agentArgs } : {}),
+      ...(agentArgsOverride !== undefined ? { agentArgs: agentArgsOverride } : {}),
       // A requested shell is the one this PTY will actually be, so it owns the quoting family.
       windowsShellOverride: opts.shellOverride,
       sessionOptions: this.toAgentSessionOptions(opts.launchPreferences)

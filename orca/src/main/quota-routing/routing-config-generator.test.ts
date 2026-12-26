@@ -11,6 +11,7 @@ import {
   mergeTraeRoutingConfig,
   preservePoolAdmission
 } from './routing-config-generator'
+import { devinModelDefaults } from './routing-config-pool-defaults'
 
 describe('routing-config-generator', () => {
   const tempDirs: string[] = []
@@ -313,7 +314,7 @@ model = "ignored"`
     second.taskAffinity = original
     expect(select('standard')).toBe('devin:deepseek-v4.1-flash')
     expect(select('light')).toBe('devin:gemini-4-neon')
-    expect(select('heavy')).toBeNull()
+    expect(select('heavy')).toBe('devin:gemini-4-neon')
     expect(byId.get('codebuddy:intl-deepseek-v4.1-flash')?.poolId).toBe('codebuddy_intl_free')
     expect(byId.get('codebuddy:deepseek-v4.1-flash')?.poolId).toBe('codebuddy_cn')
     expect(byId.get('pi:proxy-intl-glm-5.3')?.poolId).toBe('codebuddy_intl_free')
@@ -382,6 +383,20 @@ model = "ignored"`
         maxTokens: 200_000_000
       },
       admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
+    })
+  })
+
+  it('devinModelDefaults matches light tokens on word boundaries only', () => {
+    // "mini" inside "gemini" must not mark the model light-only (issue #561).
+    expect(devinModelDefaults('gemini-4-neon')).toEqual({
+      allowedTaskTiers: ['light', 'standard', 'heavy'],
+      taskAffinity: { light: 75, standard: 85, heavy: 88 },
+      resetFitBonus: { standard: 4, heavy: 8 },
+      capabilities: ['code', 'review']
+    })
+    expect(devinModelDefaults('deepseek-v4.1-flash')).toMatchObject({
+      allowedTaskTiers: ['light', 'standard'],
+      capabilities: ['code']
     })
   })
 })

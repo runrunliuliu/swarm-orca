@@ -1400,10 +1400,18 @@ class Round:
             path = rpc.intent_path(self.root, request['runtimeId'], self.params)
             rpc.require(not path.exists(), 'intent_exists')
             tier = task_tier_decision(frozen, config)
-            self.admission = rpc.refill_candidate(self.args, self.params, self.transport,
-                                                  request.get('autoEvolveCandidate'),
-                                                  task_tier_decision=tier,
-                                                  pool_constraint=constraint)
+            admission_tier = tier
+            if request.get('launchMode') == 'mentored':
+                worker_tier = plan.planner.mentored_worker_tier(tier.get('tier'))
+                if worker_tier != tier.get('tier'):
+                    admission_tier = {**tier, 'tier': worker_tier,
+                                      'reason': 'mentored_worker_step_down'}
+            self.admission = rpc.refill_candidate(
+                self.args, self.params, self.transport,
+                request.get('autoEvolveCandidate'),
+                task_tier_decision=admission_tier,
+                pool_constraint=constraint,
+                recorded_task_tier_decision=(tier if admission_tier is not tier else None))
             self.tier = tier
             rpc.require(self.admission and self.admission['candidate'] == {
                 k: recommended[k] for k in rpc.CANDIDATE_FIELDS}, 'recommendation_changed')
@@ -1592,6 +1600,9 @@ class Round:
         receipt = {'status': 'degraded', 'reason': None, 'runId': None,
                    'mentorHandle': None, 'mentorAgent': mentor.get('agent'),
                    'mentorPoolId': mentor.get('poolId'),
+                   'mentorCandidateId': mentor.get('candidateId'),
+                   'mentorProfile': mentor.get('profile'),
+                   'mentorModelId': mentor.get('modelId'),
                    'workerHandle': worker_handle, 'workerPrompt': None}
         try:
             rpc.require(isinstance(worker_handle, str) and worker_handle
@@ -1609,6 +1620,8 @@ class Round:
             created = self._invoke(guarded, 'terminal.create',
                                    {'worktree': 'id:' + wid,
                                     'startupAgent': mentor['agent'],
+                                    'autoEvolveCandidate': {
+                                        key: mentor[key] for key in rpc.CANDIDATE_FIELDS},
                                     'title': 'Mentor', 'presentation': 'background',
                                     'orchestrate': True,
                                     'clientMutationId': request['attemptId'] + '-mentor'},
@@ -1662,7 +1675,10 @@ class Round:
                  'degradedToSingle': degraded,
                  'degradationReason': receipt.get('reason') if degraded else None,
                  'workerAgent': request.get('agent'),
-                 'mentorAgent': mentor.get('agent')},
+                 'mentorAgent': mentor.get('agent'),
+                 'mentorCandidateId': mentor.get('candidateId'),
+                 'mentorProfile': mentor.get('profile'),
+                 'mentorModelId': mentor.get('modelId')},
                 at=self.clock())
         except (OSError, ValueError, KeyError, TypeError):
             # Ledger metadata is evidence, never a reason to abandon a live pair.

@@ -73,6 +73,45 @@ describe('a terminal create that is handed a launch prompt', () => {
     expect(spawnedCommand(spawn)).not.toContain('summarize')
   })
 
+  it('launches an auto-evolve candidate with its pinned profile and model args', async () => {
+    const { runtime, spawn } = runtimeWithAgentLaunch()
+
+    await runtime.createTerminal('id:wt-1', {
+      startupAgent: 'codex',
+      autoEvolveCandidate: {
+        candidateId: 'codex:deep',
+        agent: 'codex',
+        profile: 'deep',
+        modelId: 'gpt-5.6-sol',
+        poolId: 'pool2'
+      }
+    })
+
+    const command = spawnedCommand(spawn)
+    expect(command).toContain('--profile')
+    expect(command).toContain('deep')
+    expect(command).toContain('--model')
+    expect(command).toContain('gpt-5.6-sol')
+  })
+
+  it('refuses an auto-evolve candidate that contradicts the agent launch', async () => {
+    const { runtime, spawn } = runtimeWithAgentLaunch()
+
+    await expect(
+      runtime.createTerminal('id:wt-1', {
+        startupAgent: 'codex',
+        autoEvolveCandidate: {
+          candidateId: 'devin:x',
+          agent: 'devin',
+          profile: 'default',
+          modelId: 'swe-2-flash',
+          poolId: 'pool'
+        }
+      })
+    ).rejects.toThrow(/autoEvolveCandidate/)
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
   it('refuses a prompt the launch command cannot carry instead of dropping it', async () => {
     const { runtime, spawn } = runtimeWithAgentLaunch()
 

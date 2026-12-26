@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { OptionalFiniteNumber, OptionalString, requiredString } from './rpc-param-primitives'
 import { AgentArgs, LaunchPreferences } from './agent-session-params'
+import { AutoEvolveCandidateParam } from './agent-quota-params'
 import { isTuiAgent } from '../tui-agent-config'
 import {
   canonicalizeWindowsShellOverride,
@@ -193,6 +194,10 @@ export const TerminalCreateParams = z
     // identity-bearing launches must verify the returned terminal/session before strict use.
     startupAgent: z.string().refine(isTuiAgent).optional(),
     agentArgs: AgentArgs.optional(),
+    // Issue #561: auto-evolve may name the verified candidate for this agent
+    // launch; the host maps it through the same per-agent arg builder as
+    // worktree.create instead of trusting client-computed CLI flags.
+    autoEvolveCandidate: AutoEvolveCandidateParam.optional(),
     launchPreferences: LaunchPreferences.optional(),
     terminalKittyKeyboardProtocol: z.boolean().optional(),
     terminalColorQueryReplies: TerminalColorQueryReplyColorsParam.optional(),
@@ -235,11 +240,12 @@ export const TerminalCreateParams = z
         params.launchToken === undefined &&
         params.launchAgent === undefined &&
         params.agentArgs === undefined &&
+        params.autoEvolveCandidate === undefined &&
         params.launchPreferences === undefined &&
         params.resumeProviderSession === undefined),
     {
       message:
-        'controllerLaunch requires --command and cannot combine with an agent launch (startupAgent/launchAgent/launchConfig/launchToken/agentArgs/launchPreferences/resumeProviderSession)',
+        'controllerLaunch requires --command and cannot combine with an agent launch (startupAgent/launchAgent/launchConfig/launchToken/agentArgs/autoEvolveCandidate/launchPreferences/resumeProviderSession)',
       path: ['controllerLaunch']
     }
   )

@@ -64,7 +64,8 @@ EVENT_KINDS = frozenset({
 LAUNCH_MODES = frozenset({'single', 'mentored'})
 LAUNCH_METADATA_KEYS = ('launchMode', 'workerPool', 'mentorPool',
                         'degradedToSingle', 'degradationReason',
-                        'workerAgent', 'mentorAgent')
+                        'workerAgent', 'mentorAgent', 'mentorCandidateId',
+                        'mentorProfile', 'mentorModelId')
 
 EVIDENCE_KINDS = frozenset({'change', 'verification', 'review', 'merge'})
 KNOWN_IDENTITY_STATUS = frozenset(
@@ -170,6 +171,12 @@ def normalize_launch_metadata(value, *, authorization=None, recommendation=None,
         'degradationReason': reason if degraded else None,
         'workerAgent': worker_agent,
         'mentorAgent': mentor_agent,
+        'mentorCandidateId': (text_or_none(value.get('mentorCandidateId'))
+                              or text_or_none(mentor.get('mentorCandidateId'))),
+        'mentorProfile': (text_or_none(value.get('mentorProfile'))
+                          or text_or_none(mentor.get('mentorProfile'))),
+        'mentorModelId': (text_or_none(value.get('mentorModelId'))
+                          or text_or_none(mentor.get('mentorModelId'))),
     }
 
 
@@ -476,6 +483,7 @@ def reserve(root, ref, task, attempt, *, at=None, archive_dir=None):
                 'recommendation': attempt.get('recommendation'),
                 'explicitCandidate': attempt.get('explicitCandidate'),
                 'taskTier': attempt.get('taskTier'),
+                'admissionTaskTier': attempt.get('admissionTaskTier'),
                 'archiveDir': normalized_archive,
                 'quotaOpening': normalize_snapshot(attempt.get('quotaOpening')),
                 **launch,
@@ -1050,7 +1058,8 @@ def _fold(task_dir, events, attempt_id):
     record = {
         'attemptId': attempt_id, 'state': None, 'origin': None, 'runtimeId': None,
         'authorization': None, 'baseline': None, 'recommendation': None,
-        'explicitCandidate': None, 'taskTier': None, 'archiveDir': None,
+        'explicitCandidate': None, 'taskTier': None, 'admissionTaskTier': None,
+        'archiveDir': None,
         'launchMode': None, 'workerPool': None, 'mentorPool': None,
         'degradedToSingle': False, 'degradationReason': None,
         'workerAgent': None, 'mentorAgent': None,
@@ -1072,6 +1081,7 @@ def _fold(task_dir, events, attempt_id):
                           recommendation=event.get('recommendation'),
                           explicitCandidate=event.get('explicitCandidate'),
                           taskTier=event.get('taskTier'),
+                          admissionTaskTier=event.get('admissionTaskTier'),
                           archiveDir=event.get('archiveDir'),
                           quota={**record['quota'], 'opening': event.get('quotaOpening')})
             if any(key in event for key in LAUNCH_METADATA_KEYS):

@@ -273,6 +273,20 @@ class RefillCandidateTierTests(unittest.TestCase):
                 task_tier_decision={'tier': 'heavy', 'source': 'label'})
         self.assertIn('task_tier_not_honored', str(ctx.exception))
 
+    def test_recorded_tier_split_keeps_issue_tier_on_the_admission(self):
+        # Issue #561: a mentored heavy Worker is admitted at standard while the
+        # ledger still records the issue's own heavy dispatch tier.
+        self.quota['taskTier'] = 'standard'
+        admission = self.rpc.refill_candidate(
+            self.args(), self.params(), self.transport,
+            task_tier_decision={'tier': 'standard', 'source': 'default'},
+            recorded_task_tier_decision={'tier': 'heavy', 'source': 'label'})
+        _, params = self.seen[0]
+        self.assertEqual(params['taskTier'], 'standard')
+        self.assertEqual(admission['taskTier']['tier'], 'heavy')
+        self.assertEqual(admission['taskTier']['source'], 'label')
+        self.assertEqual(admission['admissionTaskTier']['tier'], 'standard')
+
     def test_invalid_tier_refuses_before_rpc(self):
         with self.assertRaises(self.rpc.RpcError):
             self.rpc.refill_candidate(

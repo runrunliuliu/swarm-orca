@@ -389,13 +389,16 @@ def _pool_snapshot_of(decision, pool_id):
 
 
 def refill_candidate(args, params, transport, candidate=None, task_tier_decision=None,
-                     pool_constraint=None):
+                     pool_constraint=None, recorded_task_tier_decision=None):
     """Bind this mutation to the host's verified selection, never change the agent.
 
     ``task_tier_decision`` (issue #260) is the resolved dispatch tier from
     ``task_tier.resolve_tier``: its ``tier`` travels as the recommend call's
     ``taskTier`` so the host ranking sees the real task weight, and the whole
     decision — tier plus where it came from — is recorded on the admission.
+    ``recorded_task_tier_decision`` (issue #561) lets a mentored Worker be
+    ranked one tier below the issue while the ledger still records the
+    issue's own dispatch tier.
 
     With ``candidate`` (AE-15 explicit Profile/Model) the same mutation id goes
     out together with ``autoEvolveCandidate``; the host must echo the identical
@@ -457,7 +460,9 @@ def refill_candidate(args, params, transport, candidate=None, task_tier_decision
         # The host echoes the tier it ranked under; a mismatch means the
         # request was not honored and must not be recorded as if it were.
         require(decision.get('taskTier') == tier, 'task_tier_not_honored')
-        result['taskTier'] = dict(task_tier_decision)
+        result['taskTier'] = dict(recorded_task_tier_decision or task_tier_decision)
+        if recorded_task_tier_decision is not None:
+            result['admissionTaskTier'] = dict(task_tier_decision)
     return result
 
 
@@ -620,6 +625,8 @@ def _send_create(args, params, transport, admission, *, baseline=None):
             'recommendation': admission['candidate'] if admission else None,
             'explicitCandidate': bool(admission and admission.get('explicit')),
             'taskTier': admission.get('taskTier') if admission else None,
+            'admissionTaskTier': (admission.get('admissionTaskTier')
+                                  if admission else None),
             'quotaOpening': admission['snapshot'] if admission else None,
             **launch_metadata},
             archive_dir=archive_dir)
@@ -637,6 +644,8 @@ def _send_create(args, params, transport, admission, *, baseline=None):
         intent['recommendation'] = admission['candidate']
         if admission.get('taskTier'):
             intent['taskTier'] = admission['taskTier']
+        if admission.get('admissionTaskTier'):
+            intent['admissionTaskTier'] = admission['admissionTaskTier']
     # The intent is the durable "about to send" marker, so it is written before the
     # Starting event and the send; a duplicate re-entry still fails on this file.
     record_exclusive(path, intent)
