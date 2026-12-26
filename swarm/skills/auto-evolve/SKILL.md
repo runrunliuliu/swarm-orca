@@ -313,7 +313,23 @@ model/status 证据未落盘，脚本在独立 `--identity-timeout` 窗口内轮
   [--execute]`。它永不阻断建单：分类信息不足、verdict 缺失/解析失败都返回 `ok` 与
   `status`（`insufficient`/`unclassified`/`classifier_error`/`planned`/`classified`/`verify_failed`），
   由调用方记录原因并可用 `backfill` 补标重试；只有传输层失败才抛错。已有唯一有效
-  `task-tier:*` 标签时返回 `unchanged`，不覆盖。
+  `task-tier:*` 标签时返回 `unchanged`，不覆盖。Agent 通过 `github.createIssue` 建单时
+  应直接在 `labels` 里带上唯一有效的 `task-tier:<light|standard|heavy>`（判不出按
+  `standard`），不依赖事后补标（issue #555，仓库根 `AGENTS.md` 同一约定）。
+- **judge 提示回写（无人值守兜底）**：`authorization.json` 可带显式布尔
+  `autoLabelTaskTier`（缺省/`false` 关闭；非 bool 值在 `collect_snapshot`
+  首个 RPC 前 fail-closed 报 `authorization_auto_label_task_tier_invalid`——
+  注意 tick 轮次可能先跑对账，该检查位于 collect 阶段）。开启后，`auto_evolve_tick.py`
+  在每轮 collect 之后、对快照中无有效 `task-tier:*` 标签且 `goalJudgement.taskTier`
+  为有效档位的 issue，经 `task_tier.py backfill_tier`——与 `apply_labels` 同一条
+  `github.updateIssue` 写路径——补打并读回校验。守卫与写入共用同一次
+  `github.workItem` 活读：任何有效档标签（含冲突组合）一律 `unchanged`，绝不覆盖
+  人工分类；每轮上限 `TASK_TIER_LABEL_BACKFILL_LIMIT`（10）条。`--execute` 另有
+  写时授权闸（活授权缺失/身份不符/runtime 不符/已过期即整体跳过，且每次
+  `github.updateIssue` 前按活授权与 `expiresAt` 复核，过期即中止剩余写入）；
+  `--dry-run` 只记 `planned` 预览、`--reconcile-only` 与 `plan.py` 预览零写。
+  逐条结果与失败汇总在报告 `taskTierLabelBackfill`，单条失败不阻断本轮派发与对账
+  （issue #555）。
 - `rpc.py` 也接受 `--task-tier`/`--task-tier-source`（仅 `worktree.create` 且走准入路径；
   裸 create 无推荐可挂，带 tier 会按 `task_tier_requires_admission` 拒绝）。
 

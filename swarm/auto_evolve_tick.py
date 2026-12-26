@@ -68,6 +68,10 @@ MENTORED_BOOTSTRAP_PROMPT = (
 # Settled scheduler states whose mentored pair still owes a Mentor recycle.
 MENTOR_RECYCLE_STATES = frozenset({'ReadyForReview', 'Failed'})
 
+# Issue #555: per-tick cap on judge-hint ``task-tier:*`` label writes, so one
+# round can never fan out into unbounded GitHub writes.
+TASK_TIER_LABEL_BACKFILL_LIMIT = 10
+
 
 def blocking_stops(stops, request):
     result = []
@@ -514,6 +518,9 @@ class Round:
             self.store = None
         mode = 'reconcile-only' if self.reconcile_only else ('execute' if self.execute else 'dry-run')
         self.report = {'mode': mode, 'reconciliation': []}
+        # Set by collect(); a scheduler early-return (e.g. runtime mismatch)
+        # never reaches it, and post-round readers must tolerate that.
+        self.snapshot = None
 
     def read(self, method, params):
         response = self.transport(self.args.metadata, self.args.runtime_id, method, params,
@@ -1411,6 +1418,128 @@ class Round:
         self.report.update(snapshotPath=str(path), plan=preview)
         return self.snapshot
 
+    # ------------------------------------------- task-tier label backfill (#555)
+
+    def _task_tier_label_backfill_enabled(self):
+        authorization = (self.snapshot or {}).get('authorization')
+        return isinstance(authorization, dict) \
+            and authorization.get('autoLabelTaskTier') is True
+
+    def _task_tier_label_candidates(self):
+        """(number, tier) pairs the judge tiered and no valid label covers.
+
+        ``task_tier.judge_tier`` whitelists the ``goalJudgement.taskTier``
+        side output, so only a contract-valid hint ever reaches the write
+        path. Any valid ``task-tier:*`` label in the snapshot — even a
+        conflicting set — excludes the issue: the backfill fills gaps, it
+        never arbitrates an existing classification.
+        """
+        candidates = []
+        for issue in (self.snapshot or {}).get('issues') or []:
+            if not isinstance(issue, dict):
+                continue
+            number = issue.get('number')
+            if type(number) is not int or number <= 0:
+                continue
+            hint = task_tier.judge_tier(issue)
+            if hint is None:
+                continue
+            valid, _invalid = task_tier.tier_labels(issue.get('labels') or [])
+            if valid:
+                continue
+            candidates.append((number, hint[0]))
+        return candidates
+
+    def _task_tier_label_gate(self):
+        """Live authorization proof required before any label write.
+
+        The scheduler validates the same facts inside ``_round``, but the
+        backfill runs after it returns — re-check at write time so an expired
+        or mismatched authorization can never authorize a GitHub write.
+        """
+        auth = self.store.authorization() if self.store is not None else None
+        snapshot_auth = (self.snapshot or {}).get('authorization') or {}
+        if not isinstance(auth, dict):
+            return 'authorization_missing'
+        if auth.get('repo') != snapshot_auth.get('repo') \
+                or auth.get('providerIdentity') != snapshot_auth.get('providerIdentity'):
+            return 'authorization_identity_mismatch'
+        if auth.get('runtimeId') != self.args.runtime_id:
+            return 'runtime_identity_mismatch'
+        if type(auth.get('deadlineAt')) is not int \
+                or self.clock() >= auth['deadlineAt']:
+            return 'authorization_expired'
+        return None
+
+    def _task_tier_label_write_guard(self):
+        """Per-write revalidation run inside ``backfill_tier``.
+
+        A batch of up to ``TASK_TIER_LABEL_BACKFILL_LIMIT`` writes can span
+        many slow live reads, so authorization is re-checked — live store
+        row plus the plan authorization's own ``expiresAt`` — immediately
+        before every ``github.updateIssue``, not once per tick.
+        """
+        reason = self._task_tier_label_gate()
+        if reason is not None:
+            return reason
+        expires_at = ((self.snapshot or {}).get('authorization') or {}) \
+            .get('expiresAt')
+        if expires_at is not None:
+            if type(expires_at) is not int:
+                return 'authorization_expires_at_invalid'
+            if self.clock() >= expires_at:
+                return 'authorization_expired'
+        return None
+
+    def _backfill_task_tier_labels(self):
+        """Opt-in ``goals.judge`` taskTier → ``task-tier:*`` label write.
+
+        ``--dry-run`` records preview entries through the same read path and
+        never writes; ``--execute`` writes through ``task_tier.backfill_tier``
+        — the single label write path — behind the authorization gate above.
+        Every per-issue outcome, including failures, lands in
+        ``report['taskTierLabelBackfill']`` and never blocks the tick.
+        """
+        if not self._task_tier_label_backfill_enabled():
+            return
+        candidates = self._task_tier_label_candidates()
+        repo = ((self.snapshot or {}).get('authorization') or {}).get('repo')
+        summary = {'mode': 'execute' if self.execute else 'preview',
+                   'limit': TASK_TIER_LABEL_BACKFILL_LIMIT,
+                   'candidates': len(candidates), 'results': []}
+        if self.execute:
+            reason = self._task_tier_label_gate()
+            if reason is not None:
+                summary['skipped'] = reason
+                self.report['taskTierLabelBackfill'] = summary
+                return
+        for number, tier in candidates[:TASK_TIER_LABEL_BACKFILL_LIMIT]:
+            label_args = Namespace(repo=repo, issue=number, tier=tier,
+                                   metadata=self.args.metadata,
+                                   runtime_id=self.args.runtime_id,
+                                   timeout=self.args.timeout,
+                                   execute=self.execute)
+            try:
+                outcome = task_tier.backfill_tier(
+                    label_args, self.transport, tier=tier, execute=self.execute,
+                    write_guard=(self._task_tier_label_write_guard
+                                 if self.execute else None))
+            except Exception as error:
+                # A label failure is evidence for this round, never a reason
+                # to fail dispatch or reconciliation (issue #555).
+                outcome = {'ok': False, 'issue': number, 'tier': tier,
+                           'status': 'error',
+                           'reason': getattr(error, 'code', None)
+                           or type(error).__name__}
+            summary['results'].append(outcome)
+            if outcome.get('status') == 'skipped' and outcome.get('reason'):
+                # Authorization lapsed mid-batch: record and stop remaining
+                # writes rather than continuing on a stale proof.
+                summary['stopped'] = outcome['reason']
+                break
+        summary['capped'] = len(candidates) > TASK_TIER_LABEL_BACKFILL_LIMIT
+        self.report['taskTierLabelBackfill'] = summary
+
     def prepare(self, request, auth, recommended):
         scheduler.require(not self.snapshot['schedulerOccupancyBlocked'], 'active_claim_held')
         constraint = self.snapshot['authorization'].get('parallelConstraint')
@@ -2137,10 +2266,17 @@ class Round:
                                      reconciliation=self.report['reconciliation'])
             status = self.store.status()
             self.report.update(result=result, stops=status['stops'], occupancy=status['occupancy'])
+            # Issue #555: the scheduler has already validated authorization and
+            # run its decision; judge-hint label writes are a post-round,
+            # failure-isolated side path behind their own live gate.
+            self._backfill_task_tier_labels()
         else:
             self.reconcile()
             self.collect()
             self.report['held'] = self.held
+            # Dry-run preview of the same opt-in backfill: read-only planned
+            # entries, never a GitHub write.
+            self._backfill_task_tier_labels()
         return self.report
 
 
