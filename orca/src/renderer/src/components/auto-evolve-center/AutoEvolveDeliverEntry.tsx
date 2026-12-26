@@ -22,7 +22,7 @@ import { translate } from '@/i18n/i18n'
 import { useAllWorktrees, useRepoById, useWorktreeById } from '@/store/selectors'
 import { useAppStore } from '@/store'
 import { useWorktreeAgentRows } from '@/components/sidebar/useWorktreeAgentRows'
-import { useMentoredPairs } from '@/lib/mentor-pair-state'
+import { activeMentoredPairMentorHandle, useMentoredPairs } from '@/lib/mentor-pair-state'
 import {
   resolveWorktreeBranchLabel,
   resolveWorktreeDisplayName
@@ -78,7 +78,7 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
   // pane must not count as the workspace's single writer.
   const mentoredPairs = useMentoredPairs()
   const mentorTerminalHandles = React.useMemo(() => {
-    const handle = mentoredPairs.get(worktreeId)?.mentorHandle
+    const handle = activeMentoredPairMentorHandle(mentoredPairs.get(worktreeId))
     return handle != null ? new Set([handle]) : undefined
   }, [mentoredPairs, worktreeId])
   const workspaceStatuses = useAppStore((state) => state.workspaceStatuses)

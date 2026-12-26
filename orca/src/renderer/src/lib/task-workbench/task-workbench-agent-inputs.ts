@@ -1,7 +1,10 @@
 import { isAgentJournalTurnOutcome } from '../../../../shared/agent-turn-outcome'
 import type { AgentStatusEntry } from '../../../../shared/agent-status-types'
 import type { DashboardCard } from '../../../../shared/dashboard-snapshot'
-import type { MentoredPairRecord } from '@/lib/mentor-pair-state'
+import {
+  activeMentoredPairMentorHandle,
+  type MentoredPairRecord
+} from '@/lib/mentor-pair-state'
 import type { AgentTokenView } from '@/components/task-workbench/task-workbench-view'
 import type { JoinAgentInput } from './task-workbench-selector-types'
 
@@ -26,7 +29,7 @@ export function buildTaskWorkbenchAgentInputs(args: {
 }): Record<string, JoinAgentInput[]> {
   const agentsByWorktree: Record<string, JoinAgentInput[]> = {}
   for (const worktreeId of args.worktreeIds) {
-    const mentorHandle = args.mentoredPairs.get(worktreeId)?.mentorHandle
+    const mentorHandle = activeMentoredPairMentorHandle(args.mentoredPairs.get(worktreeId))
     agentsByWorktree[worktreeId] = (args.cardsByWorktree.get(worktreeId) ?? []).map((card) => {
       const entry = args.agentStatusByPaneKey[card.paneKey]
       const verdict = entry?.mainAgent?.outcome

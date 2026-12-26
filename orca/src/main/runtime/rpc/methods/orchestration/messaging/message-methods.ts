@@ -144,6 +144,28 @@ export const ORCHESTRATION_MESSAGE_METHODS = [
     params: InboxParams,
     handler: (params, { runtime }) => {
       const db = runtime.getOrchestrationDb()
+      if (params.run !== undefined) {
+        if (params.pending) {
+          throw new Error('Run inbox history cannot be combined with --pending.')
+        }
+        const runId = params.run.trim()
+        if (!runId) {
+          throw new Error('Run inbox history requires a non-empty --run id.')
+        }
+        const limit = params.limit ?? 200
+        if (!Number.isSafeInteger(limit) || limit <= 0) {
+          throw new Error('Run inbox limit must be a positive safe integer.')
+        }
+        const terminal = params.terminal
+          ? resolveOrchestrationParty(params.terminal, db).address
+          : undefined
+        const messages = db.getMessagesForRun(runId, limit, terminal)
+        return {
+          messages,
+          count: messages.length,
+          filter: { mode: 'run', runId, ...(terminal ? { terminal } : {}) }
+        }
+      }
       if (params.pending) {
         if (!params.terminal) {
           throw new Error('Pending inbox requires an explicit --terminal recipient.')

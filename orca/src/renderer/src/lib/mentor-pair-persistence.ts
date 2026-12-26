@@ -18,7 +18,12 @@ const savedPairSchema = z
     mentor: savedTerminalSchema,
     workerAgent: z.custom<TuiAgent>(isTuiAgent),
     mentorAgent: z.custom<TuiAgent>(isTuiAgent),
+    mentorModel: z.string().min(1).nullable().optional(),
     layout: z.enum(['split', 'tabs']),
+    status: z.enum(['active', 'released']).optional(),
+    releasedAt: z.number().int().nonnegative().nullable().optional(),
+    lastTurnCount: z.number().int().nonnegative().nullable().optional(),
+    barDismissed: z.boolean().optional(),
     createdAt: z.number().int().nonnegative()
   })
   .refine(({ worker, mentor }) => worker.handle !== mentor.handle && worker.ptyId !== mentor.ptyId)
@@ -58,6 +63,20 @@ export function saveMentoredPair(pair: SavedMentoredPair): void {
   }
   const others = readSavedMentoredPairs().filter((saved) => saved.worktreeId !== pair.worktreeId)
   writeSavedMentoredPairs([...others, parsed.data])
+}
+
+export function updateSavedMentoredPair(
+  worktreeId: string,
+  patch: Partial<
+    Pick<SavedMentoredPair, 'status' | 'releasedAt' | 'lastTurnCount' | 'barDismissed'>
+  >
+): void {
+  const pairs = readSavedMentoredPairs()
+  const existing = pairs.find((pair) => pair.worktreeId === worktreeId)
+  if (!existing) {
+    return
+  }
+  saveMentoredPair({ ...existing, ...patch })
 }
 
 export function forgetSavedMentoredPairs(worktreeIds: readonly string[]): void {

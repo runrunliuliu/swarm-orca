@@ -226,7 +226,11 @@ describe('launchMentoredPairAfterCreate', () => {
         },
         workerAgent: 'pi',
         mentorAgent: 'claude',
+        mentorModel: null,
         layout: 'split',
+        status: 'active',
+        releasedAt: null,
+        barDismissed: false,
         createdAt: expect.any(Number)
       }
     ])

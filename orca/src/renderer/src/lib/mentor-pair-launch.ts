@@ -1,9 +1,10 @@
 import { useAppStore } from '@/store'
+import { callRuntimeRpc } from '@/runtime/runtime-rpc-client'
 import { toHostSessionTabId } from '@/runtime/web-terminal-surface-id'
 import { launchAgentInNewTab } from '@/lib/launch-agent-in-new-tab'
 import { deliverSubmittedLaunchPromptWhenReady } from '@/lib/swarm-launch-prompt-delivery'
 import { reportAgentPromptDeliveryFailure } from '@/lib/agent-prompt-delivery-failure'
-import { buildMentoredLaunchPrompt } from '@/lib/mentor-launch-prompt'
+import { buildMentoredLaunchPrompt, buildMentoredReenablePrompt } from '@/lib/mentor-launch-prompt'
 import {
   getMentoredPair,
   patchMentoredPair,
@@ -28,6 +29,34 @@ import {
 
 // Re-exported so existing callers (mentor-pair-lifecycle) keep one import site.
 export { runtimeTargetForWorktree }
+
+export async function notifyWorkerMentoredReenabled(
+  record: MentoredPairRecord,
+  runId: string,
+  workerHandle: string,
+  mentorHandle: string,
+  action: 'reenable' | 'retry' = 'reenable'
+): Promise<void> {
+  try {
+    const target =
+      record.runtimeTarget ?? runtimeTargetForWorktree(useAppStore.getState(), record.worktreeId)
+    await callRuntimeRpc(
+      target,
+      'orchestration.send',
+      {
+        to: workerHandle,
+        from: mentorHandle,
+        type: 'status',
+        subject: 'Mentor re-enabled',
+        body: `A read-only Mentor was re-enabled on this workspace (Run ${runId}, Mentor handle ${mentorHandle}). Resume Mentor-mode checkpoints using this new Run and handle.`,
+        run: runId
+      },
+      { timeoutMs: 10_000 }
+    )
+  } catch {
+    trackMentoredPair(record, action, 'active', 'worker-notification')
+  }
+}
 
 /**
  * Last-resort convergence (issue #502): an escaped exception must never leave
@@ -75,15 +104,25 @@ async function ensureMentorPaneAndWorkerPrompt(
     }
   }
 
-  const mentorPrompt = buildMentoredLaunchPrompt({
-    role: 'mentor',
-    runId,
-    peerHandle: record.workerHandle ?? '',
-    issueUrl: retry.issueUrl,
-    repoPath: retry.repoPath,
-    baseRef: retry.baseRef,
-    note: retry.note
-  })
+  const mentorPrompt = retry.reenable
+    ? buildMentoredReenablePrompt({
+        runId,
+        peerHandle: record.workerHandle ?? '',
+        previousRunId: retry.previousRunId ?? null,
+        issueUrl: retry.issueUrl,
+        repoPath: retry.repoPath,
+        baseRef: retry.baseRef,
+        note: retry.note
+      })
+    : buildMentoredLaunchPrompt({
+        role: 'mentor',
+        runId,
+        peerHandle: record.workerHandle ?? '',
+        issueUrl: retry.issueUrl,
+        repoPath: retry.repoPath,
+        baseRef: retry.baseRef,
+        note: retry.note
+      })
 
   // Why a forced verdict: the pair contract is two TUI terminals, but the
   // user's chat-by-default settings would otherwise open the Mentor as a
@@ -168,7 +207,12 @@ async function ensureMentorPaneAndWorkerPrompt(
     fail('mentor-terminal')
     return
   }
-  patchMentoredPair(worktreeId, { mentorHandle: mentorTerminal.handle })
+  const mentorIdentity = mentoredTerminalIdentity(mentorTerminal, mentorTerminal.ptyId)
+  patchMentoredPair(worktreeId, {
+    mentorHandle: mentorTerminal.handle,
+    mentorPtyId: mentorTerminal.ptyId,
+    mentorIdentity
+  })
 
   // The Worker would block on checkpoints if the Mentor did not receive its prompt.
   if (mentorDeliveryResult) {
@@ -221,18 +265,33 @@ async function ensureMentorPaneAndWorkerPrompt(
       runtimeEnvironmentId: target.kind === 'environment' ? target.environmentId : null,
       runId,
       worker: current.workerIdentity,
-      mentor: mentoredTerminalIdentity(mentorTerminal, mentorTerminal.ptyId),
+      mentor: mentorIdentity,
       workerAgent: record.workerAgent,
       mentorAgent: record.mentorAgent,
+      mentorModel: record.mentorModel ?? null,
       layout: record.layout,
+      status: 'active',
+      releasedAt: null,
+      barDismissed: false,
       createdAt: record.createdAt
     })
   }
-  patchMentoredPair(worktreeId, {
+  const active = patchMentoredPair(worktreeId, {
     status: 'active',
     failure: undefined,
+    releasedAt: null,
+    barDismissed: false,
     workerPromptDelivered: true
   })
+  if (active && retry.reenable && active.workerHandle) {
+    await notifyWorkerMentoredReenabled(
+      active,
+      runId,
+      active.workerHandle,
+      mentorTerminal.handle,
+      'retry'
+    )
+  }
   trackMentoredPair(
     record,
     action,

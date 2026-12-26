@@ -73,7 +73,9 @@ export const InboxParams = z.object({
   limit: OptionalFiniteNumber,
   pending: OptionalBoolean,
   // Why: filters the inbox to a handle so inbox and check --all give agreeing results (design doc §3.3).
-  terminal: OptionalString
+  terminal: OptionalString,
+  // Why: read-only Run history survives runUnbind (when check returns consumer_fenced) without consuming unread state.
+  run: OptionalString
 })
 
 export const TaskCreateParams = z.object({

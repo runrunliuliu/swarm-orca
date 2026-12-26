@@ -4,16 +4,51 @@ const {
   mockCallRuntimeRpc,
   mockCloseTerminalTab,
   mockDeliverSubmittedLaunchPromptWhenReady,
-  mockRetryMentoredPairLaunch
-} = vi.hoisted(() => ({
-  mockCallRuntimeRpc: vi.fn(),
-  mockCloseTerminalTab: vi.fn(),
-  mockDeliverSubmittedLaunchPromptWhenReady: vi.fn(),
-  mockRetryMentoredPairLaunch: vi.fn()
-}))
+  mockRetryMentoredPairLaunch,
+  mockSuppressPtyExit,
+  mockConsumeSuppressedPtyExit,
+  mockMoveUnifiedTabToGroup,
+  mockSetTabCustomTitle,
+  storeState
+} = vi.hoisted(() => {
+  const mockSuppressPtyExit = vi.fn()
+  const mockConsumeSuppressedPtyExit = vi.fn()
+  const mockMoveUnifiedTabToGroup = vi.fn()
+  const mockSetTabCustomTitle = vi.fn()
+  const storeState: {
+    tabsByWorktree: Record<string, { id: string; ptyId?: string | null }[]>
+    ptyIdsByTabId: Record<string, string[]>
+    unifiedTabsByWorktree: Record<string, { id: string; entityId?: string; groupId: string }[]>
+    groupsByWorktree: Record<string, { id: string }[]>
+    suppressPtyExit: typeof mockSuppressPtyExit
+    consumeSuppressedPtyExit: typeof mockConsumeSuppressedPtyExit
+    moveUnifiedTabToGroup: typeof mockMoveUnifiedTabToGroup
+    setTabCustomTitle: typeof mockSetTabCustomTitle
+  } = {
+    tabsByWorktree: {},
+    ptyIdsByTabId: {},
+    unifiedTabsByWorktree: {},
+    groupsByWorktree: {},
+    suppressPtyExit: mockSuppressPtyExit,
+    consumeSuppressedPtyExit: mockConsumeSuppressedPtyExit,
+    moveUnifiedTabToGroup: mockMoveUnifiedTabToGroup,
+    setTabCustomTitle: mockSetTabCustomTitle
+  }
+  return {
+    mockCallRuntimeRpc: vi.fn(),
+    mockCloseTerminalTab: vi.fn(),
+    mockDeliverSubmittedLaunchPromptWhenReady: vi.fn(),
+    mockRetryMentoredPairLaunch: vi.fn(),
+    mockSuppressPtyExit,
+    mockConsumeSuppressedPtyExit,
+    mockMoveUnifiedTabToGroup,
+    mockSetTabCustomTitle,
+    storeState
+  }
+})
 
 vi.mock('@/store', () => ({
-  useAppStore: { getState: () => ({}) }
+  useAppStore: { getState: () => storeState }
 }))
 
 vi.mock('@/runtime/runtime-rpc-client', () => ({
@@ -47,13 +82,35 @@ import {
 
 const WORKTREE_ID = 'wt-1'
 const track = vi.fn()
+const mockPtyKill = vi.fn()
 const lifecycleEvent = {
   layout: 'split',
   worker_agent_kind: 'pi',
   mentor_agent_kind: 'claude-code'
 }
 
-beforeEach(() => vi.stubGlobal('window', { api: { telemetryTrack: track } }))
+beforeEach(() => {
+  mockPtyKill.mockReset().mockResolvedValue(undefined)
+  vi.stubGlobal('window', {
+    api: { telemetryTrack: track, pty: { kill: mockPtyKill } }
+  })
+  storeState.tabsByWorktree = {
+    [WORKTREE_ID]: [
+      { id: 'worker-tab', ptyId: 'pty_worker' },
+      { id: 'mentor-tab', ptyId: 'pty_mentor' }
+    ]
+  }
+  storeState.ptyIdsByTabId = { 'mentor-tab': ['pty_mentor'] }
+  storeState.unifiedTabsByWorktree = {
+    [WORKTREE_ID]: [
+      { id: 'worker-tab', entityId: 'worker-tab', groupId: 'group-left' },
+      { id: 'mentor-tab', entityId: 'mentor-tab', groupId: 'group-right' }
+    ]
+  }
+  storeState.groupsByWorktree = {
+    [WORKTREE_ID]: [{ id: 'group-left' }, { id: 'group-right' }]
+  }
+})
 afterEach(() => vi.unstubAllGlobals())
 
 function pairRecord(overrides: Partial<MentoredPairRecord> = {}): MentoredPairRecord {
@@ -110,14 +167,16 @@ describe('releaseMentoredMentor', () => {
     closeOutcome('closed')
   })
 
-  it('a cancelled close keeps the record and never unbinds the Run', async () => {
-    upsertMentoredPair(pairRecord())
-    closeOutcome('cancel')
+  it('a failed local PTY stop keeps the record active and never unbinds the Run', async () => {
+    upsertMentoredPair(pairRecord({ mentorPtyId: 'pty_mentor' }))
+    mockPtyKill.mockRejectedValueOnce(new Error('kill failed'))
 
     const result = await releaseMentoredMentor(WORKTREE_ID)
 
     expect(result).toEqual({ ok: false, reason: 'close-failed' })
-    expect(getMentoredPair(WORKTREE_ID)).toBeDefined()
+    expect(mockSuppressPtyExit).toHaveBeenCalledWith('pty_mentor')
+    expect(mockConsumeSuppressedPtyExit).toHaveBeenCalledWith('pty_mentor')
+    expect(getMentoredPair(WORKTREE_ID)?.status).toBe('active')
     // The Worker must not be told the Mentor left while its pane is still up.
     expect(mockCallRuntimeRpc).not.toHaveBeenCalledWith(
       expect.anything(),
@@ -133,16 +192,25 @@ describe('releaseMentoredMentor', () => {
     )
   })
 
-  it('closes the surface, notifies the bound Worker, unbinds the Run by id, then drops the record', async () => {
-    upsertMentoredPair(pairRecord())
+  it('stops local Mentor PTY with keepHistory, merges split into Worker group, unbinds Run, and keeps released record', async () => {
+    upsertMentoredPair(pairRecord({ mentorPtyId: 'pty_mentor' }))
+    mockCallRuntimeRpc.mockImplementation((_target: unknown, method: string) =>
+      method === 'orchestration.inbox' ? Promise.resolve({ count: 5 }) : Promise.resolve({})
+    )
 
     const result = await releaseMentoredMentor(WORKTREE_ID)
 
     expect(result).toEqual({ ok: true })
-    expect(mockCloseTerminalTab).toHaveBeenCalledWith(
-      'mentor-tab',
-      expect.objectContaining({ force: true, reason: 'user' })
-    )
+    expect(mockCloseTerminalTab).not.toHaveBeenCalled()
+    expect(mockSuppressPtyExit).toHaveBeenCalledWith('pty_mentor')
+    expect(mockPtyKill).toHaveBeenCalledWith('pty_mentor', { keepHistory: true })
+    expect(mockMoveUnifiedTabToGroup).toHaveBeenCalledWith('mentor-tab', 'group-left', {
+      activate: false,
+      recordInteraction: false
+    })
+    expect(mockSetTabCustomTitle).toHaveBeenCalledWith('mentor-tab', 'Mentor (stopped)', {
+      recordInteraction: false
+    })
     expect(mockCallRuntimeRpc).toHaveBeenCalledWith(
       { kind: 'local' },
       'orchestration.send',
@@ -157,14 +225,48 @@ describe('releaseMentoredMentor', () => {
     )
     expect(mockCallRuntimeRpc.mock.calls.map((call) => call[1])).toEqual([
       'orchestration.send',
-      'orchestration.runUnbind'
+      'orchestration.runUnbind',
+      'orchestration.inbox'
     ])
-    expect(getMentoredPair(WORKTREE_ID)).toBeUndefined()
+    const released = getMentoredPair(WORKTREE_ID)
+    expect(released?.status).toBe('released')
+    expect(released?.lastTurnCount).toBe(5)
+    expect(released?.releasedAt).toEqual(expect.any(Number))
+    expect(released?.barDismissed).toBe(false)
     expect(track).toHaveBeenLastCalledWith('mentored_pair_lifecycle', {
       ...lifecycleEvent,
       action: 'release',
       status: 'released'
     })
+  })
+
+  it('keeps Mentor tab in Worker group for tabs layout even when another split group exists', async () => {
+    storeState.unifiedTabsByWorktree[WORKTREE_ID] = [
+      { id: 'worker-tab', entityId: 'worker-tab', groupId: 'group-left' },
+      { id: 'mentor-tab', entityId: 'mentor-tab', groupId: 'group-left' }
+    ]
+    storeState.groupsByWorktree[WORKTREE_ID] = [{ id: 'group-left' }, { id: 'group-other' }]
+    upsertMentoredPair(pairRecord({ layout: 'tabs', mentorPtyId: 'pty_mentor' }))
+    mockCallRuntimeRpc.mockImplementation((_target: unknown, method: string, params: unknown) => {
+      if (method === 'orchestration.inbox') {
+        expect(params).toEqual({ run: 'run_1', terminal: 'run:run_1', limit: 200 })
+        return Promise.resolve({
+          count: 3,
+          messages: [
+            { id: 'm1', run_id: 'run_1', subject: 'Re: plan-gate', sequence: 1 },
+            { id: 'm2', run_id: 'run_1', subject: 'Re: review-gate', sequence: 2 },
+            { id: 'm3', run_id: 'run_1', subject: 'Mentor released', sequence: 3 }
+          ]
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    const result = await releaseMentoredMentor(WORKTREE_ID)
+
+    expect(result).toEqual({ ok: true })
+    expect(mockMoveUnifiedTabToGroup).not.toHaveBeenCalled()
+    expect(getMentoredPair(WORKTREE_ID)?.lastTurnCount).toBe(2)
   })
 
   it('refuses to release a pair whose launch is still in flight', async () => {
@@ -175,11 +277,12 @@ describe('releaseMentoredMentor', () => {
     expect(result).toEqual({ ok: false, reason: 'launching' })
     expect(getMentoredPair(WORKTREE_ID)).toBeDefined()
     expect(mockCloseTerminalTab).not.toHaveBeenCalled()
+    expect(mockPtyKill).not.toHaveBeenCalled()
     expect(mockCallRuntimeRpc).not.toHaveBeenCalled()
   })
 
-  it('a failed unbind keeps the record so the release can be retried', async () => {
-    upsertMentoredPair(pairRecord())
+  it('a failed unbind keeps the record so the release can be retried without stopping PTY twice', async () => {
+    upsertMentoredPair(pairRecord({ mentorPtyId: 'pty_mentor' }))
     mockCallRuntimeRpc.mockImplementation((_target: unknown, method: string) => {
       if (method === 'orchestration.runUnbind') {
         return Promise.reject(new Error('refused'))
@@ -190,7 +293,7 @@ describe('releaseMentoredMentor', () => {
     const result = await releaseMentoredMentor(WORKTREE_ID)
 
     expect(result).toEqual({ ok: false, reason: 'unbind-failed' })
-    expect(getMentoredPair(WORKTREE_ID)).toBeDefined()
+    expect(getMentoredPair(WORKTREE_ID)?.status).toBe('active')
     expect(track).toHaveBeenLastCalledWith('mentored_pair_lifecycle', {
       ...lifecycleEvent,
       action: 'release',
@@ -198,14 +301,16 @@ describe('releaseMentoredMentor', () => {
       failure: 'unbind-failed'
     })
 
-    mockCallRuntimeRpc.mockResolvedValue({})
+    mockCallRuntimeRpc.mockResolvedValue({ count: 3 })
     await expect(releaseMentoredMentor(WORKTREE_ID)).resolves.toEqual({ ok: true })
-    expect(mockCloseTerminalTab).toHaveBeenCalledOnce()
+    expect(mockPtyKill).toHaveBeenCalledOnce()
     expect(mockCallRuntimeRpc.mock.calls.map((call) => call[1])).toEqual([
       'orchestration.send',
       'orchestration.runUnbind',
-      'orchestration.runUnbind'
+      'orchestration.runUnbind',
+      'orchestration.inbox'
     ])
+    expect(getMentoredPair(WORKTREE_ID)?.status).toBe('released')
   })
 
   it('is a no-op for a worktree with no live pair', async () => {
