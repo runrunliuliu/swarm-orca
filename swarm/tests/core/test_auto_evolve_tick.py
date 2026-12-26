@@ -2853,6 +2853,9 @@ class MentoredTickTests(TickTests):
         self.close_ok = True
         self.unbind_ok = True
         self.pair_calls = []
+        self.bootstrap_idle = False
+        self.worker_formal_sent = False
+        self.worker_trace = []
 
     def enable_mentored(self):
         """Opt the authorization and quota snapshot into the mentored pair."""
@@ -2898,6 +2901,9 @@ class MentoredTickTests(TickTests):
             self.pair_calls.append(('send', params))
             accepted = (params['terminal'] == self.MENTOR and self.mentor_send_ok) \
                 or (params['terminal'] != self.MENTOR and self.worker_send_ok)
+            if params['terminal'] != self.MENTOR and accepted:
+                self.worker_formal_sent = True
+                self.worker_trace.append('formal-send')
             return {'ok': True, 'result': {'send': {
                 'handle': params['terminal'], 'accepted': accepted}}}
         if method == 'terminal.agentStatus' and params.get('terminal') == self.MENTOR:
@@ -2905,6 +2911,15 @@ class MentoredTickTests(TickTests):
             return {'ok': True, 'result': {'agentStatus': {
                 'handle': self.MENTOR, 'isRunningAgent': True,
                 'status': self.mentor_agent_status}}}
+        if method == 'terminal.agentStatus' and self.bootstrap_idle:
+            self.calls.append(method)
+            status = self.status if self.worker_formal_sent else 'idle'
+            if params.get('terminal') != self.MENTOR:
+                self.worker_trace.append(status)
+            return {'ok': True, 'result': {'agentStatus': {
+                'handle': params.get('terminal'),
+                'isRunningAgent': self.is_running_agent,
+                'status': status}}}
         if method == 'terminal.close':
             self.calls.append(method)
             self.pair_calls.append(('close', params))
@@ -3245,6 +3260,85 @@ class MentoredTickTests(TickTests):
         recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
         self.assertTrue(recycle['closed'])
         self.assertTrue(recycle['unbound'])
+
+    def test_fast_bootstrap_ack_idle_still_pairs_and_confirms_formal_turn(self):
+        # Issue #576: a fast Worker answers the bootstrap prompt and is already
+        # idle on the first status read; delivery must be confirmed on the real
+        # Worker prompt, not the bootstrap placeholder.
+        self.startup_followup = {'deliveryId': 'd-bootstrap', 'handle': 'term',
+                                 'outcome': 'input_accepted', 'turnObserved': False}
+        self.bootstrap_idle = True
+        self.status = 'working'
+        result, _ = self.mentored_launch()
+        self.assertEqual(result['state'], 'Running')
+        self.assertEqual(self.kinds(), ['runCreate', 'mentorCreate', 'send', 'send'])
+        self.assertEqual(self.worker_trace, ['idle', 'formal-send', 'working'])
+        self.assertIn('terminal.startupFollowup', self.calls)
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'active')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Running')
+        self.assertEqual(entry['ledger']['delivery']['verdict'], 'development_started')
+
+    def test_degraded_pair_confirms_formal_turn_after_fast_bootstrap(self):
+        # Issue #576: pair failure sends the single-writer prompt; the degraded
+        # Worker is then confirmed on that formal prompt, not on the bootstrap.
+        self.run_create_ok = False
+        self.startup_followup = {'deliveryId': 'd-bootstrap', 'handle': 'term',
+                                 'outcome': 'input_accepted', 'turnObserved': False}
+        self.bootstrap_idle = True
+        self.status = 'working'
+        result, _ = self.mentored_launch()
+        self.assertEqual(result['state'], 'Running')
+        self.assertEqual(self.kinds(), ['runCreate', 'send'])
+        self.assertEqual(self.worker_trace, ['idle', 'formal-send', 'working'])
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'degraded')
+        self.assertEqual(mentor['workerPrompt'], 'degraded_single')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Running')
+        self.assertEqual(entry['ledger']['delivery']['verdict'], 'development_started')
+
+    def test_formal_prompt_without_turn_is_launch_unconfirmed_and_keeps_mentor_receipt(self):
+        # Issue #576: when the active pair's formal Worker prompt never starts
+        # a turn, the launch is Unconfirmed with no-turn-observed and the pair
+        # receipt stays on the attempt for observation/recycle.
+        self.startup_followup = {'deliveryId': 'd-bootstrap', 'handle': 'term',
+                                 'outcome': 'input_accepted', 'turnObserved': False}
+        self.bootstrap_idle = True
+        self.status = 'idle'
+        self.enable_mentored()
+        self.authorize(launch_mode='mentored')
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Unconfirmed')
+        self.assertEqual(entry['ledgerState'], 'Unconfirmed')
+        attempt = entry['ledger']
+        self.assertEqual(attempt['failure']['code'], 'launch_unconfirmed')
+        ref = tick.ledger.attempt_ref(self.creates[0][0])
+        evidence = tick.ledger.read_attempt_evidence(self.state, ref, 'delivery')
+        self.assertEqual(evidence['reason'], 'no-turn-observed')
+        worktree = self.store.attempt(attempt['attemptId'])['worktree']
+        self.assertEqual(worktree['mentor']['status'], 'active')
+        self.assertEqual((worktree['mentor']['runId'], worktree['mentor']['mentorHandle']),
+                         (self.RUN, self.MENTOR))
+        self.assertEqual(self.kinds(), ['runCreate', 'mentorCreate', 'send', 'send'])
+
+    def test_bootstrap_dead_worker_is_launch_unconfirmed_without_pair(self):
+        # Issue #576: a Worker process that never comes up keeps the original
+        # launch_unconfirmed contract and never creates a Run or Mentor.
+        self.is_running_agent = False
+        self.status = 'idle'
+        self.enable_mentored()
+        self.authorize(launch_mode='mentored')
+        self.run_tick('--execute')
+        entry = self.entry()
+        self.assertEqual(entry['schedulerState'], 'Unconfirmed')
+        self.assertEqual(entry['ledger']['failure']['code'], 'launch_unconfirmed')
+        ref = tick.ledger.attempt_ref(self.creates[0][0])
+        evidence = tick.ledger.read_attempt_evidence(self.state, ref, 'delivery')
+        self.assertEqual(evidence['reason'], 'agent-not-running')
+        self.assertEqual(self.pair_calls, [])
 
     def test_degraded_pair_settles_without_recycle_calls(self):
         self.run_create_ok = False
