@@ -1,16 +1,9 @@
 {
   "schemaVersion": 1,
-  "activitySchedule": {
-    "timeZone": "Asia/Singapore",
-    "weekdayActiveStart": "09:00",
-    "weekdayActiveEnd": "23:00",
-    "weekendWeight": 0.45,
-    "offHoursWeight": 0.2
-  },
   "pools": [
     {
       "poolId": "codex_code_plan",
-      "label": "Codex Code Plan (Monthly Resetting Window)",
+      "label": "Codex Code Plan (Resetting Window)",
       "kind": "window",
       "costTier": "subscription",
       "maxConcurrency": 3,
@@ -21,14 +14,24 @@
       },
       "admission": {
         "windows": [
-          { "windowMinutes": 300, "userReservePercent": 30, "taskBufferPercent": 15 },
-          { "windowMinutes": 10080, "userReservePercent": 30, "taskBufferPercent": 8 }
+          {
+            "windowMinutes": 300,
+            "userReservePercent": 20,
+            "taskBufferPercent": 10,
+            "inFlightTaskPercent": 5
+          },
+          {
+            "windowMinutes": 10080,
+            "userReservePercent": 20,
+            "taskBufferPercent": 10,
+            "inFlightTaskPercent": 5
+          }
         ]
       }
     },
     {
       "poolId": "antigravity_code_plan",
-      "label": "Antigravity Code Plan (Shared Google Code Assist Window)",
+      "label": "Antigravity Code Plan (Live Quota)",
       "kind": "window",
       "costTier": "subscription",
       "maxConcurrency": 2,
@@ -38,23 +41,33 @@
       },
       "admission": {
         "windows": [
-          { "windowMinutes": 300, "userReservePercent": 30, "taskBufferPercent": 15 },
-          { "windowMinutes": 10080, "userReservePercent": 30, "taskBufferPercent": 8 }
+          {
+            "windowMinutes": 300,
+            "userReservePercent": 20,
+            "taskBufferPercent": 10,
+            "inFlightTaskPercent": 5
+          },
+          {
+            "windowMinutes": 10080,
+            "userReservePercent": 20,
+            "taskBufferPercent": 10,
+            "inFlightTaskPercent": 5
+          }
         ]
       }
     },
     {
       "poolId": "devin_free_models",
-      "label": "Devin Free Models (SWE-2 / SWE-2 Flash)",
+      "label": "Devin Free Models (SWE-2)",
       "kind": "rate_limit_only",
       "costTier": "free",
       "maxConcurrency": 2,
       "defaultCooldownSec": 120,
       "softBudget": {
         "window": "monthly",
+        "maxTokens": 3000000000,
         "usageProvider": "devin",
-        "modelFilter": "swe-2-flash",
-        "maxTokens": 3000000000
+        "modelFilter": "swe-2-flash"
       },
       "admission": {
         "softBudget": {
@@ -65,7 +78,7 @@
     },
     {
       "poolId": "devin_code_plan",
-      "label": "Devin Pro Code Plan (Resetting Quota Window)",
+      "label": "Devin Code Plan (Resetting Quota Window)",
       "kind": "window",
       "costTier": "subscription",
       "maxConcurrency": 2,
@@ -73,45 +86,44 @@
       "softBudget": {
         "window": "monthly",
         "usageProvider": "devin",
-        "maxTokens": 3000000000
+        "maxTokens": 200000000
       },
       "admission": {
         "windows": [
-          { "windowMinutes": 1440, "userReservePercent": 30, "taskBufferPercent": 15 },
-          { "windowMinutes": 10080, "userReservePercent": 30, "taskBufferPercent": 8 }
+          {
+            "windowMinutes": 1440,
+            "userReservePercent": 20,
+            "taskBufferPercent": 10,
+            "inFlightTaskPercent": 5
+          },
+          {
+            "windowMinutes": 10080,
+            "userReservePercent": 20,
+            "taskBufferPercent": 10,
+            "inFlightTaskPercent": 5
+          }
         ]
       }
     },
     {
-      "poolId": "codebuddy_intl_free_ds",
-      "label": "CodeBuddy Intl Free DeepSeek (Shared Rate-Limit Pool)",
+      "poolId": "codebuddy_intl_free",
+      "label": "CodeBuddy Intl Free (Shared Rate-Limit Pool)",
       "kind": "rate_limit_only",
       "costTier": "free",
+      "maxConcurrency": 2,
+      "defaultCooldownSec": 120
+    },
+    {
+      "poolId": "codebuddy_cn",
+      "label": "CodeBuddy CN (Credits Pool)",
+      "kind": "rate_limit_only",
+      "costTier": "credits",
       "maxConcurrency": 2,
       "defaultCooldownSec": 120,
       "softBudget": {
         "window": "monthly",
-        "usageProvider": "codebuddy",
-        "maxTokens": 30000000
-      },
-      "admission": {
-        "softBudget": {
-          "maxUsedPercent": 90,
-          "inFlightTaskPercent": 5
-        }
-      }
-    },
-    {
-      "poolId": "codebuddy_cn_credits",
-      "label": "CodeBuddy CN DeepSeek (Credits Soft-Budget Pool)",
-      "kind": "credits",
-      "costTier": "credits",
-      "maxConcurrency": 3,
-      "defaultCooldownSec": 120,
-      "softBudget": {
-        "window": "monthly",
-        "usageProvider": "codebuddy",
-        "maxTokens": 30000000
+        "maxTokens": 3000000000,
+        "usageProvider": "codebuddy"
       },
       "admission": {
         "softBudget": {
@@ -130,7 +142,7 @@
       "softBudget": {
         "window": "monthly",
         "usageProvider": "trae",
-        "maxTokens": 3000000000
+        "maxTokens": 200000000
       },
       "admission": {
         "softBudget": {
@@ -146,16 +158,16 @@
       "costTier": "credits",
       "maxConcurrency": 4,
       "defaultCooldownSec": 120,
+      "softBudget": {
+        "window": "daily",
+        "usageProvider": "pi",
+        "modelFilter": "deepseek-flash",
+        "maxCostUsd": 5
+      },
       "offPeakDiscount": {
         "startUtc": "16:30",
         "endUtc": "00:30",
         "discountMultiplier": 0.5
-      },
-      "softBudget": {
-        "window": "daily",
-        "usageProvider": "pi",
-        "modelFilter": "deepseek-reasoner",
-        "maxCostUsd": 5
       },
       "admission": {
         "softBudget": {
@@ -167,34 +179,73 @@
   ],
   "candidates": [
     {
-      "candidateId": "codex:default",
+      "candidateId": "codex:deep",
       "agent": "codex",
-      "profile": "default",
+      "profile": "deep",
+      "modelId": "gpt-6.3-astra",
+      "reasoningEffort": "medium",
       "poolId": "codex_code_plan",
       "enabled": true,
-      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "allowedTaskTiers": [
+        "light",
+        "standard",
+        "heavy"
+      ],
       "taskAffinity": {
-        "light": 70,
-        "standard": 90,
-        "heavy": 95
+        "light": 75,
+        "standard": 88,
+        "heavy": 90
       },
-      "capabilities": ["code", "review"]
+      "capabilities": [
+        "code",
+        "review"
+      ]
     },
     {
-      "candidateId": "antigravity:default",
+      "candidateId": "codex:fast",
+      "agent": "codex",
+      "profile": "fast",
+      "modelId": "gpt-6.2-sol",
+      "reasoningEffort": "medium",
+      "poolId": "codex_code_plan",
+      "enabled": true,
+      "allowedTaskTiers": [
+        "light",
+        "standard",
+        "heavy"
+      ],
+      "taskAffinity": {
+        "light": 75,
+        "standard": 88,
+        "heavy": 90
+      },
+      "capabilities": [
+        "code",
+        "review"
+      ]
+    },
+    {
+      "candidateId": "antigravity:gemini-4-neon-medium",
       "agent": "antigravity",
-      "profile": "default",
-      "modelId": "gemini-4-neon-medium",
+      "profile": "gemini-4-neon-medium",
       "poolId": "antigravity_code_plan",
       "enabled": true,
-      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "allowedTaskTiers": [
+        "light",
+        "standard",
+        "heavy"
+      ],
       "taskAffinity": {
         "light": 80,
         "standard": 85,
         "heavy": 85
       },
       "paceSensitivity": 2,
-      "capabilities": ["code", "review"]
+      "capabilities": [
+        "code",
+        "review"
+      ],
+      "modelId": "gemini-4-neon-medium"
     },
     {
       "candidateId": "devin:swe-2-flash",
@@ -203,90 +254,101 @@
       "modelId": "swe-2-flash-medium",
       "poolId": "devin_free_models",
       "enabled": true,
-      "allowedTaskTiers": ["light", "standard"],
+      "allowedTaskTiers": [
+        "light",
+        "standard"
+      ],
       "taskAffinity": {
         "light": 85,
         "standard": 80
       },
-      "capabilities": ["code"]
+      "capabilities": [
+        "code"
+      ]
     },
     {
-      "candidateId": "devin:default",
+      "candidateId": "devin:gemini-4-neon",
       "agent": "devin",
-      "profile": "default",
+      "profile": "gemini-4-neon",
       "modelId": "gemini-4-neon-medium",
       "poolId": "devin_code_plan",
       "enabled": true,
-      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "allowedTaskTiers": [
+        "light",
+        "standard"
+      ],
       "taskAffinity": {
         "light": 75,
-        "standard": 85,
-        "heavy": 85
+        "standard": 85
       },
       "resetFitBonus": {
-        "standard": 4,
-        "heavy": 8
+        "light": 6,
+        "standard": 3
       },
       "paceSensitivity": 2,
-      "capabilities": ["code", "review"]
+      "capabilities": [
+        "code"
+      ]
     },
     {
-      "candidateId": "codebuddy:deepseek-v4-1-flash",
+      "candidateId": "devin:deepseek-v4.1-flash",
+      "agent": "devin",
+      "profile": "deepseek-v4.1-flash",
+      "poolId": "devin_code_plan",
+      "enabled": true,
+      "allowedTaskTiers": [
+        "light",
+        "standard"
+      ],
+      "taskAffinity": {
+        "light": 82,
+        "standard": 78
+      },
+      "resetFitBonus": {
+        "light": 8,
+        "standard": 4
+      },
+      "capabilities": [
+        "code"
+      ]
+    },
+    {
+      "candidateId": "codebuddy:deepseek-v4.1-flash",
       "agent": "codebuddy",
       "profile": "deepseek-v4.1-flash",
       "modelId": "deepseek-v4.1-flash",
-      "poolId": "codebuddy_intl_free_ds",
+      "poolId": "codebuddy_cn",
       "enabled": true,
-      "allowedTaskTiers": ["light", "standard"],
+      "allowedTaskTiers": [
+        "light",
+        "standard"
+      ],
       "taskAffinity": {
         "light": 85,
         "standard": 75
       },
-      "capabilities": ["code"]
+      "capabilities": [
+        "code"
+      ]
     },
     {
-      "candidateId": "pi:proxy-deepseek-v4-1-flash",
-      "agent": "pi",
-      "profile": "rapidproxy/deepseek-v4.1-flash",
-      "modelId": "rapidproxy/deepseek-v4.1-flash",
-      "poolId": "codebuddy_intl_free_ds",
-      "enabled": true,
-      "allowedTaskTiers": ["light", "standard"],
-      "taskAffinity": {
-        "light": 80,
-        "standard": 70
-      },
-      "capabilities": ["code"]
-    },
-    {
-      "candidateId": "codebuddy:cn-deepseek-v4-1-flash",
+      "candidateId": "codebuddy:hy4.1-flash",
       "agent": "codebuddy",
-      "profile": "deepseek-v4.1-flash-cn",
-      "modelId": "deepseek-v4.1-flash-cn",
-      "poolId": "codebuddy_cn_credits",
+      "profile": "hy4.1-flash",
+      "modelId": "hy4.1-flash",
+      "poolId": "codebuddy_cn",
       "enabled": true,
-      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "allowedTaskTiers": [
+        "light",
+        "standard"
+      ],
       "taskAffinity": {
-        "light": 75,
-        "standard": 80,
-        "heavy": 80
+        "light": 85,
+        "standard": 75
       },
-      "capabilities": ["code", "review"]
-    },
-    {
-      "candidateId": "pi:deepseek-deepseek-reasoner",
-      "agent": "pi",
-      "profile": "deepseek/deepseek-reasoner",
-      "modelId": "deepseek/deepseek-reasoner",
-      "poolId": "deepseek_official_api",
-      "enabled": true,
-      "allowedTaskTiers": ["light", "standard", "heavy"],
-      "taskAffinity": {
-        "light": 75,
-        "standard": 80,
-        "heavy": 80
-      },
-      "capabilities": ["code", "review"]
+      "capabilities": [
+        "code"
+      ]
     },
     {
       "candidateId": "trae:deepseek-v4.1-flash",
@@ -295,13 +357,20 @@
       "modelId": "DeepSeek-V4.1-Flash",
       "poolId": "trae_code_plan",
       "enabled": true,
-      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "allowedTaskTiers": [
+        "light",
+        "standard",
+        "heavy"
+      ],
       "taskAffinity": {
         "light": 75,
         "standard": 85,
         "heavy": 85
       },
-      "capabilities": ["code", "review"]
+      "capabilities": [
+        "code",
+        "review"
+      ]
     },
     {
       "candidateId": "trae:seed-2.2-turbo",
@@ -311,13 +380,87 @@
       "reasoningEffort": "high",
       "poolId": "trae_code_plan",
       "enabled": true,
-      "allowedTaskTiers": ["light", "standard", "heavy"],
+      "allowedTaskTiers": [
+        "light",
+        "standard",
+        "heavy"
+      ],
       "taskAffinity": {
         "light": 75,
         "standard": 85,
         "heavy": 85
       },
-      "capabilities": ["code", "review"]
+      "capabilities": [
+        "code",
+        "review"
+      ]
+    },
+    {
+      "candidateId": "pi:proxy-intl-deepseek-v4.1-flash",
+      "agent": "pi",
+      "profile": "rapidproxy/intl:deepseek-v4.1-flash",
+      "modelId": "rapidproxy/intl:deepseek-v4.1-flash",
+      "poolId": "codebuddy_intl_free",
+      "enabled": true,
+      "allowedTaskTiers": [
+        "light",
+        "standard"
+      ],
+      "taskAffinity": {
+        "light": 80,
+        "standard": 72
+      },
+      "capabilities": [
+        "code"
+      ]
+    },
+    {
+      "candidateId": "pi:proxy-deepseek-v4.1-flash",
+      "agent": "pi",
+      "profile": "rapidproxy/deepseek-v4.1-flash",
+      "modelId": "rapidproxy/deepseek-v4.1-flash",
+      "poolId": "codebuddy_cn",
+      "enabled": true,
+      "allowedTaskTiers": [
+        "light",
+        "standard"
+      ],
+      "taskAffinity": {
+        "light": 80,
+        "standard": 72
+      },
+      "capabilities": [
+        "code"
+      ]
+    },
+    {
+      "candidateId": "pi:official-deepseek-flash",
+      "agent": "pi",
+      "profile": "deepseek/deepseek-flash",
+      "modelId": "deepseek/deepseek-flash",
+      "poolId": "deepseek_official_api",
+      "enabled": true,
+      "allowedTaskTiers": [
+        "light",
+        "standard",
+        "heavy"
+      ],
+      "taskAffinity": {
+        "light": 75,
+        "standard": 80,
+        "heavy": 80
+      },
+      "capabilities": [
+        "code",
+        "review"
+      ]
     }
-  ]
+  ],
+  "activitySchedule": {
+    "timeZone": "Asia/Singapore",
+    "weekdayActiveStart": "09:00",
+    "weekdayActiveEnd": "23:00",
+    "weekendWeight": 0.45,
+    "offHoursWeight": 0.2
+  }
 }

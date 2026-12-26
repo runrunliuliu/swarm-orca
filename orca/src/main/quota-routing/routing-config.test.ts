@@ -30,11 +30,12 @@ describe('routing-config', () => {
       return
     }
     const sharedCandidates = result.config.candidates.filter(
-      (candidate) => candidate.poolId === 'codebuddy_intl_free_ds'
+      (candidate) => candidate.poolId === 'codebuddy_cn'
     )
     expect(sharedCandidates.map((candidate) => candidate.candidateId)).toEqual([
-      'codebuddy:deepseek-v4-1-flash',
-      'pi:proxy-deepseek-v4-1-flash'
+      'codebuddy:deepseek-v4.1-flash',
+      'codebuddy:hy4.1-flash',
+      'pi:proxy-deepseek-v4.1-flash'
     ])
   })
 
