@@ -167,7 +167,7 @@ export class OrcaRuntimeWithSyncWindowGraph extends OrcaRuntimeWithAttachWindow 
         const adoptedFirstPty =
           existing.ptyId === null && this.adoptFirstPtyForLeafHandle(leafKey, ptyId, ptyGeneration)
         if (!adoptedFirstPty) {
-          this.invalidateLeafHandle(leafKey)
+          this.invalidateLeafHandle(leafKey, ptyId === null ? existing.ptyId : null)
         }
       }
     }
@@ -223,7 +223,7 @@ export class OrcaRuntimeWithSyncWindowGraph extends OrcaRuntimeWithAttachWindow 
             this.invalidateLeafHandle(oldLeafKey)
           }
         } else {
-          this.invalidateLeafHandle(oldLeafKey)
+          this.invalidateLeafHandle(oldLeafKey, oldLeaf?.ptyId)
         }
       }
     }

@@ -234,7 +234,12 @@ export class RuntimeTerminalIdlePolls {
         entry.foregroundPollInFlight = true
         startedForegroundPoll = true
         const foreground = await foregroundRead
-        if (foreground && !isShellProcess(foreground) && sample.isQuiet(lane)) {
+        if (
+          this.entries.has(entry) &&
+          foreground &&
+          !isShellProcess(foreground) &&
+          sample.isQuiet(lane)
+        ) {
           this.settle(entry, sample.ready())
         }
       }

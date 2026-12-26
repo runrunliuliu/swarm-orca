@@ -48,6 +48,72 @@ describe('worktree startup follow-up prompt delivery', () => {
     vi.restoreAllMocks()
   })
 
+  it.each([
+    ['unbound', 'original'],
+    ['removed', 'original'],
+    ['replaced', 'replacement'],
+    ['reused handle', 'replacement'],
+    ['exited', null]
+  ] as const)(
+    'keeps startup delivery scoped to the spawned PTY across a renderer gap (%s)',
+    async (transition, incarnation) => {
+      const runtime = new FollowupRuntime()
+      const ptyId = 'pty-agent'
+      const worktreeId = 'repo::/worktree'
+      const tabId = 'tab-agent'
+      const leafId = '11111111-1111-4111-8111-111111111111'
+      const register = (incarnationId: string, terminalHandle?: string) =>
+        runtime.registerPty(ptyId, worktreeId, null, {
+          tabId,
+          leafId,
+          incarnationId,
+          terminalHandle
+        })
+      const publish = (binding: string | null) =>
+        runtime.syncWindowGraph(1, {
+          tabs: [{ tabId, worktreeId, title: 'Terminal', activeLeafId: leafId, layout: null }],
+          leaves: [{ tabId, worktreeId, leafId, paneRuntimeId: 1, ptyId: binding }]
+        })
+      const handle = runtime.preAllocateHandleForPty(ptyId)
+      register('original')
+      runtime.attachWindow(1)
+      if (transition !== 'removed') {
+        publish(ptyId)
+      }
+      const send = vi
+        .spyOn(runtime, 'sendTerminalAgentPrompt')
+        .mockResolvedValue(sendResult(handle))
+      runtime.deliver(handle, 'do the task')
+
+      if (transition === 'removed') {
+        // This wait began on the spawn handle before the renderer first adopted it.
+        publish(ptyId)
+        runtime.syncWindowGraph(1, { tabs: [], leaves: [] })
+      } else {
+        publish(null)
+      }
+      if (!incarnation) {
+        await runtime.onPtyExit(ptyId, 0, 'original')
+      } else {
+        register(incarnation, transition === 'reused handle' ? handle : undefined)
+        publish(ptyId)
+        runtime.onPtyData(ptyId, '\x1b]0;Devin ready\x07', Date.now())
+      }
+
+      const record = await deliveryRecord(runtime, handle)
+      expect(record.waits).toHaveLength(1)
+      if (incarnation !== 'original') {
+        expect(record.outcome).toBe('terminal_handle_stale')
+        expect(send).not.toHaveBeenCalled()
+      } else {
+        expect(record.outcome).toBe('input_accepted')
+        expect(record).toMatchObject({ ptyId, processIncarnation: 'original' })
+        expect(send).toHaveBeenCalledOnce()
+        expect(send).toHaveBeenCalledWith(handle, 'do the task', expect.anything())
+      }
+    }
+  )
+
   it('waits for the agent composer, then sends through the agent-prompt writer', async () => {
     const runtime = new FollowupRuntime()
     const waitForTerminal = vi
