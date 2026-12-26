@@ -44,9 +44,9 @@ function locationLine(args: { repoPath?: string | null; baseRef?: string | null 
   const repoPath = args.repoPath?.trim()
   const baseRef = args.baseRef?.trim()
   if (!repoPath) {
-    return ''
+    return '。'
   }
-  return `仓库 ${repoPath}${baseRef ? `，基线 ${baseRef}` : ''}。`
+  return `；仓库 ${repoPath}${baseRef ? `，基线 ${baseRef}` : ''}。`
 }
 
 /**
@@ -76,7 +76,7 @@ export function buildMentoredLaunchPrompt(args: MentoredLaunchPromptArgs): strin
     )
   } else {
     lines.push(
-      '缺预算、可写根、是否允许合并或部署时先问我，不要用默认值。',
+      '边界：可写根为当前 linked worktree（不修改主仓）；按 mentor-mode 协议执行（每检查点最多 2 轮止损），完成到 pre-delivery 检查点通过为止。未另行授权前默认不提交、不合并、不部署，不要为此反问，直接进入 plan-gate。',
       `检查点收发只走 ${MENTOR_MODE_CHECKPOINT_PATH}（send 确认 queued 才允许 await；不要手拼 orca orchestration send/check，不要把配对 Run 当 --run）。`
     )
   }
