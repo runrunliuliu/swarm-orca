@@ -1708,6 +1708,10 @@ class Round:
         denied (issue #565).
         """
         prev = self.store.attempt(gate.get('prevAttemptId'))
+        if prev is not None:
+            self._probe_retry_attempt(prev)
+
+    def _probe_retry_attempt(self, prev):
         worktree = (prev or {}).get('worktree') or {}
         wid = worktree.get('id')
         handle = worktree.get('agentTerminalHandle')
@@ -1737,9 +1741,38 @@ class Round:
                 pass
         if workspace is None and process is None:
             return
-        self.store.record_retry_evidence(gate['prevAttemptId'],
+        self.store.record_retry_evidence(prev['attemptId'],
                                          workspace=workspace, process=process,
                                          at=self.clock())
+
+    def _probe_retry_evidence_sweep(self):
+        """Record retry proofs for terminal attempts outside the candidate path.
+
+        Operator retry approval (issue #592) requires the isolation proofs
+        *before* it can succeed, but a failed task is excluded from planning
+        while ``allowAutoRetry`` is unset — so the per-candidate probe in
+        ``check_candidate`` may never run for it. This bounded sweep probes
+        the newest pending rows each execute tick, scoped to this runtime,
+        and never lets a probe failure break the round.
+        """
+        if self.store is None or not self.execute:
+            return
+        try:
+            pending = self.store.retry_evidence_pending(
+                limit=8, runtime_id=self.args.runtime_id)
+        except Exception:
+            return
+        for item in pending:
+            try:
+                row = self.store.attempt(item['attemptId'])
+            except Exception:
+                continue
+            if row is None:
+                continue
+            try:
+                self._probe_retry_attempt(row)
+            except Exception:
+                continue
 
     def _create_args(self, request):
         mentored = request.get('launchMode') == 'mentored' \
@@ -2282,6 +2315,7 @@ class Round:
                     reconciliation=self.report['reconciliation'],
                 )
         elif self.store:
+            self._probe_retry_evidence_sweep()
             result = self.store.tick(self.collect, facts=self.reconcile,
                                      prepare=self.check_candidate,
                                      finalize=self.commit_prepare,

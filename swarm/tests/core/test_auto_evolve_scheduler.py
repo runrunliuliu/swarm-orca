@@ -1628,6 +1628,195 @@ class SchedulerTests(LifecycleCase):
             store.record_retry_evidence(
                 live, workspace={'disposition': 'removed', 'proof': 'audit'})
 
+    # --------------------------------------------- issue #592 retry approval
+
+    def failed_attempt(self, number, *, retry_evidence=None, launched=True,
+                       runtime_id='runtime-test'):
+        """A Failed attempt on its own task key, settled without retry rights."""
+        store = self.store()
+        repo = self.grant['repo']
+        identity = self.grant['provider_identity']
+        key = scheduler.task_key_for(repo, identity, number)
+        attempt = 'attempt-%d' % (len(store.attempts()) + 1)
+        request = dict(repo=repo, providerIdentity=identity,
+                       runtimeId=runtime_id, issue=number, poolId='pool',
+                       attemptId=attempt)
+        store.reserve(attempt_id=attempt, request=request, issue=number,
+                      task_key=key, pool_id='pool')
+        store.start(attempt)
+        if launched:
+            store.record_launch(attempt, {
+                'status': 'started',
+                'worktree': {'id': 'wt-%s' % attempt,
+                             'agentTerminalHandle': 'term-%s' % attempt}})
+        store.settle(attempt, 'Running', evidence={
+            'delivery': lifecycle.DELIVERY_STARTED,
+            'identity': {'status': 'verified', 'poolId': 'pool'}})
+        store.settle(attempt, 'Failed', reason='development_failed')
+        if retry_evidence:
+            store.record_retry_evidence(attempt, **retry_evidence)
+        return attempt, key
+
+    FULL_EVIDENCE = {'process': {'state': 'exited', 'proof': 'handle closed'},
+                     'workspace': {'disposition': 'archived',
+                                   'proof': 'worktree.list isArchived'}}
+
+    def test_authorize_retry_requires_recorded_isolation_proofs(self):
+        store = self.store()
+        attempt, key = self.failed_attempt(11)
+        verdict = store.retry_authorization(key)
+        self.assertEqual((verdict['eligible'], verdict['reason'],
+                          verdict['authorized']),
+                         (False, 'process_not_terminated', False))
+        self.assertEqual(verdict['attemptId'], attempt)
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'process_not_terminated'):
+            store.authorize_retry(key, attempt_id=attempt, reason='operator',
+                                  actor='operator', at=self.at)
+        store.record_retry_evidence(
+            attempt, process=self.FULL_EVIDENCE['process'])
+        verdict = store.retry_authorization(key)
+        self.assertEqual(verdict['reason'], 'workspace_undisposed')
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'workspace_undisposed'):
+            store.authorize_retry(key, attempt_id=attempt, reason='operator',
+                                  actor='operator', at=self.at)
+        store.record_retry_evidence(
+            attempt, workspace=self.FULL_EVIDENCE['workspace'])
+        verdict = store.retry_authorization(key)
+        self.assertEqual((verdict['eligible'], verdict['reason']), (True, None))
+
+    def test_authorize_retry_flips_gate_and_is_idempotent(self):
+        store = self.store()
+        attempt, key = self.failed_attempt(
+            12, retry_evidence=self.FULL_EVIDENCE)
+        result = store.authorize_retry(key, attempt_id=attempt,
+                                       reason='old workspace archived',
+                                       actor='operator', at=self.at)
+        self.assertEqual((result['authorized'], result['duplicate']),
+                         (True, False))
+        gate = store.retry_gate(key)
+        self.assertEqual((gate['allowed'], gate['reason']), (True, 'eligible'))
+        again = store.authorize_retry(key, attempt_id=attempt, reason='again',
+                                      actor='operator', at=self.at)
+        self.assertEqual(again['duplicate'], True)
+        self.assertEqual(store.attempt(attempt)['allowAutoRetry'], True)
+
+    def test_authorize_retry_rejects_stale_and_ineligible(self):
+        store = self.store()
+        attempt, key = self.failed_attempt(13, retry_evidence=self.FULL_EVIDENCE)
+        with self.assertRaisesRegex(scheduler.SchedulerError, 'stale_attempt'):
+            store.authorize_retry(key, attempt_id='attempt-other',
+                                  reason='stale click', actor='operator',
+                                  at=self.at)
+        live = self.pending(14)
+        live_key = self.gate_key(14)
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'attempt_in_flight'):
+            store.authorize_retry(live_key, attempt_id=live, reason='x',
+                                  actor='operator', at=self.at)
+        store.settle(live, 'Cancelled', reason='gone',
+                     evidence={'proof': 'audit'}, termination='exited',
+                     allow_auto_retry=True)
+        # ManualTakeover is never retry-authorizable.
+        takeover = self.pending(15)
+        store.settle(takeover, 'Blocked', reason='needs_operator')
+        store.takeover(takeover, reason='operator', process='exited')
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'retry_state_not_allowed'):
+            store.authorize_retry(self.gate_key(15), attempt_id=takeover,
+                                  reason='x', actor='operator', at=self.at)
+        # A generation awaiting reconciliation stays reconcile-only.
+        pending_reconcile = self.pending(16)
+        store.settle(pending_reconcile, 'Cancelled', reason='gone',
+                     evidence={'proof': 'audit'}, termination='exited',
+                     allow_auto_retry=False)
+        with store._transaction(write=True) as connection:
+            connection.execute(
+                "UPDATE issue_generations SET send_status = 'pending_reconcile' "
+                'WHERE task_key = ?', (self.gate_key(16),))
+        with self.assertRaisesRegex(scheduler.SchedulerError,
+                                    'reconcile_required'):
+            store.authorize_retry(self.gate_key(16),
+                                  attempt_id=pending_reconcile, reason='x',
+                                  actor='operator', at=self.at)
+
+    def test_authorize_retry_never_started_needs_no_proofs(self):
+        store = self.store()
+        repo = self.grant['repo']
+        identity = self.grant['provider_identity']
+        key = scheduler.task_key_for(repo, identity, 17)
+        attempt = 'attempt-%d' % (len(store.attempts()) + 1)
+        request = dict(repo=repo, providerIdentity=identity,
+                       runtimeId='runtime-test', issue=17, poolId='pool',
+                       attemptId=attempt)
+        store.reserve(attempt_id=attempt, request=request, issue=17,
+                      task_key=key, pool_id='pool')
+        store.start(attempt)
+        store.settle(attempt, 'Unconfirmed', reason='lost_receipt')
+        store.settle(attempt, 'Reconciling')
+        store.reconcile(attempt, {
+            'runtimeId': 'runtime-test', 'attemptId': attempt,
+            'process': {'state': 'never_started', 'proof': 'audit'}},
+            allow_auto_retry=False)
+        result = store.authorize_retry(key, attempt_id=attempt, reason='retry',
+                                       actor='operator', at=self.at)
+        self.assertTrue(result['authorized'])
+        self.assertEqual(store.retry_gate(key)['reason'], 'eligible')
+
+    def test_retry_evidence_pending_lists_only_gap_rows_newest_first(self):
+        store = self.store()
+        first, _ = self.failed_attempt(18)  # no evidence -> pending
+        second, _ = self.failed_attempt(
+            19, retry_evidence=self.FULL_EVIDENCE)  # complete -> skipped
+        pending = store.retry_evidence_pending(limit=8)
+        self.assertEqual([item['attemptId'] for item in pending], [first])
+        self.assertEqual(pending[0]['reason'], 'process_not_terminated')
+        self.assertEqual(pending[0]['runtimeId'], 'runtime-test')
+        limited = store.retry_evidence_pending(limit=1)
+        self.assertEqual(len(limited), 1)
+
+    def renew_authorization(self, store):
+        auth = store.authorization()
+        return store.renew_authorization(
+            previous_auth_id=auth['authId'], repo=auth['repo'],
+            provider_identity=auth['providerIdentity'],
+            runtime_id=auth['runtimeId'], deadline_at=auth['deadlineAt'],
+            max_starts=auth['maxStarts'], launch_mode=auth['launchMode'],
+            write_scope=auth['writeScope'], budget=auth['budget'],
+            scope=auth['scope'], at=self.at)
+
+    def test_retry_evidence_pending_scopes_runtime_before_limit_and_rotates(self):
+        store = self.store()
+        # Foreign-runtime rows can only exist under a rebound authorization;
+        # reserve pins request.runtimeId to the active auth's runtime.
+        store.rebind_runtime(
+            runtime_id='runtime-other', actor='operator', reason='test rebind',
+            expected_repo=self.grant['repo'],
+            expected_provider_identity=self.grant['provider_identity'],
+            at=self.at)
+        foreign = [self.failed_attempt(number, runtime_id='runtime-other')[0]
+                   for number in (30, 31, 32)]
+        store.rebind_runtime(
+            runtime_id='runtime-test', actor='operator', reason='test rebind',
+            expected_repo=self.grant['repo'],
+            expected_provider_identity=self.grant['provider_identity'],
+            at=self.at)
+        self.renew_authorization(store)
+        mine, _ = self.failed_attempt(40)
+        attempts = [mine] + [self.failed_attempt(number)[0]
+                             for number in (41, 42, 43)]
+        # limit=2 with three newer foreign rows pending: scoping happens
+        # before the bound, so the page holds only this runtime's rows.
+        first = store.retry_evidence_pending(limit=2, runtime_id='runtime-test')
+        second = store.retry_evidence_pending(limit=2, runtime_id='runtime-test')
+        self.assertEqual(len(first), 2)
+        served = {item['attemptId'] for item in first + second}
+        self.assertEqual(served, set(attempts))
+        self.assertFalse(served & set(foreign))
+        self.assertTrue(all(item['runtimeId'] == 'runtime-test'
+                            for item in first + second))
+
     def test_retry_gate_denies_non_current_schema(self):
         store = self.store()
         self.terminal_attempt(

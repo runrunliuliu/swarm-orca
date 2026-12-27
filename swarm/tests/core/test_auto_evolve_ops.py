@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import auto_evolve_cli
 import auto_evolve_evidence as evidence
@@ -131,6 +132,201 @@ class TakeoverTests(OpsCase):
             ops.takeover(self.root, 'missing', process='exited',
                          reason='x', at=self.at)
         self.assertEqual(caught.exception.code, 'attempt_not_found')
+
+
+class RetryApprovalTests(OpsCase):
+    """Issue #592: Center-approved single retry across both stores."""
+
+    EVIDENCE = {'process': {'state': 'exited', 'proof': 'handle closed'},
+                'workspace': {'disposition': 'archived',
+                              'proof': 'worktree.list isArchived'}}
+
+    def failed_pair(self, attempt='attempt-1', number=123):
+        ref = self.paired(attempt, number)
+        self.store.settle(attempt, 'Failed', reason='development_failed')
+        lifecycle.transition(self.root, ref, 'Failed',
+                             reason='development_failed')
+        return ref
+
+    def authorize(self, ref, attempt='attempt-1', **overrides):
+        request = dict(attempt_id=attempt, reason='operator approved retry',
+                       actor='operator', at=self.at)
+        return ops.authorize_retry(self.root, ref['taskKey'],
+                                   **{**request, **overrides})
+
+    def test_authorize_retry_end_to_end_single_generation(self):
+        ref = self.failed_pair()
+        self.store.record_retry_evidence('attempt-1', **self.EVIDENCE)
+        verdict = self.store.retry_authorization(ref['taskKey'])
+        self.assertEqual((verdict['eligible'], verdict['reason']), (True, None))
+        result = self.authorize(ref)
+        self.assertTrue(result['ok'])
+        self.assertTrue(result['scheduler']['authorized'])
+        self.assertTrue(result['ledger']['authorized'])
+        self.assertEqual(self.store.attempt('attempt-1')['allowAutoRetry'], True)
+        self.assertIsNotNone(self.attempt(ref)['retryAuthorized'])
+        # The next generation reserves on both stores and start() consumes
+        # the single-use license.
+        self.scheduler_reserve('attempt-2')
+        self.store.start('attempt-2')
+        self.store.settle('attempt-2', 'Running', evidence={
+            'delivery': lifecycle.DELIVERY_STARTED,
+            'identity': {'status': 'verified', 'poolId': 'pool'}})
+        ledger_ref = self.ledger_attempt('attempt-2', state='Running')
+        self.assertEqual(ledger_ref['taskKey'], ref['taskKey'])
+        licenses = self.store.issue_retries(ref['taskKey'])
+        self.assertEqual([row['status'] for row in licenses], ['consumed'])
+        # When the retry itself fails terminally, the next reserve is denied
+        # on both stores — approval never becomes a permanent auto-retry.
+        self.store.settle('attempt-2', 'Failed', reason='development_failed')
+        lifecycle.transition(self.root, ledger_ref, 'Failed',
+                             reason='development_failed')
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            self.scheduler_reserve('attempt-3')
+        self.assertEqual(caught.exception.code, 'retry_not_allowed')
+        request = params('attempt-3')
+        ref3 = lifecycle.attempt_ref(request)
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'retry_not_allowed'):
+            lifecycle.reserve(self.root, ref3, lifecycle.task_record(request), {
+                'origin': 'auto_refill', 'runtimeId': 'runtime-test',
+                'recommendation': {'candidateId': 'pi:default', 'agent': 'pi',
+                                   'profile': 'default', 'modelId': 'model',
+                                   'poolId': 'pool'},
+                'quotaOpening': quota_snapshot(window()),
+                'retryAuthorized': False})
+
+    def test_authorize_retry_refuses_without_evidence_and_writes_nothing(self):
+        ref = self.failed_pair()
+        with self.assertRaises(ops.OpsError) as caught:
+            self.authorize(ref)
+        self.assertEqual(caught.exception.code, 'process_not_terminated')
+        # The read-only precheck refuses before either store is written: no
+        # audit event, no flipped permission.
+        self.assertIsNone(self.attempt(ref)['retryAuthorized'])
+        self.assertFalse(self.store.attempt('attempt-1')['allowAutoRetry'])
+        self.assertEqual(self.store.retry_authorization(ref['taskKey'])['reason'],
+                         'process_not_terminated')
+
+    def test_authorize_retry_rejects_stale_attempt(self):
+        ref = self.failed_pair()
+        self.store.record_retry_evidence('attempt-1', **self.EVIDENCE)
+        with self.assertRaises(ops.OpsError) as caught:
+            self.authorize(ref, attempt='attempt-stale')
+        self.assertEqual(caught.exception.code, 'stale_attempt')
+        self.assertFalse(self.store.attempt('attempt-1')['allowAutoRetry'])
+        self.assertIsNone(self.attempt(ref)['retryAuthorized'])
+
+    def test_ledger_refusal_leaves_scheduler_admission_closed(self):
+        # Diverged stores: the scheduler row is an eligible Failed attempt but
+        # the ledger's latest terminal is a ManualTakeover. The ledger audit
+        # write runs before the scheduler flip, so its refusal must leave
+        # allow_auto_retry untouched.
+        ref = self.paired()
+        lifecycle.transition(self.root, ref, 'ManualTakeover',
+                             reason='human_takeover')
+        self.store.settle('attempt-1', 'Failed', reason='development_failed')
+        self.store.record_retry_evidence('attempt-1', **self.EVIDENCE)
+        self.assertTrue(self.store.retry_authorization(ref['taskKey'])['eligible'])
+        with self.assertRaises(ops.OpsError) as caught:
+            self.authorize(ref)
+        self.assertEqual(caught.exception.code, 'retry_state_not_allowed')
+        self.assertFalse(self.store.attempt('attempt-1')['allowAutoRetry'])
+
+    def test_scheduler_refusal_after_ledger_audit_still_closes_admission(self):
+        ref = self.failed_pair()
+        self.store.record_retry_evidence('attempt-1', **self.EVIDENCE)
+        with patch.object(scheduler.SchedulerStore, 'authorize_retry',
+                          side_effect=scheduler.SchedulerError('retry_not_allowed')):
+            with self.assertRaises(scheduler.SchedulerError):
+                self.authorize(ref)
+        # The ledger audit event exists but is audit-only: reserve still
+        # refuses because the scheduler row never flipped.
+        self.assertIsNotNone(self.attempt(ref)['retryAuthorized'])
+        self.assertFalse(self.store.attempt('attempt-1')['allowAutoRetry'])
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            self.scheduler_reserve('attempt-2')
+        self.assertEqual(caught.exception.code, 'retry_not_allowed')
+        # Re-running completes the partial write: ledger duplicate + flip.
+        result = self.authorize(ref)
+        self.assertTrue(result['scheduler']['authorized'])
+        self.assertTrue(result['ledger']['duplicate'])
+
+    def test_authorize_retry_is_idempotent(self):
+        ref = self.failed_pair()
+        self.store.record_retry_evidence('attempt-1', **self.EVIDENCE)
+        self.authorize(ref)
+        again = self.authorize(ref)
+        self.assertTrue(again['scheduler']['duplicate'])
+        self.assertTrue(again['ledger']['duplicate'])
+
+    def test_authorize_retry_fails_closed_without_ledger_task(self):
+        # Scheduler-only Failed attempt: eligible on the scheduler but with
+        # no ledger task the approval must refuse before either store is
+        # written — no audit-less authorization may exist.
+        task_key = lifecycle.attempt_ref(params('attempt-1'))['taskKey']
+        self.scheduler_reserve('attempt-1')
+        self.store.start('attempt-1')
+        self.store.settle('attempt-1', 'Running', evidence={
+            'delivery': lifecycle.DELIVERY_STARTED,
+            'identity': {'status': 'verified', 'poolId': 'pool'}})
+        self.store.settle('attempt-1', 'Failed', reason='development_failed')
+        self.store.record_retry_evidence('attempt-1', **self.EVIDENCE)
+        self.assertTrue(self.store.retry_authorization(task_key)['eligible'])
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.authorize_retry(self.root, task_key, attempt_id='attempt-1',
+                                reason='operator approved retry',
+                                actor='operator', at=self.at)
+        self.assertEqual(caught.exception.code, 'task_not_found')
+        self.assertFalse(self.store.attempt('attempt-1')['allowAutoRetry'])
+
+    def test_authorize_retry_refuses_when_ledger_has_newer_active_attempt(self):
+        # Diverged stores: the ledger already runs attempt-2 (auto-retry
+        # occupancy, no scheduler row) while the scheduler still shows
+        # attempt-1 as latest. Authorizing attempt-1 must refuse as stale.
+        ref = self.ledger_attempt('attempt-1')
+        self.scheduler_reserve('attempt-1')
+        self.store.start('attempt-1')
+        self.store.settle('attempt-1', 'Running', evidence={
+            'delivery': lifecycle.DELIVERY_STARTED,
+            'identity': {'status': 'verified', 'poolId': 'pool'}})
+        self.store.settle('attempt-1', 'Failed', reason='development_failed')
+        lifecycle.transition(self.root, ref, 'Failed',
+                             reason='development_failed', allow_auto_retry=True)
+        self.store.record_retry_evidence('attempt-1', **self.EVIDENCE)
+        self.ledger_attempt('attempt-2', state='Reserved')
+        with self.assertRaises(ops.OpsError) as caught:
+            self.authorize(ref)
+        self.assertEqual(caught.exception.code, 'retry_not_latest')
+        self.assertFalse(self.store.attempt('attempt-1')['allowAutoRetry'])
+        self.assertIsNone(self.attempt(ref)['retryAuthorized'])
+
+    def test_reserve_requires_ledger_event_alongside_scheduler_flag(self):
+        ref = self.failed_pair()
+        self.store.record_retry_evidence('attempt-1', **self.EVIDENCE)
+        # Flip the scheduler row directly: the admission bit is set but the
+        # ledger audit event is missing, so reserve must still refuse.
+        self.store.authorize_retry(ref['taskKey'], attempt_id='attempt-1',
+                                   reason='direct flip', actor='operator',
+                                   at=self.at)
+        request = params('attempt-2')
+        ref2 = lifecycle.attempt_ref(request)
+        attempt = {'origin': 'auto_refill', 'runtimeId': 'runtime-test',
+                   'recommendation': {'candidateId': 'pi:default', 'agent': 'pi',
+                                      'profile': 'default', 'modelId': 'model',
+                                      'poolId': 'pool'},
+                   'quotaOpening': quota_snapshot(window()),
+                   'retryAuthorized': False}
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'retry_not_allowed'):
+            lifecycle.reserve(self.root, ref2, lifecycle.task_record(request),
+                              attempt)
+        # ops.authorize_retry completes the missing ledger event; the
+        # scheduler flip is then an idempotent duplicate and reserve passes.
+        result = self.authorize(ref)
+        self.assertTrue(result['ledger']['authorized'])
+        self.assertTrue(result['scheduler']['duplicate'])
+        reserved = lifecycle.reserve(self.root, ref2,
+                                     lifecycle.task_record(request), attempt)
+        self.assertEqual(reserved['state'], 'Reserved')
 
 
 class CancelTests(OpsCase):

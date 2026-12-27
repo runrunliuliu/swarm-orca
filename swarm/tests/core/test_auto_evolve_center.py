@@ -1186,3 +1186,58 @@ class CenterTests(OpsCase):
         item = self.call()['items'][0]
         self.assertEqual(item['kind'], 'decision')
         self.assertNotIn('context', item['decision'])
+
+    def failed_retry_pair(self):
+        ref = self.paired()
+        self.store.settle('attempt-1', 'Failed', reason='development_failed')
+        lifecycle.transition(self.root, ref, 'Failed',
+                             reason='development_failed')
+        return ref
+
+    def retry_request(self, ref, **overrides):
+        request = dict(repo='id:repo-test', taskKey=ref['taskKey'],
+                       attemptId=ref['attemptId'], reason='operator approved',
+                       confirmed=True)
+        return self.call('authorize-retry', **{**request, **overrides})
+
+    def retry_item(self, view, ref):
+        return next(item for item in view['items']
+                    if item.get('taskKey') == ref['taskKey'])
+
+    def test_authorize_retry_gate_is_shown_then_approved_once(self):
+        ref = self.failed_retry_pair()
+        with self.assertRaisesRegex(ops.OpsError, 'confirmation_required'):
+            self.retry_request(ref, confirmed=False)
+        with self.assertRaisesRegex(ops.OpsError, 'retry_reason_required'):
+            self.retry_request(ref, reason=' ')
+        with self.assertRaisesRegex(ops.OpsError, 'untrusted_retry_input'):
+            self.retry_request(ref, runtimeId='runtime-test')
+        # The snapshot explains the first blocking condition before approval.
+        item = self.retry_item(self.call(), ref)
+        self.assertEqual(item['retry']['attemptId'], 'attempt-1')
+        self.assertEqual(item['retry']['eligible'], False)
+        self.assertEqual(item['retry']['authorized'], False)
+        self.assertEqual(item['retry']['reason'], 'process_not_terminated')
+        # Approval stays fail-closed until the isolation proofs are recorded.
+        with self.assertRaisesRegex(ops.OpsError, 'process_not_terminated'):
+            self.retry_request(ref)
+        self.assertFalse(self.store.attempt('attempt-1')['allowAutoRetry'])
+        self.store.record_retry_evidence('attempt-1',
+            process={'state': 'exited', 'proof': 'handle closed'},
+            workspace={'disposition': 'archived',
+                       'proof': 'worktree.list isArchived'})
+        # Eligible but still unapproved: the snapshot names the gate reason.
+        item = self.retry_item(self.call(), ref)
+        self.assertEqual((item['retry']['eligible'], item['retry']['reason']),
+                         (True, 'retry_not_allowed'))
+        view = self.retry_request(ref)
+        item = self.retry_item(view, ref)
+        self.assertEqual(item['retry']['eligible'], True)
+        self.assertEqual(item['retry']['authorized'], True)
+        self.assertIsNotNone(self.attempt(ref)['retryAuthorized'])
+        # Re-approving the same displayed attempt is an idempotent duplicate;
+        # a stale attempt binding is refused outright.
+        view = self.retry_request(ref)
+        self.assertEqual(self.retry_item(view, ref)['retry']['authorized'], True)
+        with self.assertRaisesRegex(ops.OpsError, 'stale_attempt'):
+            self.retry_request(ref, attemptId='attempt-other')
