@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { RuntimeTerminalSend } from '../../../../../shared/runtime-terminal-contracts'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 
@@ -40,6 +41,32 @@ export async function observeReplayedTerminalPrompt(
         prompt: { ...replayedSend.prompt, observation: 'incarnation_replaced' }
       }
     }
+  }
+}
+
+// Why (#586): an explicit agentPrompt send that asked to submit and observe must never return
+// accepted input with no receipt — that silent omission let an unready PTY swallow a prompt.
+// Durable mutations keep their requestId; other callers get an explicit unsupported receipt.
+export function ensureAgentPromptObservationReceipt(
+  runtime: OrcaRuntimeService,
+  handle: string,
+  requestId: string | undefined,
+  send: RuntimeTerminalSend
+): RuntimeTerminalSend {
+  if (send.prompt) {
+    return send
+  }
+  try {
+    return ensureUnsupportedTerminalPromptReceipt(
+      runtime,
+      handle,
+      requestId ?? randomUUID(),
+      send
+    )
+  } catch {
+    // Why: an unreadable prompt binding leaves the receipt absent; the caller's
+    // fail-closed check is the honest outcome, not a synthesized guess.
+    return send
   }
 }
 
