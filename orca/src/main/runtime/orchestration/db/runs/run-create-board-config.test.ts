@@ -6,7 +6,12 @@ import {
   objectiveHashOf,
   type StartGrant
 } from '../../start-grant-policy'
-import { boardConfigHashOf, BOARD_CONFIG_QUOTAS, type BoardConfig } from '../../board-config'
+import {
+  boardConfigHashOf,
+  BOARD_CONFIG_QUOTAS,
+  type BoardConfig,
+  type BoardConfigV1
+} from '../../board-config'
 import { readRunBoardConfig, writeRunBoardConfig } from '../board/run-board-config'
 import {
   exposeRunWithBoard,
@@ -24,14 +29,14 @@ const authority = {
   hostScope: { kind: 'local' as const, hostId: 'local' as const }
 }
 
-function config(overrides: Partial<BoardConfig> = {}): BoardConfig {
-  return {
+function config(overrides: Partial<BoardConfigV1> = {}): BoardConfig {
+  const base: BoardConfigV1 = {
     schemaVersion: 1,
     boardEnabled: true,
     membershipPolicy: 'fixed_roster_v1',
-    quotas: { ...BOARD_CONFIG_QUOTAS },
-    ...overrides
+    quotas: { ...BOARD_CONFIG_QUOTAS }
   }
+  return { ...base, ...overrides }
 }
 
 /** A grant as the record carries it. `board` is the pair, or `undefined` for a historical grant. */

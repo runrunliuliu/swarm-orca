@@ -5,7 +5,12 @@
 // file mints a grant whose `boardConfig` is the frozen constant, creates the Run through the production
 // path, and then admits a post against the row T1 wrote.
 import { afterEach, describe, expect, it } from 'vitest'
-import { BOARD_CONFIG_QUOTAS, boardConfigHashOf, type BoardConfig } from '../../board-config'
+import {
+  BOARD_CONFIG_QUOTAS,
+  boardConfigHashOf,
+  type BoardConfig,
+  type BoardConfigV1
+} from '../../board-config'
 import { insertStartGrant, objectiveHashOf, type StartGrant } from '../../start-grant-policy'
 import type { OrchestrationDb } from '../orchestration-db'
 import { boardEnabledForRun } from './run-board-config'
@@ -30,14 +35,14 @@ const authority = {
   hostScope: { kind: 'local' as const, hostId: 'local' as const }
 }
 
-function boardConfig(overrides: Partial<BoardConfig> = {}): BoardConfig {
-  return {
+function boardConfig(overrides: Partial<BoardConfigV1> = {}): BoardConfig {
+  const base: BoardConfigV1 = {
     schemaVersion: 1,
     boardEnabled: true,
     membershipPolicy: 'fixed_roster_v1',
-    quotas: { ...BOARD_CONFIG_QUOTAS },
-    ...overrides
+    quotas: { ...BOARD_CONFIG_QUOTAS }
   }
+  return { ...base, ...overrides }
 }
 
 function grant(config: BoardConfig, grantId = GRANT): StartGrant {

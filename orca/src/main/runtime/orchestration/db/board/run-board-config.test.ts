@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { OrchestrationDb } from '../orchestration-db'
-import { boardConfigHashOf, BOARD_CONFIG_QUOTAS, type BoardConfig } from '../../board-config'
+import {
+  boardConfigHashOf,
+  BOARD_CONFIG_QUOTAS,
+  type BoardConfig,
+  type BoardConfigV1
+} from '../../board-config'
 import {
   boardConfigHashForRun,
   boardEnabledForRun,
@@ -10,14 +15,14 @@ import {
 import { assertBoardEnabled } from './board-admin-state'
 import { insertBoardRow, writeBoardConfigRow } from './board-test-fixture'
 
-function config(overrides: Partial<BoardConfig> = {}): BoardConfig {
-  return {
+function config(overrides: Partial<BoardConfigV1> = {}): BoardConfig {
+  const base: BoardConfigV1 = {
     schemaVersion: 1,
     boardEnabled: true,
     membershipPolicy: 'fixed_roster_v1',
-    quotas: { ...BOARD_CONFIG_QUOTAS },
-    ...overrides
+    quotas: { ...BOARD_CONFIG_QUOTAS }
   }
+  return { ...base, ...overrides }
 }
 
 function expectRefusal(fn: () => unknown, code: string): void {

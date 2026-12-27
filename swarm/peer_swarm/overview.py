@@ -25,6 +25,7 @@ from coordinator_io import canonical, digest, replace_json
 
 from . import controller as controller_module
 from .evaluator import public_reason
+from .usage import coverage_or_unknown
 
 MEMBERS_SCHEMA_VERSION = 1
 MEMBERS_FILE = "members.v1.json"
@@ -111,9 +112,9 @@ def _usage_row(record):
     tokens = record.get("tokens")
     return {
         "final": False,
-        "coverage": record.get("coverage") or "unknown",
+        "coverage": coverage_or_unknown(record.get("coverage") or "unknown"),
         "state": record.get("state"),
-        "tokens": int(tokens) if _finite(tokens) else None,
+        "tokens": tokens if isinstance(tokens, int) and not isinstance(tokens, bool) else None,
         "source": record.get("source") or "worker_usage_preserve",
         "observedAt": record.get("observedAt"),
         "gaps": list(record.get("gaps") or []),

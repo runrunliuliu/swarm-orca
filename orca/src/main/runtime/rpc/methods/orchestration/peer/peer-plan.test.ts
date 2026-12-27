@@ -1,6 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { PEER_TRIAL_ERROR_CODES as CODES } from '../../../../../../shared/orchestration-peer-codes'
@@ -61,9 +62,9 @@ describe('peer trial plan validation', () => {
     expect(refusal(() => readPeerTrialPlan(plan)).code).toBe(CODES.planInvalid)
   })
 
-  it('refuses an unknown plan schema version', () => {
-    const plan = { ...peerPlanFixture(), schemaVersion: 2 }
-    expect(refusal(() => readPeerTrialPlan(plan)).code).toBe(CODES.planInvalid)
+  it('refuses a plan schema version this bridge does not speak', () => {
+    const plan = { ...peerPlanFixture(), schemaVersion: 3 }
+    expect(refusal(() => readPeerTrialPlan(plan)).code).toBe(CODES.schemaUnsupported)
   })
 
   it('refuses the replaced runtime.profile instead of guessing which field it meant', () => {
@@ -176,6 +177,29 @@ describe('peer trial plan validation', () => {
     const reordered = Object.fromEntries(Object.entries(plan).toReversed())
     expect(peerTrialPlanSha256(reordered)).toBe(peerTrialPlanSha256(plan))
   })
+
+  it('agrees with the shared TS/Python contract fixture on every case', () => {
+    // `swarm/examples/peer-trial-contract-v2.json` is the one document both validators read; a
+    // divergence here is a wire break, not a test fixture problem.
+    const fixturePath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../../../../../../../swarm/examples/peer-trial-contract-v2.json'
+    )
+    const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as {
+      cases: { name: string; expect: string; code?: string; plan: unknown }[]
+    }
+    expect(fixture.cases.length).toBeGreaterThanOrEqual(8)
+    for (const entry of fixture.cases) {
+      if (entry.expect === 'accept') {
+        const plan = readPeerTrialPlan(entry.plan)
+        // Validation never defaults an optional field into the hashed document.
+        expect(peerTrialPlanSha256(plan), entry.name).toBe(peerTrialPlanSha256(entry.plan))
+      } else {
+        const { code } = refusal(() => readPeerTrialPlan(entry.plan))
+        expect(code, entry.name).toBe(entry.code ?? CODES.planInvalid)
+      }
+    }
+  })
 })
 
 describe('peer trial directories', () => {
@@ -185,7 +209,7 @@ describe('peer trial directories', () => {
     const archiveDir = join(root, 'archive')
     mkdirSync(workingDir)
     mkdirSync(archiveDir)
-    expect(resolvePeerDirectories(workingDir, archiveDir).workingDir).toBe(workingDir)
+    expect(resolvePeerDirectories(workingDir, archiveDir).workingDir).toBe(realpathSync(workingDir))
   })
 
   it('refuses a relative path, one directory, and one nested in the other', () => {

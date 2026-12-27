@@ -6,7 +6,11 @@ import type {
   ProcessSpec,
   SpawnedProcess
 } from '../../../../../../shared/child-process/run-process'
-import type { PeerTrialPlan, PeerTrialRef } from '../../../../../../shared/peer-trial'
+import type {
+  PeerTrialPlan,
+  PeerTrialPlanV1,
+  PeerTrialRef
+} from '../../../../../../shared/peer-trial'
 import {
   peerTrialPlanSha256,
   peerTrialPromptSha256
@@ -23,9 +27,9 @@ export function sha256Text(text: string): string {
 }
 
 /** A plan that validates; each test overrides only the field it is about. */
-export function peerPlanFixture(overrides: Partial<PeerTrialPlan> = {}): PeerTrialPlan {
+export function peerPlanFixture(overrides: Partial<PeerTrialPlanV1> = {}): PeerTrialPlan {
   const prompt = 'Summarise the repository in one paragraph.'
-  const base: PeerTrialPlan = {
+  const base: PeerTrialPlanV1 = {
     schemaVersion: 1,
     trialId: 'trial-alpha',
     task: { prompt, promptSha256: peerTrialPromptSha256(prompt) },

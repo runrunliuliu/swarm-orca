@@ -17,6 +17,7 @@ import {
   PEER_TRIAL_LAUNCH_MANIFEST_VERSION,
   PEER_TRIAL_LOG_FILE,
   PEER_TRIAL_PLAN_FILE,
+  PEER_TRIAL_PLAN_V2_FILE,
   PEER_TRIAL_STATE_DIR,
   PEER_TRIAL_STOP_FILE,
   type PeerTrialLaunchManifest,
@@ -82,7 +83,8 @@ export function ensurePeerTrialStateDir(workingDir: string): string {
 
 /** The plan the scheduler reads is durable before the scheduler exists, so a crash leaves it whole. */
 export function writePeerTrialPlanFile(stateDir: string, plan: PeerTrialPlan): string {
-  return writeDurableJson(join(stateDir, PEER_TRIAL_PLAN_FILE), plan)
+  const file = plan.schemaVersion === 2 ? PEER_TRIAL_PLAN_V2_FILE : PEER_TRIAL_PLAN_FILE
+  return writeDurableJson(join(stateDir, file), plan)
 }
 
 /** The runner may never read the database; a marker file is how "stop was accepted" reaches it. */

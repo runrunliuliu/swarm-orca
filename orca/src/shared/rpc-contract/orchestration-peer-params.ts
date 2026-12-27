@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import { isRuntimePathAbsolute } from '../cross-platform-path'
-import { PEER_TRIAL_LIST_MAX_LIMIT, PEER_TRIAL_SCHEMA_VERSION } from '../peer-trial'
+import {
+  PEER_TRIAL_LIST_MAX_LIMIT,
+  PEER_TRIAL_MEMBER_ROLES,
+  PEER_TRIAL_PLAN_V2_SCHEMA_VERSION,
+  PEER_TRIAL_SCHEMA_VERSION
+} from '../peer-trial'
 import { PeerTrialRuntimeSchema } from '../peer-trial-runtime-schema'
 
 /**
@@ -37,12 +42,80 @@ export const PeerTrialPlanMemberSchema = z
   })
   .strict()
 
+/** Plan v2 member: `role` is optional and never defaulted into the hashed document. */
+export const PeerTrialPlanMemberV2Schema = z
+  .object({
+    memberId: z.string().min(1).max(128),
+    group: z.string().min(1).max(128),
+    order: z.number().int().min(0).max(63),
+    grantRef: PeerTrialRefSchema,
+    role: z.enum(PEER_TRIAL_MEMBER_ROLES).optional()
+  })
+  .strict()
+
+const PeerTrialPlanBudgetV1Schema = z
+  .object({
+    maxSubmissions: z.number().int().min(1).max(100_000),
+    maxCostUnits: z.number().int().min(0).max(1_000_000_000).optional()
+  })
+  .strict()
+
+/**
+ * `maxTokens` is the cumulative token cap for long-horizon generations; `maxCostUnits` remains the
+ * provider-agnostic cost-unit cap. They are deliberately distinct names with distinct semantics.
+ */
+const PeerTrialPlanBudgetV2Schema = z
+  .object({
+    maxSubmissions: z.number().int().min(1).max(100_000),
+    maxCostUnits: z.number().int().min(0).max(1_000_000_000).optional(),
+    maxTokens: z.number().int().min(0).max(1_000_000_000).optional()
+  })
+  .strict()
+
+const PeerTrialLifecycleSchema = z
+  .object({
+    mode: z.literal('rolling_generation'),
+    perGenerationDurationMs: z.number().int().min(1_000).max(604_800_000),
+    maxGenerationsPerSlot: z.number().int().min(1).max(1_000),
+    retireGraceMs: z.number().int().min(0).max(3_600_000),
+    respawnCooldownMs: z.number().int().min(0).max(600_000),
+    silenceTimeoutMs: z.number().int().min(1_000).max(604_800_000),
+    coldStartContextMaxBytes: z.number().int().min(1_024).max(1_048_576)
+  })
+  .strict()
+
+const PeerTrialIntegrationDisabledSchema = z.object({ enabled: z.literal(false) }).strict()
+
+const PeerTrialIntegrationEnabledSchema = z
+  .object({
+    enabled: z.literal(true),
+    remoteUrl: z.string().min(1).max(4096),
+    mainBranch: z.string().min(1).max(256),
+    branchPrefix: z.string().min(1).max(256),
+    verifyCommand: z.array(z.string().min(1).max(4096)).min(1).max(64),
+    verifyTimeoutMs: z.number().int().min(1).max(3_600_000),
+    verifyLimits: z
+      .object({
+        cpuSeconds: z.number().int().min(0).max(86_400),
+        memoryBytes: z.number().int().min(0).max(1_099_511_627_776)
+      })
+      .strict(),
+    mergeStrategy: z.literal('rebase_ff_only'),
+    maxQueueDepth: z.number().int().min(1).max(1024)
+  })
+  .strict()
+
+const PeerTrialIntegrationSchema = z.discriminatedUnion('enabled', [
+  PeerTrialIntegrationDisabledSchema,
+  PeerTrialIntegrationEnabledSchema
+])
+
 /**
  * `peer-trial-v1`: the fixed plan the scheduler receives and the only thing the plan hash covers.
  * Every field is explicit because a default invented here would be budget or deadline nobody
  * approved.
  */
-export const PeerTrialPlanSchema = z
+export const PeerTrialPlanV1Schema = z
   .object({
     schemaVersion: z.literal(PEER_TRIAL_SCHEMA_VERSION),
     trialId: z.string().min(1).max(128),
@@ -62,12 +135,7 @@ export const PeerTrialPlanSchema = z
         evaluatorDrainMs: z.number().int().min(0).max(600_000)
       })
       .strict(),
-    budget: z
-      .object({
-        maxSubmissions: z.number().int().min(1).max(100_000),
-        maxCostUnits: z.number().int().min(0).max(1_000_000_000).optional()
-      })
-      .strict(),
+    budget: PeerTrialPlanBudgetV1Schema,
     board: z.object({ enabled: z.boolean() }).strict(),
     evaluator: z
       .object({
@@ -86,6 +154,20 @@ export const PeerTrialPlanSchema = z
       .strict()
   })
   .strict()
+
+/** `peer-trial-v2`: same frozen fields plus `lifecycle`, `integration`, roles and `maxTokens`. */
+export const PeerTrialPlanV2Schema = PeerTrialPlanV1Schema.extend({
+  schemaVersion: z.literal(PEER_TRIAL_PLAN_V2_SCHEMA_VERSION),
+  members: z.array(PeerTrialPlanMemberV2Schema).min(1).max(64),
+  budget: PeerTrialPlanBudgetV2Schema,
+  lifecycle: PeerTrialLifecycleSchema,
+  integration: PeerTrialIntegrationSchema.optional()
+})
+
+export const PeerTrialPlanSchema = z.discriminatedUnion('schemaVersion', [
+  PeerTrialPlanV1Schema,
+  PeerTrialPlanV2Schema
+])
 
 /**
  * The dispatcher must hand the raw params through untouched: these handlers read their own envelope

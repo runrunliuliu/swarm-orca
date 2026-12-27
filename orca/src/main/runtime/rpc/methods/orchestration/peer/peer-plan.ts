@@ -6,8 +6,43 @@ import {
   peerTrialPlanSha256,
   peerTrialPromptSha256
 } from '../../../../../../shared/peer-trial-plan-hash'
-import type { PeerTrialPlan, PeerTrialResolved } from '../../../../../../shared/peer-trial'
+import {
+  PEER_TRIAL_PLAN_V2_SCHEMA_VERSION,
+  PEER_TRIAL_SCHEMA_VERSION,
+  type PeerTrialPlan,
+  type PeerTrialResolved
+} from '../../../../../../shared/peer-trial'
 import { parsePeerBody, peerRefusal } from './peer-refusal'
+
+const PEER_TRIAL_PLAN_SCHEMA_VERSIONS = [
+  PEER_TRIAL_SCHEMA_VERSION,
+  PEER_TRIAL_PLAN_V2_SCHEMA_VERSION
+] as const
+
+/**
+ * A plan that names a version this bridge does not speak is `peer_schema_unsupported`, checked
+ * before the closed body schema so a v3 plan is not misreported as a malformed v1/v2 body.
+ */
+export function assertPeerTrialPlanSchemaVersion(raw: unknown): void {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return
+  }
+  const version = (raw as { schemaVersion?: unknown }).schemaVersion
+  if (version === undefined) {
+    return
+  }
+  if (
+    version !== PEER_TRIAL_SCHEMA_VERSION &&
+    version !== PEER_TRIAL_PLAN_V2_SCHEMA_VERSION
+  ) {
+    peerRefusal(
+      CODES.schemaUnsupported,
+      `This bridge speaks trial plan schemaVersion ${PEER_TRIAL_PLAN_SCHEMA_VERSIONS.join(' or ')}; ` +
+        `the plan named ${typeof version === 'string' ? `"${version}"` : String(version)}.`,
+      { received: version, supported: [...PEER_TRIAL_PLAN_SCHEMA_VERSIONS] }
+    )
+  }
+}
 
 /**
  * Everything the bridge enforces about a plan before it can have any effect: the closed schema, the
@@ -15,6 +50,7 @@ import { parsePeerBody, peerRefusal } from './peer-refusal'
  * being two. M0 §8.3 requires the whole set to fail *before* a worktree or terminal exists.
  */
 export function readPeerTrialPlan(raw: unknown, nowMs = Date.now()): PeerTrialPlan {
+  assertPeerTrialPlanSchemaVersion(raw)
   const plan = parsePeerBody(PeerTrialPlanSchema, raw, CODES.planInvalid, 'The trial plan')
   if (peerTrialPromptSha256(plan.task.prompt) !== plan.task.promptSha256) {
     peerRefusal(
@@ -57,6 +93,18 @@ export function readPeerTrialPlan(raw: unknown, nowMs = Date.now()): PeerTrialPl
       `limits.trialDeadlineAt (${plan.limits.trialDeadlineAt}) is not in the future; a trial ` +
         'launched past its deadline cannot run.',
       { field: 'limits.trialDeadlineAt' }
+    )
+  }
+  if (
+    plan.schemaVersion === PEER_TRIAL_PLAN_V2_SCHEMA_VERSION &&
+    plan.lifecycle.mode === 'rolling_generation' &&
+    !plan.board.enabled
+  ) {
+    peerRefusal(
+      CODES.planInvalid,
+      'lifecycle.mode "rolling_generation" requires board.enabled; rolling membership is a ' +
+        'Board-coordinated trial, not a Board-off one.',
+      { field: 'board.enabled' }
     )
   }
   return plan

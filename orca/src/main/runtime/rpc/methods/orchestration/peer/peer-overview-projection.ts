@@ -6,6 +6,7 @@ import {
   PEER_TRIAL_EVALUATION_FILE,
   PEER_TRIAL_MEMBERS_FILE,
   PEER_TRIAL_OVERVIEW_SCHEMA_VERSION,
+  PEER_TRIAL_USAGE_COVERAGE,
   type PeerTrialActivityPage,
   type PeerTrialActivityRecord,
   type PeerTrialEvaluation,
@@ -53,9 +54,9 @@ const diffSchema = z.object({
 
 const usageSchema = z.object({
   final: z.literal(false),
-  coverage: z.string(),
+  coverage: z.enum(PEER_TRIAL_USAGE_COVERAGE),
   state: z.string().nullish(),
-  tokens: z.number().nullish(),
+  tokens: z.number().int().nullish(),
   source: z.string(),
   observedAt: z.string().nullish(),
   gaps: z.array(z.string())

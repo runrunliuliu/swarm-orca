@@ -1,9 +1,10 @@
 import { z } from 'zod'
 import { hashCanonical } from '../rpc/orchestration-mutation-receipt'
 import { OrchestrationError } from './orchestration-error'
-import { BOARD_CONFIG_QUOTAS } from '../../../shared/orchestration-board-quotas'
+import { BOARD_CONFIG_QUOTAS, BOARD_CONFIG_QUOTAS_V2 } from '../../../shared/orchestration-board-quotas'
+import { openEnum } from '../../../shared/zod-salvage'
 
-export { BOARD_CONFIG_QUOTAS }
+export { BOARD_CONFIG_QUOTAS, BOARD_CONFIG_QUOTAS_V2 }
 
 /**
  * The fourteen frozen numbers live in `src/shared/orchestration-board-quotas.ts` because the CLI's
@@ -37,11 +38,39 @@ export const boardConfigQuotasSchema = z
   })
   .strict()
 
+/** V2 keeps the same fourteen keys and the same per-post/window/list bounds; only cumulative totals move. */
+export const boardConfigQuotasV2Schema = z
+  .object({
+    titleMaxBytes: z.literal(BOARD_CONFIG_QUOTAS_V2.titleMaxBytes),
+    bodyMaxBytes: z.literal(BOARD_CONFIG_QUOTAS_V2.bodyMaxBytes),
+    maxTags: z.literal(BOARD_CONFIG_QUOTAS_V2.maxTags),
+    tagMaxBytes: z.literal(BOARD_CONFIG_QUOTAS_V2.tagMaxBytes),
+    maxPosts: z.literal(BOARD_CONFIG_QUOTAS_V2.maxPosts),
+    maxBodyBytesTotal: z.literal(BOARD_CONFIG_QUOTAS_V2.maxBodyBytesTotal),
+    maxAccessRows: z.literal(BOARD_CONFIG_QUOTAS_V2.maxAccessRows),
+    maxAccessBytes: z.literal(BOARD_CONFIG_QUOTAS_V2.maxAccessBytes),
+    maxAccessRowBytes: z.literal(BOARD_CONFIG_QUOTAS_V2.maxAccessRowBytes),
+    maxPostsPerWorkerPerWindow: z.literal(BOARD_CONFIG_QUOTAS_V2.maxPostsPerWorkerPerWindow),
+    maxAccessesPerWorkerPerWindow: z.literal(BOARD_CONFIG_QUOTAS_V2.maxAccessesPerWorkerPerWindow),
+    rateWindowSeconds: z.literal(BOARD_CONFIG_QUOTAS_V2.rateWindowSeconds),
+    listDefaultLimit: z.literal(BOARD_CONFIG_QUOTAS_V2.listDefaultLimit),
+    listMaxLimit: z.literal(BOARD_CONFIG_QUOTAS_V2.listMaxLimit)
+  })
+  .strict()
+
+export const BOARD_CONFIG_MEMBERSHIP_POLICIES = [
+  'fixed_roster_v1',
+  'rolling_generation_v1'
+] as const
+
 /**
  * The approved Board configuration a start grant carries. `schemaVersion` is part of the record
  * (§4.1), not an envelope: a configuration written under another version is a different record.
+ * V1 stays byte-frozen; V2 admits the rolling membership policy and the raised cumulative quotas.
+ * Once a `schemaVersion: 2` record is written to SQLite the store is one-way: an older Orca that
+ * only knows V1 must refuse the record rather than read it as a different configuration.
  */
-export const boardConfigSchema = z
+export const boardConfigV1Schema = z
   .object({
     schemaVersion: z.literal(1),
     boardEnabled: z.boolean(),
@@ -50,7 +79,29 @@ export const boardConfigSchema = z
   })
   .strict()
 
-export type BoardConfig = z.infer<typeof boardConfigSchema>
+export const boardConfigV2Schema = z
+  .object({
+    schemaVersion: z.literal(2),
+    boardEnabled: z.boolean(),
+    membershipPolicy: z.enum(BOARD_CONFIG_MEMBERSHIP_POLICIES),
+    quotas: boardConfigQuotasV2Schema
+  })
+  .strict()
+
+export const boardConfigSchema = z.discriminatedUnion('schemaVersion', [
+  boardConfigV1Schema,
+  boardConfigV2Schema
+])
+
+/** RPC read projection only: an unknown future policy degrades to `unknown` instead of rejecting the reply. */
+export const boardConfigMembershipPolicyReadSchema = openEnum(
+  [...BOARD_CONFIG_MEMBERSHIP_POLICIES, 'unknown'] as const,
+  'unknown'
+)
+
+export type BoardConfigV1 = z.infer<typeof boardConfigV1Schema>
+export type BoardConfigV2 = z.infer<typeof boardConfigV2Schema>
+export type BoardConfig = BoardConfigV1 | BoardConfigV2
 export type BoardConfigQuotas = BoardConfig['quotas']
 
 /**

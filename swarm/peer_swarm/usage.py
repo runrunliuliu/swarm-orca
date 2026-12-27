@@ -20,6 +20,13 @@ from pathlib import Path
 
 PRESERVE_SCRIPT = Path(__file__).resolve().parent.parent / "worker_usage_preserve.py"
 SUPPORTED_PROVIDERS = ("trae",)
+# Frozen M0 contract (`peer-long-horizon` README §4.1.1): the only coverage arms a usage summary may
+# carry. Anything else is `unknown`, never a guessed token count.
+USAGE_COVERAGE = ("exact", "partial", "unknown")
+
+
+def coverage_or_unknown(value):
+    return value if value in USAGE_COVERAGE else "unknown"
 
 
 def configured(config):
@@ -46,7 +53,7 @@ def capture_pre_release(*, run_id, dispatch_id, output_path, config, preserve=No
     if error is not None:
         return {"final": False, "coverage": "unknown", "state": "failed",
                 "receipt": None, "gaps": ["usage_capture_failed"], "error": error}
-    return {"final": False, "coverage": result.get("coverage", "unknown"),
+    return {"final": False, "coverage": coverage_or_unknown(result.get("coverage", "unknown")),
             "state": result.get("state", "preserved_partial"),
             "receipt": result.get("receipt"), "gaps": list(result.get("gaps") or []),
             "observedAt": result.get("observedAt")}
@@ -86,7 +93,8 @@ def summary(members):
                                "tokens": None, "receipt": None,
                                "gaps": list((receipt or {}).get("gaps") or [])}
             continue
-        rows[member_id] = {"final": False, "coverage": receipt.get("coverage"),
+        coverage = coverage_or_unknown(receipt.get("coverage"))
+        rows[member_id] = {"final": False, "coverage": coverage,
                            "tokens": None, "receipt": receipt.get("receipt"),
                            "gaps": list(receipt.get("gaps") or [])}
     return {"final": False, "source": "worker_usage_preserve", "members": rows,

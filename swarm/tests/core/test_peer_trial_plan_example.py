@@ -18,6 +18,7 @@ EXAMPLES = SWARM / "examples"
 TEAM = EXAMPLES / "peer-trial-plan-team.example.json"
 INDEPENDENT = EXAMPLES / "peer-trial-plan-independent.example.json"
 EVALUATOR_CONFIG = EXAMPLES / "peer-evaluator-config.example.json"
+CONTRACT = EXAMPLES / "peer-trial-contract-v2.json"
 DOC = SWARM / "docs" / "peer-swarm" / "plan-skeleton.md"
 
 
@@ -86,6 +87,22 @@ class PlanSkeletonExampleTest(unittest.TestCase):
 
     def test_the_plan_hashes_differ_between_arms(self):
         self.assertNotEqual(plan.plan_hash(self.team), plan.plan_hash(self.independent))
+
+    def test_the_shared_contract_fixture_pins_accept_and_reject_boundaries(self):
+        cases = read_document(CONTRACT)["cases"]
+        self.assertGreaterEqual(len(cases), 8)
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                if case["expect"] == "accept":
+                    validated = plan.validate(case["plan"])
+                    self.assertEqual(validated["schemaVersion"], case["plan"]["schemaVersion"])
+                    # The validated document is the submitted bytes: optional fields are never
+                    # defaulted into the hash input.
+                    self.assertEqual(plan.plan_hash(validated), plan.plan_hash(case["plan"]))
+                    continue
+                with self.assertRaises(Refusal) as caught:
+                    plan.validate(case["plan"])
+                self.assertEqual(caught.exception.code, case.get("code", "peer_plan_invalid"))
 
     def test_the_document_states_why_it_is_two_documents_and_what_it_does_not_prove(self):
         text = DOC.read_text(encoding="utf-8")

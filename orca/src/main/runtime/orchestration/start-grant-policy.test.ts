@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { hashCanonical } from '../rpc/orchestration-mutation-receipt'
-import { BOARD_CONFIG_QUOTAS, boardConfigHashOf, type BoardConfig } from './board-config'
+import {
+  BOARD_CONFIG_QUOTAS,
+  boardConfigHashOf,
+  type BoardConfig,
+  type BoardConfigV1
+} from './board-config'
 import {
   objectiveHashOf,
   readGrantForRun,
@@ -43,14 +48,14 @@ function valid(overrides: Record<string, unknown> = {}): Record<string, unknown>
   }
 }
 
-function boardConfig(overrides: Partial<BoardConfig> = {}): BoardConfig {
-  return {
+function boardConfig(overrides: Partial<BoardConfigV1> = {}): BoardConfig {
+  const base: BoardConfigV1 = {
     schemaVersion: 1,
     boardEnabled: true,
     membershipPolicy: 'fixed_roster_v1',
-    quotas: { ...BOARD_CONFIG_QUOTAS },
-    ...overrides
+    quotas: { ...BOARD_CONFIG_QUOTAS }
   }
+  return { ...base, ...overrides }
 }
 
 /** A grant that carries the approval's Board configuration, as §4.1 spells it. */

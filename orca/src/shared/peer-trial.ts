@@ -8,9 +8,13 @@
 
 /** Advertised separately from `orchestration.board.v1` and `orchestration.controller-launch.v1`. */
 export const PEER_TRIAL_RUNTIME_CAPABILITY = 'orchestration.peer.v1'
+/** Long-horizon Plan v2 (`lifecycle`/`integration`/member roles) negotiates this capability. */
+export const PEER_TRIAL_LONG_HORIZON_RUNTIME_CAPABILITY = 'orchestration.peer.long-horizon.v1'
 
 /** Request and response envelopes both carry this. An unknown value is refused, never guessed. */
 export const PEER_TRIAL_SCHEMA_VERSION = 1
+/** The Plan document's own version; the RPC envelope above stays 1 for both plan versions. */
+export const PEER_TRIAL_PLAN_V2_SCHEMA_VERSION = 2
 
 /**
  * Bounds for `orchestration.peerList`. The list is a host-side catalogue, so a page is small and a
@@ -26,6 +30,7 @@ export const PEER_TRIAL_LIST_MAX_LIMIT = 200
  */
 export const PEER_TRIAL_STATE_DIR = '.peer-trial'
 export const PEER_TRIAL_PLAN_FILE = 'plan.v1.json'
+export const PEER_TRIAL_PLAN_V2_FILE = 'plan.v2.json'
 /** `peer-trial-journal/v1` (D4). Absent today, which is a reported gap and never a zero. */
 export const PEER_TRIAL_JOURNAL_FILE = 'journal.v1.jsonl'
 export const PEER_TRIAL_STOP_FILE = 'stop.v1.json'
@@ -51,11 +56,21 @@ export const PEER_TRIAL_OVERVIEW_SCHEMA_VERSION = 1
 /** A pinned input: absolute path on the execution host plus the sha256 it must still have. */
 export type PeerTrialRef = { path: string; sha256: string }
 
+export const PEER_TRIAL_MEMBER_ROLES = ['builder', 'tester'] as const
+export type PeerTrialMemberRole = (typeof PEER_TRIAL_MEMBER_ROLES)[number]
+
 export type PeerTrialPlanMember = {
   memberId: string
   group: string
   order: number
   grantRef: PeerTrialRef
+  /** Plan v2 only; absent means `builder`. Never defaulted into the hashed document. */
+  role?: PeerTrialMemberRole
+}
+
+/** Absent role resolves to `builder` at read time; the plan hash still covers the submitted bytes. */
+export function peerTrialMemberRole(member: PeerTrialPlanMember): PeerTrialMemberRole {
+  return member.role ?? 'builder'
 }
 
 /**
@@ -75,35 +90,80 @@ export type PeerTrialRuntime = {
   backendVariant?: 'max' | 'standard'
 }
 
+export type PeerTrialPlanLimits = {
+  maxWorkers: number
+  controllerLimit: number
+  launchSkewMs: number
+  startupTimeoutMs: number
+  perWorkerDurationMs: number
+  trialDeadlineAt: string
+  stopGraceMs: number
+  evaluatorDrainMs: number
+}
+
+export type PeerTrialPlanSelection = {
+  direction: 'minimize' | 'maximize'
+  tieBreak: ['earliestAccepted', 'candidateSha256']
+}
+
+/** Plan v2 rolling-generation lifecycle (`peer-long-horizon` README §4.1.2). */
+export type PeerTrialLifecycle = {
+  mode: 'rolling_generation'
+  perGenerationDurationMs: number
+  maxGenerationsPerSlot: number
+  retireGraceMs: number
+  respawnCooldownMs: number
+  silenceTimeoutMs: number
+  coldStartContextMaxBytes: number
+}
+
+/** Plan v2 integration section (§4.2.1): `enabled: false` carries no other field. */
+export type PeerTrialIntegration =
+  | { enabled: false }
+  | {
+      enabled: true
+      remoteUrl: string
+      mainBranch: string
+      branchPrefix: string
+      verifyCommand: string[]
+      verifyTimeoutMs: number
+      verifyLimits: { cpuSeconds: number; memoryBytes: number }
+      mergeStrategy: 'rebase_ff_only'
+      maxQueueDepth: number
+    }
+
 /**
  * The fixed trial plan (`peer-trial-v1`). Everything here is inside the plan hash, so a plan cannot
  * be edited after launch without becoming a different plan that the same idempotency key refuses.
  */
-export type PeerTrialPlan = {
+export type PeerTrialPlanV1 = {
   schemaVersion: typeof PEER_TRIAL_SCHEMA_VERSION
   trialId: string
   task: { prompt: string; promptSha256: string }
   runtime: PeerTrialRuntime
   baseline: { repo: string; baseSha: string; scaffoldSha: string }
   members: PeerTrialPlanMember[]
-  limits: {
-    maxWorkers: number
-    controllerLimit: number
-    launchSkewMs: number
-    startupTimeoutMs: number
-    perWorkerDurationMs: number
-    trialDeadlineAt: string
-    stopGraceMs: number
-    evaluatorDrainMs: number
-  }
+  limits: PeerTrialPlanLimits
   budget: { maxSubmissions: number; maxCostUnits?: number }
   board: { enabled: boolean }
   evaluator: { adapter: string; version: number; configSha256: string } | null
-  selection: {
-    direction: 'minimize' | 'maximize'
-    tieBreak: ['earliestAccepted', 'candidateSha256']
-  }
+  selection: PeerTrialPlanSelection
 }
+
+/**
+ * Plan v2 (`peer-trial-v2`): same frozen fields plus `lifecycle`, optional `integration`, member
+ * roles, and `budget.maxTokens`. `maxCostUnits` stays the provider-agnostic submission/cost cap;
+ * `maxTokens` is the cumulative token cap evaluated against `usage.tokens` — an `unknown`
+ * coverage generation is a gap, never a zero (README §4.1.2/§4.1.4).
+ */
+export type PeerTrialPlanV2 = Omit<PeerTrialPlanV1, 'schemaVersion' | 'budget'> & {
+  schemaVersion: typeof PEER_TRIAL_PLAN_V2_SCHEMA_VERSION
+  budget: { maxSubmissions: number; maxCostUnits?: number; maxTokens?: number }
+  lifecycle: PeerTrialLifecycle
+  integration?: PeerTrialIntegration
+}
+
+export type PeerTrialPlan = PeerTrialPlanV1 | PeerTrialPlanV2
 
 /** What the bridge made of the plan, reported back so a caller need not re-derive it. */
 export type PeerTrialResolved = {
@@ -258,13 +318,16 @@ export type PeerTrialDiffSummary = {
   truncated: boolean
 }
 
+export const PEER_TRIAL_USAGE_COVERAGE = ['exact', 'partial', 'unknown'] as const
+export type PeerTrialUsageCoverage = (typeof PEER_TRIAL_USAGE_COVERAGE)[number]
+
 /**
  * Usage as the capture recorded it: pre-release, never final, and a counter it did not carry is
- * `null`. `coverage: 'unknown'` is the reading, not `0` tokens.
+ * `null`. `coverage: 'unknown'` is the reading, not `0` tokens; `tokens` is `int | null`.
  */
 export type PeerTrialUsage = {
   final: false
-  coverage: string
+  coverage: PeerTrialUsageCoverage
   state: string | null
   tokens: number | null
   source: string
