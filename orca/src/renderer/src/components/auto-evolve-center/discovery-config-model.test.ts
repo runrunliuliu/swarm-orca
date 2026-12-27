@@ -178,7 +178,8 @@ describe('discovery-config-model', () => {
       'pi',
       'devin',
       'codebuddy',
-      'antigravity'
+      'antigravity',
+      'trae'
     ])
     expect(selection.modelsFor('codex')).toEqual([{ id: 'gpt-6.2-sol', label: 'gpt-6.2-sol' }])
     expect(selection.modelsFor('pi')).toEqual([
@@ -201,7 +202,8 @@ describe('discovery-config-model', () => {
       'devin',
       'pi',
       'codebuddy',
-      'antigravity'
+      'antigravity',
+      'trae'
     ])
     expect(selection.modelsFor('codex')).toEqual([])
     expect(selection.effortsFor('codex', null).map((option) => option.id)).toEqual(

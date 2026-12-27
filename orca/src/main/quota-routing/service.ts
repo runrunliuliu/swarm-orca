@@ -15,6 +15,7 @@ import type { DefaultLaunchIdentity } from './default-launch-path'
 import { AutoEvolveLaunches, type AgentStatusRowMatch } from './auto-evolve-launches'
 import { readCodebuddySessionModel } from '../codebuddy-usage/codebuddy-session-model'
 import { readAntigravitySessionModel } from '../antigravity-usage/antigravity-session-model'
+import { readTraeSessionModel } from '../trae-usage/trae-session-model'
 import type { AntigravityModelCatalog } from './antigravity-model-catalog'
 import { ObservedWindowCache, type ObservedWindowUpdate } from './observed-window-cache'
 import type { PiUsageCacheReader, TokenUsageCacheReader } from './pi-soft-budget'
@@ -181,6 +182,9 @@ export class AgentQuotaRoutingService {
     }
     if (agent === 'antigravity' && row.providerSessionId) {
       return readAntigravitySessionModel(row.providerSessionId)
+    }
+    if (agent === 'trae' && row.providerSessionId) {
+      return readTraeSessionModel(row.providerSessionId)
     }
     return null
   }

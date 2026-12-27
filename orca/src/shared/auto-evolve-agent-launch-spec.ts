@@ -8,7 +8,8 @@ export const AUTO_EVOLVE_LAUNCH_SPEC_AGENTS = [
   'devin',
   'pi',
   'codebuddy',
-  'antigravity'
+  'antigravity',
+  'trae'
 ] as const
 
 const LAUNCH_SPEC_AGENT_SET: ReadonlySet<string> = new Set(AUTO_EVOLVE_LAUNCH_SPEC_AGENTS)
