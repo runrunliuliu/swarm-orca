@@ -29,6 +29,7 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     rebindRuntime: vi.fn(async () => true),
     renewAuthorization: vi.fn(async () => true),
     takeover: vi.fn(async () => true),
+    authorizeRetry: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null),
     ...overrides
   }
@@ -117,6 +118,7 @@ describe('NotificationStream', () => {
   it('renders informational items without actions', () => {
     render(
       <NotificationStream
+        model={makeModel()}
         items={[
           makeReviewItem({
             id: 'n-1',
@@ -129,6 +131,96 @@ describe('NotificationStream', () => {
     )
     expect(screen.getByText('Quota wait')).toBeInTheDocument()
     expect(screen.getByText('delivered · waiting for pool capacity')).toBeInTheDocument()
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('shows the retry gate reason while the attempt is not eligible', () => {
+    render(
+      <NotificationStream
+        model={makeModel()}
+        items={[
+          makeReviewItem({
+            id: 'n-2',
+            kind: 'notification',
+            state: 'Failed',
+            taskKey: 'task-1',
+            retry: {
+              attemptId: 'attempt-1',
+              eligible: false,
+              authorized: false,
+              reason: 'process_not_terminated'
+            }
+          })
+        ]}
+      />
+    )
+    expect(
+      screen.getByText('Retry blocked: Original process not proven terminated')
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('confirms retry authorization against the displayed attempt', async () => {
+    const model = makeModel()
+    render(
+      <NotificationStream
+        model={model}
+        items={[
+          makeReviewItem({
+            id: 'n-3',
+            kind: 'notification',
+            state: 'Failed',
+            repo: 'id:repo-1',
+            taskKey: 'task-9',
+            retry: {
+              attemptId: 'attempt-7',
+              eligible: true,
+              authorized: false,
+              reason: null
+            }
+          })
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Authorize retry' }))
+    const confirm = screen.getByRole('button', { name: 'Confirm retry' })
+    expect(confirm).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Retry reason'), {
+      target: { value: 'operator reviewed the failure' }
+    })
+    fireEvent.click(confirm)
+    await vi.waitFor(() =>
+      expect(model.authorizeRetry).toHaveBeenCalledWith(
+        'id:repo-1',
+        'task-9',
+        'attempt-7',
+        'operator reviewed the failure'
+      )
+    )
+  })
+
+  it('marks an already-authorized retry without offering the action again', () => {
+    render(
+      <NotificationStream
+        model={makeModel()}
+        items={[
+          makeReviewItem({
+            id: 'n-4',
+            kind: 'notification',
+            taskKey: 'task-2',
+            retry: {
+              attemptId: 'attempt-2',
+              eligible: true,
+              authorized: true,
+              reason: null
+            }
+          })
+        ]}
+      />
+    )
+    expect(
+      screen.getByText('Retry authorized — applies to the next generation only.')
+    ).toBeInTheDocument()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 })

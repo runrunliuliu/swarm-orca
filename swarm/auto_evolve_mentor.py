@@ -1,5 +1,7 @@
 """Mentor bootstrap, pair delivery, single-writer fallback and teardown."""
 
+import re
+
 import auto_evolve_lifecycle as ledger
 from auto_evolve_prompts import mentored_degraded_prompt, mentored_mentor_prompt, mentored_worker_prompt
 from auto_evolve_tick_rpc import RpcError, complete, rpc
@@ -12,8 +14,19 @@ PROMPT_DELIVERY_CAPABILITY = 'terminal.prompt-delivery.v1'
 # the bounds mirror the startup-followup runner's two-attempt/60s window (#586).
 MENTOR_TUI_IDLE_WAIT_ATTEMPTS = 2
 MENTOR_TUI_IDLE_WAIT_TIMEOUT_MS = 60_000
+MENTOR_INBOX_LIMIT = 200
+MENTOR_VERDICTS = frozenset({'go', 'revise', 'stop', 'escalate'})
+MENTOR_CHECKPOINTS = frozenset(
+    {'plan-gate', 'milestone', 'stuck-scope', 'pre-delivery'})
+# Strict full-line headers: a verdict is only the body's leading
+# `verdict: <name>` / `checkpoint: <name>` pair, never prose or a quote.
+MENTOR_VERDICT_LINE = re.compile(r'verdict:\s*([A-Za-z]+)\s*$', re.IGNORECASE)
+MENTOR_CHECKPOINT_LINE = re.compile(
+    r'checkpoint:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$', re.IGNORECASE)
 # Settled scheduler states whose mentored pair still owes a Mentor recycle.
-MENTOR_RECYCLE_STATES = frozenset({'ReadyForReview', 'Failed'})
+# ManualTakeover deliberately stays live for the human-driven follow-up.
+MENTOR_RECYCLE_STATES = frozenset({
+    'ReadyForReview', 'Failed', 'Accepted', 'Rejected', 'Cancelled'})
 
 
 def _refusal_reason(response, fallback):
@@ -555,6 +568,221 @@ def _cleanup_mentor_pair(ctx, invoke, receipt):
             receipt['runUnbindError'] = getattr(error, 'code', None) \
                 or type(error).__name__
 
+
+# ------------------------------------------- mentor checkpoint observation (#594)
+
+
+def _mentor_pair(row):
+    known = row.get('worktree') if isinstance(row, dict) else None
+    mentor = known.get('mentor') if isinstance(known, dict) else None
+    if not isinstance(mentor, dict) or mentor.get('status') == 'degraded':
+        return None
+    run_id = mentor.get('runId')
+    handle = mentor.get('mentorHandle')
+    if not (isinstance(run_id, str) and run_id
+            and isinstance(handle, str) and handle):
+        return None
+    return mentor
+
+
+def _message_field(message, *names):
+    for name in names:
+        if name in message:
+            return message[name]
+    return None
+
+
+def _text(value):
+    return value if isinstance(value, str) else ''
+
+
+def _message_sequence(message):
+    value = _message_field(message, 'sequence')
+    return value if type(value) is int and value >= 0 else None
+
+
+def _message_run_id(message):
+    return _message_field(message, 'run_id', 'runId')
+
+
+def _leading_checkpoint(text):
+    """Checkpoint tag only when the first non-empty line is the tag itself."""
+    for line in _text(text).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        match = MENTOR_CHECKPOINT_LINE.match(line)
+        if not match:
+            return None
+        name = match.group(1).lower()
+        return name if name in MENTOR_CHECKPOINTS else None
+    return None
+
+
+def _verdict_headers(body):
+    """Strict leading `verdict:`/`checkpoint:` header pair, or (None, None)."""
+    lines = [line.strip() for line in _text(body).splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None, None
+    verdict_match = MENTOR_VERDICT_LINE.match(lines[0])
+    checkpoint_match = MENTOR_CHECKPOINT_LINE.match(lines[1])
+    verdict = None
+    if verdict_match:
+        candidate = verdict_match.group(1).lower()
+        verdict = candidate if candidate in MENTOR_VERDICTS else None
+    checkpoint = None
+    if checkpoint_match:
+        name = checkpoint_match.group(1).lower()
+        checkpoint = name if name in MENTOR_CHECKPOINTS else None
+    return verdict, checkpoint
+
+
+def _message_key(message):
+    message_id = _message_field(message, 'id')
+    if isinstance(message_id, str) and message_id:
+        return 'id:' + message_id
+    sequence = _message_sequence(message)
+    if sequence is not None:
+        return 'sequence:%d' % sequence
+    digest = ledger.digest(ledger.canonical({
+        'from': _message_field(message, 'from_handle', 'fromHandle'),
+        'to': _message_field(message, 'to_handle', 'toHandle'),
+        'subject': _message_field(message, 'subject'),
+        'body': _message_field(message, 'body'),
+        'createdAt': _message_field(message, 'created_at', 'createdAt'),
+    }))
+    return 'sha256:' + digest
+
+
+def _run_matches(message, run_id):
+    message_run = _message_run_id(message)
+    return message_run is None or message_run == run_id
+
+
+def _worker_checkpoint_pending(message, worker_handle, run_id):
+    """A Worker checkpoint post is pending regardless of quoted verdicts."""
+    if not (isinstance(worker_handle, str) and worker_handle):
+        return False
+    sender = _text(_message_field(message, 'from_handle', 'fromHandle'))
+    if sender != worker_handle or not _run_matches(message, run_id):
+        return False
+    return (_leading_checkpoint(_message_field(message, 'body')) is not None
+            or _leading_checkpoint(_message_field(message, 'subject')) is not None)
+
+
+def _mentor_verdict_message(message, worker_handle, run_id):
+    sender = _text(_message_field(message, 'from_handle', 'fromHandle'))
+    if not sender:
+        return None
+    if isinstance(worker_handle, str) and worker_handle and sender == worker_handle:
+        return None
+    if not _run_matches(message, run_id):
+        return None
+    verdict, checkpoint = _verdict_headers(_message_field(message, 'body'))
+    if verdict is None or checkpoint is None:
+        return None
+    body = _text(_message_field(message, 'body')).strip()
+    return {'verdict': verdict, 'checkpoint': checkpoint,
+            'messageId': _message_field(message, 'id'),
+            'sequence': _message_sequence(message),
+            'messageKey': _message_key(message),
+            'fromHandle': sender,
+            'summary': body[:1200] or None}
+
+
+def observe_mentor_checkpoint(ctx, row):
+    """Latest Mentor verdict in the pair Run, or a fail-closed error.
+
+    ``orchestration.inbox {run, limit}`` is the read-only history contract:
+    it sees replies addressed to the Worker as well as Run-mailbox replies,
+    and never consumes the pair mailbox.
+    """
+    mentor = _mentor_pair(row)
+    if mentor is None:
+        return None
+    try:
+        result = ctx.read('orchestration.inbox',
+                          {'run': mentor['runId'], 'limit': MENTOR_INBOX_LIMIT})
+    except (OSError, ValueError, KeyError, TypeError, RpcError) as error:
+        return {'available': False, 'runId': mentor['runId'],
+                'error': getattr(error, 'code', None) or type(error).__name__}
+    messages = result.get('messages')
+    if not isinstance(messages, list) \
+            or not all(isinstance(message, dict) for message in messages):
+        return {'available': False, 'runId': mentor['runId'],
+                'error': 'mentor_inbox_invalid'}
+    known = row.get('worktree') if isinstance(row, dict) else None
+    recorded = known.get('agentTerminalHandle') if isinstance(known, dict) else None
+    worker_handle = (mentor.get('workerHandle')
+                     if isinstance(mentor.get('workerHandle'), str)
+                     and mentor.get('workerHandle') else recorded)
+    run_id = mentor['runId']
+    verdict = None
+    verdict_index = None
+    pending_index = None
+    for index, message in enumerate(messages):
+        if verdict is None:
+            parsed = _mentor_verdict_message(message, worker_handle, run_id)
+            if parsed is not None:
+                verdict = parsed
+                verdict_index = index
+        if pending_index is None \
+                and _worker_checkpoint_pending(message, worker_handle, run_id):
+            pending_index = index
+        if verdict_index is not None and pending_index is not None:
+            break
+    pending = pending_index is not None and (
+        verdict_index is None or pending_index < verdict_index)
+    return {'available': True, 'runId': mentor['runId'],
+            'mentorHandle': mentor['mentorHandle'],
+            'workerHandle': worker_handle,
+            'verdict': (verdict or {}).get('verdict'),
+            'checkpoint': (verdict or {}).get('checkpoint'),
+            'messageId': (verdict or {}).get('messageId'),
+            'sequence': (verdict or {}).get('sequence'),
+            'messageKey': (verdict or {}).get('messageKey'),
+            'fromHandle': (verdict or {}).get('fromHandle'),
+            'summary': (verdict or {}).get('summary'),
+            'pendingWorkerCheckpoint': pending,
+            'messageCount': len(messages)}
+
+
+def mentor_escalate_handled(attempt, message_key):
+    """True when this exact Mentor escalate already has a decision card."""
+    if not isinstance(attempt, dict) or not message_key:
+        return False
+    for event in reversed(attempt.get('transitions') or []):
+        if event.get('to') != 'NeedsDecision':
+            continue
+        detail = event.get('detail') or {}
+        card = detail.get('card') or {}
+        if card.get('type') != 'mentor_escalate':
+            continue
+        context = card.get('context') or {}
+        if context.get('mentorMessageKey') == message_key:
+            return True
+    return False
+
+
+def pre_delivery_go(ctx, row, facts=None):
+    """Recycle gate for ReadyForReview: only a current pre-delivery go counts."""
+    observed = (facts or {}).get('mentor')
+    if isinstance(observed, dict) and observed.get('available') is True:
+        cleared = (observed.get('verdict') == 'go'
+                   and observed.get('checkpoint') == 'pre-delivery'
+                   and observed.get('pendingWorkerCheckpoint') is not True)
+        return cleared, None if cleared else 'pre_delivery_go_required'
+    observed = observe_mentor_checkpoint(ctx, row)
+    if observed is None:
+        return True, None
+    if observed.get('available') is not True:
+        return False, observed.get('error') or 'mentor_inbox_unavailable'
+    cleared = (observed.get('verdict') == 'go'
+               and observed.get('checkpoint') == 'pre-delivery'
+               and observed.get('pendingWorkerCheckpoint') is not True)
+    return cleared, None if cleared else 'pre_delivery_go_required'
+
+
 # ------------------------------------------------- mentor recycle (issue #526)
 
 
@@ -607,6 +835,12 @@ def recycle_mentored(ctx, row, facts):
     recycle = dict(known.get('mentorRecycle') or {})
     if recycle.get('closed') is True and recycle.get('unbound') is True:
         return
+    if current['state'] == 'ReadyForReview' and _mentor_pair(current) is not None:
+        cleared, detail = pre_delivery_go(ctx, current, facts)
+        if not cleared:
+            facts['mentorRecycle'] = {'pending': True,
+                                      'reason': detail or 'pre_delivery_go_required'}
+            return
     record = {'at': ctx.clock()}
     handle = mentor.get('mentorHandle')
     if isinstance(handle, str) and handle and recycle.get('closed') is not True:

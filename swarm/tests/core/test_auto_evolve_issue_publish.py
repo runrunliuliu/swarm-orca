@@ -161,6 +161,29 @@ class GateTests(PublishCase):
         recursive = dict(self.group, origin='auto_discovered_issue')
         self.assert_refused('recursive_candidate', candidate=recursive)
 
+    def test_malformed_candidate_repo_is_never_undeclared(self):
+        # A present repo that cannot resolve to an identity is a refusal,
+        # not an inheritance of the authorized repo.
+        for bad_repo in ('', '   ', 123, {'repo': 'x'}):
+            with self.subTest(repo=bad_repo):
+                self.assert_refused('authorization_repo_mismatch',
+                                    candidate=dict(self.group,
+                                                   repo=bad_repo))
+        # An absent authorization refuses as disabled, not as a repo
+        # mismatch (normalize_authorization carries no repo then).
+        self.assert_refused('authorization_disabled',
+                            authorization=None)
+        # An authorization repo that cannot resolve to an identity refuses
+        # even when the candidate declares nothing.
+        self.assert_refused(
+            'authorization_repo_mismatch',
+            authorization=dict(AUTH, repo='/'))
+        # A well-formed matching repo still publishes.
+        result = self.publish(candidate=dict(self.group,
+                                             repo='https://github.com/'
+                                                 'Example/Project.git'))
+        self.assertEqual(result['action'], 'published')
+
 
 class RegistryTests(PublishCase):
     def claim_args(self, fingerprint, **overrides):

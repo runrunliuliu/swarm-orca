@@ -3444,22 +3444,200 @@ class SchedulerStore:
             return {**verdict, 'allowed': False, 'reason': 'manual_takeover'}
         if latest.get('allowAutoRetry') is not True:
             return {**verdict, 'allowed': False, 'reason': 'retry_not_allowed'}
-        worktree = latest.get('worktree') or {}
-        sent = (bool(latest.get('everStarted')) or bool(worktree.get('id'))
-                or latest.get('termination') == 'exited')
-        if sent:
-            evidence = worktree.get('retryEvidence') or {}
-            process = evidence.get('process') or {}
-            if not (latest.get('termination') == 'exited'
-                    or process.get('state') == 'exited'):
-                return {**verdict, 'allowed': False,
-                        'reason': 'process_not_terminated'}
-            workspace = evidence.get('workspace') or {}
-            if (workspace.get('disposition') not in ('archived', 'removed')
-                    or not str(workspace.get('proof') or '').strip()):
-                return {**verdict, 'allowed': False,
-                        'reason': 'workspace_undisposed'}
+        gap = self._retry_evidence_gap(latest)
+        if gap is not None:
+            return {**verdict, 'allowed': False, 'reason': gap}
         return {**verdict, 'allowed': True, 'reason': 'eligible'}
+
+    @staticmethod
+    def _retry_evidence_gap(attempt):
+        """The first missing isolation proof for a sent attempt, or None.
+
+        Shared by ``retry_gate`` and the operator retry-authorization checks
+        (issue #592) so approval and launch can never disagree about what
+        counts as proof. Never-sent attempts need no disposition proof.
+        """
+        worktree = attempt.get('worktree') or {}
+        sent = (bool(attempt.get('everStarted')) or bool(worktree.get('id'))
+                or attempt.get('termination') == 'exited')
+        if not sent:
+            return None
+        evidence = worktree.get('retryEvidence') or {}
+        process = evidence.get('process') or {}
+        if not (attempt.get('termination') == 'exited'
+                or process.get('state') == 'exited'):
+            return 'process_not_terminated'
+        workspace = evidence.get('workspace') or {}
+        if (workspace.get('disposition') not in ('archived', 'removed')
+                or not str(workspace.get('proof') or '').strip()):
+            return 'workspace_undisposed'
+        return None
+
+    def _retry_authorization_locked(self, connection, task_key, attempt_id=None):
+        """Shared precheck for retry authorization (issue #592).
+
+        Everything ``retry_gate`` demands except ``allowAutoRetry`` itself,
+        plus the operator-approval contract: the latest attempt must be a
+        ``Failed``/``Cancelled`` terminal with a released claim, no pending
+        reconciliation, recorded isolation proofs for sent attempts, and —
+        when ``attempt_id`` is given — an exact match with the displayed
+        attempt so a stale approval can never land on a newer row.
+        """
+        verdict = {'taskKey': task_key, 'attemptId': None, 'state': None,
+                   'generation': None, 'authorized': False,
+                   'eligible': False, 'reason': 'no_prior_attempt'}
+        rows = connection.execute(
+            'SELECT * FROM attempts WHERE task_key = ? ORDER BY rowid',
+            (task_key,)).fetchall()
+        if not rows:
+            return verdict
+        try:
+            version = connection.execute(
+                "SELECT value FROM meta WHERE key = 'schemaVersion'"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            version = None
+        if not (version is not None
+                and version['value'] == str(SCHEMA_VERSION)):
+            return {**verdict, 'reason': 'schema_not_current'}
+        latest = _attempt_row(rows[-1])
+        verdict.update(attemptId=latest['attemptId'], state=latest['state'],
+                       generation=latest.get('generation'),
+                       authorized=latest.get('allowAutoRetry') is True)
+        if latest.get('generation') is None:
+            return {**verdict, 'reason': 'unversioned_attempt'}
+        if attempt_id is not None and attempt_id != latest['attemptId']:
+            return {**verdict, 'reason': 'stale_attempt'}
+        if latest['state'] not in lifecycle.TERMINAL_STATES:
+            return {**verdict, 'reason': 'attempt_in_flight'}
+        try:
+            gen = connection.execute(
+                'SELECT send_status FROM issue_generations WHERE task_key = ?',
+                (task_key,)).fetchone()
+        except sqlite3.OperationalError:
+            gen = None
+        if gen is not None and gen['send_status'] == 'pending_reconcile':
+            return {**verdict, 'reason': 'reconcile_required'}
+        if latest['state'] not in lifecycle.RETRY_AUTHORIZABLE_STATES:
+            return {**verdict, 'reason': 'retry_state_not_allowed'}
+        if latest['claim'] != 'released':
+            return {**verdict, 'reason': 'claim_held'}
+        gap = self._retry_evidence_gap(latest)
+        if gap is not None:
+            return {**verdict, 'reason': gap}
+        return {**verdict, 'eligible': True, 'reason': None}
+
+    def retry_authorization(self, task_key, *, attempt_id=None):
+        """Read-only operator-approval verdict for one task (issue #592).
+
+        ``eligible`` means a confirmed ``authorize_retry`` would succeed now;
+        ``reason`` names the first blocking condition even before approval so
+        the Center can show what is missing. ``authorized`` reports whether
+        the latest terminal attempt already carries retry permission.
+        """
+        task_key = _text(task_key, 'task_key_required')
+        require(lifecycle.TASK_KEY.fullmatch(task_key), 'invalid_task_key',
+                task_key)
+        if attempt_id is not None:
+            attempt_id = _text(attempt_id, 'attempt_id_required')
+        with self._transaction() as connection:
+            return self._retry_authorization_locked(
+                connection, task_key, attempt_id=attempt_id)
+
+    def authorize_retry(self, task_key, *, attempt_id, reason, actor='operator',
+                        at=None):
+        """Approve exactly one new generation for a terminal attempt (#592).
+
+        Flips ``allow_auto_retry`` on the latest ``Failed``/``Cancelled``
+        attempt and records a ``retry-authorized`` audit event in the same
+        commit. This is the only admission switch: ``retry_gate`` still
+        demands the recorded isolation proofs, ``reserve`` still mints a
+        single-use ``issue_retries`` license, and a repeated call against an
+        already-authorized row is an idempotent duplicate.
+        """
+        task_key = _text(task_key, 'task_key_required')
+        require(lifecycle.TASK_KEY.fullmatch(task_key), 'invalid_task_key',
+                task_key)
+        attempt_id = _text(attempt_id, 'attempt_id_required')
+        reason = _text(reason, 'retry_reason_required')
+        actor = _text(actor, 'retry_actor_required')
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            verdict = self._retry_authorization_locked(
+                connection, task_key, attempt_id=attempt_id)
+            # ``authorized`` is also set on early refusals (stale attempt,
+            # in-flight, ...); only a fully eligible verdict may duplicate.
+            if verdict['authorized'] and verdict['eligible']:
+                return {**verdict, 'duplicate': True}
+            require(verdict['eligible'], verdict['reason'] or 'retry_not_allowed',
+                    verdict['attemptId'])
+            connection.execute(
+                'UPDATE attempts SET allow_auto_retry = 1, updated_at = ? '
+                'WHERE attempt_id = ?', (at, verdict['attemptId']))
+            self._event(connection, 'retry-authorized',
+                        attempt_id=verdict['attemptId'], at=at,
+                        taskKey=task_key, reason=reason, actor=actor)
+            return {**verdict, 'authorized': True, 'duplicate': False}
+
+    def retry_evidence_pending(self, limit=8, *, runtime_id=None):
+        """Latest Failed/Cancelled attempts still missing retry proofs.
+
+        ``runtime_id`` scopes the page *before* ``limit`` is applied, and a
+        persisted cursor rotates the window across calls: a full page of rows
+        whose proofs can never be observed cannot starve the tail (issue
+        #592).
+        """
+        limit = _integer(limit, 'retry_probe_limit_invalid', minimum=1,
+                         maximum=64)
+        if runtime_id is not None:
+            runtime_id = _text(runtime_id, 'runtime_id_required')
+        with self._transaction(write=True) as connection:
+            rows = connection.execute(
+                '''SELECT a.*, a.rowid AS sweep_rowid FROM attempts a
+                   JOIN (SELECT task_key, MAX(rowid) AS latest_rowid
+                         FROM attempts GROUP BY task_key) latest
+                     ON latest.task_key = a.task_key
+                    AND latest.latest_rowid = a.rowid
+                   WHERE a.state IN ('Failed', 'Cancelled')
+                   ORDER BY a.rowid DESC''').fetchall()
+            pending = []
+            for row in rows:
+                attempt = _attempt_row(row)
+                gap = self._retry_evidence_gap(attempt)
+                if gap is None:
+                    continue
+                request = attempt.get('request') or {}
+                if (runtime_id is not None
+                        and request.get('runtimeId') != runtime_id):
+                    continue
+                pending.append({'rowid': row['sweep_rowid'],
+                                'taskKey': attempt['taskKey'],
+                                'attemptId': attempt['attemptId'],
+                                'state': attempt['state'], 'reason': gap,
+                                'runtimeId': request.get('runtimeId')})
+            cursor_row = connection.execute(
+                "SELECT value FROM meta WHERE key = 'retryProbeCursor'"
+            ).fetchone()
+            cursor = (int(cursor_row['value'])
+                      if cursor_row is not None else None)
+            start = 0
+            if cursor is not None:
+                for index, item in enumerate(pending):
+                    if item['rowid'] == cursor:
+                        start = index + 1
+                        break
+            else:
+                # First call anchors the ring at the newest row.
+                start = 0
+            page = (pending[start:] + pending[:start])[:limit]
+            if page:
+                connection.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) "
+                    "VALUES ('retryProbeCursor', ?)",
+                    (str(page[-1]['rowid']),))
+            return [{key: item[key] for key in
+                     ('taskKey', 'attemptId', 'state', 'reason', 'runtimeId')}
+                    for item in page]
 
     # ------------------------------------------- candidate check cooldowns
 

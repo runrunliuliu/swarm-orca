@@ -243,7 +243,7 @@ function CenterBody({
               onOpenPlan={() => onViewChange('goals')}
             />
           ) : (
-            <NotificationStream items={streams.notifications} />
+            <NotificationStream model={model} items={streams.notifications} />
           )}
         </div>
         <div className="scrollbar-sleek shrink-0 lg:min-h-0 lg:overflow-y-auto">

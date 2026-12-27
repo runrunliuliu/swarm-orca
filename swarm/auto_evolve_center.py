@@ -11,6 +11,7 @@ from pathlib import Path
 import auto_evolve_capacity as capacity_policy
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
+import auto_evolve_lifecycle as lifecycle
 import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
 import auto_evolve_plan as planner
@@ -879,7 +880,7 @@ def _policy_for_root(root, *, launch_file_path=None, host_config_path=None,
     return policy
 
 
-def _item(root, entry, status, revision, at, *, policy=None):
+def _item(root, entry, status, revision, at, *, policy=None, retry=None):
     attempt = entry['ledger'] or {}
     row = entry['scheduler'] or {}
     auth = status.get('authorization') or {}
@@ -920,6 +921,18 @@ def _item(root, entry, status, revision, at, *, policy=None):
                          and auth['startsUsed'] <= auth['maxStarts']
                          and row.get('reservation') == 'held' and row.get('counted')),
     }
+    if retry is not None:
+        # Operator retry approval state (#592): eligible/authorized plus the
+        # first blocking reason (missing isolation proof, stale attempt, ...)
+        # so the Center can show why approval is or is not possible yet. An
+        # eligible-but-unapproved row still names its gate reason.
+        reason = retry.get('reason')
+        if (reason is None and retry.get('eligible')
+                and not retry.get('authorized')):
+            reason = 'retry_not_allowed'
+        item['retry'] = {key: retry.get(key) for key in
+                         ('attemptId', 'eligible', 'authorized')}
+        item['retry']['reason'] = reason
     if not ledger_aligned:
         return item
     if entry['state'] == 'ReadyForReview':
@@ -1083,9 +1096,38 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
     policies = [dict(event, revoked=event['id'] in revoked) for event in history
                 if event.get('scope') in ('project', 'all', 'deny')]
     for root, source in sources:
+        retry_by_task = {}
+        try:
+            ro_store = scheduler.SchedulerStore(root, read_only=True,
+                                                clock=lambda: at)
+        except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+            ro_store = None
+        if ro_store is not None:
+            for entry in source['tasks']:
+                row = entry.get('scheduler') or {}
+                task_key = entry.get('taskKey')
+                attempt_id = (row.get('attemptId')
+                              or (entry.get('ledger') or {}).get('attemptId'))
+                if not (row.get('state') in lifecycle.RETRY_AUTHORIZABLE_STATES
+                        and isinstance(task_key, str) and task_key
+                        and isinstance(attempt_id, str) and attempt_id):
+                    continue
+                try:
+                    verdict = ro_store.retry_authorization(
+                        task_key, attempt_id=attempt_id)
+                except (ValueError, OSError, KeyError, TypeError,
+                        sqlite3.Error):
+                    continue
+                # The verdict always names the scheduler's *latest* attempt;
+                # a snapshot row showing an older one must not inherit a
+                # newer row's approval state.
+                if verdict.get('attemptId') != attempt_id:
+                    continue
+                retry_by_task[task_key] = verdict
         for entry in source['tasks']:
             item = _item(root, entry, source['scheduler']['status'] or {},
-                         revision, at, policy=policies_by_root[root])
+                         revision, at, policy=policies_by_root[root],
+                         retry=retry_by_task.get(entry.get('taskKey')))
             row = entry['scheduler'] or {}
             attempt = entry['ledger'] or {}
             targets[item['id']] = (root, row.get('attemptId') or attempt.get('attemptId'),
@@ -1499,6 +1541,39 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         ops.takeover(root, attempt_id.strip(), process=process,
                      reason=reason.strip(),
                      task_key=task_key.strip() if task_key else None, at=at)
+        return None
+    if action == 'authorize-retry':
+        # Operator-approved single retry (#592): explicit confirmation, a
+        # reason, and the exact attempt the snapshot displayed so a stale
+        # click can never land on a newer terminal row. The scheduler
+        # re-verifies every precondition — terminal Failed/Cancelled,
+        # released claim, no pending reconcile, recorded isolation proofs —
+        # and stays fail-closed on process/workspace evidence.
+        require(request.get('confirmed') is True, 'confirmation_required')
+        require(
+            not any(
+                key in request
+                for key in (
+                    'runtimeId', 'runtime_id', 'stateDir', 'state_dir',
+                    'authorizationFile', 'authorization_file',
+                )
+            ),
+            'untrusted_retry_input',
+        )
+        repo = request.get('repo')
+        task_key = request.get('taskKey')
+        attempt_id = request.get('attemptId')
+        reason = request.get('reason')
+        require(isinstance(repo, str) and repo.strip(), 'retry_repo_required')
+        require(isinstance(task_key, str) and task_key.strip(),
+                'retry_task_key_required')
+        require(isinstance(attempt_id, str) and attempt_id.strip(),
+                'retry_attempt_required')
+        require(isinstance(reason, str) and reason.strip(),
+                'retry_reason_required')
+        root = _repo_root(roots, repo.strip(), at, 'authorize_retry_ambiguous')
+        ops.authorize_retry(root, task_key.strip(), attempt_id=attempt_id.strip(),
+                            reason=reason.strip(), actor='operator', at=at)
         return None
     items = {item['id']: item for item in view['items']}
     if action == 'review':

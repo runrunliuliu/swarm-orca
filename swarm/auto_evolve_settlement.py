@@ -3,6 +3,7 @@
 import auto_evolve_completion as completion
 import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as ledger
+import auto_evolve_mentor as mentor
 import auto_evolve_scheduler as scheduler
 from auto_evolve_tick_rpc import TURN_EVIDENCE_CAPABILITY, rpc
 
@@ -169,7 +170,11 @@ def _terminal_gone_settle(row, facts):
     if row.get('identityStatus') == 'mismatch':
         return False
     request = row.get('request') or {}
-    if request.get('autoEvolveCandidate'):
+    completion = facts.get('completion')
+    mentor_failure = (isinstance(completion, dict)
+                      and completion.get('verdict') == 'failed'
+                      and str(completion.get('reason') or '').startswith('mentor_'))
+    if request.get('autoEvolveCandidate') and not mentor_failure:
         return False
     identity = facts.get('identity')
     if isinstance(identity, dict):
@@ -177,7 +182,6 @@ def _terminal_gone_settle(row, facts):
                 key in identity and identity[key] != request.get(key)
                 for key in ('agent', 'profile', 'modelId', 'poolId')):
             return False
-    completion = facts.get('completion')
     return isinstance(completion, dict) and completion.get('verdict') in (
         'ready', 'failed')
 
@@ -246,6 +250,43 @@ def _turn_end_evidence(ctx, row, attempt, request, facts):
     return verdict
 
 
+def _mentor_completion_gate(ctx, row, attempt, facts, state, worker_lost):
+    """Hold or fail a mentored attempt on its latest Mentor verdict (#594)."""
+    if state is None:
+        return 'proceed'
+    if state.get('available') is not True:
+        facts['mentorGate'] = 'unavailable'
+        return 'hold'
+    verdict = state.get('verdict')
+    checkpoint = state.get('checkpoint')
+    key = state.get('messageKey')
+    summary = state.get('summary') or 'no summary'
+    if verdict == 'stop':
+        facts['completion'] = {
+            'verdict': 'failed', 'reason': 'mentor_stopped',
+            'detail': 'mentor_verdict=stop checkpoint=%s message=%s: %s'
+                      % (checkpoint, key, summary[:400])}
+        return 'settled'
+    if (verdict == 'go' and checkpoint == 'pre-delivery'
+            and state.get('pendingWorkerCheckpoint') is not True):
+        return 'proceed'
+    if worker_lost:
+        facts['completion'] = {
+            'verdict': 'failed', 'reason': 'mentor_checkpoint_incomplete',
+            'detail': 'worker_terminal_lost verdict=%s checkpoint=%s message=%s'
+                      % (verdict, checkpoint, key)}
+        return 'settled'
+    if verdict == 'escalate':
+        facts['mentorGate'] = ('mentor_escalate_resolved'
+                               if mentor.mentor_escalate_handled(attempt, key)
+                               else 'mentor_escalate')
+    elif state.get('pendingWorkerCheckpoint') is True:
+        facts['mentorGate'] = 'mentor_checkpoint_pending'
+    else:
+        facts['mentorGate'] = 'pre_delivery_go_required'
+    return 'hold'
+
+
 def observe_completion(ctx, row, attempt, request, facts):
     """Read-only completion assessment; dry-run sees the same verdict."""
     state = (row['state'] if row is not None
@@ -277,6 +318,19 @@ def observe_completion(ctx, row, attempt, request, facts):
         turn_end = _turn_end_evidence(ctx, row, attempt, request, facts)
         if not (turn_end and turn_end.get('ended')):
             return
+    if row is not None:
+        mentor_state = mentor.observe_mentor_checkpoint(ctx, row)
+        if mentor_state is not None:
+            facts['mentor'] = mentor_state
+            terminal = facts.get('terminal') or {}
+            agent_status = facts.get('agentStatus') or {}
+            worker_lost = (terminal.get('gone') is True
+                           or agent_status.get('isRunningAgent') is False
+                           or (terminal.get('exited') is True
+                               and agent_status.get('isRunningAgent') is not True))
+            if _mentor_completion_gate(ctx, row, attempt, facts,
+                                       mentor_state, worker_lost) != 'proceed':
+                return
     settle_info = ((row or {}).get('request') or request).get('settle') or {}
     if not isinstance(settle_info, dict):
         settle_info = {}

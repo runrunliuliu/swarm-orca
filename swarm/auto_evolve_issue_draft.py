@@ -64,16 +64,36 @@ def _lines(value, code):
     return [sanitize_text(item.strip()) for item in value]
 
 
+def body_markdown(public):
+    """The canonical markdown body derived only from ``publicPayload``.
+
+    The digest covers this exact string; a scheduler-fault publish re-derives
+    it at the gate so a swapped ``bodyMarkdown`` cannot ride a recomputed
+    digest past review.
+    """
+    body = {
+        'Impact': public['impact'],
+        'Reproduction': '\n'.join('- %s' % step for step in public['reproSteps']),
+        'Expected': public['expected'],
+        'Actual': public['actual'],
+        'Acceptance': '\n'.join('- %s' % item for item in public['acceptance']),
+    }
+    return '\n\n'.join('%s\n%s' % (section, body[section[3:]])
+                        for section in BODY_SECTIONS)
+
+
 def build_draft(group, *, revision=1, author='auto-evolve-ae13', kind='failure'):
     """One draft revision from an admitted cluster group.
 
-    ``group`` is a :func:`auto_evolve_cluster.cluster_candidates` row whose
-    ``admission.admitted`` is true. ``kind`` selects the failure (AE-13) or
-    efficiency (AE-16) wording; the whitelist, digest and payload shape are
-    identical. The draft records private evidence refs in
+    ``group`` is an admitted candidate group whose ``admission.admitted`` is
+    true. ``kind`` selects the failure (AE-13),
+    efficiency (AE-16) or scheduler-fault (#568) wording; the whitelist,
+    digest and payload shape are identical. The draft records private
+    evidence refs in
     ``privateEvidence`` — kept out of ``publicPayload`` by construction.
     """
-    require(kind in ('failure', 'efficiency'), 'draft_kind', kind)
+    require(kind in ('failure', 'efficiency', 'scheduler_fault'),
+            'draft_kind', kind)
     require(isinstance(group, dict), 'draft_group_required')
     admission = group.get('admission') or {}
     require(admission.get('admitted') is True, 'draft_not_admitted',
@@ -82,57 +102,86 @@ def build_draft(group, *, revision=1, author='auto-evolve-ae13', kind='failure')
     require(isinstance(mechanism, str) and mechanism, 'draft_mechanism')
     candidates = group.get('candidates') or []
     require(candidates, 'draft_candidates_required')
-    cases = sorted({c.get('case') or c.get('taskKey') or c.get('attemptId')
-                    for c in candidates})
-    if kind == 'efficiency':
-        impact = ('Repeated avoidable overhead shares one verified mechanism: '
-                  '%s. Observed across %d independent tasks.'
-                  % (mechanism, admission.get('independentTasks', 0)))
-        actual = ('Tasks spend avoidable effort on %s (mechanism %s).'
-                  % (group.get('location') or 'unknown location', mechanism))
-        expected = 'The affected step is not repeated without new evidence.'
-        acceptance = [
-            'The mechanism no longer produces the overhead on replay.',
-            'Quality gates (acceptance, fixed tests, first-pass rate) do not '
-            'regress.',
-            'Measured before/after benefit is recorded, estimated vs. '
-            'measured labelled.',
-        ]
+    if kind == 'scheduler_fault':
+        component = group.get('component') or group.get('location') or 'scheduler'
+        stage = group.get('stage') or group.get('signature') or 'fault'
+        public = {
+            'title': group.get('title') or (
+                'auto-evolve: scheduler fault in %s/%s'
+                % (str(component).replace('_', ' '),
+                   str(stage).replace('_', ' '))),
+            'impact': group.get('impact') or (
+                'The scheduler repeatedly hits the same fault: mechanism %s '
+                'at %s. Impact persists across rounds and is not explained by '
+                'a normal pause, permission or quota limit.'
+                % (mechanism, component)),
+            'reproSteps': _lines(
+                group.get('reproSteps') or group.get('reproductionSteps')
+                or ['Replay the trusted scheduler-fault detector against the '
+                    'frozen baseline evidence and confirm the normal control '
+                    'does not hit the same branch.'],
+                'draft_repro_required'),
+            'expected': group.get('expected') or (
+                'The scheduler fault branch is not reached on the current '
+                'baseline while the normal control still passes.'),
+            'actual': group.get('actual') or (
+                'The trusted detector replays the same scheduler fault on the '
+                'current baseline (mechanism %s).' % mechanism),
+            'acceptance': _lines(
+                group.get('acceptance') or [
+                    'A fix prevents the scheduler fault on the current baseline.',
+                    'The normal control case still passes.',
+                    'Independent review PASS is recorded for the fix head.'],
+                'draft_acceptance_required'),
+        }
     else:
-        impact = ('Repeated internal failures share one verified mechanism: '
-                  '%s. Affected tasks: %d independent reproductions.'
-                  % (mechanism, admission.get('independentTasks', 0)))
-        actual = ('Tasks fail or stall at %s (mechanism %s).'
-                  % (group.get('location') or 'unknown location', mechanism))
-        expected = 'The affected step completes and its outcome is recorded.'
-        acceptance = [
-            'A fix prevents the mechanism on the current baseline.',
-            'Regression replay of the sanitized cases no longer hits.',
-            'Independent review PASS recorded for the fix head.',
-        ]
-    public = {
-        'title': 'auto-evolve: %s detected across %d tasks'
-                 % (mechanism.replace('_', ' '), admission.get('independentTasks', 0)),
-        'impact': impact,
-        'reproSteps': _lines(
-            ['Replay the sanitized trace fixture for case %s' % case
-             for case in cases] or ['see private evidence'],
-            'draft_repro_required'),
-        'expected': expected,
-        'actual': actual,
-        'acceptance': acceptance,
-    }
+        cases = sorted({c.get('case') or c.get('taskKey') or c.get('attemptId')
+                        for c in candidates})
+        if kind == 'efficiency':
+            impact = ('Repeated avoidable overhead shares one verified mechanism: '
+                      '%s. Observed across %d independent tasks.'
+                      % (mechanism, admission.get('independentTasks', 0)))
+            actual = ('Tasks spend avoidable effort on %s (mechanism %s).'
+                      % (group.get('location') or 'unknown location', mechanism))
+            expected = 'The affected step is not repeated without new evidence.'
+            acceptance = [
+                'The mechanism no longer produces the overhead on replay.',
+                'Quality gates (acceptance, fixed tests, first-pass rate) do not '
+                'regress.',
+                'Measured before/after benefit is recorded, estimated vs. '
+                'measured labelled.',
+            ]
+        else:
+            impact = ('Repeated internal failures share one verified mechanism: '
+                      '%s. Affected tasks: %d independent reproductions.'
+                      % (mechanism, admission.get('independentTasks', 0)))
+            actual = ('Tasks fail or stall at %s (mechanism %s).'
+                      % (group.get('location') or 'unknown location', mechanism))
+            expected = 'The affected step completes and its outcome is recorded.'
+            acceptance = [
+                'A fix prevents the mechanism on the current baseline.',
+                'Regression replay of the sanitized cases no longer hits.',
+                'Independent review PASS recorded for the fix head.',
+            ]
+        public = {
+            'title': 'auto-evolve: %s detected across %d tasks'
+                     % (mechanism.replace('_', ' '),
+                        admission.get('independentTasks', 0)),
+            'impact': impact,
+            'reproSteps': _lines(
+                ['Replay the sanitized trace fixture for case %s' % case
+                 for case in cases] or ['see private evidence'],
+                'draft_repro_required'),
+            'expected': expected,
+            'actual': actual,
+            'acceptance': acceptance,
+        }
     for field in PUBLIC_FIELDS:
         if isinstance(public[field], str):
             public[field] = sanitize_text(public[field])
-    private_refs = sorted({ref for c in candidates for ref in c.get('evidenceRefs', [])})
-    body = {
-        'Impact': public['impact'],
-        'Reproduction': '\n'.join('- %s' % step for step in public['reproSteps']),
-        'Expected': public['expected'],
-        'Actual': public['actual'],
-        'Acceptance': '\n'.join('- %s' % item for item in public['acceptance']),
-    }
+    private_refs = sorted(
+        {ref for c in candidates for ref in c.get('evidenceRefs', [])}
+        | set(group.get('evidenceRefs') or []))
     draft = {
         'schemaVersion': DRAFT_SCHEMA_VERSION,
         'fingerprint': group.get('fingerprint'),
@@ -141,8 +190,7 @@ def build_draft(group, *, revision=1, author='auto-evolve-ae13', kind='failure')
         'revision': revision,
         'author': author,
         'publicPayload': public,
-        'bodyMarkdown': '\n\n'.join('%s\n%s' % (section, body[section[3:]])
-                                    for section in BODY_SECTIONS),
+        'bodyMarkdown': body_markdown(public),
         'privateEvidence': private_refs,
         'labels': ['auto-discovered', 'needs-triage'],
     }

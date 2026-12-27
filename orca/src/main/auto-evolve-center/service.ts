@@ -118,6 +118,16 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
       reason: z.string().min(1).max(MAX_TEXT_CHARS),
       confirmed: z.literal(true)
     })
+    .strict(),
+  z
+    .object({
+      action: z.literal('authorize-retry'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
+      taskKey: z.string().min(1).max(MAX_TEXT_CHARS),
+      attemptId: z.string().min(1).max(MAX_TEXT_CHARS),
+      reason: z.string().min(1).max(MAX_TEXT_CHARS),
+      confirmed: z.literal(true)
+    })
     .strict()
 ])
 
@@ -206,6 +216,14 @@ const AutoEvolveItemSchema = z.object({
   authorizationOk: z.boolean(),
   budgetOk: z.boolean(),
   decision: AutoEvolveDecisionSchema.optional(),
+  retry: z
+    .object({
+      attemptId: z.string(),
+      eligible: z.boolean(),
+      authorized: z.boolean(),
+      reason: z.string().nullable()
+    })
+    .optional(),
   delivery: z
     .object({
       taskKey: z.string(),

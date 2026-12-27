@@ -3119,6 +3119,76 @@ class TickTests(LifecycleCase):
         self.assertEqual(report['reconciliation'][1]['decisionRequest'],
                          {'ok': True, 'state': 'NeedsDecision', 'duplicate': False})
 
+    def sweep_round(self):
+        args = SimpleNamespace(state_dir=str(self.state), metadata='fake',
+                               runtime_id='rt', status_timeout=30,
+                               worktree_limit=200, execute=True)
+        return tick.Round(args, self.transport, lambda: self.at,
+                          lambda: self.at / 1000, self.advance)
+
+    def failed_attempt_missing_evidence(self):
+        """A sent attempt settled Failed with no recorded retry proofs."""
+        self.authorize()
+        lifecycle = tick.ops.lifecycle
+        auth = self.store.authorization()
+        key = lifecycle.task_key(self.auth['repo'],
+                                 self.auth['providerIdentity'], 1)
+        self.store.reserve(
+            attempt_id='attempt-old', issue=1, task_key=key, pool_id='pool',
+            request={'repo': self.auth['repo'],
+                     'providerIdentity': self.auth['providerIdentity'],
+                     'runtimeId': 'rt', 'issue': 1, 'poolId': 'pool',
+                     'attemptId': 'attempt-old', 'authId': auth['authId']})
+        self.store.start('attempt-old')
+        self.store.record_launch('attempt-old', {
+            'status': 'started',
+            'worktree': {'id': 'repo-test::/old',
+                         'agentTerminalHandle': 'term-old'}})
+        self.store.settle('attempt-old', 'Running', evidence={
+            'delivery': lifecycle.DELIVERY_STARTED,
+            'identity': {'status': 'verified', 'poolId': 'pool'}})
+        self.store.settle('attempt-old', 'Failed', reason='development_failed')
+        return key
+
+    def test_retry_evidence_sweep_records_proofs_outside_candidate_path(self):
+        # Issue #592: a failed task is excluded from planning while
+        # allowAutoRetry is unset, so check_candidate's probe never runs for
+        # it — the execute tick's bounded sweep must gather the proofs that
+        # operator retry approval requires.
+        key = self.failed_attempt_missing_evidence()
+        self.assertEqual(self.store.retry_authorization(key)['reason'],
+                         'process_not_terminated')
+        self.is_running_agent = False
+        self.fake.worktrees['worktrees'] = [
+            {'id': 'repo-test::/old', 'isArchived': True}]
+        self.parallel_terminals = {'repo-test::/old': {
+            'worktreeId': 'repo-test::/old', 'handle': 'term-old'}}
+        self.sweep_round()._probe_retry_evidence_sweep()
+        verdict = self.store.retry_authorization(key)
+        self.assertEqual((verdict['eligible'], verdict['reason']), (True, None))
+
+    def test_retry_evidence_sweep_is_runtime_scoped_and_never_raises(self):
+        key = self.failed_attempt_missing_evidence()
+        # Another runtime's pending row is skipped even when its proofs are
+        # observable; a broken store read must not break the round either.
+        self.is_running_agent = False
+        self.fake.worktrees['worktrees'] = [
+            {'id': 'repo-test::/old', 'isArchived': True}]
+        args = SimpleNamespace(state_dir=str(self.state), metadata='fake',
+                               runtime_id='rt-other', status_timeout=30,
+                               worktree_limit=200, execute=True)
+        tick.Round(args, self.transport, lambda: self.at,
+                   lambda: self.at / 1000, self.advance
+                   )._probe_retry_evidence_sweep()
+        self.assertEqual(self.store.retry_authorization(key)['reason'],
+                         'process_not_terminated')
+        args.runtime_id = 'rt'
+        with patch.object(tick.scheduler.SchedulerStore, 'retry_evidence_pending',
+                          side_effect=OSError('db gone')):
+            tick.Round(args, self.transport, lambda: self.at,
+                       lambda: self.at / 1000, self.advance
+                       )._probe_retry_evidence_sweep()
+
 
 class MentoredTickTests(TickTests):
     """Issue #526: an explicit mentored grant drives the paired launch lifecycle."""
@@ -3163,6 +3233,10 @@ class MentoredTickTests(TickTests):
         # real host so UI-first releases and stale-id fences are exercised.
         self.runtime_pairs = {}
         self.run_bound = False
+        # Issue #594: the Mentor verdict watch reads the pair Run inbox.
+        self.mentor_inbox = []
+        self.inbox_error = None
+        self.inbox_calls = []
 
     def enable_mentored(self):
         """Opt the authorization and quota snapshot into the mentored pair."""
@@ -3337,6 +3411,17 @@ class MentoredTickTests(TickTests):
                     return {'ok': False, 'error': {'code': 'consumer_fenced'}}
                 self.run_bound = False
             return {'ok': True, 'result': {}}
+        if method == 'orchestration.inbox':
+            self.calls.append(method)
+            self.inbox_calls.append(params)
+            if self.inbox_error:
+                return {'ok': False, 'error': {'code': self.inbox_error}}
+            messages = sorted(self.mentor_inbox,
+                              key=lambda message: message.get('sequence') or 0,
+                              reverse=True)
+            return {'ok': True, 'result': {
+                'messages': messages, 'count': len(messages),
+                'filter': {'mode': 'run', 'runId': params.get('run')}}}
         return super().transport(metadata, runtime, method, params, timeout)
 
     def mentored_launch(self, starts=1):
@@ -3353,6 +3438,32 @@ class MentoredTickTests(TickTests):
 
     def kinds(self):
         return [kind for kind, _ in self.pair_calls]
+
+    def mentor_message(self, verdict, checkpoint, *, seq=1, sender=None,
+                       to='term', summary='mentor note', mid=None):
+        return {'id': mid or 'msg-%d' % seq, 'run_id': self.RUN,
+                'from_handle': sender or self.MENTOR, 'to_handle': to,
+                'subject': 'checkpoint: %s' % checkpoint,
+                'body': 'verdict: %s\ncheckpoint: %s\n%s' % (verdict, checkpoint, summary),
+                'type': 'status', 'sequence': seq, 'created_at': NOW,
+                'read': 1, 'delivered_at': NOW, 'payload': {}, 'thread_id': None}
+
+    def worker_checkpoint_message(self, checkpoint, *, seq=1, quote=None):
+        body = 'checkpoint: %s\n%sworker waiting for review' % (
+            checkpoint, ('%s\n' % quote) if quote else '')
+        return {'id': 'worker-cp-%d' % seq, 'run_id': self.RUN,
+                'from_handle': 'term', 'to_handle': self.MENTOR,
+                'subject': 'checkpoint: %s' % checkpoint,
+                'body': body,
+                'type': 'status', 'sequence': seq, 'created_at': NOW,
+                'read': 1, 'delivered_at': NOW, 'payload': {}, 'thread_id': None}
+
+    def set_mentor_inbox(self, *messages):
+        self.mentor_inbox = list(messages)
+
+    def assert_inbox_read(self):
+        self.assertTrue(self.inbox_calls)
+        self.assertEqual(self.inbox_calls[-1], {'run': self.RUN, 'limit': 200})
 
     def test_mentored_launch_pairs_terminals_and_delivers_contracts(self):
         result, params = self.mentored_launch()
@@ -3642,6 +3753,8 @@ class MentoredTickTests(TickTests):
 
     def test_settlement_recycles_mentor_terminal_and_run(self):
         aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2,
+                                                  summary='ship it'))
         self.run_tick('--execute')
         self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
         self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
@@ -3658,6 +3771,7 @@ class MentoredTickTests(TickTests):
 
     def test_recycle_close_failure_stays_pending_without_unbind(self):
         aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
         self.close_ok = False
         self.run_tick('--execute')
         self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
@@ -3767,6 +3881,284 @@ class MentoredTickTests(TickTests):
         recycle = (self.store.attempt(aid)['worktree'].get('mentorRecycle') or {})
         self.assertNotEqual(recycle.get('closed'), False)
         self.assertNotEqual(recycle.get('unbound'), False)
+
+    # ------------------------------------------------- issue #594
+
+    def test_mentor_escalate_idle_holds_and_escalates_to_needs_decision(self):
+        aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message(
+            'escalate', 'milestone', seq=3,
+            summary='review rounds exhausted; authorize a follow-up cycle?'))
+        self.pair_calls.clear()
+        report = self.run_tick('--execute')
+        self.assert_inbox_read()
+        facts, = report['reconciliation']
+        self.assertEqual(facts['mentor']['verdict'], 'escalate')
+        self.assertEqual(facts['mentorGate'], 'mentor_escalate')
+        self.assertIsNone(facts.get('completion'))
+        self.assertEqual(facts['mentorDecision']['state'], 'NeedsDecision')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('NeedsDecision', 'NeedsDecision'))
+        detail = entry['ledger']['transitions'][-1]['detail']
+        self.assertEqual(detail['options'], ['continue'])
+        card = detail['card']
+        self.assertEqual(card['type'], 'mentor_escalate')
+        self.assertEqual(card['context']['mentorMessageKey'], 'id:msg-3')
+        self.assertEqual(card['context']['checkpoint'], 'milestone')
+        self.assertEqual(card['context']['mentorRunId'], self.RUN)
+        self.assertNotIn('close', self.kinds())
+        self.assertNotIn('unbind', self.kinds())
+        mentor, _ = self.mentor_receipt(aid)
+        self.assertEqual(mentor['status'], 'active')
+
+    def test_mentor_escalate_resume_waits_for_newer_verdict_then_settles(self):
+        aid, _, _ = self.mentored_settle()
+        escalate = self.mentor_message('escalate', 'milestone', seq=3,
+                                       summary='needs a human decision')
+        self.set_mentor_inbox(escalate)
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'NeedsDecision')
+        tick.ops.decide(self.state, aid, choice='continue',
+                        decided_by='operator', at=self.at)
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        # The same escalate message must not re-open the card after resume.
+        self.pair_calls.clear()
+        report = self.run_tick('--execute')
+        facts, = report['reconciliation']
+        self.assertEqual(facts['mentorGate'], 'mentor_escalate_resolved')
+        self.assertNotIn('mentorDecision', facts)
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        self.assertNotIn('close', self.kinds())
+        # A newer pre-delivery go is the only verdict that may settle.
+        self.set_mentor_inbox(
+            self.mentor_message('go', 'pre-delivery', seq=4, summary='ship it'),
+            escalate)
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+
+    def test_mentor_stop_from_rebound_sender_settles_failed_and_recycles(self):
+        aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message(
+            'stop', 'milestone', seq=2, sender='term-mentor-2',
+            summary='human said stop'))
+        self.pair_calls.clear()
+        report = self.run_tick('--execute')
+        facts, = report['reconciliation']
+        self.assertEqual(facts['completion']['reason'], 'mentor_stopped')
+        self.assertEqual(facts['completion']['settled'], 'Failed')
+        self.assertEqual(self.entry()['schedulerState'], 'Failed')
+        self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+
+    def test_incomplete_checkpoint_idle_holds_then_gone_worker_fails(self):
+        aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'milestone', seq=2))
+        self.pair_calls.clear()
+        report = self.run_tick('--execute')
+        facts, = report['reconciliation']
+        self.assertEqual(facts['mentorGate'], 'pre_delivery_go_required')
+        self.assertIsNone(facts.get('completion'))
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        self.assertFalse(self.kinds())
+        # The Worker terminal disappearing mid-checkpoint is decisive: fail
+        # closed and let the normal recycle path release the Mentor pair.
+        self.terminal_missing = True
+        report = self.run_tick('--execute')
+        facts, = report['reconciliation']
+        self.assertEqual(facts['completion']['reason'], 'mentor_checkpoint_incomplete')
+        self.assertEqual(facts['completion']['settled'], 'Failed')
+        self.assertEqual(self.entry()['schedulerState'], 'Failed')
+        self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+
+    def test_pending_worker_checkpoint_supersedes_pre_delivery_go(self):
+        aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(
+            self.worker_checkpoint_message('pre-delivery', seq=4),
+            self.mentor_message('go', 'pre-delivery', seq=3))
+        self.pair_calls.clear()
+        report = self.run_tick('--execute')
+        facts, = report['reconciliation']
+        self.assertEqual(facts['mentor']['pendingWorkerCheckpoint'], True)
+        self.assertEqual(facts['mentorGate'], 'mentor_checkpoint_pending')
+        self.assertIsNone(facts.get('completion'))
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        self.assertFalse(self.kinds())
+
+    def test_worker_checkpoint_quoting_verdict_still_supersedes_go(self):
+        aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(
+            self.worker_checkpoint_message(
+                'pre-delivery', seq=4, quote='verdict: go (quoted from Mentor)'),
+            self.mentor_message('go', 'pre-delivery', seq=3))
+        self.pair_calls.clear()
+        report = self.run_tick('--execute')
+        facts, = report['reconciliation']
+        self.assertEqual(facts['mentor']['pendingWorkerCheckpoint'], True)
+        self.assertEqual(facts['mentorGate'], 'mentor_checkpoint_pending')
+        self.assertIsNone(facts.get('completion'))
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        self.assertFalse(self.kinds())
+
+    def test_malformed_or_senderless_mentor_input_never_clears(self):
+        aid, _, _ = self.mentored_settle()
+        self.pair_calls.clear()
+        go = self.mentor_message('go', 'pre-delivery', seq=2)
+        cases = {
+            'prose verdict': dict(go, body='note: verdict: go later\n'
+                                            'checkpoint: pre-delivery\nship it'),
+            'unknown verdict': dict(go, body='verdict: go-later\n'
+                                             'checkpoint: pre-delivery\nship it'),
+            'typo checkpoint stop': dict(
+                go, body='verdict: stop\ncheckpoint: typo\nhalt everything'),
+            'missing sender': dict(go, from_handle=''),
+            'worker sender': dict(go, from_handle='term', subject='worker note'),
+            'non-string body': dict(go, body=123),
+            'foreign run': dict(go, run_id='run-other'),
+        }
+        for name, message in cases.items():
+            with self.subTest(case=name):
+                self.set_mentor_inbox(message)
+                report = self.run_tick('--execute')
+                facts, = report['reconciliation']
+                self.assertEqual(facts['mentor']['verdict'], None)
+                self.assertEqual(facts['mentorGate'], 'pre_delivery_go_required')
+                self.assertIsNone(facts.get('completion'))
+                self.assertEqual(self.entry()['schedulerState'], 'Running')
+        self.assertFalse(self.kinds())
+
+    def test_mentor_inbox_error_fails_closed_even_when_worker_terminal_gone(self):
+        aid, _, _ = self.mentored_settle()
+        self.inbox_error = 'orchestration_inbox_down'
+        self.terminal_missing = True
+        self.pair_calls.clear()
+        report = self.run_tick('--execute')
+        facts, = report['reconciliation']
+        self.assertEqual(facts['mentor']['available'], False)
+        self.assertEqual(facts['mentorGate'], 'unavailable')
+        self.assertIsNone(facts.get('completion'))
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        self.assertFalse(self.kinds())
+
+    def test_worker_gone_proof_needs_full_active_pair_evidence(self):
+        # #594 + #599 merge semantics: only a fully verified active pair
+        # Mentor terminal leaves the gone-proof survivor scan. Degraded
+        # residue or any missing/mismatched field keeps it counted as a
+        # possible surviving agent, so the Worker absence stays unproven.
+        aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'milestone', seq=2))
+        self.terminal_missing = True
+        self.pair_calls.clear()
+        known = self.store.attempt(aid)['worktree']
+        mentor = dict(known['mentor'])
+        variants = {
+            'degraded': {**mentor, 'status': 'degraded'},
+            'empty handle': {**mentor, 'mentorHandle': ''},
+            'no run': {**mentor, 'runId': None},
+            'other worker': {**mentor, 'workerHandle': 'term-other'},
+        }
+        for name, broken in variants.items():
+            with self.subTest(case=name):
+                self.store.record_launch(aid, {'status': 'unconfirmed',
+                    'worktree': {**known, 'mentor': broken}})
+                report = self.run_tick('--execute')
+                facts, = report['reconciliation']
+                self.assertEqual(facts['error'], 'terminal_not_unique')
+                self.assertIsNone(facts.get('completion'))
+                self.assertEqual(self.entry()['schedulerState'], 'Running')
+        self.assertFalse(self.kinds())
+
+    def test_worker_gone_proof_blocked_by_unrelated_terminal(self):
+        # Even with a verified active pair, any other same-workspace
+        # terminal still blocks the gone proof (#594 + #599 merge).
+        aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'milestone', seq=2))
+        self.terminal_missing = True
+        self.extra_terminals = [{'worktreeId': 'repo-test::/test',
+                                 'handle': 'term-bystander'}]
+        self.pair_calls.clear()
+        report = self.run_tick('--execute')
+        facts, = report['reconciliation']
+        self.assertEqual(facts['error'], 'terminal_not_unique')
+        self.assertIsNone(facts.get('completion'))
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+        self.assertFalse(self.kinds())
+
+    def test_ready_for_review_recycle_waits_for_current_pre_delivery_go(self):
+        aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
+        self.close_ok = False
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        self.assertFalse(self.store.attempt(aid)['worktree']['mentorRecycle']['closed'])
+        # A newer non-go verdict revokes clearance: the pending recycle must
+        # not retry the close on the strength of the older go.
+        self.set_mentor_inbox(
+            self.mentor_message('revise', 'pre-delivery', seq=3,
+                                summary='actually one more fix'),
+            self.mentor_message('go', 'pre-delivery', seq=2))
+        self.pair_calls.clear()
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        self.assertFalse(self.kinds())
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertFalse(recycle['closed'])
+
+    def test_mentor_recycle_after_cancelled_attempt(self):
+        aid, _, _ = self.mentored_settle()
+        tick.ops.cancel(self.state, aid, termination='exited',
+                        proof='worker process exited', reason='operator cancel',
+                        at=self.at)
+        self.assertEqual(self.entry()['schedulerState'], 'Cancelled')
+        self.pair_calls.clear()
+        self.run_tick('--execute')
+        self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+
+    def test_mentor_recycle_after_accepted_review(self):
+        aid, _, head = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
+        self.close_ok = False
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        tick.ops.record_review(self.state, aid, verdict='accepted',
+                               reviewer='reviewer', reviewed_head=head, at=self.at)
+        self.assertEqual(self.entry()['schedulerState'], 'Accepted')
+        self.close_ok = True
+        self.pair_calls.clear()
+        self.run_tick('--execute')
+        self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+
+    def test_mentor_recycle_after_rejected_review(self):
+        aid, _, head = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
+        self.close_ok = False
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        tick.ops.record_review(self.state, aid, verdict='rejected',
+                               reviewer='reviewer', reviewed_head=head, at=self.at)
+        self.assertEqual(self.entry()['schedulerState'], 'Rejected')
+        self.close_ok = True
+        self.pair_calls.clear()
+        self.run_tick('--execute')
+        self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
 
     # ------------------------------------------------- issue #586
 
@@ -3928,6 +4320,7 @@ class MentoredTickTests(TickTests):
         mentor, _ = self.mentor_receipt(aid)
         self.assertEqual(mentor['runtimePair'], 'synced')
 
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
         self.run_tick('--execute')
         self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
         patches = [params for kind, params in self.runtime_pair_calls
@@ -3951,6 +4344,7 @@ class MentoredTickTests(TickTests):
         self.assertEqual(mentor['status'], 'active')
         self.assertEqual(mentor['runtimePair'], 'unsupported')
 
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
         self.run_tick('--execute')
         self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
         recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
@@ -3965,6 +4359,7 @@ class MentoredTickTests(TickTests):
         self.pair_patch_response = {
             'ok': False,
             'error': {'code': 'mentored_pair_run_mismatch'}}
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
         self.run_tick('--execute')
         self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
         recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
@@ -3988,6 +4383,7 @@ class MentoredTickTests(TickTests):
         row = self.runtime_pairs[wid]
         row.update(status='released', releasedAt=111, updatedAt=self.at + 1)
 
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
         self.pair_calls.clear()
         self.run_tick('--execute')
         self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')

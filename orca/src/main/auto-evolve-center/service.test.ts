@@ -217,6 +217,56 @@ describe('parseAutoEvolveCenterRequest', () => {
       confirmed: true
     })
   })
+
+  it('requires a confirmed authorize-retry bound to repo, taskKey and attemptId', () => {
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'authorize-retry',
+        repo: 'id:repo-1',
+        taskKey: 'task-1',
+        attemptId: 'attempt-1',
+        reason: 'reviewed',
+        confirmed: false
+      })
+    ).toThrow('invalid request')
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'authorize-retry',
+        repo: 'id:repo-1',
+        taskKey: 'task-1',
+        attemptId: 'attempt-1',
+        reason: 'reviewed',
+        confirmed: true,
+        runtimeId: 'forged'
+      })
+    ).toThrow('invalid request')
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'authorize-retry',
+        repo: 'id:repo-1',
+        attemptId: 'attempt-1',
+        reason: 'reviewed',
+        confirmed: true
+      })
+    ).toThrow('invalid request')
+    expect(
+      parseAutoEvolveCenterRequest({
+        action: 'authorize-retry',
+        repo: 'id:repo-1',
+        taskKey: 'task-1',
+        attemptId: 'attempt-1',
+        reason: 'reviewed',
+        confirmed: true
+      })
+    ).toEqual({
+      action: 'authorize-retry',
+      repo: 'id:repo-1',
+      taskKey: 'task-1',
+      attemptId: 'attempt-1',
+      reason: 'reviewed',
+      confirmed: true
+    })
+  })
 })
 
 describe('executeAutoEvolveCenterRequest', () => {
