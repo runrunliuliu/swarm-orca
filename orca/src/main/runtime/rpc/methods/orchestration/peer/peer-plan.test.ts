@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { PEER_TRIAL_ERROR_CODES as CODES } from '../../../../../../shared/orchestration-peer-codes'
 import { peerTrialPlanSha256 } from '../../../../../../shared/peer-trial-plan-hash'
@@ -185,7 +186,9 @@ describe('peer trial directories', () => {
     const archiveDir = join(root, 'archive')
     mkdirSync(workingDir)
     mkdirSync(archiveDir)
-    expect(resolvePeerDirectories(workingDir, archiveDir).workingDir).toBe(workingDir)
+    // `resolvePeerDirectories` is documented as `readlink -f`: on macOS `/var` is a symlink to
+    // `/private/var`, so the pinned resolution is the realpath, not the raw tmpdir string.
+    expect(resolvePeerDirectories(workingDir, archiveDir).workingDir).toBe(realpathSync(workingDir))
   })
 
   it('refuses a relative path, one directory, and one nested in the other', () => {
@@ -208,5 +211,50 @@ describe('peer trial directories', () => {
     expect(
       refusal(() => resolvePeerDirectories(join(root, 'absent'), join(root, 'archive'))).code
     ).toBe(CODES.planInvalid)
+  })
+})
+
+/**
+ * The one `peer-trial-v1` fixture both this file and swarm/tests/core/test_peer_runner_plan.py
+ * assert. Pinned for #597/M0 so the optional config sections cannot drift between this bridge and
+ * the Python Runner: the same valid documents must be accepted and resolve to the same counts, and
+ * the same invalid documents must be refused by both sides. A case plan is `{...base, ...overrides}`
+ * (an override replaces that whole top-level section), reduced identically on both sides.
+ */
+const SharedPlanFixture = z.object({
+  schemaVersion: z.literal(1),
+  base: z.record(z.string(), z.unknown()),
+  cases: z.array(
+    z.object({
+      id: z.string(),
+      kind: z.enum(['valid', 'invalid']),
+      overrides: z.record(z.string(), z.unknown()),
+      resolved: z.record(z.string(), z.unknown()).optional()
+    })
+  )
+})
+
+describe('shared peer-trial-v1 fixture (swarm reads the same file)', () => {
+  const raw: unknown = JSON.parse(
+    readFileSync(join(__dirname, '__fixtures__', 'peer-trial-plan-cases.v1.json'), 'utf8')
+  )
+  const fixture = SharedPlanFixture.parse(raw)
+  const valid = fixture.cases.filter((testCase) => testCase.kind === 'valid')
+  const invalid = fixture.cases.filter((testCase) => testCase.kind === 'invalid')
+
+  it('has at least one case of each kind', () => {
+    expect(valid.length).toBeGreaterThan(0)
+    expect(invalid.length).toBeGreaterThan(0)
+  })
+
+  it.each(valid)('accepts valid case $id and resolves the pinned counts', (testCase) => {
+    const plan = readPeerTrialPlan({ ...fixture.base, ...testCase.overrides })
+    expect(resolvePeerTrial(plan)).toEqual(testCase.resolved)
+  })
+
+  it.each(invalid)('refuses invalid case $id', (testCase) => {
+    expect(refusal(() => readPeerTrialPlan({ ...fixture.base, ...testCase.overrides })).code).toBe(
+      CODES.planInvalid
+    )
   })
 })
