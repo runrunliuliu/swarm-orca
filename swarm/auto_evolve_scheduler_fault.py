@@ -726,6 +726,20 @@ def _verify_persisted_review(store_dir, pass_record, *, draft_digest,
     return reasons
 
 
+def verify_review_pass(store_dir, pass_record, *, draft_digest,
+                       evidence_version, baseline_sha):
+    """Public re-verification of a persisted two-round review PASS (#569).
+
+    Returns the list of failure reasons; an empty list means the persisted
+    ReviewSession still proves a PASS bound to the exact draft digest,
+    evidence version and baseline. The triage-permit issuer uses this so a
+    supplied PASS dict is never trusted by itself.
+    """
+    return _verify_persisted_review(
+        store_dir, pass_record, draft_digest=draft_digest,
+        evidence_version=evidence_version, baseline_sha=baseline_sha)
+
+
 def _scheduler_public_findings(public, body):
     findings = draft.scan_sensitive({'title': public.get('title'),
                                      'body': body})
