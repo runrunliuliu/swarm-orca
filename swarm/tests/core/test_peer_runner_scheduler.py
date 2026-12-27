@@ -327,6 +327,28 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(summary["archive"]["state"], "pending")
         self.assertEqual(result["archive"]["state"], "archived")
 
+    def test_lifecycle_hooks_fire_in_order_with_the_observation(self):
+        # on_tick / on_slot_event are the deterministic extension points a later integrator (M3) and
+        # governance hook (M4) attach to. They must fire once per poll and once per observed slot,
+        # in that order, carrying the observation the scheduler itself acts on; unset (every other
+        # test) they must do nothing, which is why the rest of the suite stays green.
+        farm = Farm(finish_after=2)
+        document = plan_document(self.work, 1, max_workers=1, controller_limit=1)
+        events = []
+        scheduler = self.scheduler(document, farm)
+        scheduler.on_tick = lambda journal: events.append(("tick", journal.state()))
+        scheduler.on_slot_event = lambda slot, observation: events.append(
+            ("slot", slot["slotId"], observation["phase"]))
+        result = scheduler.run()
+        self.assertEqual(result["state"], "archived")
+        # Poll 1 starts slot-00, so it has no observation to announce; poll 2 observes it still
+        # running; poll 3's observe advances it to awaiting_release, the phase teardown then acts on.
+        self.assertEqual(events, [
+            ("tick", "running"),
+            ("tick", "running"), ("slot", "slot-00", "running"),
+            ("tick", "running"), ("slot", "slot-00", "awaiting_release"),
+        ])
+
     def test_the_capture_and_summary_record_the_worker_launch(self):
         # #169: the effective launch was known only inside the controller journal, which the archive
         # does not copy. It has to reach the capture and the summary, or the archive cannot show it.

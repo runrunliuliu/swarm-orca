@@ -28,9 +28,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from coordinator_io import digest, replace_json, write_new
+from coordinator_io import write_new
 
-from . import archive as archive_module
 from . import candidate
 from . import capture as capture_module
 from . import controller as controller_module
@@ -38,10 +37,11 @@ from . import overview as overview_module
 from . import plan as plan_module
 from . import provision as provision_module
 from . import summary as summary_module
+from . import teardown as teardown_module
 from . import usage as usage_module
 from .errors import Refusal, refuse
-from .journal import (CONTROLLER_RECLAIMED, RESERVATION_RELEASED, RESERVATION_REQUESTED,
-                      AppendLog, ReservationBook, open_journal, peak_workers)
+from .journal import (RESERVATION_REQUESTED, AppendLog, ReservationBook, open_journal,
+                      peak_workers)
 from .native import NativeOutcomeUnknown, read_bearer
 from .supervisor import write_assignment
 
@@ -61,9 +61,6 @@ DEFAULT_POLL_SECONDS = 5.0
 # version-matched `orca` CLI, so there is no control-plane URL or bearer file to record. It is a
 # private sentinel, not an address, and the journal/summary keep the transport name instead.
 NATIVE_CONTROL_PLANE = "orca://local"
-# Where the archive step's frozen capture lives, relative to the trial state directory. It is a
-# durable artifact, not scratch: a retry verifies and reuses it rather than re-reading the capture.
-FREEZE_DIR = "freeze.v1"
 # The evaluator's own evidence bundle, captured once after quiescence (not per wave: a per-wave
 # read freezes a partial view of a trial whose submissions are still arriving).
 EVALUATOR_SUMMARY = "evaluator-summary.json"
@@ -89,7 +86,7 @@ class Scheduler:
                  archive_handoff=None,
                  usage_config=None, clock=None, sleep=None, poll_seconds=None,
                  capture_timeout=capture_module.DEFAULT_TIMEOUT, provision_timeout=None,
-                 diff_stat=None):
+                 diff_stat=None, on_tick=None, on_slot_event=None):
         self.plan_path = Path(plan_path)
         self.state_dir = Path(state_dir).resolve()
         self.launch_id = launch_id
@@ -129,6 +126,12 @@ class Scheduler:
         self._evaluator_cutoffs = set()
         self._evaluator_drains = set()
         self._evaluator_binding_gap = False
+        # Deterministic lifecycle extension points. Both default to None and do nothing, so the
+        # schedule loop is unchanged unless a caller (a later integrator or governance hook) opts in.
+        # `on_tick(journal)` is called once per poll iteration; `on_slot_event(slot, observation)`
+        # once per observed started slot, after `supervisor.observe` and before any teardown.
+        self.on_tick = on_tick
+        self.on_slot_event = on_slot_event
 
     # -- entry -----------------------------------------------------------------------------
 
@@ -164,13 +167,13 @@ class Scheduler:
         self._register_evaluator(journal)
         if journal.state() == "running":
             self._schedule(journal)
-        self._quiesce(journal)
+        teardown_module.quiesce(self, journal)
         if journal.state() == "quiescent":
-            self._capture(journal)
+            teardown_module.capture(self, journal)
         if journal.state() == "captured":
-            self._release(journal)
+            teardown_module.release(self, journal)
         if journal.state() == "released":
-            self._archive(journal)
+            teardown_module.archive(self, journal)
         self._write_observation(journal)
         return self._write_summary(journal.state())
 
@@ -564,6 +567,8 @@ class Scheduler:
     def _schedule(self, journal):
         while journal.state() == "running":
             self._write_observation(journal)
+            if self.on_tick is not None:
+                self.on_tick(journal)
             started = self._started_slots(journal)
             torn = self._torn_down(journal)
             for slot in self._slots(journal):
@@ -571,11 +576,13 @@ class Scheduler:
                 if marker in (None, "skipped") or slot["slotId"] in torn:
                     continue
                 observation = self.supervisor.observe(slot["slotId"])
+                if self.on_slot_event is not None:
+                    self.on_slot_event(slot, observation)
                 # The controller creates its Run; the store may only accept that Run's members
                 # once this binding exists, so it is recorded as soon as the Run is observable.
                 self._bind_evaluator_run(journal, slot, observation)
                 if observation.get("phase") in TERMINAL_PHASES:
-                    self._teardown_slot(journal, slot, observation)
+                    teardown_module.teardown_slot(self, journal, slot, observation)
             started = self._started_slots(journal)
             torn = self._torn_down(journal)
             if all(started.get(slot["slotId"]) in ("skipped",) or slot["slotId"] in torn
@@ -718,10 +725,10 @@ class Scheduler:
                               "slotId": slot["slotId"], "detail": refusal.code})
             # A refusal happens before a terminal exists, so nothing can be running: that is
             # positive evidence, and only this case releases the reservation.
-            self._release_reservation(journal, slot["slotId"],
-                                      evidence={"controllerTerminal": "absent",
-                                                "run": "not_created",
-                                                "reason": refusal.code})
+            teardown_module.release_reservation(self, journal, slot["slotId"],
+                                                evidence={"controllerTerminal": "absent",
+                                                          "run": "not_created",
+                                                          "reason": refusal.code})
             journal.append(state="running", event="group_torn_down",
                            details={"slotId": slot["slotId"], "reason": "start_failed"})
             return
@@ -787,264 +794,6 @@ class Scheduler:
         return any(record.get("event") == "cutoff_requested"
                    and (record.get("details") or {}).get("slotId") == slot_id
                    for record in journal.records())
-
-    # -- one wave's teardown ---------------------------------------------------------------
-
-    def _teardown_slot(self, journal, slot, observation):
-        capture = self._capture_slot(journal, slot, observation)
-        self.supervisor.request_release(slot["slotId"])
-        released, gap = self._await_release(slot)
-        if gap is not None:
-            # `_await_release` already waited the full grace window. The group is done for
-            # scheduling purposes, its evidence stays a gap, and its reservation is kept: an
-            # unverifiable owner still occupies its slot.
-            self.gaps.append(dict(gap, slotId=slot["slotId"]))
-            journal.append(state="running", event="release_incomplete",
-                           details={"slotId": slot["slotId"], "reason": gap["code"]})
-            journal.append(state="running", event="group_torn_down",
-                           details={"slotId": slot["slotId"], "reason": "unresolved"})
-            return
-        terminal = self._terminal_handles.get(slot["slotId"])
-        reclaim, gap = capture_module.call_bounded(
-            lambda: self.supervisor.reclaim(slot["slotId"], terminal=terminal),
-            self.capture_timeout)
-        if gap is not None or reclaim is None:
-            gap = dict(gap or {"code": "controller_reclaim_failed"})
-            self.gaps.append(dict(gap, slotId=slot["slotId"]))
-            # Name the native verdict: a generic "unproven" hides whether the terminal was live,
-            # unverifiable or never addressed, and the loop below retries on that same answer.
-            journal.append(state="running", event="release_incomplete",
-                           details={"slotId": slot["slotId"],
-                                    "reason": gap.get("code") or "controller_reclaim_unproven",
-                                    "detail": gap.get("detail") or gap.get("verdict")})
-            return
-        journal.append(state="running", event=CONTROLLER_RECLAIMED,
-                       details={"reservationId": slot["slotId"], "evidence": reclaim})
-        self._release_reservation(journal, slot["slotId"], evidence={
-            "capture": capture["manifestSha256"],
-            "released": sorted((released or {}).get("released") or {}),
-            "controllerReclaimed": reclaim.get("ptyKilled") is True,
-        })
-        journal.append(state="running", event="group_torn_down",
-                       details={"slotId": slot["slotId"]})
-
-    def _await_release(self, slot):
-        deadline = self._clock() + self._grace_window()
-        while True:
-            # Ask once before checking the clock: a zero grace window still means "ask now", not
-            # "give up without looking".
-            observation = self.supervisor.observe(slot["slotId"])
-            if observation.get("phase") == "released":
-                return observation, None
-            if observation.get("phase") == "unresolved":
-                # A terminal observation is not a release: the controller could not prove it, so the
-                # reservation is kept and the group is recorded as unresolved, never as archived.
-                return observation, {"code": "release_unproven",
-                                     "detail": "the controller reported the group unresolved"}
-            if self._clock() >= deadline:
-                return None, {"code": "release_unproven",
-                              "detail": "the controller did not report a release inside "
-                                        "the grace window"}
-            self._sleep(self.poll_seconds)
-
-    def _release_reservation(self, journal, slot_id, *, evidence):
-        ReservationBook(journal.records()).release(slot_id, evidence=evidence)
-        journal.append(state=journal.state(), event=RESERVATION_RELEASED,
-                       details={"reservationId": slot_id, "evidence": evidence})
-
-    # -- capture ---------------------------------------------------------------------------
-
-    def _capture_slot(self, journal, slot, observation=None):
-        if slot["slotId"] in self._captures:
-            return self._captures[slot["slotId"]]
-        directory = self.state_dir / "captures" / slot["slotId"]
-        row_path = directory / "capture-row.json"
-        if row_path.is_file():
-            row = json.loads(row_path.read_text(encoding="utf-8"))
-            self._captures[slot["slotId"]] = row
-            return row
-        # `worker_usage_preserve.py` requires its output directory to exist before it runs; the
-        # bundle writer would create it only later, so create it here first.
-        usage_dir = directory / "usage"
-        usage_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        observation = observation or self.supervisor.observe(slot["slotId"])
-        assignment = self._assignment(slot)
-        files = {}
-        usage_rows = {}
-        members = []
-        for member in assignment["members"]:
-            member_id = member["memberId"]
-            dispatch = (observation.get("members") or {}).get(member_id) or {}
-            evidence, gap = capture_module.call_bounded(
-                lambda member=member: capture_module.git_evidence(member["worktree"]),
-                self.capture_timeout)
-            if gap is not None:
-                self.gaps.append(dict(gap, code="code_capture_failed", memberId=member_id))
-                evidence = None
-            else:
-                files["git/%s/diff.patch" % member_id] = evidence["diff"]
-                files["git/%s/head.txt" % member_id] = evidence["head"] + "\n"
-                files["git/%s/status.txt" % member_id] = evidence["status"]
-                files["git/%s/untracked.json" % member_id] = \
-                    capture_module.json_bytes(evidence["untracked"])
-            usage_output = usage_dir / ("%s.receipt.json" % member_id)
-            usage = usage_module.capture_pre_release(
-                run_id=observation.get("runId") or "",
-                dispatch_id=dispatch.get("dispatchId") or "",
-                output_path=usage_output,
-                config=self.usage_config, timeout=self.capture_timeout)
-            usage_rows[member_id] = usage
-            if usage_output.is_file() and not usage_output.is_symlink():
-                # The preserve script writes its own receipt; carry it into the manifest instead of
-                # overwriting it with the summary document.
-                files["usage/%s.receipt.json" % member_id] = usage_output.read_bytes()
-            files["usage/%s.json" % member_id] = capture_module.json_bytes(usage)
-            members.append({"memberId": member_id, "runId": observation.get("runId"),
-                            "dispatchId": dispatch.get("dispatchId"),
-                            "dispatchState": dispatch.get("state"),
-                            "launch": dispatch.get("launch"),
-                            "worktree": member["worktree"], "evidence": evidence})
-        board = None
-        if self.plan["board"]["enabled"] and observation.get("runId"):
-            board = capture_module.board_export(self.native, observation["runId"],
-                                                timeout=self.capture_timeout)
-            files["board/export.json"] = capture_module.json_bytes(board)
-            for gap in board["gaps"]:
-                self.gaps.append(dict(gap, slotId=slot["slotId"]))
-        manifest = capture_module.write_bundle(directory, files)
-        row = {"slot": slot, "manifest": manifest,
-               "manifestSha256": digest(capture_module.json_bytes(manifest)),
-               "members": members, "usage": usage_rows, "board": board,
-               "directory": str(directory)}
-        replace_json(row_path, row)
-        self._captures[slot["slotId"]] = row
-        return row
-
-    def _capture(self, journal):
-        """State-level transition; every wave's capture already happened during scheduling."""
-        started = self._started_slots(journal)
-        for slot in self._slots(journal):
-            if started.get(slot["slotId"]) in (None, "skipped"):
-                continue
-            if slot["slotId"] not in self._captures:
-                self._capture_slot(journal, slot)
-        self._capture_evaluator(journal)
-        journal.transition("captured", event="capture_complete",
-                           details={"captures": {slot: row["manifestSha256"]
-                                                 for slot, row in self._captures.items()}})
-
-    def _quiesce(self, journal):
-        if journal.state() == "running":
-            journal.transition("stopping", event="trial_stopping",
-                               details={"reason": "schedule_complete"})
-        if journal.state() == "stopping":
-            unresolved = [slot["slotId"] for slot in self._slots(journal)
-                          if self._started_slots(journal).get(slot["slotId"])
-                          not in (None, "skipped")
-                          and slot["slotId"] not in self._torn_down(journal)]
-            if unresolved:
-                self.gaps.append({"code": "quiescence_unproven", "slots": sorted(unresolved)})
-                journal.append(state="stopping", event="quiescence_unproven",
-                               details={"slots": sorted(unresolved)})
-            # Acceptance is over (every slot that could submit has been stopped and released), so
-            # this is the point where the queue is drained: bounded by `evaluatorDrainMs`, and
-            # before the capture that archives the results.
-            self._drain_evaluator(journal, "quiesce")
-            journal.transition("quiescent", event="quiescent",
-                               details={"gapCount": len(self.gaps)})
-
-    # -- release of anything a restart left behind -----------------------------------------
-
-    def _release(self, journal):
-        """Nothing normally remains; a restart can still find a capture without a release."""
-        started = self._started_slots(journal)
-        torn = self._torn_down(journal)
-        failures = []
-        for slot in self._slots(journal):
-            if started.get(slot["slotId"]) in (None, "skipped"):
-                continue
-            if slot["slotId"] in torn:
-                continue
-            self.supervisor.request_release(slot["slotId"])
-            observation, gap = self._await_release(slot)
-            if gap is not None:
-                failures.append(slot["slotId"])
-                self.gaps.append(dict(gap, slotId=slot["slotId"]))
-                continue
-            terminal = self._terminal_handles.get(slot["slotId"])
-            reclaim, gap = capture_module.call_bounded(
-                lambda slot=slot, terminal=terminal: self.supervisor.reclaim(
-                    slot["slotId"], terminal=terminal), self.capture_timeout)
-            if gap is not None or reclaim is None:
-                failures.append(slot["slotId"])
-                self.gaps.append(dict(gap or {"code": "controller_reclaim_failed"},
-                                      slotId=slot["slotId"]))
-                continue
-            journal.append(state="captured", event=CONTROLLER_RECLAIMED,
-                           details={"reservationId": slot["slotId"], "evidence": reclaim})
-            self._release_reservation(journal, slot["slotId"], evidence={
-                "released": sorted((observation or {}).get("released") or {}),
-                "controllerReclaimed": reclaim.get("ptyKilled") is True})
-        if failures:
-            journal.append(state="captured", event="release_incomplete",
-                           details={"slots": failures})
-            return
-        journal.transition("released", event="release_complete",
-                           details={"gapCount": len(self.gaps)})
-
-    # -- archive ---------------------------------------------------------------------------
-
-    def _archive(self, journal):
-        capture_dir = self.state_dir / "captures"
-        capture_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        active = sorted(ReservationBook(journal.records()).active())
-        if active:
-            # Copying evidence is fine, but calling the trial archived while a controller or its
-            # Workers may still exist would be a completion claim this Runner cannot make.
-            self.gaps.append({"code": "unreleased_reservation", "slots": active})
-        frozen_dir = self.state_dir / FREEZE_DIR
-        if not archive_module.has_freeze(frozen_dir):
-            # Only the *first* attempt writes the summary into the capture. A summary left by an
-            # earlier process is kept byte for byte: those bytes are evidence, and regenerating it
-            # would turn "archive the attempt that ran" into "archive a document written later".
-            summary_path = capture_dir / "trial-summary.json"
-            if not summary_path.is_file():
-                summary_module.write(summary_path, self._summary_document(journal))
-        try:
-            # The freeze is the boundary the archive can be trusted from: it proves the file set
-            # and every digest once, persists them, and every later step — including a retry after
-            # a crash — reads that snapshot instead of the live capture directory. The report and
-            # the member list are rendered *from the frozen summary* by `archive_capture`, so the
-            # archived prose cannot describe a summary other than the one beside it.
-            freeze = archive_module.open_freeze(capture_dir, frozen_dir)
-            changed = freeze["changed"]
-            if changed.get("paths") or changed.get("reason"):
-                # A retry found the live capture no longer matching the frozen bytes. The archive
-                # stays the frozen evidence (that is what an existing archive directory holds), but
-                # the divergence is named instead of being quietly absorbed.
-                self.gaps.append({"code": "capture_changed_after_freeze",
-                                  "paths": changed.get("paths")[:8],
-                                  "reason": changed.get("reason")})
-                journal.append(state="released", event="capture_changed_after_freeze",
-                               details={"state": freeze["state"],
-                                        "paths": changed.get("paths")[:8],
-                                        "reason": changed.get("reason")})
-            receipt = archive_module.archive_capture(
-                self.archive_dir, trial_id=self.plan["trialId"],
-                title="peer trial %s" % self.plan["trialId"], files=freeze["files"])
-        except (ValueError, OSError) as error:  # Refusal, delivery_archive ValueError, disk I/O
-            code = getattr(error, "code", None) or str(error)
-            self._last_archive = {"state": "failed", "detail": code}
-            self.gaps.append({"code": "archive_failed", "detail": code})
-            journal.append(state="released", event="archive_failed", details={"code": code})
-            return
-        self._last_archive = {"state": receipt["state"], "path": receipt["path"],
-                              "name": receipt["name"], "retry": receipt.get("retry")}
-        if active:
-            journal.append(state="released", event="archive_held_unreleased",
-                           details={"slots": active, "archive": self._last_archive})
-            return
-        journal.transition("archived", event="archived", details=self._last_archive)
 
     # -- observation projections (D7 / M5, design §3.5C) ----------------------------------
 
