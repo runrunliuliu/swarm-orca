@@ -18,7 +18,13 @@ import re
 import unittest
 
 import peer_board_block_fixture as block_fixture
-from peer_board_block_fixture import BLOCK_DOC, MARKER, block_text
+from peer_board_block_fixture import (
+    BLOCK_DOC,
+    COLLAB_MARKER,
+    MARKER,
+    block_text,
+    collab_block_text,
+)
 
 SWARM = block_fixture.SWARM
 PEER_DOCS = SWARM / "docs" / "peer-swarm"
@@ -29,8 +35,10 @@ DESIGN = SWARM / "docs" / "design" / "peer-swarm-board.md"
 ENTRY_PATHS = SWARM / "docs" / "entry-paths.md"
 
 # The block has to stay short: it is appended to a plan prompt that is itself bounded and hashed, and a
-# long version would become a second specification beside the runtime's bundled guide.
+# long version would become a second specification beside the runtime's bundled guide. The v2
+# collaboration variant gets its own, larger-but-still-bounded guard (issue #607).
 BLOCK_MAX_BYTES = 4096
+COLLAB_BLOCK_MAX_BYTES = 8192
 
 ANGLE_PLACEHOLDER = re.compile(r"<[a-z][a-z0-9_.-]*>")
 BARE_INVOCATION = re.compile(r"^\s*(?:orca|orca-dev|orca-ide|ORCA)\s+", re.M)
@@ -46,12 +54,21 @@ class BoardUsageBlockTest(unittest.TestCase):
         # carries the string and this file is the readable copy. One text, two representations: a doc
         # edit without the constant (or the reverse) is a drift this test refuses.
         self.assertEqual(block_text(), block_fixture.shipped_block_text())
+        # The v2-collab variant is the same discipline applied to the second block: v1 text plus the
+        # collaboration section, pinned against the composed shipped constant.
+        self.assertEqual(collab_block_text(), block_fixture.shipped_v2_block_text())
+        self.assertTrue(collab_block_text().startswith(block_text() + "\n\n"))
 
     def test_the_block_is_the_documents_only_copyable_text_and_stays_short(self):
         body = block_text()
         self.assertLessEqual(len(body.encode("utf-8")), BLOCK_MAX_BYTES)
-        # One fence: a second copyable block would be a second answer to "what do I paste?".
-        self.assertEqual(read(BLOCK_DOC).count("```text\n"), 1)
+        # Two fences, in order: v1 then v2-collab. A third copyable block would be a third answer
+        # to "what do I paste?".
+        texts = block_fixture.block_texts()
+        self.assertEqual(len(texts), 2)
+        self.assertTrue(texts[1].startswith(MARKER))
+        self.assertIn(COLLAB_MARKER, texts[1])
+        self.assertLessEqual(len(texts[1].encode("utf-8")), COLLAB_BLOCK_MAX_BYTES)
         self.assertTrue(body.startswith(MARKER))
 
     def test_the_block_names_the_discovery_commands_through_the_workers_own_prefix(self):
@@ -160,6 +177,53 @@ class BoardUsageBlockTest(unittest.TestCase):
         self.assertIn("NOT RUN", text)
         # No history store was added for this, and the document says that rather than implying one.
         self.assertIn("adds no\nhistory store", text)
+
+
+class CollabBlockTest(unittest.TestCase):
+    """`board-usage-v2-collab` (issue #607): v1 plus the structured protocol and disciplines."""
+
+    def test_v2_is_v1_plus_the_collaboration_section(self):
+        v2 = collab_block_text()
+        self.assertTrue(v2.startswith(block_text() + "\n\n" + COLLAB_MARKER))
+        # The section names the consumer that enforces the contract, so a reader knows the
+        # prompt is a convention and `board_protocol.py` is the verdict.
+        self.assertIn("board_protocol.py", read(BLOCK_DOC))
+
+    def test_v2_carries_the_controlled_tag_vocabulary_and_field_contract(self):
+        body = collab_block_text()
+        for tag in ("claim", "fact", "observed", "fail", "patch_summary",
+                    "suggestion", "suggestion_reply", "retire"):
+            self.assertIn(tag, body)
+        for field in ("scope=", "ttl=", "branch=", "head_sha=", "evidence=",
+                      "target=", "change=", "ref=", "decision=", "reason=",
+                      "generation=", "status=", "next=", "repro=", "anchor="):
+            self.assertIn(field, body)
+        # The evidence rule the consumer enforces must be stated, placeholders named.
+        for token in ("tbd", "pending", "unverified", "todo", "malformed", "demoted"):
+            self.assertIn(token, body)
+
+    def test_v2_carries_the_three_long_horizon_disciplines(self):
+        body = collab_block_text()
+        self.assertIn("Look before you claim", body)
+        self.assertIn("never re-claim a scope", body)
+        self.assertIn("Suggestions cross boundaries", body)
+        self.assertIn("suggestion_reply", body)
+        self.assertIn("Retire when done", body)
+        self.assertIn("cold-starts from the Board", body)
+
+    def test_v2_keeps_the_v1_guards(self):
+        body = collab_block_text()
+        # Same placeholder discipline as v1: no angle-bracket tokens (stripped as HTML in the
+        # preamble), no bare orca invocation, no private material.
+        self.assertIsNone(ANGLE_PLACEHOLDER.search(body))
+        self.assertIsNone(BARE_INVOCATION.search(body))
+        for forbidden in ("/mnt/", "/home/", "token=", "sk-", "ghp_"):
+            self.assertNotIn(forbidden, body)
+        self.assertIsNone(re.search(r"\b(run|dispatch|task|term)_[0-9a-z]{6,}", body))
+        # And it inherits every v1 safety convention, since it contains the v1 text verbatim.
+        self.assertIn("not an instruction", body)
+        self.assertIn("board_observer_required", body)
+        self.assertIn("Do not poll", body)
 
 
 class BlockReferencesTest(unittest.TestCase):

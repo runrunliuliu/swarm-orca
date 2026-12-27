@@ -10,6 +10,17 @@
  */
 export const BOARD_USAGE_PROMPT_BLOCK_VERSION = 'board-usage-v1'
 
+/**
+ * The collaboration section `board-usage-v2-collab` adds on top of v1 (Peer Swarm M2, issue #607).
+ *
+ * v1 stays byte-identical for the E1 experiment path; v2 is the long-horizon variant a
+ * `rolling_generation` plan carries. It adds the structured primary-tag protocol the consumer
+ * (`swarm/peer_swarm/board_protocol.py`) validates deterministically, plus the three
+ * co-organization disciplines from the design (§4.3.3). The readable copy is
+ * `swarm/docs/peer-swarm/worker-board-block.md`, pinned by `test_peer_worker_board_block.py`.
+ */
+export const BOARD_USAGE_PROMPT_BLOCK_VERSION_V2_COLLAB = 'board-usage-v2-collab'
+
 export const BOARD_USAGE_PROMPT_SEPARATOR = '\n\n'
 
 export const BOARD_USAGE_PROMPT_BLOCK = `=== SHARED BOARD (optional, pull-only) ===
@@ -94,6 +105,11 @@ export function appendBoardUsagePromptBlock(prompt: string): string {
  * It never runs on its own: switching OFF must not silently rewrite the user's task text.
  */
 export function removeBoardUsagePromptBlock(prompt: string): string {
+  // A v2 prompt carries the v1 text as a prefix of the longer block; strip the whole v2 block
+  // first so the v1 removal cannot leave the collaboration section dangling.
+  if (hasBoardUsagePromptBlockV2Collab(prompt)) {
+    return removeBoardUsagePromptBlockV2Collab(prompt)
+  }
   const appended = `${BOARD_USAGE_PROMPT_SEPARATOR}${BOARD_USAGE_PROMPT_BLOCK}`
   if (prompt.endsWith(appended)) {
     return prompt.slice(0, -appended.length)
@@ -101,4 +117,70 @@ export function removeBoardUsagePromptBlock(prompt: string): string {
   return prompt
     .replace(BOARD_USAGE_PROMPT_SEPARATOR + BOARD_USAGE_PROMPT_BLOCK, '')
     .replace(BOARD_USAGE_PROMPT_BLOCK, '')
+}
+
+export const BOARD_USAGE_PROMPT_COLLAB_SECTION = `=== LONG-HORIZON COLLABORATION (rolling generations) ===
+This Run shares one Board across generations. Post with exactly one structured primary tag —
+claim, fact, observed, fail, patch_summary, suggestion, suggestion_reply or retire — and put its
+key=value fields in the first lines of the body, one per line, before any prose:
+
+  claim              scope=PATHS_OR_SYMBOLS [ttl=MINUTES] [branch=BRANCH_NAME]
+  fact | observed    anchor=FILE_SYMBOL_OR_LINE                     (optional)
+  fail               repro=COMMAND anchor=FILE_SYMBOL_OR_LINE
+  patch_summary      branch=BRANCH_NAME head_sha=SHA evidence=POINTER
+  suggestion         target=SCOPE_OR_MEMBER change=WHAT evidence=POINTER
+  suggestion_reply   ref=POST_ID decision=adopt-or-decline reason=WHY
+  retire             generation=N status=done-or-handoff next=WHERE
+
+evidence= must name a real pointer — a test run, a file:line, a sha. Placeholders such as tbd,
+pending, unverified or todo make the post malformed and it is dropped from shared views; a claim
+without scope= is malformed and a fail without repro= is demoted.
+
+Long-horizon discipline:
+  * Look before you claim: page board-list for active claims and align with the latest main
+    before you start; never re-claim a scope a teammate already holds.
+  * Suggestions cross boundaries: a problem outside your claim is not yours to fix — post a
+    suggestion with evidence= instead. A suggestion aimed at your area must get a
+    suggestion_reply (adopt, or decline with a reason); silence leaves it pending for the
+    next generation.
+  * Retire when done: after a verified subtask is pushed and its patch_summary posted, post
+    retire and end this generation's session — the next generation cold-starts from the Board
+    snapshot, so leave it accurate.`
+
+export const BOARD_USAGE_PROMPT_BLOCK_V2_COLLAB = `${BOARD_USAGE_PROMPT_BLOCK}${BOARD_USAGE_PROMPT_SEPARATOR}${BOARD_USAGE_PROMPT_COLLAB_SECTION}`
+
+/** Whether the prompt already carries the v2 collaboration block. */
+export function hasBoardUsagePromptBlockV2Collab(prompt: string): boolean {
+  return prompt.includes(BOARD_USAGE_PROMPT_BLOCK_V2_COLLAB)
+}
+
+/**
+ * The prompt with the v2 block appended exactly once.
+ *
+ * A prompt that already carries only the v1 block is upgraded in place — the v2 text is the v1
+ * block plus the collaboration section, so replacing the v1 occurrence yields exactly the v2
+ * block without duplicating the shared-board guidance.
+ */
+export function appendBoardUsagePromptBlockV2Collab(prompt: string): string {
+  if (prompt.trim().length === 0 || hasBoardUsagePromptBlockV2Collab(prompt)) {
+    return prompt
+  }
+  if (hasBoardUsagePromptBlock(prompt)) {
+    return prompt.replace(
+      BOARD_USAGE_PROMPT_BLOCK,
+      BOARD_USAGE_PROMPT_BLOCK_V2_COLLAB
+    )
+  }
+  return `${prompt.trimEnd()}${BOARD_USAGE_PROMPT_SEPARATOR}${BOARD_USAGE_PROMPT_BLOCK_V2_COLLAB}`
+}
+
+/** The prompt with the v2 block removed (a v1-only prompt is returned unchanged). */
+export function removeBoardUsagePromptBlockV2Collab(prompt: string): string {
+  const appended = `${BOARD_USAGE_PROMPT_SEPARATOR}${BOARD_USAGE_PROMPT_BLOCK_V2_COLLAB}`
+  if (prompt.endsWith(appended)) {
+    return prompt.slice(0, -appended.length)
+  }
+  return prompt
+    .replace(BOARD_USAGE_PROMPT_SEPARATOR + BOARD_USAGE_PROMPT_BLOCK_V2_COLLAB, '')
+    .replace(BOARD_USAGE_PROMPT_BLOCK_V2_COLLAB, '')
 }
