@@ -3,6 +3,7 @@ import { attachControllerLaunchRegistration } from './controller-launch-registra
 import { attachPeerTrialStore } from './peer-trial-store'
 import { attachPeerTrialListStore } from './peer-trial-list'
 import { attachPeerComposeStore } from './peer-compose-store'
+import { attachMentoredPairStore } from './mentored-pair-store'
 import { attachCoordinatorRunStore } from './coordinator-runs/coordinator-run-store'
 import { attachDecisionGateStore } from './decision-gates/decision-gate-store'
 import { attachDispatchCompletion } from './dispatch-context/dispatch-completion'
@@ -148,4 +149,5 @@ export function attachOrchestrationDbMethods(ctor: { prototype: object }): void 
   attachPeerTrialStore(ctor)
   attachPeerTrialListStore(ctor)
   attachPeerComposeStore(ctor)
+  attachMentoredPairStore(ctor)
 }

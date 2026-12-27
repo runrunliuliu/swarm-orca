@@ -3,6 +3,7 @@ import type { ControllerLaunchRegistrationMethods } from './controller-launch-re
 import type { PeerTrialStoreMethods } from './peer-trial-store'
 import type { PeerTrialListMethods } from './peer-trial-list'
 import type { PeerComposeStoreMethods } from './peer-compose-store'
+import type { MentoredPairStoreMethods } from './mentored-pair-store'
 import type { CoordinatorRunStoreMethods } from './coordinator-runs/coordinator-run-store'
 import type { DecisionGateStoreMethods } from './decision-gates/decision-gate-store'
 import type { DispatchCompletionMethods } from './dispatch-context/dispatch-completion'
@@ -146,4 +147,5 @@ export type OrchestrationDbMethods = AttemptObservationStoreMethods &
   PeerTrialStoreMethods &
   PeerTrialListMethods &
   PeerComposeStoreMethods &
+  MentoredPairStoreMethods &
   OrchestrationResetMethods

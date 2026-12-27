@@ -5,7 +5,11 @@ import { reportAgentPromptDeliveryFailure } from '@/lib/agent-prompt-delivery-fa
 import { launchAgentInNewTab } from '@/lib/launch-agent-in-new-tab'
 import { buildMentoredReenablePrompt } from '@/lib/mentor-launch-prompt'
 import { notifyWorkerMentoredReenabled } from '@/lib/mentor-pair-launch'
-import { saveMentoredPair } from '@/lib/mentor-pair-persistence'
+import {
+  saveMentoredPair,
+  toMentoredPairUpsert,
+  upsertRuntimeMentoredPair
+} from '@/lib/mentor-pair-persistence'
 import {
   createMentoredRun,
   MENTOR_TERMINAL_WAIT_MS,
@@ -279,6 +283,26 @@ export async function reenableMentoredMentor(
       barDismissed: false,
       workerPromptDelivered: true
     })
+    // Re-enable writes a fresh Run id over the released runtime row (#599);
+    // failure here only warns — prompts are already delivered.
+    if (active?.runId && active.workerIdentity && active.mentorIdentity && active.runtimeTarget) {
+      void upsertRuntimeMentoredPair(
+        active.runtimeTarget,
+        toMentoredPairUpsert({
+          worktreeId,
+          runId: active.runId,
+          worker: active.workerIdentity,
+          mentor: active.mentorIdentity,
+          workerAgent: active.workerAgent,
+          mentorAgent: active.mentorAgent,
+          mentorModel: active.mentorModel ?? null,
+          layout: active.layout,
+          status: 'active',
+          source: 'ui',
+          createdAt: active.createdAt
+        })
+      )
+    }
     if (active) {
       await notifyWorkerMentoredReenabled(
         active,

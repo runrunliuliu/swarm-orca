@@ -12,7 +12,11 @@ import {
   type MentoredPairFailure,
   type MentoredPairRecord
 } from '@/lib/mentor-pair-state'
-import { saveMentoredPair } from './mentor-pair-persistence'
+import {
+  saveMentoredPair,
+  toMentoredPairUpsert,
+  upsertRuntimeMentoredPair
+} from './mentor-pair-persistence'
 import { trackMentoredPair } from './mentor-pair-telemetry'
 import { adoptAgentSessionLaunchVerdict } from '@/lib/agent-session-launch-plan'
 import type { WorktreeCreationRequest } from '@/lib/pending-worktree-creation'
@@ -283,6 +287,27 @@ async function ensureMentorPaneAndWorkerPrompt(
     barDismissed: false,
     workerPromptDelivered: true
   })
+  // The runtime row is the durable copy every client and auto-evolve reads (#599).
+  // Prompts are already delivered here, so a sync failure only warns — it must
+  // never trigger a second prompt or fail the launch.
+  if (active?.runId && active.workerIdentity && active.mentorIdentity && active.runtimeTarget) {
+    void upsertRuntimeMentoredPair(
+      active.runtimeTarget,
+      toMentoredPairUpsert({
+        worktreeId,
+        runId: active.runId,
+        worker: active.workerIdentity,
+        mentor: active.mentorIdentity,
+        workerAgent: active.workerAgent,
+        mentorAgent: active.mentorAgent,
+        mentorModel: active.mentorModel ?? null,
+        layout: active.layout,
+        status: 'active',
+        source: 'ui',
+        createdAt: active.createdAt
+      })
+    )
+  }
   if (active && retry.reenable && active.workerHandle) {
     await notifyWorkerMentoredReenabled(
       active,

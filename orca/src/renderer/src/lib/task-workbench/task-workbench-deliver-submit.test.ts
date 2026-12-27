@@ -27,6 +27,13 @@ vi.mock('@/lib/mentor-pair-lifecycle', () => ({
   releaseMentoredMentor: mocks.releaseMentoredMentor
 }))
 
+// The delivery gate's runtime probe has its own suite (mentor-pair-recovery);
+// these tests cover what submit does once the gate passes.
+vi.mock('@/lib/mentor-pair-recovery', () => ({
+  recoverMentoredPair: vi.fn(async () => true),
+  recoverMentoredPairs: vi.fn(async () => undefined)
+}))
+
 import { submitTaskWorkbenchDeliver } from './task-workbench-deliver-submit'
 import {
   upsertMentoredPair,

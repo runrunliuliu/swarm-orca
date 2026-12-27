@@ -2,7 +2,9 @@ import { useSyncExternalStore } from 'react'
 import type { TuiAgent } from '../../../shared/tui-agent'
 import type { RuntimeClientTarget } from '@/runtime/runtime-client-target'
 import {
+  deleteRuntimeMentoredPair,
   forgetSavedMentoredPairs,
+  patchRuntimeMentoredPair,
   updateSavedMentoredPair,
   type SavedMentoredPair
 } from './mentor-pair-persistence'
@@ -143,6 +145,11 @@ export function dismissReleasedMentoredPairBar(worktreeId: string): void {
   }
   patchMentoredPair(worktreeId, { barDismissed: true })
   updateSavedMentoredPair(worktreeId, { barDismissed: true })
+  if (current.runtimeTarget && current.runId) {
+    void patchRuntimeMentoredPair(current.runtimeTarget, worktreeId, current.runId, {
+      barDismissed: true
+    })
+  }
 }
 
 export function upsertMentoredPair(record: MentoredPairRecord): void {
@@ -177,6 +184,13 @@ export function dropMentoredPairsForWorktrees(worktreeIds: readonly string[]): v
   const pairs = new Map(state.pairs)
   let changed = false
   for (const id of doomed) {
+    const record = pairs.get(id)
+    if (record) {
+      // The runtime row is the durable copy; a purge must not leave it behind either.
+      if (record.runtimeTarget) {
+        void deleteRuntimeMentoredPair(record.runtimeTarget, id)
+      }
+    }
     changed = pairs.delete(id) || changed
   }
   if (changed) {

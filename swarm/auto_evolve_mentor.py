@@ -316,6 +316,7 @@ def launch_mentor_pair(ctx, candidate, request, args, guarded, result):
                                    worker_handle, mentor_handle), args.timeout)
         receipt['status'] = 'active'
         _persist_mentor_metadata(ctx, request, receipt)
+        _sync_mentored_pair_runtime(ctx, guarded, request, receipt, wid)
         return receipt
     except (RpcError, ValueError, OSError, KeyError, TypeError) as error:
         receipt['reason'] = getattr(error, 'code', None) or (
@@ -330,6 +331,158 @@ def launch_mentor_pair(ctx, candidate, request, args, guarded, result):
             raise RpcError('launch_unconfirmed: mentored pair failed and the '
                            'single-writer fallback prompt was not delivered')
         return receipt
+
+
+def _response_error_code(response):
+    error = response.get('error') if isinstance(response, dict) else None
+    code = error.get('code') if isinstance(error, dict) else None
+    return code if isinstance(code, str) and code else 'unknown'
+
+
+def _pair_terminal_identities(ctx, wid, worker_handle, mentor_handle):
+    """Both pair identities from ONE terminal.list snapshot (#599).
+
+    Two separate reads could straddle a terminal change and pair identities
+    that never coexisted; a single listing cannot.
+    """
+    if not (isinstance(wid, str) and wid
+            and isinstance(worker_handle, str) and worker_handle
+            and isinstance(mentor_handle, str) and mentor_handle):
+        return None, None
+    try:
+        listing = ctx.read('terminal.list', {'worktree': 'id:' + wid, 'limit': 100})
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+    terminals = listing.get('terminals')
+    if not isinstance(terminals, list):
+        return None, None
+
+    def identity(handle):
+        for terminal in terminals:
+            if not (isinstance(terminal, dict)
+                    and terminal.get('handle') == handle):
+                continue
+            pty_id = terminal.get('ptyId')
+            if not (isinstance(pty_id, str) and pty_id):
+                return None
+            return {'handle': handle, 'ptyId': pty_id,
+                    'incarnationId': terminal.get('incarnationId') or None,
+                    'executionHostId': terminal.get('executionHostId') or None}
+        return None
+
+    return identity(worker_handle), identity(mentor_handle)
+
+
+def _sync_mentored_pair_runtime(ctx, invoke, request, receipt, wid):
+    """Best-effort `mentoredPairUpsert` so the Orca bar sees auto-evolve pairs (#599).
+
+    Runs only after the pair is proven active and both prompts delivered; a
+    refused or unsupported write lands on the receipt and never sends a
+    second prompt or fails the launch.
+    """
+    try:
+        worker, mentor = _pair_terminal_identities(
+            ctx, wid, receipt.get('workerHandle'), receipt.get('mentorHandle'))
+        worker_agent = request.get('agent')
+        mentor_agent = receipt.get('mentorAgent')
+        if worker is None or mentor is None \
+                or not (isinstance(worker_agent, str) and worker_agent) \
+                or not (isinstance(mentor_agent, str) and mentor_agent):
+            receipt['runtimePair'] = 'identity_missing'
+            return
+        model = receipt.get('mentorModelId')
+        response = _invoke(ctx, invoke, 'orchestration.mentoredPairUpsert',
+                           {'pair': {
+                               'worktreeId': wid,
+                               'runId': receipt['runId'],
+                               'worker': worker,
+                               'mentor': mentor,
+                               'workerAgent': worker_agent,
+                               'mentorAgent': mentor_agent,
+                               'mentorModel': model
+                                   if isinstance(model, str) and model else None,
+                               'layout': 'split',
+                               'status': 'active',
+                               'source': 'auto_evolve',
+                               'releasedAt': None,
+                               'lastTurnCount': None,
+                               'barDismissed': False,
+                               'createdAt': int(ctx.clock())}},
+                           ctx.args.timeout)
+        if isinstance(response, dict) and response.get('ok') is not False:
+            receipt['runtimePair'] = 'synced'
+        else:
+            code = _response_error_code(response)
+            receipt['runtimePair'] = 'unsupported' if code == 'method_not_found' \
+                else 'refused:' + code
+    except (RpcError, ValueError, OSError, KeyError, TypeError) as error:
+        receipt['runtimePair'] = 'error:' + (getattr(error, 'code', None)
+                                             or type(error).__name__)
+
+
+def _run_bound_to(ctx, run_id, worker):
+    """Positive binding evidence for one Run from `orchestration.runCurrent`.
+
+    True/False when the runtime answers; None when the read itself failed —
+    an unreadable binding is never treated as proof either way (#599).
+    """
+    try:
+        response = _invoke(ctx, ctx.transport, 'orchestration.runCurrent',
+                           {'from': worker}, ctx.args.timeout)
+    except (RpcError, ValueError, OSError, KeyError, TypeError):
+        return None
+    if not (isinstance(response, dict) and response.get('ok') is not False):
+        return None
+    run = ((response.get('result') or {}).get('run') or {})
+    return run.get('id') == run_id
+
+
+def _mark_mentored_pair_released(ctx, known, mentor):
+    """Best-effort `mentoredPairPatch` to `released` once recycle fully lands (#599).
+
+    The row is read first: a UI-first release already wrote `status` and the
+    original `releasedAt`, and patching again would overwrite that timestamp.
+    The patch only fires on positive same-run evidence that the row is still
+    active; `method_not_found` marks an old host and stays a warning on the
+    receipt, never a recycle failure.
+    """
+    wid = known.get('id')
+    run_id = mentor.get('runId')
+    if not (isinstance(wid, str) and wid and isinstance(run_id, str) and run_id):
+        return 'missing_identity'
+    try:
+        listing = _invoke(ctx, ctx.transport, 'orchestration.mentoredPairList',
+                          {'worktreeId': wid}, ctx.args.timeout)
+    except (RpcError, ValueError, OSError, KeyError, TypeError) as error:
+        return 'error:' + (getattr(error, 'code', None) or type(error).__name__)
+    if not (isinstance(listing, dict) and listing.get('ok') is not False):
+        code = _response_error_code(listing)
+        return 'unsupported' if code == 'method_not_found' else 'refused:' + code
+    pairs = ((listing.get('result') or {}).get('pairs') or [])
+    row = next((pair for pair in pairs
+                if isinstance(pair, dict) and pair.get('worktreeId') == wid), None)
+    if row is None:
+        return 'skipped:mentored_pair_not_found'
+    if row.get('status') == 'released':
+        return 'already_released'
+    if row.get('runId') != run_id:
+        return 'skipped:mentored_pair_run_mismatch'
+    try:
+        response = _invoke(ctx, ctx.transport, 'orchestration.mentoredPairPatch',
+                           {'worktreeId': wid, 'runId': run_id,
+                            'patch': {'status': 'released',
+                                      'releasedAt': int(ctx.clock())}},
+                           ctx.args.timeout)
+        if isinstance(response, dict) and response.get('ok') is not False:
+            return 'released'
+        code = _response_error_code(response)
+        if code == 'method_not_found':
+            return 'unsupported'
+        if code in ('mentored_pair_not_found', 'mentored_pair_run_mismatch'):
+            return 'skipped:' + code
+        return 'refused:' + code
+    except (RpcError, ValueError, OSError, KeyError, TypeError) as error:
+        return 'error:' + (getattr(error, 'code', None) or type(error).__name__)
 
 
 def _persist_mentor_metadata(ctx, request, receipt):
@@ -471,15 +624,30 @@ def recycle_mentored(ctx, row, facts):
     if record['closed'] is True and isinstance(run_id, str) and run_id \
             and isinstance(worker, str) and worker \
             and recycle.get('unbound') is not True:
-        unbound, detail = _unbind_mentored_run(ctx, run_id, worker)
-        record['unbound'] = unbound
-        if detail:
-            record['unbindDetail'] = detail
+        bound = _run_bound_to(ctx, run_id, worker)
+        if bound is False:
+            # Positive same-run evidence: the Worker no longer coordinates this
+            # Run — a UI-first release or an earlier recycle already unbound it.
+            # A repeat runUnbind would only fence on the stale id (#599).
+            record['unbound'] = True
+            record['unbindDetail'] = 'already_unbound'
+        else:
+            unbound, detail = _unbind_mentored_run(ctx, run_id, worker)
+            record['unbound'] = unbound
+            if detail:
+                record['unbindDetail'] = detail
+            if unbound is not True and _run_bound_to(ctx, run_id, worker) is False:
+                # The refusal was a stale-id fence, not a live binding: the
+                # post-refusal read is the positive evidence that settles it.
+                record['unbound'] = True
+                record['unbindDetail'] = 'already_unbound'
     else:
         record['unbound'] = (recycle.get('unbound') is True
                              or mentor.get('runUnbound') is True
                              or not (run_id and worker))
     merged = {**recycle, **record}
+    if merged.get('closed') is True and merged.get('unbound') is True:
+        merged['runtimePair'] = _mark_mentored_pair_released(ctx, known, mentor)
     ctx.store.record_launch(row['attemptId'], {'status': 'unconfirmed',
         'worktree': {**known, 'mentorRecycle': merged}})
     facts['mentorRecycle'] = merged

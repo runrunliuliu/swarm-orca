@@ -3150,6 +3150,19 @@ class MentoredTickTests(TickTests):
         self.mentor_running = True
         self.send_prompt_stages = ['input_accepted', 'turn_started']
         self.prompt_receiptless = set()
+        # Issue #599: the pair's runtime-row sync is best-effort; calls are
+        # recorded apart from pair_calls so the launch/recycle kind sequences
+        # stay exact, and the Mentor joins terminal.list once created so
+        # _terminal_identity can resolve both halves.
+        self.mentor_terminal_live = False
+        self.runtime_pair_calls = []
+        self.pair_upsert_response = None
+        self.pair_patch_response = None
+        self.pair_list_response = None
+        # The mentored_pairs rows and the worker's Run binding behave like the
+        # real host so UI-first releases and stale-id fences are exercised.
+        self.runtime_pairs = {}
+        self.run_bound = False
 
     def enable_mentored(self):
         """Opt the authorization and quota snapshot into the mentored pair."""
@@ -3181,15 +3194,81 @@ class MentoredTickTests(TickTests):
             if not self.run_create_ok:
                 return {'ok': False,
                         'error': self.run_create_error or {'code': 'run_refused'}}
+            self.run_bound = True
             return {'ok': True, 'result': {'run': {'id': self.RUN}}}
+        if method == 'orchestration.runCurrent':
+            self.calls.append(method)
+            run = {'id': self.RUN,
+                   'kind': 'manual',
+                   'objective': 'Mentored pair: test',
+                   'retired_at': None} if self.run_bound else None
+            return {'ok': True,
+                    'result': {'run': run, 'coordinatorPolicy': None}}
         if method == 'terminal.create' and params.get('title') == 'Mentor':
             self.calls.append(method)
             self.pair_calls.append(('mentorCreate', params))
             if not self.mentor_create_ok:
                 return {'ok': False, 'error': {'code': 'create_refused'}}
+            self.mentor_terminal_live = True
             return {'ok': True, 'result': {'terminal': {
                 'handle': self.MENTOR,
                 'worktreeId': params['worktree'].removeprefix('id:')}}}
+        if method == 'terminal.list':
+            response = super().transport(metadata, runtime, method, params, timeout)
+            result = response.get('result') or {}
+            entries = result.get('terminals')
+            if isinstance(entries, list):
+                handles = set()
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    handles.add(entry.get('handle'))
+                    entry.setdefault('ptyId', 'pty-' + str(entry.get('handle')))
+                    entry.setdefault('incarnationId',
+                                     'inc-' + str(entry.get('handle')))
+                    entry.setdefault('executionHostId', 'local')
+                wid = str(params.get('worktree') or 'id:repo-test::/test') \
+                    .removeprefix('id:')
+                if self.mentor_terminal_live and self.MENTOR not in handles:
+                    entries.append({
+                        'worktreeId': wid, 'handle': self.MENTOR,
+                        'ptyId': 'pty-' + self.MENTOR,
+                        'incarnationId': 'inc-' + self.MENTOR,
+                        'executionHostId': 'local'})
+            return response
+        if method == 'orchestration.mentoredPairUpsert':
+            self.calls.append(method)
+            self.runtime_pair_calls.append(('upsert', params))
+            if self.pair_upsert_response is not None:
+                return self.pair_upsert_response
+            pair = dict(params.get('pair') or {})
+            pair['updatedAt'] = self.at
+            self.runtime_pairs[pair.get('worktreeId')] = pair
+            return {'ok': True, 'result': {'pair': pair}}
+        if method == 'orchestration.mentoredPairPatch':
+            self.calls.append(method)
+            self.runtime_pair_calls.append(('patch', params))
+            if self.pair_patch_response is not None:
+                return self.pair_patch_response
+            row = self.runtime_pairs.get(params.get('worktreeId'))
+            if row is None:
+                return {'ok': False,
+                        'error': {'code': 'mentored_pair_not_found'}}
+            if row.get('runId') != params.get('runId'):
+                return {'ok': False,
+                        'error': {'code': 'mentored_pair_run_mismatch'}}
+            row.update(params.get('patch') or {})
+            row['updatedAt'] = self.at
+            return {'ok': True, 'result': {}}
+        if method == 'orchestration.mentoredPairList':
+            self.calls.append(method)
+            self.runtime_pair_calls.append(('list', params))
+            if self.pair_list_response is not None:
+                return self.pair_list_response
+            wid = params.get('worktreeId')
+            pairs = [pair for pair in self.runtime_pairs.values()
+                     if not wid or pair.get('worktreeId') == wid]
+            return {'ok': True, 'result': {'pairs': pairs}}
         if method == 'terminal.wait':
             self.calls.append(method)
             self.pair_calls.append(('wait', params))
@@ -3243,12 +3322,20 @@ class MentoredTickTests(TickTests):
             self.pair_calls.append(('close', params))
             if not self.close_ok:
                 return {'ok': False, 'error': {'code': 'close_refused'}}
+            if params.get('terminal') == self.MENTOR:
+                self.mentor_terminal_live = False
             return {'ok': True, 'result': {'close': {'handle': params['terminal']}}}
         if method == 'orchestration.runUnbind':
             self.calls.append(method)
             self.pair_calls.append(('unbind', params))
             if not self.unbind_ok:
                 return {'ok': False, 'error': {'code': 'unbind_refused'}}
+            # A second unbind of the same Run fences on the stale id, like
+            # the real host (runs.test.ts consumer_fenced contract).
+            if params.get('from') == 'term':
+                if not self.run_bound:
+                    return {'ok': False, 'error': {'code': 'consumer_fenced'}}
+                self.run_bound = False
             return {'ok': True, 'result': {}}
         return super().transport(metadata, runtime, method, params, timeout)
 
@@ -3807,3 +3894,117 @@ class MentoredTickTests(TickTests):
         self.assertEqual(mentor['reason'], 'agent_turn_not_started')
         self.assertEqual(mentor['workerPrompt'], 'degraded_single')
         self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    # ------------------------------------------------- issue #599
+
+    def runtime_pair_kinds(self):
+        return [kind for kind, _ in self.runtime_pair_calls]
+
+    def test_active_pair_upserts_runtime_row_and_recycle_releases_it(self):
+        # The launch writes the durable mentored_pairs row; settlement's
+        # recycle patches it to released under the same Run guard (#599).
+        aid, _, _ = self.mentored_settle()
+        worker_agent = self.creates[0][0]['startupAgent']
+        upserts = [params for kind, params in self.runtime_pair_calls
+                   if kind == 'upsert']
+        self.assertEqual(len(upserts), 1)
+        pair = upserts[0]['pair']
+        self.assertEqual(pair['worktreeId'], 'repo-test::/test')
+        self.assertEqual(pair['runId'], self.RUN)
+        self.assertEqual(pair['source'], 'auto_evolve')
+        self.assertEqual(pair['status'], 'active')
+        self.assertEqual(pair['layout'], 'split')
+        self.assertEqual(pair['workerAgent'], worker_agent)
+        self.assertEqual(pair['mentorAgent'], 'codex')
+        self.assertEqual(pair['mentorModel'], 'model2')
+        self.assertEqual(pair['worker'],
+                         {'handle': 'term', 'ptyId': 'pty-term',
+                          'incarnationId': 'inc-term',
+                          'executionHostId': 'local'})
+        self.assertEqual(pair['mentor'],
+                         {'handle': self.MENTOR, 'ptyId': 'pty-' + self.MENTOR,
+                          'incarnationId': 'inc-' + self.MENTOR,
+                          'executionHostId': 'local'})
+        mentor, _ = self.mentor_receipt(aid)
+        self.assertEqual(mentor['runtimePair'], 'synced')
+
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        patches = [params for kind, params in self.runtime_pair_calls
+                   if kind == 'patch']
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(patches[0]['worktreeId'], 'repo-test::/test')
+        self.assertEqual(patches[0]['runId'], self.RUN)
+        self.assertEqual(patches[0]['patch']['status'], 'released')
+        self.assertIsInstance(patches[0]['patch']['releasedAt'], int)
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertEqual(recycle['runtimePair'], 'released')
+
+    def test_runtime_pair_sync_tolerates_a_host_without_the_methods(self):
+        # An old host answers method_not_found: the pair still launches and
+        # recycles, and the receipt records the unsupported markers (#599).
+        missing = {'ok': False, 'error': {'code': 'method_not_found'}}
+        self.pair_upsert_response = missing
+        self.pair_list_response = missing
+        aid, _, _ = self.mentored_settle()
+        mentor, _ = self.mentor_receipt(aid)
+        self.assertEqual(mentor['status'], 'active')
+        self.assertEqual(mentor['runtimePair'], 'unsupported')
+
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+        self.assertEqual(recycle['runtimePair'], 'unsupported')
+
+    def test_runtime_pair_patch_run_mismatch_is_skipped_not_failed(self):
+        # A re-enabled pair owns a new Run id; the stale recycle patch is a
+        # guarded no-op recorded as skipped, never a recycle failure (#599).
+        aid, _, _ = self.mentored_settle()
+        self.pair_patch_response = {
+            'ok': False,
+            'error': {'code': 'mentored_pair_run_mismatch'}}
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+        self.assertEqual(recycle['runtimePair'],
+                         'skipped:mentored_pair_run_mismatch')
+
+    def test_ui_first_release_is_not_retried_or_rewritten(self):
+        # The renderer released first: Mentor terminal gone, the Run already
+        # unbound and the runtime row released with its original timestamp.
+        # Recycle must settle on positive evidence — no repeat unbind (the
+        # stale id would fence consumer_fenced forever) and no patch that
+        # overwrites the UI's releasedAt (#599).
+        aid, _, _ = self.mentored_settle()
+        wid = 'repo-test::/test'
+        self.transport(None, None, 'orchestration.runUnbind',
+                       {'run': self.RUN, 'from': 'term'}, 1)
+        self.assertFalse(self.run_bound)
+        self.mentor_terminal_live = False
+        row = self.runtime_pairs[wid]
+        row.update(status='released', releasedAt=111, updatedAt=self.at + 1)
+
+        self.pair_calls.clear()
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        # Only the surface close ran; the unbind was skipped on runCurrent
+        # evidence and the release patch on the already-released row.
+        self.assertEqual(self.kinds(), ['close'])
+        self.assertIn('orchestration.runCurrent', self.calls)
+        self.assertNotIn('orchestration.mentoredPairPatch', self.calls)
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+        self.assertEqual(recycle['unbindDetail'], 'already_unbound')
+        self.assertEqual(recycle['runtimePair'], 'already_released')
+        self.assertEqual(self.runtime_pairs[wid]['releasedAt'], 111)
+        # Settled: a later round owes no pair RPCs at all.
+        self.pair_calls.clear()
+        self.runtime_pair_calls.clear()
+        self.run_tick('--execute')
+        self.assertFalse(self.pair_calls)
+        self.assertFalse(self.runtime_pair_calls)

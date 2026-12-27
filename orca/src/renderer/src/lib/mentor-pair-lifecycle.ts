@@ -5,6 +5,8 @@ import { deliverSubmittedLaunchPromptWhenReady } from '@/lib/swarm-launch-prompt
 import { buildMentoredSingleAgentPrompt } from '@/lib/mentor-launch-prompt'
 import { fetchMentoredPairTurnCount } from '@/lib/mentor-pair-activity'
 import {
+  deleteRuntimeMentoredPair,
+  patchRuntimeMentoredPair,
   readSavedMentoredPairs,
   saveMentoredPair,
   updateSavedMentoredPair
@@ -328,6 +330,20 @@ export async function releaseMentoredMentor(
       mentorSurfaceClosed: true
     })
     persistReleasedPair(record, releasedAt, lastTurnCount)
+    // The runtime row carries the released state to every other client and to
+    // auto-evolve's recycle check (#599); the runId guard refuses the write if
+    // the pair was re-enabled under a new Run while this release was in flight.
+    if (record.runId) {
+      const target =
+        record.runtimeTarget ??
+        runtimeTargetForWorktree(useAppStore.getState(), worktreeId)
+      void patchRuntimeMentoredPair(target, worktreeId, record.runId, {
+        status: 'released',
+        releasedAt,
+        lastTurnCount,
+        barDismissed: false
+      })
+    }
     trackMentoredPair(record, action, 'released')
   }
   return outcome
@@ -373,6 +389,12 @@ export async function degradeMentoredPairToSingleAgent(
   }
   // Why last: the record is the only handle a second degrade/retry needs, so
   // it survives until the fallback prompt has been handed to the Worker.
+  // A degraded pair leaves no runtime row either (#599).
+  void deleteRuntimeMentoredPair(
+    record.runtimeTarget ??
+      runtimeTargetForWorktree(useAppStore.getState(), worktreeId),
+    worktreeId
+  )
   removeMentoredPair(worktreeId)
   trackMentoredPair(record, 'degrade', 'degraded', fallbackFailed ? 'fallback-prompt' : undefined)
   return { ok: true }

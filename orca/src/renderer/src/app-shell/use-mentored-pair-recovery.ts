@@ -1,8 +1,6 @@
 import { useEffect } from 'react'
 import { useAppStore } from '@/store'
-import { readSavedMentoredPairs } from '@/lib/mentor-pair-persistence'
-import { recoverMentoredPair } from '@/lib/mentor-pair-recovery'
-import { forEachWithConcurrency } from '../../../shared/map-with-concurrency'
+import { recoverMentoredPairs } from '@/lib/mentor-pair-recovery'
 
 export function useMentoredPairRecovery(): void {
   const ready = useAppStore((state) => state.terminalStartupRestorationReady)
@@ -13,12 +11,14 @@ export function useMentoredPairRecovery(): void {
   const folders = useAppStore((state) => state.folderWorkspaces)
   const sshConnections = useAppStore((state) => state.sshConnectionStates)
   const runtimeStatuses = useAppStore((state) => state.runtimeStatusByEnvironmentId)
+  const runtimeEnvironments = useAppStore((state) => state.runtimeEnvironments)
 
   useEffect(() => {
     if (ready) {
-      void forEachWithConcurrency(readSavedMentoredPairs(), 4, async ({ worktreeId }) => {
-        await recoverMentoredPair(worktreeId)
-      })
+      // The runtime mentored_pairs rows are authoritative (#599): the sweep
+      // discovers pairs no localStorage entry knows about (auto-evolve launches)
+      // and refreshes cached records when a row's stamp changed.
+      void recoverMentoredPairs()
     }
   }, [
     ready,
@@ -28,6 +28,7 @@ export function useMentoredPairRecovery(): void {
     detectedWorktrees,
     folders,
     sshConnections,
-    runtimeStatuses
+    runtimeStatuses,
+    runtimeEnvironments
   ])
 }
