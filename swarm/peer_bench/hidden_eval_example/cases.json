@@ -1,0 +1,10 @@
+[
+  {"name": "paragraph", "input": "hello world\n", "expected": "<p>hello world</p>\n"},
+  {"name": "atx-heading", "input": "# Title\n", "expected": "<h1>Title</h1>\n"},
+  {"name": "emphasis", "input": "a *b* c\n", "expected": "<p>a <em>b</em> c</p>\n"},
+  {"name": "code-block", "input": "```\ncode\n```\n", "expected": "<pre><code>code\n</code></pre>\n"},
+  {"name": "link", "input": "[x](https://example.com)\n", "expected": "<p><a href=\"https://example.com\">x</a></p>\n"},
+  {"name": "unordered-list", "input": "- a\n- b\n", "expected": "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n"},
+  {"name": "blockquote", "input": "> quote\n", "expected": "<blockquote>\n<p>quote</p>\n</blockquote>\n"},
+  {"name": "inline-code", "input": "use `x` here\n", "expected": "<p>use <code>x</code> here</p>\n"}
+]

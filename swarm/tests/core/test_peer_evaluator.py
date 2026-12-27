@@ -601,15 +601,17 @@ class EvaluatorTest(unittest.TestCase):
                 self.assertEqual(caught.exception.code, code)
 
     def test_unavailable_cpu_affinity_is_refused(self):
-        available = set(os.sched_getaffinity(0))
-        unavailable = next(cpu for cpu in range(4096) if cpu not in available)
-        store = self.root / "store-affinity"
-        store.mkdir(mode=0o700)
-        config = self.config()
-        config["cpuAffinity"] = [unavailable]
-        with self.assertRaises(Refusal) as caught:
-            Evaluator(store, config=config,
-                      adapter=MlsBenchAdapter(config["adapterConfig"]), clock=self.clock)
+        # os.sched_getaffinity is Linux-only; pin the affinity set so the refusal
+        # is deterministic on every platform instead of probing the host's CPUs.
+        with patch.object(os, "sched_getaffinity", create=True, return_value={0}):
+            config = self.config()
+            config["cpuAffinity"] = [1]
+            store = self.root / "store-affinity"
+            store.mkdir(mode=0o700)
+            with self.assertRaises(Refusal) as caught:
+                Evaluator(store, config=config,
+                          adapter=MlsBenchAdapter(config["adapterConfig"]),
+                          clock=self.clock)
         self.assertEqual(caught.exception.code, "evaluator_config_invalid")
 
 

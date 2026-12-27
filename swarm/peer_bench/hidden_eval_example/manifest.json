@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "harnessArgv": ["python3", "{hiddenEval}/run.py", "{workdir}"],
+  "limits": {
+    "cpuSeconds": 120,
+    "memoryBytes": 1073741824,
+    "wallSeconds": 300,
+    "outputBytes": 1048576
+  },
+  "threads": 2
+}
