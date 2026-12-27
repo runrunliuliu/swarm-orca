@@ -191,4 +191,3 @@ export async function closeMentorSurface(
   // appeared): there is nothing left to close, which is a clean release.
   return true
 }
-
