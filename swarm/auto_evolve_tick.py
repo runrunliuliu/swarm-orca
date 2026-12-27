@@ -32,6 +32,7 @@ import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
 import auto_evolve_project_policy as project_policy
 import auto_evolve_scheduler as scheduler
+import auto_evolve_taskflow as taskflow
 
 CAPABILITIES = {'worktree.create-idempotency.v1', 'task-source-context.v1',
                 'worktree.linked-work-item-context.v1'}
@@ -737,6 +738,23 @@ class Round:
     def launch(self, request):
         return launching.launch(self, self.candidate, request)
 
+    def _sync_task_deliveries(self):
+        """Issue #623: bounded background delivery reconcile, execute mode only.
+
+        Shares ``derive_task_flow``/``sync_task_delivery`` with the Center's
+        manual refresh; local refs only, no remote probe. A sweep failure is
+        isolated like the other post-round side paths — it never fails the
+        tick itself.
+        """
+        try:
+            result = taskflow.sync_pending(
+                self.root, at=self.clock(), policy=self.policy,
+                actor='system:tick')
+        except Exception:
+            return
+        if result.get('merged') or result.get('pending'):
+            self.report['taskDeliverySync'] = result
+
     def run(self):
         if self.reconcile_only:
             self.reconcile()
@@ -770,6 +788,9 @@ class Round:
             # run its decision; judge-hint label writes are a post-round,
             # failure-isolated side path behind their own live gate.
             self._backfill_task_tier_labels()
+            # Issue #623: same post-round, failure-isolated shape — the sweep
+            # only records proven merge facts and never blocks the tick.
+            self._sync_task_deliveries()
         else:
             self.reconcile()
             self.collect()

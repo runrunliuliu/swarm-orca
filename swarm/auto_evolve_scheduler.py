@@ -5176,6 +5176,28 @@ def dependency_terminal_observations(state_dir, repo):
                 latest = {'issue': issue, 'state': 'merged',
                           'source': 'ledger_merge', 'observedAt': observed_at,
                           'detail': attempt.get('attemptId')}
+        # Issue #623: task-level delivery records prove merges the attempt
+        # ledger cannot (Failed tasks recovered by manual merge). Only the
+        # latest attempt's generation counts — an older generation's merged
+        # record must not mark a newer, still-running generation delivered.
+        latest_attempt_id = attempts[-1].get('attemptId') if attempts else None
+        try:
+            records = (lifecycle.status(root, task_dir.name) or {}).get('records') or []
+        except Exception:
+            records = []
+        for record in records:
+            if (record.get('recordType') != 'delivery'
+                    or record.get('merged') is not True
+                    or record.get('sourceAttemptId') not in (None, latest_attempt_id)):
+                continue
+            observed_at = record.get('at')
+            if type(observed_at) is not int or observed_at < 0:
+                continue
+            if latest is None or observed_at > latest['observedAt']:
+                latest = {'issue': issue, 'state': 'merged',
+                          'source': 'ledger_task_delivery',
+                          'observedAt': observed_at,
+                          'detail': record.get('commit') or task_dir.name}
         if latest is not None:
             observations.append(latest)
     return observations
