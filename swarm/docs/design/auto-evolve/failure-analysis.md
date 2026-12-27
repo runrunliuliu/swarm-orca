@@ -19,6 +19,7 @@
 | `auto_evolve_issue_review.py` | 两轮独立审核状态机；PASS 绑定 draftDigest+evidenceVersion+baselineSha |
 | `auto_evolve_issue_registry.py` | 共享根因注册表 + SQLite 排他认领 + 跨分析器每日额度 |
 | `auto_evolve_issue_publish.py` | 发布门禁、意图持久化、丢回执对账、标签与未分诊拦截 |
+| `auto_evolve_incremental.py` | #583 M2 增量索引：SQLite 来源/工件/游标表、文件与目录修订标记、按调用类别的解析/检测/分析计数与 `sources.backfillBudget` 回填预算；检测与分析工件键含检测器版本与策略摘要，版本升级只失效对应记录 |
 | `auto_evolve_ae13_eval.py` | 留出集划分、命中精确率/召回率/根因通过率/未知率/复发率/Issue 有效率 |
 
 ## 不变量

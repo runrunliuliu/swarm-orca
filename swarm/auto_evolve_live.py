@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import defaultdict
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -37,6 +38,7 @@ import auto_evolve_issue_draft as draft
 import auto_evolve_issue_publish as publish
 import auto_evolve_issue_registry as registry
 import auto_evolve_issue_review as review
+import auto_evolve_incremental as incremental
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_trace as trace
 import auto_evolve_trace_collect as trace_collect
@@ -226,6 +228,11 @@ def load_config(path, host=None):
             'config_max_groups')
     detector_policy = efficiency_cfg.get('detectorPolicy') or {}
     require(isinstance(detector_policy, dict), 'config_detector_policy')
+    backfill_budget = sources_cfg.get(
+        'backfillBudget', incremental.DEFAULT_BACKFILL_BUDGET)
+    require(type(backfill_budget) is int
+            and 1 <= backfill_budget <= incremental.MAX_BACKFILL_BUDGET,
+            'config_backfill_budget')
     long_session = efficiency_cfg.get('longSession')
     if long_session is not None:
         require(isinstance(long_session, dict), 'config_long_session')
@@ -252,6 +259,7 @@ def load_config(path, host=None):
         'efficiencyNewCosts': efficiency_cfg.get('newCosts'),
         'efficiencyQualityRisk': efficiency_cfg.get('qualityRisk'),
         'detectorPolicy': detector_policy,
+        'backfillBudget': backfill_budget,
         'longSession': long_session,
         'baselineMinSamples': efficiency_cfg.get('baselineMinSamples', 2),
         'maxGroupsPerRun': max_groups,
@@ -298,9 +306,11 @@ def _finish_trace(document):
     return document
 
 
-def _trace_documents_from_file(path):
+def _trace_documents_from_file(path, raw=None):
     """Accept a trace object, ``{'traces': [...]}`` or a bare list."""
-    raw = _read_json(path)
+    if raw is None:
+        raw = Path(path).read_bytes()
+    raw = json.loads(raw)
     if isinstance(raw, dict) and isinstance(raw.get('traces'), list):
         rows = raw['traces']
     elif isinstance(raw, list):
@@ -323,10 +333,12 @@ def _trace_documents_from_file(path):
     return out
 
 
-def _load_trace_file(path):
-    digest = _sha256_file(path)
+def _load_trace_file(path, raw=None):
+    if raw is None:
+        raw = Path(path).read_bytes()
+    digest = lifecycle.digest(raw)
     sources = []
-    for index, (doc, meta) in enumerate(_trace_documents_from_file(path)):
+    for index, (doc, meta) in enumerate(_trace_documents_from_file(path, raw)):
         sources.append({
             'kind': 'trace', 'ref': 'trace:%s:%d' % (digest, index),
             'inputDigest': digest, 'trace': doc,
@@ -345,9 +357,11 @@ def _session_manifests(raw):
     return [raw]
 
 
-def _load_session_file(path):
-    raw = _read_json(path)
-    digest = _sha256_file(path)
+def _load_session_file(path, raw=None):
+    if raw is None:
+        raw = Path(path).read_bytes()
+    raw = json.loads(raw)
+    digest = lifecycle.digest(raw)
     manifests = _session_manifests(raw)
     sources = []
     for index, entry in enumerate(manifests):
@@ -382,9 +396,11 @@ def _load_session_file(path):
     return sources
 
 
-def _load_facts_file(path):
-    facts = _read_json(path)
-    digest = _sha256_file(path)
+def _load_facts_file(path, raw=None):
+    if raw is None:
+        raw = Path(path).read_bytes()
+    facts = json.loads(raw)
+    digest = lifecycle.digest(raw)
     key = (facts.get('taskKey') if isinstance(facts, dict) else None) \
         or ('facts-%s' % digest)
     doc = eff_collect.collect_facts(
@@ -404,42 +420,336 @@ def _load_facts_file(path):
              'inputDigest': digest, 'trace': doc, 'meta': meta}]
 
 
-def _load_ledger_dir(state_dir):
-    inv = trace_collect.inventory(state_dir)
-    sources = []
-    errors = []
+def _scan_ledger_bindings(task_dir):
+    """Per-attempt worktree bindings + inventory row, without collect_task.
+
+    Reads ``task.json`` and the event chain once — the enumeration half of a
+    ledger collect — and folds only the fields session binding needs
+    (attempt-opened baseline, latest worktree event). The full normalize +
+    classify pass stays behind the backfill budget.
+    """
+    task_json = _read_json(Path(task_dir) / 'task.json')
+    events = lifecycle._events(Path(task_dir))
+    attempts = {}
+    order = []
+    stamps = []
+    for event in events:
+        if isinstance(event.get('at'), (int, float)) \
+                and not isinstance(event.get('at'), bool):
+            stamps.append(event['at'])
+        attempt_id = event.get('attemptId')
+        if event.get('kind') == 'attempt-opened' and attempt_id not in attempts:
+            attempts[attempt_id] = {'baseline': event.get('baseline'),
+                                    'worktree': None}
+            order.append(attempt_id)
+        record = attempts.get(attempt_id)
+        if record is not None and event.get('kind') == 'worktree' \
+                and event.get('worktree') is not None:
+            record['worktree'] = event.get('worktree')
+    rows = [{'attemptId': attempt_id,
+             'path': (attempts[attempt_id]['worktree'] or {}).get('path'),
+             'worktreeId': (attempts[attempt_id]['worktree'] or {})
+             .get('worktreeId'),
+             'sha': ((attempts[attempt_id]['baseline'] or {})
+                     .get('sha'))}
+            for attempt_id in order]
+    counts = {'records': len(events),
+              'windowStart': min(stamps) if stamps else None,
+              'windowEnd': max(stamps) if stamps else None,
+              'missing': []}
+    return task_json, rows, counts
+
+
+def _minimal_task(task_json, task_key):
+    """Task identity fields a pending ledger task can still prove."""
+    baseline = task_json.get('baseline')
+    return {'taskKey': task_key,
+            'issue': task_json.get('issue'),
+            'repo': task_json.get('repo'),
+            'providerIdentity': task_json.get('providerIdentity'),
+            'baselineSha': (baseline.get('sha')
+                            if isinstance(baseline, dict) else None)}
+
+
+def _pending_meta(task_json, task_key):
+    """Conservative meta for a task whose trace is still backfilling.
+
+    ``sourceIssueAutoDiscovered`` stays True so nothing bound to incomplete
+    evidence can look publishable; the exact meta replaces it once the
+    collect commits.
+    """
+    identity = task_json.get('providerIdentity') or {}
+    repo = None
+    if isinstance(identity.get('owner'), str) \
+            and isinstance(identity.get('repo'), str):
+        repo = '%s/%s' % (identity['owner'], identity['repo'])
+    if repo is None:
+        repo = task_json.get('repo')
+    baseline = task_json.get('baseline')
+    return {'repo': repo, 'sourceIssueAutoDiscovered': True,
+            'repoPath': task_json.get('repoPath'),
+            'observedBaselineSha': (task_json.get('baselineSha')
+                                    or (baseline.get('sha')
+                                        if isinstance(baseline, dict)
+                                        else None)),
+            'taskKey': task_key, 'issue': task_json.get('issue')}
+
+
+def _ledger_scan_failure(task_dir):
+    """Classify a failed binding scan: permission loss vs deletion vs corrupt."""
+    try:
+        task_dir = Path(task_dir)
+        if not task_dir.is_dir():
+            return 'ledger_vanished'
+        task_json = task_dir / 'task.json'
+        if not task_json.is_file():
+            return 'ledger_vanished'
+        if not os.access(task_json, os.R_OK):
+            return 'ledger_permission'
+    except OSError:
+        return 'ledger_vanished'
+    return 'ledger_scan_failed'
+
+
+def _load_ledger_dir(state_dir, host, index=None):
+    stats = index.stats if index is not None else incremental.Stats()
+    sources, errors = [], []
+    bindings = defaultdict(list)
+    bindings_complete = True
+    inventory = {'sources': [], 'tasks': [], 'eventCount': 0,
+                 'taskCount': 0, 'truncated': False,
+                 'bindingsComplete': True}
     tasks_dir = Path(state_dir) / 'ledger' / 'tasks'
+    version = incremental.live_pipeline_fingerprint()
     if tasks_dir.is_dir():
         for task_dir in sorted(tasks_dir.iterdir()):
             if not task_dir.is_dir() or task_dir.is_symlink():
                 continue
-            try:
-                doc = trace_collect.collect_task(state_dir, task_dir.name)
-            except Exception as error:  # one corrupt task must not stop mining
-                errors.append({'source': 'ledger:%s' % task_dir.name,
-                               'error': getattr(error, 'code',
-                                                type(error).__name__)})
-                continue
-            meta = _meta_from(_read_json(task_dir / 'task.json'), doc)
-            sources.append({'kind': 'ledger',
-                            'ref': 'ledger:%s' % task_dir.name,
-                            'inputDigest': doc['traceId'],
-                            'trace': doc, 'meta': meta})
-    return sources, inv, errors
+            name = task_dir.name
+            if index is not None:
+                index.note_seen('ledger', name)
+            marker = incremental.dir_marker(task_dir)
+            prev = index.source_get('ledger', name) if index else None
+            doc = meta = None
+            binding_rows, counts = [], {'records': 0, 'missing': []}
+            task_json = None
+            outcome = None
+            # Trusted reuse requires all three: the directory revision is
+            # unchanged, the pipeline that produced the stored trace and
+            # bindings is the same code, and the task is still readable.
+            prev_stable = (index is not None and marker is not None
+                           and prev is not None
+                           and prev.get('revision') == marker['revision']
+                           and prev.get('version') == version
+                           and incremental.ledger_readable(task_dir))
+            if prev_stable and prev.get('traceKey'):
+                candidate = index.artifact_get('trace-doc',
+                                               prev['traceKey'])
+                post = incremental.dir_marker(task_dir)
+                if candidate is not None and post is not None \
+                        and post['revision'] == marker['revision']:
+                    doc = candidate
+                    meta = prev.get('meta')
+                    binding_rows = prev.get('bindings') or []
+                    counts = prev.get('counts') or counts
+                    outcome = 'reused'
+                    stats.note(incremental.STATUS_REUSED)
+                    if index.writable:
+                        index.source_put('ledger', name,
+                                         {**prev, 'status': 'reused'})
+            if outcome is None:
+                # Fresh path: the binding scan and the collect must see one
+                # consistent directory — the stat signature is bracketed
+                # around both, and drift retries the whole attempt. A task
+                # whose bindings cannot be proven stable marks the entire
+                # binding inventory incomplete: a dropped task could have
+                # shared a worktree, so no binding may look uniquely held.
+                spent = None
+                for _attempt in range(2):
+                    m1 = incremental.dir_marker(task_dir)
+                    try:
+                        with stats.timed('enumerate'):
+                            stats.call('enumerate')
+                            stats.bytes_read += (m1 or {}).get('bytes', 0)
+                        task_json, binding_rows, counts = \
+                            _scan_ledger_bindings(task_dir)
+                    except Exception as error:
+                        errors.append(
+                            {'source': 'ledger:%s' % name,
+                             'error': getattr(error, 'code',
+                                              type(error).__name__)})
+                        stats.note(incremental.STATUS_UNREADABLE)
+                        stats.reason(_ledger_scan_failure(task_dir))
+                        inventory['tasks'].append(
+                            {'taskKey': name, 'records': 0,
+                             'missing': ['ledger_unreadable']})
+                        outcome = 'scan_failed'
+                        break
+                    if spent is None:
+                        spent = stats.spend('ledger-collect',
+                                            'ledger:%s' % name)
+                    collect_error = None
+                    if spent:
+                        try:
+                            with stats.timed('collect'):
+                                stats.call('collect')
+                                stats.bytes_parsed += (m1 or {}).get(
+                                    'bytes', 0)
+                                doc = trace_collect.collect_task(
+                                    state_dir, name)
+                        except Exception as error:
+                            collect_error = error
+                            doc = None
+                    m2 = incremental.dir_marker(task_dir)
+                    if m1 is None or m2 is None \
+                            or m1['revision'] != m2['revision']:
+                        doc = None
+                        continue
+                    if collect_error is not None:
+                        errors.append(
+                            {'source': 'ledger:%s' % name,
+                             'error': getattr(collect_error, 'code',
+                                              type(collect_error).__name__)})
+                        stats.note(incremental.STATUS_UNREADABLE)
+                        stats.reason('ledger_collect_failed')
+                        inventory['tasks'].append(
+                            {'taskKey': name,
+                             'records': counts.get('records', 0),
+                             'missing': counts.get('missing', [])
+                             + ['ledger_unreadable']})
+                        meta = _pending_meta(task_json, name)
+                        outcome = 'collect_failed'
+                    elif doc is not None:
+                        meta = _meta_from(task_json, doc)
+                        outcome = 'collected'
+                        stats.note(incremental.STATUS_ADDED
+                                   if prev is None
+                                   else incremental.STATUS_RECOMPUTED)
+                        if index is not None and index.writable:
+                            index.artifact_put('trace-doc',
+                                               doc['traceId'], doc)
+                            index.source_put('ledger', name, {
+                                'revision': m2['revision'],
+                                'markerKind': m2['kind'],
+                                'version': version,
+                                'traceKey': doc['traceId'],
+                                'meta': meta, 'bindings': binding_rows,
+                                'counts': counts,
+                                'status': 'recomputed'})
+                    else:
+                        stats.note(incremental.STATUS_PENDING)
+                        meta = _pending_meta(task_json, name)
+                        if index is not None and index.writable:
+                            index.source_put('ledger', name, {
+                                'revision': m2['revision'],
+                                'markerKind': m2['kind'],
+                                'version': version,
+                                'traceKey': None, 'meta': meta,
+                                'bindings': binding_rows, 'counts': counts,
+                                'status': 'pending'})
+                        outcome = 'pending'
+                    break
+                if outcome is None:
+                    # Every attempt drifted mid-scan: the binding rows are
+                    # unproven, so the whole inventory fails closed.
+                    stats.note(incremental.STATUS_PENDING)
+                    stats.reason('revision_unstable')
+                    stats.pending.append('ledger:%s' % name)
+                    inventory['tasks'].append(
+                        {'taskKey': name, 'records': 0,
+                         'missing': ['ledger_unstable']})
+                    bindings_complete = False
+                    continue
+                if outcome == 'scan_failed':
+                    bindings_complete = False
+                    continue
+            task_for_binding = (doc['task'] if doc is not None
+                                else _minimal_task(task_json or {}, name))
+            for row in binding_rows if host is not None else []:
+                path = row.get('path')
+                if live_sessions._bound(path, row.get('worktreeId'), host):
+                    bindings[path].append(
+                        (task_for_binding, meta, row.get('sha')))
+                elif path:
+                    errors.append({'source': 'ledger',
+                                   'error': 'worktree_binding_invalid'})
+            if doc is not None:
+                sources.append({'kind': 'ledger',
+                                'ref': 'ledger:%s' % name,
+                                'inputDigest': doc['traceId'],
+                                'trace': doc, 'meta': meta})
+            if outcome != 'collect_failed':
+                inventory['eventCount'] += counts.get('records', 0)
+                inventory['tasks'].append(
+                    {'taskKey': name, 'records': counts.get('records', 0),
+                     'windowStart': counts.get('windowStart'),
+                     'windowEnd': counts.get('windowEnd'),
+                     'missing': counts.get('missing', [])})
+    inventory['taskCount'] = len(inventory['tasks'])
+    inventory['sources'] = [{'kind': 'ledger', 'ref': str(tasks_dir),
+                             'records': inventory['eventCount'],
+                             'taskCount': inventory['taskCount'],
+                             'truncated': 0, 'missing': []}]
+    inventory['bindingsComplete'] = bindings_complete
+    return sources, inventory, errors, bindings
 
 
-def load_sources(args, config):
+def _load_explicit(kind, path, loader, index, stats):
+    """One explicit input file: content digest is the trusted revision."""
+    raw = Path(path).read_bytes()
+    digest = lifecycle.digest(raw)
+    stats.bytes_read += len(raw)
+    key = incremental._digest(
+        ['explicit', kind, digest, LIVE_SCHEMA_VERSION,
+         trace.TRACE_SCHEMA_VERSION,
+         incremental.live_pipeline_fingerprint()])
+    loaded = index.artifact_get('file-sources', key) if index else None
+    if loaded is not None:
+        stats.note(incremental.STATUS_REUSED)
+        stats.reason('verified_by_digest')
+        return loaded
+    if index is not None and not stats.spend('file-parse', '%s:%s' % (kind, path)):
+        stats.note(incremental.STATUS_PENDING)
+        return []
+    with stats.timed('parse'):
+        stats.call('parse')
+        stats.bytes_parsed += len(raw)
+        loaded = loader(path, raw=raw)
+    if index is not None and index.writable:
+        index.artifact_put('file-sources', key, loaded)
+    stats.note(incremental.STATUS_ADDED)
+    return loaded
+
+
+def load_sources(args, config, index=None):
+    stats = index.stats if index is not None else incremental.Stats()
     sources, summaries, errors = [], [], []
     ledger = args.ledger_state_dir or args.state_dir or config['host']['stateDir']
     host = config.get('host')
     ledger_sources = []
+    bindings = None
     if args.ledger_state_dir or (Path(ledger) / 'ledger' / 'tasks').is_dir():
-        ledger_sources, inventory, ledger_errors = _load_ledger_dir(
-            ledger)
+        ledger_sources, inventory, ledger_errors, bindings = _load_ledger_dir(
+            ledger, host, index=index)
+        if not inventory.get('bindingsComplete', True):
+            # A task whose binding inventory could not be proven stable may
+            # share any worktree: no session binding may look uniquely held,
+            # so every session degrades to observation-only this run.
+            bindings = {}
+            errors.append({'source': 'ledger',
+                           'error': 'bindings_incomplete'})
         if host:
             ledger_sources = [source for source in ledger_sources
                               if source['trace']['task'].get('repo') == host['selector']
                               and source['trace']['task'].get('providerIdentity') == host['identity']]
+            # Session binding sees the same host scope as the ledger rows:
+            # a task outside this host's repo/provider never binds a session.
+            bindings = {path: [entry for entry in rows
+                               if entry[0].get('repo') == host['selector']
+                               and entry[0].get('providerIdentity')
+                               == host['identity']]
+                        for path, rows in (bindings or {}).items()}
+            bindings = {path: rows for path, rows in bindings.items() if rows}
         sources.extend(ledger_sources)
         errors.extend(ledger_errors)
         summaries.append({'kind': 'ledger', 'ref': ledger,
@@ -449,12 +759,13 @@ def load_sources(args, config):
     if host and config['discoverSessions'] and not (args.session or args.facts or args.trace):
         native, summary = live_sessions.discover(
             ledger, ledger_sources, host, errors, roots=config['sessionRoots'],
-            ledger_only=config['ledgerOnly'])
+            ledger_only=config['ledgerOnly'], index=index, bindings=bindings)
         sources.extend(native)
         summaries.append(summary)
     for path in args.trace or []:
         try:
-            loaded = _load_trace_file(path)
+            loaded = _load_explicit('trace', path, _load_trace_file,
+                                    index, stats)
         except Exception as error:
             errors.append({'source': 'trace:%s' % path,
                            'error': getattr(error, 'code',
@@ -463,10 +774,11 @@ def load_sources(args, config):
         sources.extend(loaded)
         summaries.append({'kind': 'trace', 'ref': path,
                           'count': len(loaded),
-                          'digest': _sha256_file(path)})
+                          'digest': lifecycle.digest(Path(path).read_bytes())})
     for path in args.session or []:
         try:
-            loaded = _load_session_file(path)
+            loaded = _load_explicit('session', path, _load_session_file,
+                                    index, stats)
         except Exception as error:
             errors.append({'source': 'session:%s' % path,
                            'error': getattr(error, 'code',
@@ -475,10 +787,11 @@ def load_sources(args, config):
         sources.extend(loaded)
         summaries.append({'kind': 'session', 'ref': path,
                           'count': len(loaded),
-                          'digest': _sha256_file(path)})
+                          'digest': lifecycle.digest(Path(path).read_bytes())})
     for path in args.facts or []:
         try:
-            loaded = _load_facts_file(path)
+            loaded = _load_explicit('facts', path, _load_facts_file,
+                                    index, stats)
         except Exception as error:
             errors.append({'source': 'facts:%s' % path,
                            'error': getattr(error, 'code',
@@ -486,7 +799,7 @@ def load_sources(args, config):
             continue
         sources.extend(loaded)
         summaries.append({'kind': 'facts', 'ref': path, 'count': len(loaded),
-                          'digest': _sha256_file(path)})
+                          'digest': lifecycle.digest(Path(path).read_bytes())})
     return sources, summaries, errors
 
 
@@ -675,21 +988,75 @@ def _efficiency_candidates(doc, detections, meta):
     return candidates
 
 
-def _trace_row(state_dir, source):
+def _trace_row(state_dir, source, index=None, use_cache=True):
     doc = source['trace']
     trace_id = doc.get('traceId')
     require(isinstance(trace_id, str) and trace_id, 'trace_id_required')
     policy = source.get('detectorPolicy') or {}
+    meta = source.get('meta') or {}
+    persist = bool(source.get('persist'))
+    stats = index.stats if index is not None else None
+    # The row cache key covers every input that can change the row: schema,
+    # trace content id, declared input digest, source meta, detector policy,
+    # both detector registries, the analysis schema and the analysis code
+    # fingerprint — a single detector upgrade invalidates only its own
+    # detection artifacts, never the whole row silently.
     cache_key = lifecycle.digest(lifecycle.canonical(
-        [LIVE_SCHEMA_VERSION, trace_id, source.get('inputDigest'),
-         source.get('meta'), policy,
-         detector.detector_versions(), eff_detect.detector_versions()]))
+        [LIVE_SCHEMA_VERSION, trace_id, source.get('inputDigest'), meta,
+         policy, detector.detector_versions(),
+         eff_detect.detector_versions(), efficiency.EFFICIENCY_SCHEMA_VERSION,
+         incremental.efficiency_fingerprint()]))
     cache = Path(state_dir) / LIVE_DIR / 'traces' / (cache_key + '.json')
-    if cache.is_file():
+    if use_cache and cache.is_file():
         return _read_json(cache)
-    failure = detector.detect_all(doc)
-    efficiency_detections = eff_detect.detect_all(doc, policy=policy)
-    analysis = efficiency.analyze(doc)
+    failure = {}
+    policy_fingerprint = lifecycle.digest(lifecycle.canonical(policy or {}))
+    for detector_id in sorted(detector.detector_versions()):
+        version = detector.detector_versions()[detector_id]
+        key = incremental._digest(
+            ['detection', 'failure', trace_id, detector_id, version, ''])
+        result = index.artifact_get('detection', key) if index else None
+        if result is None:
+            if stats is not None:
+                stats.call('detect')
+                with stats.timed('detect'):
+                    result = detector.detect(detector_id, doc)
+            else:
+                result = detector.detect(detector_id, doc)
+            if index is not None and persist:
+                index.artifact_put('detection', key, result)
+        failure[detector_id] = result
+    efficiency_detections = {}
+    for detector_id in sorted(eff_detect.detector_versions()):
+        version = eff_detect.detector_versions()[detector_id]
+        key = incremental._digest(
+            ['detection', 'efficiency', trace_id, detector_id, version,
+             policy_fingerprint])
+        result = index.artifact_get('detection', key) if index else None
+        if result is None:
+            if stats is not None:
+                stats.call('detect')
+                with stats.timed('detect'):
+                    result = eff_detect.detect(detector_id, doc,
+                                               policy=policy)
+            else:
+                result = eff_detect.detect(detector_id, doc, policy=policy)
+            if index is not None and persist:
+                index.artifact_put('detection', key, result)
+        efficiency_detections[detector_id] = result
+    analysis_key = incremental._digest(
+        ['analysis', trace_id, efficiency.EFFICIENCY_SCHEMA_VERSION,
+         incremental.efficiency_fingerprint()])
+    analysis = index.artifact_get('analysis', analysis_key) if index else None
+    if analysis is None:
+        if stats is not None:
+            stats.call('analysis')
+            with stats.timed('analysis'):
+                analysis = efficiency.analyze(doc)
+        else:
+            analysis = efficiency.analyze(doc)
+        if index is not None and persist:
+            index.artifact_put('analysis', analysis_key, analysis)
     row = {
         'schemaVersion': LIVE_SCHEMA_VERSION,
         'traceId': trace_id,
@@ -702,7 +1069,7 @@ def _trace_row(state_dir, source):
             'baselineSha': (doc.get('task') or {}).get('baselineSha'),
             'providerIdentity': (doc.get('task') or {}).get('providerIdentity'),
         },
-        'meta': source.get('meta') or {},
+        'meta': meta,
         'outcome': ((doc.get('outcome') or {}).get('task') or {}).get('label'),
         'evidenceSource': {'kind': (doc.get('evidenceSource') or {}).get('kind'),
                            'parserVersion': (doc.get('evidenceSource') or {})
@@ -710,11 +1077,11 @@ def _trace_row(state_dir, source):
         'failureDetections': failure,
         'efficiencyDetections': efficiency_detections,
         'analysis': analysis,
-        'candidates': (_failure_candidates(doc, failure, source.get('meta') or {})
+        'candidates': (_failure_candidates(doc, failure, meta)
                        + _efficiency_candidates(doc, efficiency_detections,
-                                                source.get('meta') or {})),
+                                                meta)),
     }
-    if source.get('persist'):
+    if persist and use_cache:
         _live_dir(state_dir, 'traces')
         try:
             _write_json_immutable(cache, row)
@@ -914,7 +1281,14 @@ def _mechanism_path_mapping(mechanism, config):
     return paths, 'default'
 
 
-def _reproduction_verdict(candidate, observed, current, meta, config, cache):
+#: Reproduction reasons stable enough to persist: fixed SHAs make ancestry
+#: and the controlled path diff immutable; checkout absence, missing objects
+#: and git errors are transient and are never cached.
+_REPRODUCTION_PERSIST_REASONS = frozenset({'not_ancestor'})
+
+
+def _reproduction_verdict(candidate, observed, current, meta, config, cache,
+                          index=None, stats=None):
     """(True/False/None, check record) for reproducibleOnBaseline.
 
     None stays fail-closed; the check record names the reason code so
@@ -947,23 +1321,49 @@ def _reproduction_verdict(candidate, observed, current, meta, config, cache):
     if cache is not None and key in cache:
         verdict, reason = cache[key]
         return done(verdict, reason, mapping)
-    verdict, reason = None, 'no_checkout'
     repo_paths = _baseline_repo_paths(repo, meta, config)
+    artifact_key = None
+    if index is not None:
+        artifact_key = incremental._digest(
+            ['reproduction', repo, observed, current,
+             candidate.get('mechanism'), tuple(paths), tuple(repo_paths)])
+        stored = index.artifact_get('reproduction', artifact_key)
+        if stored is not None:
+            verdict, reason = stored['verdict'], stored['reason']
+            if cache is not None:
+                cache[key] = (verdict, reason)
+            return done(verdict, reason, mapping)
+    verdict, reason = None, 'no_checkout'
     if not repo_paths:
         verdict, reason = None, 'no_checkout'
-    for repo_path in repo_paths:
-        verdict, reason = _ancestor_reproduction(repo_path, observed, current,
-                                                 paths)
-        if verdict is not None:
-            break
+    else:
+        if stats is not None:
+            stats.call('reproduction')
+            with stats.timed('reproduction'):
+                for repo_path in repo_paths:
+                    verdict, reason = _ancestor_reproduction(
+                        repo_path, observed, current, paths)
+                    if verdict is not None:
+                        break
+        else:
+            for repo_path in repo_paths:
+                verdict, reason = _ancestor_reproduction(repo_path, observed,
+                                                         current, paths)
+                if verdict is not None:
+                    break
     # All candidate checkouts failed: keep the last checkout's reason so the
     # count reflects the most trusted lookup that actually ran git.
     if cache is not None:
         cache[key] = (verdict, reason)
+    if index is not None and artifact_key is not None and (
+            verdict is not None or reason in _REPRODUCTION_PERSIST_REASONS):
+        index.artifact_put('reproduction', artifact_key,
+                           {'verdict': verdict, 'reason': reason})
     return done(verdict, reason, mapping)
 
 
-def _with_reproduction(candidate, row, config, cache=None):
+def _with_reproduction(candidate, row, config, cache=None, index=None,
+                       stats=None):
     candidate = dict(candidate)
     meta = row.get('meta') or {}
     repo = candidate.get('repo') or meta.get('repo')
@@ -972,7 +1372,8 @@ def _with_reproduction(candidate, row, config, cache=None):
     candidate['repo'] = repo
     candidate['baselineSha'] = current or observed
     verdict, check = _reproduction_verdict(
-        candidate, observed, current, meta, config, cache)
+        candidate, observed, current, meta, config, cache,
+        index=index, stats=stats)
     candidate['reproducibleOnBaseline'] = verdict
     candidate['baselineCheck'] = check
     return candidate
@@ -1467,6 +1868,14 @@ def _run_once(args, stack):
     effective_execute = requested_execute and not blockers
     if effective_execute:
         stack.enter_context(lifecycle._lock(_live_dir(state_dir)))
+    full_scan = bool(getattr(args, 'full_scan', False))
+    index = None
+    if not full_scan:
+        index = incremental.open_index(
+            state_dir, writable=effective_execute,
+            scope=config.get('githubRepo') or 'default',
+            budget=config.get('backfillBudget'))
+        stack.enter_context(index)
     authorization = config.get('authorization')
     kinds = (authorization.get('kinds', {'failure': True, 'efficiency': True})
              if isinstance(authorization, dict) else {})
@@ -1475,7 +1884,8 @@ def _run_once(args, stack):
 
     if any(reason.startswith('policy_') for reason in blockers):
         config['efficiencyPolicy'] = None
-    sources, input_summaries, input_errors = load_sources(args, config)
+    sources, input_summaries, input_errors = load_sources(
+        args, config, index=index)
     input_digest = lifecycle.digest(lifecycle.canonical(
         [s.get('inputDigest') for s in sources]))
 
@@ -1485,7 +1895,8 @@ def _run_once(args, stack):
         source['persist'] = effective_execute and not source['meta'].get('observationOnly')
         source['detectorPolicy'] = config.get('detectorPolicy')
         try:
-            rows.append(_trace_row(state_dir, source))
+            rows.append(_trace_row(state_dir, source, index=index,
+                                   use_cache=not full_scan))
         except Exception as error:
             row_errors.append({'source': source.get('ref'),
                                'traceId': (source.get('trace') or {})
@@ -1501,7 +1912,9 @@ def _run_once(args, stack):
         if row['meta'].get('observationOnly'):
             continue
         for candidate in row.get('candidates') or []:
-            candidate = _with_reproduction(candidate, row, config, repro_cache)
+            candidate = _with_reproduction(
+                candidate, row, config, repro_cache, index=index,
+                stats=index.stats if index is not None else None)
             repo = candidate.get('repo')
             if ((allowed and repo not in allowed)
                     or (config.get('githubRepo') and repo != config['githubRepo'])):
@@ -1574,6 +1987,35 @@ def _run_once(args, stack):
         'reconcile': None, 'errors': [],
     }
 
+    # Commit the index generation + scan cursor before any remote call:
+    # review/publication must never observe a half-written registry, and a
+    # crash here rolls the whole batch back for an idempotent retry.
+    incremental_report = None
+    backfill_partial = False
+    if index is not None:
+        removed = index.removed_sources()
+        index.stats.note(incremental.STATUS_REMOVED, len(removed))
+        index.stats.reason('source_removed', len(removed))
+        backfill_partial = index.stats.pending_count > 0
+        if index.writable:
+            index.meta_put('cursor', {
+                'pending': index.stats.pending_count,
+                'pendingDigest': lifecycle.digest(lifecycle.canonical(
+                    sorted(index.stats.pending))),
+                'at': at})
+        index.commit()
+        incremental_report = index.stats.snapshot(
+            index_kind='sqlite' if index.conn is not None else 'memory',
+            writable=index.writable)
+        incremental_report['removed'] = removed[:50]
+        incremental_report['removedTotal'] = len(removed)
+    report['incremental'] = incremental_report
+    if backfill_partial and effective_execute:
+        # Incomplete evidence suppresses NEW publication only; receipt
+        # reconciliation below still runs independently of the backfill.
+        report['degradedReasons'] = list(report.get('degradedReasons') or []) \
+            + ['backfill_incomplete']
+
     # Every run — even with zero new hits — reconciles receipt_unknown
     # intents first when execute is effective. Dry-run never calls gh.
     if effective_execute:
@@ -1628,7 +2070,11 @@ def _run_once(args, stack):
                 report['publish'].append(detail['publish'])
         elif group['fingerprint'] in selected:
             kind = group['publishKind']
-            if effective_execute:
+            if backfill_partial and effective_execute:
+                detail['publish'] = {'action': 'deferred',
+                                     'code': 'backfill_incomplete',
+                                     'fingerprint': group['fingerprint']}
+            elif effective_execute:
                 try:
                     reviewed = _run_review(state_dir, group, kind, config,
                                            clock, reviewer_fn)
@@ -2331,6 +2777,8 @@ def build_parser():
     run.add_argument('--facts', action='append',
                      help='retrospective facts JSON (repeatable)')
     run.add_argument('--at', type=int, help='dry-run only, fixed epoch-ms clock')
+    run.add_argument('--full-scan', dest='full_scan', action='store_true',
+                     help='bypass the incremental index and row cache entirely')
     run.add_argument('--report', action='store_true',
                      help='print the full run report')
     summary = sub.add_parser('summary', help='print the latest run summary')
@@ -2355,7 +2803,7 @@ def main(argv=None):
             _print_json(latest.get('summary'))
             return 0
     except (LiveError, lifecycle.LifecycleError,
-            publish.PublishRefused) as error:
+            publish.PublishRefused, incremental.IncrementalError) as error:
         _print_json({'ok': False, 'code': getattr(error, 'code', 'error'),
                      'detail': getattr(error, 'detail', str(error))})
         return 2
