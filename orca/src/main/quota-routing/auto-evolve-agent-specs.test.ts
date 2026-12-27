@@ -44,6 +44,12 @@ describe('autoEvolveLaunchAgentArgs', () => {
     expect(autoEvolveLaunchAgentArgs('antigravity', { profile: 'm', modelId: 'm' })).toBe(
       '--dangerously-skip-permissions --model m'
     )
+    expect(
+      autoEvolveLaunchAgentArgs('trae', {
+        profile: 'DeepSeek-V4.1-Flash',
+        modelId: 'DeepSeek-V4.1-Flash'
+      })
+    ).toBe('--yolo --model DeepSeek-V4.1-Flash')
   })
 
   it('pins the model without --profile only for the reserved default marker', () => {
@@ -68,6 +74,7 @@ describe('autoEvolveLaunchAgentArgs', () => {
     expect(hasAutoEvolveLaunchSpec('claude')).toBe(false)
     expect(hasAutoEvolveLaunchSpec('antigravity')).toBe(true)
     expect(hasAutoEvolveLaunchSpec('devin')).toBe(true)
+    expect(hasAutoEvolveLaunchSpec('trae')).toBe(true)
   })
 })
 
@@ -277,6 +284,49 @@ describe('readAutoEvolveLaunchIdentity antigravity', () => {
     // Missing settings file.
     rmSync(dir, { recursive: true, force: true })
     expect(readAutoEvolveLaunchIdentity('antigravity', 'default', roots, catalog)).toBeNull()
+  })
+})
+
+describe('readAutoEvolveLaunchIdentity trae', () => {
+  it('resolves supported visible slugs from models_cache.json and default from traecli.toml', () => {
+    const root = fixture()
+    const traeHome = join(root, 'trae')
+    writeJson(join(traeHome, 'cli', 'models_cache.json'), {
+      models: [
+        { slug: 'DeepSeek-V4.1-Flash', supported_in_api: true, visibility: 'list' },
+        { slug: 'Seed-2.2-Turbo', supported_in_api: true, visibility: 'list' },
+        { slug: 'Hidden-Model', supported_in_api: true, visibility: 'hidden' },
+        { slug: 'Unsupported-Model', supported_in_api: false, visibility: 'list' }
+      ]
+    })
+    writeFileSync(
+      join(traeHome, 'traecli.toml'),
+      'model = "DeepSeek-V4.1-Flash"\n[projects."/tmp"]\nmodel = "Seed-2.2-Turbo"\n'
+    )
+    const roots = { traeHome }
+    expect(readAutoEvolveLaunchIdentity('trae', undefined, roots)).toEqual({
+      profile: 'DeepSeek-V4.1-Flash',
+      modelId: 'DeepSeek-V4.1-Flash'
+    })
+    expect(readAutoEvolveLaunchIdentity('trae', 'Seed-2.2-Turbo', roots)).toEqual({
+      profile: 'Seed-2.2-Turbo',
+      modelId: 'Seed-2.2-Turbo'
+    })
+    expect(readAutoEvolveLaunchIdentity('trae', 'Hidden-Model', roots)).toBeNull()
+    expect(readAutoEvolveLaunchIdentity('trae', 'Unsupported-Model', roots)).toBeNull()
+    expect(readAutoEvolveLaunchIdentity('trae', 'Unknown-Model', roots)).toBeNull()
+  })
+
+  it('fails closed when models_cache.json is missing or traecli.toml has no top-level model', () => {
+    const root = fixture()
+    const traeHome = join(root, 'trae-empty')
+    mkdirSync(traeHome, { recursive: true })
+    expect(readAutoEvolveLaunchIdentity('trae', 'DeepSeek-V4.1-Flash', { traeHome })).toBeNull()
+    writeJson(join(traeHome, 'cli', 'models_cache.json'), {
+      models: [{ slug: 'DeepSeek-V4.1-Flash', supported_in_api: true, visibility: 'list' }]
+    })
+    writeFileSync(join(traeHome, 'traecli.toml'), '[projects."/tmp"]\nmodel = "DeepSeek-V4.1-Flash"\n')
+    expect(readAutoEvolveLaunchIdentity('trae', undefined, { traeHome })).toBeNull()
   })
 })
 

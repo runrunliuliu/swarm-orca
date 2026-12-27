@@ -1,4 +1,5 @@
 import type {
+  PoolManualActivityPolicy,
   QuotaActivityScheduleConfig,
   QuotaPoolAdmissionConfig,
   QuotaPoolAdmissionWindow,
@@ -26,6 +27,8 @@ const VALID_BUDGET_WINDOWS: ReadonlySet<string> = new Set<QuotaPoolSoftBudgetCon
   'weekly',
   'monthly'
 ])
+const VALID_MANUAL_ACTIVITY_POLICIES: ReadonlySet<string> =
+  new Set<PoolManualActivityPolicy>(['hold', 'allow_parallel'])
 const VALID_SOFT_BUDGET_PROVIDERS: ReadonlySet<string> = new Set<SoftBudgetUsageProvider>([
   'pi',
   'devin',
@@ -56,6 +59,10 @@ function isBudgetWindow(value: unknown): value is QuotaPoolSoftBudgetConfig['win
 
 function isSoftBudgetUsageProvider(value: unknown): value is SoftBudgetUsageProvider {
   return typeof value === 'string' && VALID_SOFT_BUDGET_PROVIDERS.has(value)
+}
+
+function isManualActivityPolicy(value: unknown): value is PoolManualActivityPolicy {
+  return typeof value === 'string' && VALID_MANUAL_ACTIVITY_POLICIES.has(value)
 }
 
 function isUtcTimeString(value: unknown): value is string {
@@ -165,6 +172,17 @@ export function validateAdmission(
     errors.push(`${prefix}.admission must be an object`)
     return undefined
   }
+  let manualActivityPolicy: PoolManualActivityPolicy | undefined
+  if (raw.manualActivityPolicy !== undefined) {
+    if (!isManualActivityPolicy(raw.manualActivityPolicy)) {
+      errors.push(
+        `${prefix}.admission.manualActivityPolicy must be "hold" or "allow_parallel"`
+      )
+    } else {
+      manualActivityPolicy = raw.manualActivityPolicy
+    }
+  }
+  const policyFields = manualActivityPolicy ? { manualActivityPolicy } : {}
   let softBudget: QuotaPoolAdmissionConfig['softBudget']
   if (raw.softBudget !== undefined) {
     if (!poolHasSoftBudget) {
@@ -218,7 +236,7 @@ export function validateAdmission(
     return undefined
   }
   if (!hasWindows) {
-    return softBudget ? { softBudget } : undefined
+    return softBudget ? { softBudget, ...policyFields } : undefined
   }
   const seen = new Set<number>()
   const windows: QuotaPoolAdmissionWindow[] = []
@@ -284,9 +302,9 @@ export function validateAdmission(
     })
   }
   if (windows.length === 0) {
-    return softBudget ? { softBudget } : undefined
+    return softBudget ? { softBudget, ...policyFields } : undefined
   }
-  return { windows }
+  return { windows, ...policyFields }
 }
 
 function isScheduleWeight(value: unknown): value is number {

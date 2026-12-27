@@ -3,6 +3,7 @@ import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type {
   AgentCandidateConfig,
   AgentQuotaRoutingConfig,
+  PoolManualActivityPolicy,
   PoolRuntimeSnapshot,
   QuotaRoutingCandidatesResult,
   QuotaRoutingRecommendOptions,
@@ -15,6 +16,7 @@ import type { DefaultLaunchIdentity } from './default-launch-path'
 import { AutoEvolveLaunches, type AgentStatusRowMatch } from './auto-evolve-launches'
 import { readCodebuddySessionModel } from '../codebuddy-usage/codebuddy-session-model'
 import { readAntigravitySessionModel } from '../antigravity-usage/antigravity-session-model'
+import { readTraeSessionModel } from '../trae-usage/trae-session-model'
 import type { AntigravityModelCatalog } from './antigravity-model-catalog'
 import { ObservedWindowCache, type ObservedWindowUpdate } from './observed-window-cache'
 import type { PiUsageCacheReader, TokenUsageCacheReader } from './pi-soft-budget'
@@ -22,7 +24,8 @@ import { PoolStateAggregator, type PoolStateAggregatorDeps } from './pool-state-
 import {
   AGENT_QUOTA_ROUTING_CONFIG_FILENAME,
   loadAgentQuotaRoutingConfig,
-  resolveAgentQuotaRoutingConfigPath
+  resolveAgentQuotaRoutingConfigPath,
+  updatePoolManualActivityPolicy
 } from './routing-config'
 
 export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentModelResolver'> & {
@@ -181,6 +184,9 @@ export class AgentQuotaRoutingService {
     }
     if (agent === 'antigravity' && row.providerSessionId) {
       return readAntigravitySessionModel(row.providerSessionId)
+    }
+    if (agent === 'trae' && row.providerSessionId) {
+      return readTraeSessionModel(row.providerSessionId)
     }
     return null
   }
@@ -475,6 +481,22 @@ export class AgentQuotaRoutingService {
 
   clearPoolCooldown(poolId: string): boolean {
     return this.aggregator.clearCooldown(poolId)
+  }
+
+  /** Persist `admission.manualActivityPolicy` for one pool (issue #596) and
+   *  reload so the next status/recommend/tick sees it immediately. Pools
+   *  without an admission config are refused — the toggle must not create a
+   *  half-configured state. */
+  setPoolManualActivityPolicy(poolId: string, policy: PoolManualActivityPolicy): boolean {
+    const pool = this.cachedConfig?.pools.find((entry) => entry.poolId === poolId)
+    if (!pool?.admission) {
+      return false
+    }
+    if (!updatePoolManualActivityPolicy(this.userDataDir, poolId, policy)) {
+      return false
+    }
+    this.reloadConfig()
+    return true
   }
 
   reserveLaunch(poolId: string, now = Date.now(), clientMutationId?: string): void {

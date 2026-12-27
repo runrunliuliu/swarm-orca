@@ -1,4 +1,5 @@
 // @ts-nocheck -- mechanically split from OrcaRuntimeService; behavior is covered by AST equivalence and characterization tests.
+import { randomUUID } from 'node:crypto'
 import { OrcaRuntimeWithResolveAuthoritativeTerminalWaitPermission } from './orca-runtime-resolve-authoritative-terminal-wait-permission'
 import { assertNoStrictContinuitySeal } from './orchestration/strict-continuity-store'
 import type { RuntimeAgentPromptWriteOptions } from './runtime-terminal-contracts'
@@ -116,15 +117,6 @@ export class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntimeWithReso
       }
     }
     const effectTimeoutMs = resolveAgentPromptEffectTimeoutMs(this.getPtyAgent(ptyId))
-    if (!options.acceptQueued || !options.requestId) {
-      await verifyAgentPromptSubmission({
-        baseline,
-        readActivity: () => this.getAgentPromptActivity(handle, ptyId, waitTextCache),
-        timeoutMs: effectTimeoutMs,
-        signal: options.signal
-      })
-      return { submits: 1 }
-    }
     const binding = this.getTerminalPromptRequestBinding(handle)
     const foregroundAgent = this.ptysById.get(ptyId)?.foregroundAgent
     const launchAgent = this.ptysById.get(ptyId)?.launchAgent
@@ -134,7 +126,9 @@ export class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntimeWithReso
         ? launchAgent
         : null
     const inputAccepted: RuntimeTerminalPromptDelivery = {
-      requestId: options.requestId,
+      // Why a generated id on the strict path: there is no durable mutation to correlate a
+      // replay against, but the receipt still names this observation honestly (#586).
+      requestId: options.requestId ?? randomUUID(),
       stages: ['input_accepted'],
       provider: settlementAgent ?? 'unsupported',
       observation: settlementAgent ? 'supported' : 'unsupported',
@@ -143,6 +137,22 @@ export class OrcaRuntimeWithWriteTerminalAgentPrompt extends OrcaRuntimeWithReso
       baselineWorkingSequence: baseline.workingSequence,
       baselineExplicitWorkingStartedAt: baseline.explicitWorkingStartedAt,
       baselinePermissionSequence: baseline.permissionSequence
+    }
+    if (!options.acceptQueued || !options.requestId) {
+      await verifyAgentPromptSubmission({
+        baseline,
+        readActivity: () => this.getAgentPromptActivity(handle, ptyId, waitTextCache),
+        // Why `||` not `??`: on the strict path 0 cannot mean "do not observe" — verification
+        // is the point of the write, so an empty window falls back to the agent's own budget.
+        timeoutMs: options.observationTimeoutMs || effectTimeoutMs,
+        signal: options.signal
+      })
+      // Strict verification only returns after an accepted effect, so the receipt can claim
+      // both stages without a replayable request registration.
+      return {
+        submits: 1,
+        prompt: { ...inputAccepted, stages: ['input_accepted', 'turn_started'] }
+      }
     }
     const checkpoint: RuntimeTerminalSend = {
       handle,

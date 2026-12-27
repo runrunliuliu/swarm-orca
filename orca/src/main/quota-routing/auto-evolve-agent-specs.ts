@@ -23,16 +23,19 @@ export type AutoEvolveIdentityRoots = {
   piAgentDir?: string
   codebuddyDir?: string
   antigravityDir?: string
+  traeHome?: string
 }
 
 function resolveRoots(roots: AutoEvolveIdentityRoots): Required<AutoEvolveIdentityRoots> {
   const home = homedir()
+  const envTraeHome = process.env.TRAE_HOME?.trim()
   return {
     codexHome: roots.codexHome ?? join(home, '.codex'),
     devinConfigDir: roots.devinConfigDir ?? join(home, '.config', 'devin'),
     piAgentDir: roots.piAgentDir ?? join(home, '.pi', 'agent'),
     codebuddyDir: roots.codebuddyDir ?? join(home, '.codebuddy'),
-    antigravityDir: roots.antigravityDir ?? resolveAntigravityDataRootDir()
+    antigravityDir: roots.antigravityDir ?? resolveAntigravityDataRootDir(),
+    traeHome: roots.traeHome ?? (envTraeHome || join(home, '.trae'))
   }
 }
 
@@ -276,6 +279,64 @@ function readAntigravityLaunchIdentity(
   return slug ? { profile: 'default', modelId: slug } : null
 }
 
+// --- Trae ----------------------------------------------------------------
+// ~/.trae/cli/models_cache.json lists API-supported visible slugs;
+// ~/.trae/traecli.toml top-level `model = "<slug>"` is the default launch.
+
+function readTraeTopLevelModel(tomlPath: string): string | null {
+  try {
+    if (!existsSync(tomlPath)) {
+      return null
+    }
+    const content = readFileSync(tomlPath, 'utf8')
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (!line || line.startsWith('#')) {
+        continue
+      }
+      if (line.startsWith('[')) {
+        break
+      }
+      const match = /^model\s*=\s*"([^"]+)"/.exec(line) ?? /^model\s*=\s*'([^']+)'/.exec(line)
+      if (match && match[1].trim()) {
+        return match[1].trim()
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function readTraeLaunchIdentity(
+  traeHome: string,
+  namedProfile?: string
+): DefaultLaunchIdentity | null {
+  const cache = readJsonFile(join(traeHome, 'cli', 'models_cache.json'))
+  if (!isRecord(cache) || !Array.isArray(cache.models)) {
+    return null
+  }
+  const slugs = new Set<string>()
+  for (const entry of cache.models) {
+    if (
+      isRecord(entry) &&
+      entry.supported_in_api === true &&
+      entry.visibility === 'list' &&
+      nonEmptyString(entry.slug)
+    ) {
+      slugs.add(entry.slug.trim())
+    }
+  }
+  if (slugs.size === 0) {
+    return null
+  }
+  const profile = namedProfile ?? readTraeTopLevelModel(join(traeHome, 'traecli.toml'))
+  if (!profile || !slugs.has(profile)) {
+    return null
+  }
+  return { profile, modelId: profile }
+}
+
 /** Independent pre-launch identity for an auto-evolve candidate's agent.
  *  `profile` undefined asks what a no-override launch runs; a named profile
  *  asks what `--profile/--model <profile>` resolves to. Codex delegates to
@@ -316,6 +377,8 @@ export function readAutoEvolveLaunchIdentity(
         return readCodebuddyLaunchIdentity(resolved.codebuddyDir, named)
       case 'antigravity':
         return readAntigravityLaunchIdentity(resolved.antigravityDir, named, antigravityCatalog)
+      case 'trae':
+        return readTraeLaunchIdentity(resolved.traeHome, named)
       default:
         return null
     }

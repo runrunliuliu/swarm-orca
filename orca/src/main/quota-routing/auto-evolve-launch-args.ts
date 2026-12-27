@@ -7,7 +7,8 @@ const AUTO_EVOLVE_UNATTENDED_ARGS: Partial<Record<string, string>> = {
   codex: YOLO_TUI_AGENT_ARGS.codex,
   devin: YOLO_TUI_AGENT_ARGS.devin,
   codebuddy: YOLO_TUI_AGENT_ARGS.codebuddy,
-  antigravity: YOLO_TUI_AGENT_ARGS.antigravity
+  antigravity: YOLO_TUI_AGENT_ARGS.antigravity,
+  trae: YOLO_TUI_AGENT_ARGS.trae
 }
 
 export type AutoEvolveLaunchCandidate = {
@@ -50,6 +51,11 @@ export function autoEvolveLaunchAgentArgs(
     case 'antigravity':
       // agy --model takes the catalog slug; the identity reader guarantees
       // modelId is one before this arg is ever built.
+      args = `--model ${candidate.modelId}`
+      break
+    case 'trae':
+      // traecli --model takes the API-supported slug from models_cache.json;
+      // tui-agent-required-args injects --no-daemon alongside --yolo.
       args = `--model ${candidate.modelId}`
       break
     default:

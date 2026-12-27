@@ -44,6 +44,7 @@ class TickTests(LifecycleCase):
         self.terminals_truncated = False
         self.parallel_terminals = None
         self.pool_constraint_capability = False
+        self.prompt_delivery_capability = False
         self.repo_path = None
         self.state = self.root.resolve() / 'state'
         self.state.mkdir(mode=0o700)
@@ -76,6 +77,8 @@ class TickTests(LifecycleCase):
                 capabilities.append(tick.plan.POOL_CONSTRAINT_CAPABILITY)
             if self.turn_evidence_capability:
                 capabilities.append(tick.TURN_EVIDENCE_CAPABILITY)
+            if self.prompt_delivery_capability:
+                capabilities.append(tick.PROMPT_DELIVERY_CAPABILITY)
             result = {'capabilities': capabilities}
         elif method == 'repo.show':
             result = {'repo': {'id': 'repo-test', 'path': self.repo_path}}
@@ -3207,6 +3210,16 @@ class MentoredTickTests(TickTests):
         self.bootstrap_idle = False
         self.worker_formal_sent = False
         self.worker_trace = []
+        # Issue #586: the Mentor pane is gated on `terminal.wait --for
+        # tui-idle`, and accepted sends carry the host's prompt receipt unless
+        # a test opts a terminal out.
+        self.mentor_wait_satisfied = True
+        self.mentor_wait_outcomes = None
+        self.mentor_wait_calls = 0
+        self.mentor_agent_status_calls = 0
+        self.mentor_running = True
+        self.send_prompt_stages = ['input_accepted', 'turn_started']
+        self.prompt_receiptless = set()
 
     def enable_mentored(self):
         """Opt the authorization and quota snapshot into the mentored pair."""
@@ -3247,6 +3260,23 @@ class MentoredTickTests(TickTests):
             return {'ok': True, 'result': {'terminal': {
                 'handle': self.MENTOR,
                 'worktreeId': params['worktree'].removeprefix('id:')}}}
+        if method == 'terminal.wait':
+            self.calls.append(method)
+            self.pair_calls.append(('wait', params))
+            self.mentor_wait_calls += 1
+            outcome = (self.mentor_wait_outcomes.pop(0)
+                       if self.mentor_wait_outcomes else
+                       {'satisfied': self.mentor_wait_satisfied})
+            if 'error' in outcome:
+                return {'ok': False, 'error': {'code': outcome['error'],
+                                               'message': outcome['error']}}
+            wait = {'handle': params['terminal'], 'condition': params.get('for'),
+                    'satisfied': outcome['satisfied'], 'status': 'running',
+                    'exitCode': None}
+            if not outcome['satisfied']:
+                wait['blockedReason'] = outcome.get('blockedReason',
+                                                   'composer_blocked')
+            return {'ok': True, 'result': {'wait': wait}}
         if method == 'terminal.send':
             self.calls.append(method)
             self.pair_calls.append(('send', params))
@@ -3255,12 +3285,19 @@ class MentoredTickTests(TickTests):
             if params['terminal'] != self.MENTOR and accepted:
                 self.worker_formal_sent = True
                 self.worker_trace.append('formal-send')
-            return {'ok': True, 'result': {'send': {
-                'handle': params['terminal'], 'accepted': accepted}}}
+            send = {'handle': params['terminal'], 'accepted': accepted}
+            if accepted and self.send_prompt_stages is not None \
+                    and params['terminal'] not in self.prompt_receiptless:
+                send['prompt'] = {
+                    'requestId': 'req-' + params['terminal'],
+                    'stages': list(self.send_prompt_stages),
+                    'provider': 'unsupported', 'observation': 'unsupported'}
+            return {'ok': True, 'result': {'send': send}}
         if method == 'terminal.agentStatus' and params.get('terminal') == self.MENTOR:
             self.calls.append(method)
+            self.mentor_agent_status_calls += 1
             return {'ok': True, 'result': {'agentStatus': {
-                'handle': self.MENTOR, 'isRunningAgent': True,
+                'handle': self.MENTOR, 'isRunningAgent': self.mentor_running,
                 'status': self.mentor_agent_status}}}
         if method == 'terminal.agentStatus' and self.bootstrap_idle:
             self.calls.append(method)
@@ -3306,7 +3343,7 @@ class MentoredTickTests(TickTests):
         self.assertEqual(params['startupPrompt'], tick.MENTORED_BOOTSTRAP_PROMPT)
         self.assertNotIn('verification.json', params['startupPrompt'])
         self.assertEqual(self.kinds(),
-                         ['runCreate', 'mentorCreate', 'send', 'send'])
+                         ['runCreate', 'mentorCreate', 'wait', 'send', 'send'])
         run_params = self.pair_calls[0][1]
         self.assertEqual(run_params['objective'],
                          'Mentored pair: ' + params['name'])
@@ -3324,7 +3361,13 @@ class MentoredTickTests(TickTests):
         self.assertNotIn('presentation', create_params)
         self.assertEqual(create_params['clientMutationId'],
                          result['attemptId'] + '-mentor')
-        mentor_send, worker_send = (p for _, p in self.pair_calls[2:4])
+        # Issue #586: the Mentor prompt waits on the host's own tui-idle
+        # readiness verdict, not an agentStatus poll.
+        wait_params = self.pair_calls[2][1]
+        self.assertEqual(wait_params['terminal'], self.MENTOR)
+        self.assertEqual(wait_params['for'], 'tui-idle')
+        self.assertTrue(0 < wait_params['timeoutMs'] <= 60_000)
+        mentor_send, worker_send = (p for _, p in self.pair_calls[3:5])
         self.assertEqual(mentor_send['terminal'], self.MENTOR)
         self.assertIn(self.RUN, mentor_send['text'])
         self.assertIn('term', mentor_send['text'])
@@ -3549,9 +3592,9 @@ class MentoredTickTests(TickTests):
         self.mentor_send_ok = False
         result, _ = self.mentored_launch()
         self.assertEqual(self.kinds(),
-                         ['runCreate', 'mentorCreate', 'send', 'close',
-                          'unbind', 'send'])
-        self.assertEqual(self.pair_calls[3][1], {'terminal': self.MENTOR})
+                         ['runCreate', 'mentorCreate', 'wait', 'send',
+                          'close', 'unbind', 'send'])
+        self.assertEqual(self.pair_calls[4][1], {'terminal': self.MENTOR})
         self.assertLess(self.kinds().index('close'), self.kinds().index('unbind'))
         mentor, _ = self.mentor_receipt(result['attemptId'])
         self.assertEqual(mentor['status'], 'degraded')
@@ -3565,7 +3608,7 @@ class MentoredTickTests(TickTests):
         self.authorize(launch_mode='mentored')
         self.run_tick('--execute')
         self.assertEqual(self.kinds(),
-                         ['runCreate', 'mentorCreate', 'send', 'send',
+                         ['runCreate', 'mentorCreate', 'wait', 'send', 'send',
                           'close', 'unbind', 'send'])
         self.assertLess(self.kinds().index('close'), self.kinds().index('unbind'))
         self.assertEqual(self.entry()['schedulerState'], 'Unconfirmed')
@@ -3626,7 +3669,8 @@ class MentoredTickTests(TickTests):
         self.status = 'working'
         result, _ = self.mentored_launch()
         self.assertEqual(result['state'], 'Running')
-        self.assertEqual(self.kinds(), ['runCreate', 'mentorCreate', 'send', 'send'])
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'wait', 'send', 'send'])
         self.assertEqual(self.worker_trace, ['idle', 'formal-send', 'working'])
         self.assertIn('terminal.startupFollowup', self.calls)
         mentor, _ = self.mentor_receipt(result['attemptId'])
@@ -3677,7 +3721,8 @@ class MentoredTickTests(TickTests):
         self.assertEqual(worktree['mentor']['status'], 'active')
         self.assertEqual((worktree['mentor']['runId'], worktree['mentor']['mentorHandle']),
                          (self.RUN, self.MENTOR))
-        self.assertEqual(self.kinds(), ['runCreate', 'mentorCreate', 'send', 'send'])
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'wait', 'send', 'send'])
 
     def test_bootstrap_dead_worker_is_launch_unconfirmed_without_pair(self):
         # Issue #576: a Worker process that never comes up keeps the original
@@ -3705,3 +3750,130 @@ class MentoredTickTests(TickTests):
         recycle = (self.store.attempt(aid)['worktree'].get('mentorRecycle') or {})
         self.assertNotEqual(recycle.get('closed'), False)
         self.assertNotEqual(recycle.get('unbound'), False)
+
+    # ------------------------------------------------- issue #586
+
+    def test_mentor_wait_blocked_degrades_without_sending_the_prompt(self):
+        # An unsatisfied tui-idle wait means something else owns the Mentor
+        # screen; writing anyway would answer it, so the pair degrades.
+        self.mentor_wait_outcomes = [{'satisfied': False,
+                                      'blockedReason': 'trust_prompt'}]
+        result, _ = self.mentored_launch()
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'wait',
+                          'close', 'unbind', 'send'])
+        self.assertEqual(self.mentor_wait_calls, 1)
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'degraded')
+        self.assertEqual(mentor['reason'],
+                         'mentor_tui_idle_blocked: trust_prompt')
+        self.assertEqual(mentor['workerPrompt'], 'degraded_single')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_mentor_wait_timeout_retries_once_then_succeeds(self):
+        self.mentor_wait_outcomes = [{'error': 'timeout'},
+                                     {'satisfied': True}]
+        result, _ = self.mentored_launch()
+        self.assertEqual(self.mentor_wait_calls, 2)
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'wait', 'wait',
+                          'send', 'send'])
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'active')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_mentor_wait_timeout_exhausts_and_degrades(self):
+        self.mentor_wait_outcomes = [{'error': 'timeout'},
+                                     {'error': 'timeout'}]
+        result, _ = self.mentored_launch()
+        self.assertEqual(self.mentor_wait_calls, 2)
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'wait', 'wait',
+                          'close', 'unbind', 'send'])
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'degraded')
+        self.assertEqual(mentor['reason'], 'mentor_wait_refused:timeout')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_mentor_wait_timeout_with_dead_process_degrades_without_retry(self):
+        # The retry gate mirrors expectedProcessActive: a Mentor whose process
+        # is gone must not buy a second wait window (#586).
+        self.mentor_wait_outcomes = [{'error': 'timeout'}]
+        self.mentor_running = False
+        result, _ = self.mentored_launch()
+        self.assertEqual(self.mentor_wait_calls, 1)
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'wait',
+                          'close', 'unbind', 'send'])
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'degraded')
+        self.assertEqual(mentor['reason'], 'mentor_process_not_running')
+        self.assertEqual(mentor['workerPrompt'], 'degraded_single')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_mentor_wait_non_timeout_refusal_does_not_retry(self):
+        self.mentor_wait_outcomes = [{'error': 'terminal_handle_stale'}]
+        result, _ = self.mentored_launch()
+        self.assertEqual(self.mentor_wait_calls, 1)
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'degraded')
+        self.assertEqual(mentor['reason'],
+                         'mentor_wait_refused:terminal_handle_stale')
+
+    def test_missing_prompt_receipt_fails_closed_on_capable_host(self):
+        # A host advertising terminal.prompt-delivery.v1 must return
+        # send.prompt; an accepted send without one is a refused delivery,
+        # never a silent pass (#586).
+        self.prompt_delivery_capability = True
+        self.prompt_receiptless = {self.MENTOR}
+        result, _ = self.mentored_launch()
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'wait', 'send',
+                          'close', 'unbind', 'send'])
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'degraded')
+        self.assertEqual(mentor['reason'], 'agent_prompt_not_submitted')
+        self.assertEqual(mentor['workerPrompt'], 'degraded_single')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+    def test_mentor_turn_started_stage_skips_the_status_poll(self):
+        # The settled receipt's turn_started stage is the host's own verdict;
+        # no agentStatus poll is needed to mark the pair active.
+        result, _ = self.mentored_launch()
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'active')
+        # mentor_agent_status stays 'idle': only the receipt's turn_started
+        # stage could have confirmed the turn, so no status poll ran.
+        self.assertEqual(self.mentor_agent_status_calls, 0)
+
+    def test_mentor_turn_without_receipt_stage_falls_back_to_status_poll(self):
+        # Older hosts return no prompt receipt; the agent status must then
+        # show the Mentor mid-turn before the pair may go active.
+        self.send_prompt_stages = ['input_accepted']
+        self.mentor_agent_status = 'working'
+        result, _ = self.mentored_launch()
+        mentor, _ = self.mentor_receipt(result['attemptId'])
+        self.assertEqual(mentor['status'], 'active')
+        self.assertGreaterEqual(self.mentor_agent_status_calls, 1)
+
+    def test_mentor_turn_never_starting_degrades_the_pair(self):
+        self.send_prompt_stages = ['input_accepted']
+        self.mentor_agent_status = 'idle'
+        self.enable_mentored()
+        # The turn-confirm poll runs the full delivery window; the default
+        # 60s test authorization would expire mid-poll and mask the degrade.
+        self.store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
+        self.store.authorize(repo=self.auth['repo'], runtime_id='rt', max_starts=1,
+                             deadline_at=NOW + 600000,
+                             provider_identity=self.auth['providerIdentity'],
+                             launch_mode='mentored')
+        report = self.run_tick('--execute')
+        self.assertEqual(report['result']['action'], 'launched')
+        self.assertEqual(self.kinds(),
+                         ['runCreate', 'mentorCreate', 'wait', 'send',
+                          'close', 'unbind', 'send'])
+        mentor, _ = self.mentor_receipt(report['result']['attemptId'])
+        self.assertEqual(mentor['status'], 'degraded')
+        self.assertEqual(mentor['reason'], 'agent_turn_not_started')
+        self.assertEqual(mentor['workerPrompt'], 'degraded_single')
+        self.assertEqual(self.entry()['schedulerState'], 'Running')

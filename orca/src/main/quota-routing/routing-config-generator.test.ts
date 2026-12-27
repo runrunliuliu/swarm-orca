@@ -42,7 +42,8 @@ describe('routing-config-generator', () => {
       windows: [
         { windowMinutes: 300, userReservePercent: 15, taskBufferPercent: 10 },
         { windowMinutes: 10080, userReservePercent: 20, taskBufferPercent: 5 }
-      ]
+      ],
+      manualActivityPolicy: 'allow_parallel' as const
     }
     codexPool.admission = customCodexAdmission
     const devinFreePool = previous.pools.find((row) => row.poolId === 'devin_free_models')!

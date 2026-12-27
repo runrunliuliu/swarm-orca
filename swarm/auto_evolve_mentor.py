@@ -1,0 +1,530 @@
+"""Mentor bootstrap, pair delivery, single-writer fallback and teardown."""
+
+import auto_evolve_lifecycle as ledger
+from auto_evolve_prompts import mentored_degraded_prompt, mentored_mentor_prompt, mentored_worker_prompt
+from auto_evolve_tick_rpc import RpcError, complete, rpc
+
+# Host capability for managed prompt receipts on `terminal.send` (issue #586):
+# a host that advertises it always returns `send.prompt` for an `agentPrompt`
+# send, so a missing receipt is a failed delivery, not an older host's silence.
+PROMPT_DELIVERY_CAPABILITY = 'terminal.prompt-delivery.v1'
+# `terminal.wait --for tui-idle` is the host's own composer-readiness verdict;
+# the bounds mirror the startup-followup runner's two-attempt/60s window (#586).
+MENTOR_TUI_IDLE_WAIT_ATTEMPTS = 2
+MENTOR_TUI_IDLE_WAIT_TIMEOUT_MS = 60_000
+# Settled scheduler states whose mentored pair still owes a Mentor recycle.
+MENTOR_RECYCLE_STATES = frozenset({'ReadyForReview', 'Failed'})
+
+
+def _refusal_reason(response, fallback):
+    """Keep a refused RPC's own code in evidence instead of a bare fallback token (#560)."""
+    error = response.get('error') if isinstance(response, dict) else None
+    code = error.get('code') if isinstance(error, dict) else None
+    if not (isinstance(code, str) and code.strip()):
+        return fallback
+    data = error.get('data')
+    reason = data.get('reason') if isinstance(data, dict) else None
+    if isinstance(reason, str) and reason.strip():
+        return '%s:%s:%s' % (fallback, code, reason)
+    return '%s:%s' % (fallback, code)
+
+
+def _invoke(ctx, invoke, method, params, timeout):
+    return invoke(ctx.args.metadata, ctx.args.runtime_id, method, params, timeout)
+
+
+def _send_agent_prompt(ctx, invoke, handle, text, timeout):
+    """Deliver one agent prompt and require the host's accepted receipt.
+
+    Returns the prompt-delivery receipt dict when the host sent one. A host
+    advertising `terminal.prompt-delivery.v1` must always return one, so a
+    missing receipt there is a refused delivery, not an older host's
+    silence — the swallowed-paste bug this guards against (#586).
+    """
+    wait_ms = int(min(ctx.args.delivery_timeout, 120.0) * 1000)
+    response = _invoke(
+        ctx, invoke, 'terminal.send',
+        {'terminal': handle, 'text': text, 'enter': True,
+         'agentPrompt': True, 'waitSubmitMs': wait_ms},
+        # The settled path observes for up to waitSubmitMs; the socket
+        # deadline must outlive that window or the call dies as
+        # runtime_timeout before the receipt can arrive (#586).
+        min(600.0, max(timeout, wait_ms / 1000.0 + 15.0)))
+    rpc.require(isinstance(response, dict) and response.get('ok') is not False,
+                'agent_prompt_refused')
+    send = (response.get('result') or {}).get('send')
+    rpc.require(isinstance(send, dict) and send.get('handle') == handle
+                and send.get('accepted') is True, 'agent_prompt_refused')
+    prompt = send.get('prompt')
+    stages = prompt.get('stages') if isinstance(prompt, dict) else None
+    if PROMPT_DELIVERY_CAPABILITY in ctx._status_capabilities() \
+            or isinstance(stages, list):
+        rpc.require(isinstance(stages, list) and 'input_accepted' in stages,
+                    'agent_prompt_not_submitted')
+    return prompt if isinstance(prompt, dict) else None
+
+
+def _agent_status(ctx, invoke, handle):
+    response = _invoke(ctx, invoke, 'terminal.agentStatus',
+                            {'terminal': handle}, ctx.args.status_timeout)
+    rpc.require(isinstance(response, dict) and response.get('ok') is not False,
+                'agent_status_read_refused')
+    status = (response.get('result') or {}).get('agentStatus')
+    rpc.require(isinstance(status, dict), 'agent_status_missing')
+    return {'isRunningAgent': status.get('isRunningAgent'),
+            'status': status.get('status')}
+
+
+def _await_agent_state(ctx, invoke, handle, *, ready):
+    """Poll until the pane's agent is sendable (ready) or mid-turn."""
+    deadline = ctx.monotonic() + ctx.args.delivery_timeout
+    while True:
+        try:
+            status = _agent_status(ctx, invoke, handle)
+        except (RpcError, ValueError, OSError, KeyError, TypeError):
+            status = {}
+        if ready:
+            ok = status.get('isRunningAgent') is True \
+                and status.get('status') in (None, 'idle')
+        else:
+            ok = status.get('isRunningAgent') is True \
+                and status.get('status') in rpc.launch_delivery.TURN_STATES
+        if ok:
+            return
+        rpc.require(ctx.monotonic() < deadline,
+                    'agent_not_ready' if ready else 'agent_turn_not_started')
+        ctx.sleep(min(ctx.args.delivery_poll,
+                       max(0.0, deadline - ctx.monotonic())))
+
+
+def _await_mentor_tui_idle(ctx, invoke, handle):
+    """Wait for the Mentor composer to become sendable before prompting.
+
+    `terminal.agentStatus` can report a running agent while its TUI is
+    still booting, so the prompt used to be pasted into a composer that
+    did not exist yet (#586). `terminal.wait --for tui-idle` is the host's
+    readiness verdict: satisfied means the composer is open, an
+    unsatisfied wait means something else owns the screen (never write
+    into it), and a timeout gets the same single bounded retry the
+    startup-followup runner uses — gated on the Mentor process still
+    being alive, so a dead pane degrades immediately instead of waiting
+    out a second window.
+    """
+    deadline = ctx.monotonic() + ctx.args.delivery_timeout
+    last_reason = 'mentor_not_ready'
+    for attempt in range(1, MENTOR_TUI_IDLE_WAIT_ATTEMPTS + 1):
+        remaining_ms = int(max(0.0, deadline - ctx.monotonic()) * 1000)
+        rpc.require(remaining_ms > 0, last_reason)
+        wait_ms = min(MENTOR_TUI_IDLE_WAIT_TIMEOUT_MS, remaining_ms)
+        response = _invoke(
+            ctx, invoke, 'terminal.wait',
+            {'terminal': handle, 'for': 'tui-idle', 'timeoutMs': wait_ms},
+            min(600.0, max(ctx.args.timeout, wait_ms / 1000.0 + 15.0)))
+        if isinstance(response, dict) and response.get('ok') is not False:
+            wait = (response.get('result') or {}).get('wait')
+            if isinstance(wait, dict) and wait.get('handle') == handle \
+                    and wait.get('condition') == 'tui-idle' \
+                    and isinstance(wait.get('satisfied'), bool):
+                if wait['satisfied']:
+                    return
+                reason = wait.get('blockedReason') or wait.get('status') \
+                    or 'unknown'
+                raise RpcError('mentor_tui_idle_blocked: %s' % reason)
+            raise RpcError('mentor_wait_refused')
+        else:
+            error = response.get('error') if isinstance(response, dict) else None
+            code = error.get('code') if isinstance(error, dict) else None
+            last_reason = 'mentor_wait_refused:%s' % (code or 'unknown')
+            timed_out = code == 'timeout' or (
+                isinstance(error, dict) and error.get('message') == 'timeout')
+            if not timed_out or attempt >= MENTOR_TUI_IDLE_WAIT_ATTEMPTS:
+                raise RpcError(last_reason)
+            # A timed-out wait wrote nothing, so one bounded retry is safe
+            # only while the launched Mentor still owns the PTY — the same
+            # expectedProcessActive gate the startup-followup runner uses
+            # (#586). An unreadable status counts as gone: fail closed.
+            try:
+                status = _agent_status(ctx, invoke, handle)
+            except (RpcError, ValueError, OSError, KeyError, TypeError):
+                status = {}
+            rpc.require(status.get('isRunningAgent') is True,
+                        'mentor_process_not_running')
+        ctx.sleep(min(ctx.args.delivery_poll,
+                       max(0.0, deadline - ctx.monotonic())))
+    raise RpcError(last_reason)
+
+
+def _prompt_turn_started(prompt):
+    stages = prompt.get('stages') if isinstance(prompt, dict) else None
+    return isinstance(stages, list) and 'turn_started' in stages
+
+
+def confirm_bootstrap_ready(ctx, args, response):
+    """Mentored Worker bootstrap: prove the pane is ready for the real prompt.
+
+    The bootstrap prompt only asks for a short acknowledgement and wait, so a
+    fast Worker can finish that turn and return to idle before the first
+    poll; requiring a `working|permission` turn here would misread a healthy
+    Worker as `launch_unconfirmed` (issue #576). Accept a running Worker in
+    a sendable state (idle/none), or mid-turn only when startupFollowup
+    proves the bootstrap input was accepted; a host without a followup
+    record keeps the older allow-all-listed-states contract.
+    """
+    handle = rpc.agent_handle_from(response)
+    rpc.require(isinstance(handle, str) and handle, 'no_agent_terminal_handle')
+    launch_delivery = rpc.launch_delivery
+    deadline = ctx.monotonic() + args.delivery_timeout
+    reads = 0
+    success_read_seen = False
+    running_seen = False
+    running_flag_known = False
+    status_seen = False
+    last_status = None
+    last_error = None
+    while reads < launch_delivery.MAX_STATUS_READS:
+        reads += 1
+        try:
+            status = launch_delivery.normalize_status(
+                rpc.read_agent_status(args, handle, ctx.transport))
+        except (OSError, ValueError, RpcError, KeyError, TypeError) as error:
+            last_error = getattr(error, 'code', None) or str(error) \
+                or type(error).__name__
+        else:
+            success_read_seen = True
+            last_error = None
+            last_status = status['status']
+            running_flag_known = running_flag_known \
+                or status['isRunningAgent'] is not None
+            running_seen = running_seen or status['isRunningAgent'] is True
+            status_seen = status_seen or status['status'] is not None
+            state = status['status']
+            if status['isRunningAgent'] is True and (
+                    state in (None, 'idle')
+                    or state in launch_delivery.TURN_STATES):
+                try:
+                    followup = rpc.read_startup_followup(
+                        args, handle, ctx.transport)
+                except (OSError, ValueError, RpcError, KeyError, TypeError):
+                    followup = None
+                accepted = isinstance(followup, dict) \
+                    and followup.get('outcome') == 'input_accepted'
+                if state in (None, 'idle') or accepted or followup is None:
+                    return None
+        remaining = deadline - ctx.monotonic()
+        if remaining <= 0:
+            break
+        ctx.sleep(min(args.delivery_poll, remaining))
+    if not success_read_seen:
+        reason = launch_delivery.REASON_STATUS_UNAVAILABLE
+    elif running_seen and status_seen:
+        reason = launch_delivery.REASON_NO_TURN
+    elif running_seen:
+        reason = launch_delivery.REASON_STATUS_UNAVAILABLE
+    elif running_flag_known:
+        reason = launch_delivery.REASON_AGENT_NOT_RUNNING
+    else:
+        reason = launch_delivery.REASON_STATUS_UNAVAILABLE
+    output = rpc.read_launch_output(args, handle, ctx.transport)
+    try:
+        followup = rpc.read_startup_followup(args, handle, ctx.transport)
+    except (OSError, ValueError, RpcError, KeyError, TypeError):
+        followup = None
+    receipt = {
+        'verdict': launch_delivery.UNCONFIRMED,
+        'reason': reason,
+        'evidence': {
+            'agentHandle': handle,
+            'agentHandlePresent': True,
+            'statusReads': reads,
+            'agentRunningObserved': running_seen,
+            'lastAgentStatus': last_status,
+            'lastReadError': last_error,
+            'launchOutputClass': launch_delivery.classify_launch_output(output),
+        },
+    }
+    if isinstance(followup, dict):
+        receipt['evidence']['startupFollowup'] = followup
+    raise rpc.LaunchUnconfirmed(
+        'launch_unconfirmed: ' + launch_delivery.describe(receipt),
+        details=receipt)
+
+
+def launch_mentor_pair(ctx, candidate, request, args, guarded, result):
+    """Attach the read-only Mentor and the pair Run to a live Worker.
+
+    Returns the mentor receipt persisted on the worktree record. Mentor-side
+    failures degrade to the single-writer prompt — never an orphan Mentor
+    terminal or a stuck Run — while a Worker prompt that cannot be delivered
+    at all raises so the attempt lands Unconfirmed instead of idling on the
+    bootstrap acknowledgement.
+    """
+    mentor = request['mentor']
+    worker_handle = result.get('agentTerminalHandle')
+    worktree = result.get('worktree') if isinstance(result.get('worktree'), dict) else {}
+    wid = worktree.get('id')
+    receipt = {'status': 'degraded', 'reason': None, 'runId': None,
+               'mentorHandle': None, 'mentorAgent': mentor.get('agent'),
+               'mentorPoolId': mentor.get('poolId'),
+               'mentorCandidateId': mentor.get('candidateId'),
+               'mentorProfile': mentor.get('profile'),
+               'mentorModelId': mentor.get('modelId'),
+               'workerHandle': worker_handle, 'workerPrompt': None}
+    try:
+        rpc.require(isinstance(worker_handle, str) and worker_handle
+                    and isinstance(wid, str) and wid, 'mentor_pair_target_missing')
+        # Same order as the renderer's mentored launch: the lightweight Run
+        # binds the Worker as coordinator before either prompt goes out.
+        run = _invoke(ctx, guarded, 'orchestration.runCreate',
+                           {'objective': 'Mentored pair: ' + candidate.params['name'],
+                            'from': worker_handle}, args.timeout)
+        rpc.require(isinstance(run, dict) and run.get('ok') is not False,
+                    _refusal_reason(run, 'run_create_refused'))
+        run_id = ((run.get('result') or {}).get('run') or {}).get('id')
+        rpc.require(isinstance(run_id, str) and run_id,
+                    _refusal_reason(run, 'run_create_refused'))
+        receipt['runId'] = run_id
+        created = _invoke(ctx, guarded, 'terminal.create',
+                               {'worktree': 'id:' + wid,
+                                'startupAgent': mentor['agent'],
+                                'autoEvolveCandidate': {
+                                    key: mentor[key] for key in rpc.CANDIDATE_FIELDS},
+                                'title': 'Mentor', 'surfaceOwner': False,
+                                'orchestrate': True,
+                                'clientMutationId': request['attemptId'] + '-mentor'},
+                               args.timeout)
+        rpc.require(isinstance(created, dict) and created.get('ok') is not False,
+                    _refusal_reason(created, 'mentor_terminal_refused'))
+        terminal = (created.get('result') or {}).get('terminal') or {}
+        mentor_handle = terminal.get('handle')
+        rpc.require(isinstance(mentor_handle, str) and mentor_handle,
+                    _refusal_reason(created, 'mentor_terminal_refused'))
+        receipt['mentorHandle'] = mentor_handle
+        _await_mentor_tui_idle(ctx, guarded, mentor_handle)
+        context = candidate.mentor_context or {}
+        mentor_prompt = _send_agent_prompt(
+            ctx, guarded, mentor_handle,
+            mentored_mentor_prompt(request, run_id, worker_handle, mentor_handle,
+                                   context), args.timeout)
+        # The pair is only 'active' once the Mentor's turn is proven to
+        # have started: a settled receipt's `turn_started` stage is the
+        # host's own verdict, otherwise poll the agent status (#586).
+        if not _prompt_turn_started(mentor_prompt):
+            _await_agent_state(ctx, guarded, mentor_handle, ready=False)
+        _send_agent_prompt(
+            ctx, guarded, worker_handle,
+            mentored_worker_prompt(candidate.task_text, run_id,
+                                   worker_handle, mentor_handle), args.timeout)
+        receipt['status'] = 'active'
+        _persist_mentor_metadata(ctx, request, receipt)
+        return receipt
+    except (RpcError, ValueError, OSError, KeyError, TypeError) as error:
+        receipt['reason'] = getattr(error, 'code', None) or (
+            str(error) if isinstance(error, RpcError) else type(error).__name__)
+        _cleanup_mentor_pair(ctx, guarded, receipt)
+        degraded = send_degraded_worker(ctx, guarded, receipt, candidate.task_text)
+        receipt['workerPrompt'] = 'degraded_single' if degraded else 'failed'
+        _persist_mentor_metadata(ctx, request, receipt)
+        if isinstance(worktree, dict) and worktree:
+            result['worktree'] = {**worktree, 'mentor': dict(receipt)}
+        if not degraded:
+            raise RpcError('launch_unconfirmed: mentored pair failed and the '
+                           'single-writer fallback prompt was not delivered')
+        return receipt
+
+
+def _persist_mentor_metadata(ctx, request, receipt):
+    """Record the actual pair outcome (active or degraded) in the ledger."""
+    mentor = request.get('mentor') if isinstance(request.get('mentor'), dict) else {}
+    degraded = receipt.get('status') == 'degraded'
+    try:
+        ledger.record_launch_metadata(
+            ctx.root,
+            {'taskKey': request.get('taskKey'), 'attemptId': request['attemptId']},
+            {'launchMode': request.get('launchMode') or 'mentored',
+             'workerPool': request.get('workerPool') or request.get('poolId'),
+             'mentorPool': request.get('mentorPool') or mentor.get('poolId'),
+             'degradedToSingle': degraded,
+             'degradationReason': receipt.get('reason') if degraded else None,
+             'workerAgent': request.get('agent'),
+             'mentorAgent': mentor.get('agent'),
+             'mentorCandidateId': mentor.get('candidateId'),
+             'mentorProfile': mentor.get('profile'),
+             'mentorModelId': mentor.get('modelId')},
+            at=ctx.clock())
+    except (OSError, ValueError, KeyError, TypeError):
+        # Ledger metadata is evidence, never a reason to abandon a live pair.
+        pass
+
+
+def send_degraded_worker(ctx, invoke, receipt, task_text):
+    handle = receipt.get('workerHandle')
+    if not (isinstance(handle, str) and handle):
+        return False
+    try:
+        _send_agent_prompt(
+            ctx, invoke, handle,
+            mentored_degraded_prompt(receipt.get('reason') or 'unknown',
+                                     task_text),
+            ctx.args.timeout)
+        return True
+    except (RpcError, ValueError, OSError, KeyError, TypeError):
+        return False
+
+
+def _cleanup_mentor_pair(ctx, invoke, receipt):
+    """Reverse-order teardown of a half-built pair; best-effort, recorded."""
+    handle = receipt.get('mentorHandle')
+    if isinstance(handle, str) and handle:
+        try:
+            response = _invoke(ctx, invoke, 'terminal.close',
+                                    {'terminal': handle}, ctx.args.timeout)
+            close = (response.get('result') or {}).get('close') or {}
+            receipt['mentorClosed'] = bool(
+                isinstance(response, dict) and response.get('ok') is not False
+                and close.get('handle') == handle
+                and not close.get('ptyStopVerdict')
+                and not close.get('pendingKillRecorded'))
+        except (RpcError, ValueError, OSError, KeyError, TypeError) as error:
+            receipt['mentorClosed'] = False
+            receipt['mentorCloseError'] = getattr(error, 'code', None) \
+                or type(error).__name__
+    run_id = receipt.get('runId')
+    worker = receipt.get('workerHandle')
+    if isinstance(run_id, str) and run_id and isinstance(worker, str) and worker:
+        try:
+            response = _invoke(ctx, invoke, 'orchestration.runUnbind',
+                                    {'run': run_id, 'from': worker},
+                                    ctx.args.timeout)
+            receipt['runUnbound'] = bool(isinstance(response, dict)
+                                         and response.get('ok') is not False)
+        except (RpcError, ValueError, OSError, KeyError, TypeError) as error:
+            receipt['runUnbound'] = False
+            receipt['runUnbindError'] = getattr(error, 'code', None) \
+                or type(error).__name__
+
+# ------------------------------------------------- mentor recycle (issue #526)
+
+
+def mentor_recycle_pending(row):
+    """A settled mentored attempt still owes close/unbind verification."""
+    if not isinstance(row, dict) or row.get('state') not in MENTOR_RECYCLE_STATES:
+        return False
+    known = row.get('worktree')
+    mentor = known.get('mentor') if isinstance(known, dict) else None
+    if not isinstance(mentor, dict):
+        return False
+    recycle = known.get('mentorRecycle')
+    recycle = recycle if isinstance(recycle, dict) else {}
+    if recycle.get('closed') is True and recycle.get('unbound') is True:
+        return False
+    if mentor.get('status') == 'degraded':
+        # Launch-time cleanup already retired (or never built) both halves;
+        # only a recorded failure or a surviving handle/run still owes work.
+        closed = recycle.get('closed')
+        if closed is None:
+            closed = mentor.get('mentorClosed')
+        unbound = recycle.get('unbound')
+        if unbound is None:
+            unbound = mentor.get('runUnbound')
+        if ((closed is True or not mentor.get('mentorHandle'))
+                and (unbound is True
+                     or not (mentor.get('runId') and mentor.get('workerHandle')))):
+            return False
+    return True
+
+
+def recycle_mentored(ctx, row, facts):
+    """Release the Mentor terminal and the pair Run after settlement.
+
+    Same order as the renderer's `mentor-pair-lifecycle.ts`: the surface
+    closes first (verified clean — an already-gone handle counts), then
+    `orchestration.runUnbind` clears the Worker's binding while keeping the
+    Run row. The outcome persists on the worktree receipt so a later round
+    can verify or retry; nothing here touches the Worker's own terminal.
+    """
+    if not ctx.execute or ctx.store is None:
+        return
+    current = ctx.store.attempt(row['attemptId'])
+    if current is None or current['state'] not in MENTOR_RECYCLE_STATES:
+        return
+    known = current.get('worktree') or {}
+    mentor = known.get('mentor')
+    if not isinstance(mentor, dict):
+        return
+    recycle = dict(known.get('mentorRecycle') or {})
+    if recycle.get('closed') is True and recycle.get('unbound') is True:
+        return
+    record = {'at': ctx.clock()}
+    handle = mentor.get('mentorHandle')
+    if isinstance(handle, str) and handle and recycle.get('closed') is not True:
+        closed, detail = _close_mentor_terminal(ctx, current, handle)
+        record['closed'] = closed
+        if detail:
+            record['closeDetail'] = detail
+    else:
+        record['closed'] = (recycle.get('closed') is True or not handle
+                            or mentor.get('mentorClosed') is True)
+    run_id = mentor.get('runId')
+    worker = mentor.get('workerHandle') or known.get('agentTerminalHandle')
+    # Same order as the renderer: unbind only after the surface provably
+    # closed — a refused close keeps the pair pending for the next round.
+    if record['closed'] is True and isinstance(run_id, str) and run_id \
+            and isinstance(worker, str) and worker \
+            and recycle.get('unbound') is not True:
+        unbound, detail = _unbind_mentored_run(ctx, run_id, worker)
+        record['unbound'] = unbound
+        if detail:
+            record['unbindDetail'] = detail
+    else:
+        record['unbound'] = (recycle.get('unbound') is True
+                             or mentor.get('runUnbound') is True
+                             or not (run_id and worker))
+    merged = {**recycle, **record}
+    ctx.store.record_launch(row['attemptId'], {'status': 'unconfirmed',
+        'worktree': {**known, 'mentorRecycle': merged}})
+    facts['mentorRecycle'] = merged
+
+
+def _close_mentor_terminal(ctx, row, handle):
+    try:
+        response = _invoke(ctx, ctx.transport, 'terminal.close',
+                                {'terminal': handle}, ctx.args.timeout)
+        close = (response.get('result') or {}).get('close') or {}
+        if (isinstance(response, dict) and response.get('ok') is not False
+                and close.get('handle') == handle
+                and not close.get('ptyStopVerdict')
+                and not close.get('pendingKillRecorded')):
+            return True, None
+        return False, 'close_refused'
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        # Idempotent: a handle the host no longer knows is already closed,
+        # but only a complete binding-scoped listing may prove that.
+        if _terminal_absent(ctx, row, handle):
+            return True, 'already_gone'
+        return False, getattr(error, 'code', None) or type(error).__name__
+
+
+def _terminal_absent(ctx, row, handle):
+    wid = (row.get('worktree') or {}).get('id')
+    if not (isinstance(wid, str) and wid):
+        return False
+    try:
+        listing = ctx.read('terminal.list', {'worktree': 'id:' + wid})
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    if not complete(listing):
+        return False
+    entries = listing.get('terminals')
+    if not isinstance(entries, list):
+        return False
+    return all(not (isinstance(t, dict) and t.get('handle') == handle)
+               for t in entries)
+
+
+def _unbind_mentored_run(ctx, run_id, worker):
+    try:
+        response = _invoke(ctx, ctx.transport, 'orchestration.runUnbind',
+                                {'run': run_id, 'from': worker}, ctx.args.timeout)
+        return (isinstance(response, dict) and response.get('ok') is not False), None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return False, getattr(error, 'code', None) or type(error).__name__
