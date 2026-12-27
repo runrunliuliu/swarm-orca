@@ -87,6 +87,13 @@ export type QuotaPoolAdmissionSoftBudget = {
   inFlightTaskPercent: number
 }
 
+/** Manual-activity admission policy (issue #596). `hold` keeps the default
+ *  behaviour: recent manual input/output and the post-activity cooldown hold
+ *  auto-evolve launches. `allow_parallel` skips only the manual-activity and
+ *  activity-evidence holds — concurrency, window/soft-budget reserve and
+ *  quota-freshness gates still apply. */
+export type PoolManualActivityPolicy = 'hold' | 'allow_parallel'
+
 /** Per-pool admission gate (auto-evolve AE-05). Pools without `admission`
  *  rank normally for advisory requests, but auto-evolve requests are held:
  *  an auto launch cannot prove quota safety on an unconfigured pool.
@@ -98,11 +105,13 @@ export type QuotaPoolAdmissionConfig =
       /** Percentage-window rules for a live-quota pool. */
       windows: QuotaPoolAdmissionWindow[]
       softBudget?: undefined
+      manualActivityPolicy?: PoolManualActivityPolicy
     }
   | {
       /** Soft-budget ceiling rule for a pool without observable windows. */
       softBudget: QuotaPoolAdmissionSoftBudget
       windows?: undefined
+      manualActivityPolicy?: PoolManualActivityPolicy
     }
 
 export type QuotaPoolConfig = {

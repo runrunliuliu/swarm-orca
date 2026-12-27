@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Route, X } from 'lucide-react'
 import type {
+  PoolManualActivityPolicy,
   QuotaRoutingStatus,
   RoutingDecisionSnapshot,
   TaskTier
@@ -110,6 +111,10 @@ function usePoolActions(
   reload: () => Promise<boolean>
   clearCooldown: (poolId: string) => Promise<void>
   setCooldown: (poolId: string) => Promise<void>
+  setManualActivityPolicy: (
+    poolId: string,
+    policy: PoolManualActivityPolicy
+  ) => Promise<void>
 } {
   const [busyPoolId, setBusyPoolId] = useState<string | null>(null)
 
@@ -149,6 +154,13 @@ function usePoolActions(
       (poolId) =>
         api
           ? runPoolAction(poolId, (id) => api.setPoolCooldown(id, undefined, 'manual'))
+          : Promise.resolve(),
+      [api, runPoolAction]
+    ),
+    setManualActivityPolicy: useCallback(
+      (poolId, policy) =>
+        api
+          ? runPoolAction(poolId, (id) => api.setPoolManualActivityPolicy(id, policy))
           : Promise.resolve(),
       [api, runPoolAction]
     )
@@ -260,6 +272,9 @@ function PageBody({
                   busy={actions.busyPoolId === pool.config.poolId}
                   onClearCooldown={(poolId) => void actions.clearCooldown(poolId)}
                   onSetCooldown={(poolId) => void actions.setCooldown(poolId)}
+                  onSetManualActivityPolicy={(poolId, policy) =>
+                    void actions.setManualActivityPolicy(poolId, policy)
+                  }
                 />
               ))}
             </div>

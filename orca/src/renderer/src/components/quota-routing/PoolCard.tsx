@@ -1,5 +1,6 @@
 import type {
   AgentCandidateConfig,
+  PoolManualActivityPolicy,
   QuotaCostTier,
   QuotaRoutingPoolStatus,
   RankedCandidate,
@@ -9,9 +10,10 @@ import { isOffPeakDiscountActive } from '../../../../shared/agent-quota-ranker'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
 import { Button } from '../ui/button'
+import { Switch } from '../ui/switch'
 import { QuotaChip, type QuotaChipTone } from './QuotaChip'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
-import { CooldownBanner, PoolQuotaSection } from './PoolQuotaSection'
+import { AdmissionBanner, CooldownBanner, PoolQuotaSection } from './PoolQuotaSection'
 import {
   formatRemainingDuration,
   isPoolCoolingDown,
@@ -206,6 +208,57 @@ function CooldownButton({
   )
 }
 
+/** Per-pool manual-activity admission toggle (issue #596): only pools with an
+ *  `admission` config get the control — flipping it must never create a
+ *  half-configured pool. */
+function ManualActivityPolicyControl({
+  pool,
+  busy,
+  onSetManualActivityPolicy
+}: {
+  pool: QuotaRoutingPoolStatus
+  busy: boolean
+  onSetManualActivityPolicy: (poolId: string, policy: PoolManualActivityPolicy) => void
+}): React.JSX.Element | null {
+  const admission = pool.config.admission
+  if (!admission) {
+    return null
+  }
+  const parallel = admission.manualActivityPolicy === 'allow_parallel'
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+          <Switch
+            checked={parallel}
+            disabled={busy}
+            aria-label={translate(
+              'auto.components.quota-routing.PoolCard.manualPolicyToggle',
+              'Human + auto parallel'
+            )}
+            onCheckedChange={(checked) =>
+              onSetManualActivityPolicy(
+                pool.config.poolId,
+                checked ? 'allow_parallel' : 'hold'
+              )
+            }
+          />
+          {translate(
+            'auto.components.quota-routing.PoolCard.manualPolicyToggle',
+            'Human + auto parallel'
+          )}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="left" sideOffset={6} className="max-w-64">
+        {translate(
+          'auto.components.quota-routing.PoolCard.manualPolicyToggleTooltip',
+          'On: auto launches keep running alongside manual activity in this pool — concurrency and quota reserves still apply. Off: pause auto launches during manual activity and its cooldown.'
+        )}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 export function PoolCard({
   pool,
   agents,
@@ -215,7 +268,8 @@ export function PoolCard({
   now,
   busy,
   onClearCooldown,
-  onSetCooldown
+  onSetCooldown,
+  onSetManualActivityPolicy
 }: {
   pool: QuotaRoutingPoolStatus
   agents: AgentCandidateConfig[]
@@ -226,6 +280,7 @@ export function PoolCard({
   busy: boolean
   onClearCooldown: (poolId: string) => void
   onSetCooldown: (poolId: string) => void
+  onSetManualActivityPolicy: (poolId: string, policy: PoolManualActivityPolicy) => void
 }): React.JSX.Element {
   const { config, snapshot } = pool
   const coolingDown = isPoolCoolingDown(snapshot, now)
@@ -270,16 +325,24 @@ export function PoolCard({
             )}
           </p>
         </div>
-        <CooldownButton
-          pool={pool}
-          busy={busy}
-          coolingDown={coolingDown}
-          onClearCooldown={onClearCooldown}
-          onSetCooldown={onSetCooldown}
-        />
+        <div className="flex shrink-0 items-center gap-2">
+          <ManualActivityPolicyControl
+            pool={pool}
+            busy={busy}
+            onSetManualActivityPolicy={onSetManualActivityPolicy}
+          />
+          <CooldownButton
+            pool={pool}
+            busy={busy}
+            coolingDown={coolingDown}
+            onClearCooldown={onClearCooldown}
+            onSetCooldown={onSetCooldown}
+          />
+        </div>
       </header>
 
       <CooldownBanner snapshot={snapshot} now={now} />
+      <AdmissionBanner snapshot={snapshot} />
       <PoolQuotaSection pool={pool} now={now} />
       <AgentList
         agents={agents}

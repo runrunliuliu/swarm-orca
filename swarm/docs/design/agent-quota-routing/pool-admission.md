@@ -84,13 +84,48 @@ devin_code_plan 等订阅窗口）。每条规则按 **`windowMinutes` 精确匹
 判定：`localBudgetUsedPercent + 在途估算 >= maxUsedPercent` → `held`；
 用量读数缺失或非有限值同样 held（"未知用量绝不记为 0"）。
 
+### 3.3 `admission.manualActivityPolicy` —— 人工活动策略（issue #596）
+
+两个规则分支都可携带的可选字段，取值 `'hold' | 'allow_parallel'`，
+**缺省等价于 `'hold'`**，旧配置无需改动：
+
+```json
+"admission": {
+  "windows": [ ... ],
+  "manualActivityPolicy": "allow_parallel"
+}
+```
+
+- `'hold'`（默认）：维持原有行为——`manual_activity` /
+  `manual_cooldown` / `activity_unverified` 三类 hold 照常生效，
+  适合夜间无人值守。
+- `'allow_parallel'`（人机并行）：跳过**仅**人工活动与活动证据两类
+  hold；配额新鲜度、归因校验、`windows` 预留线
+  （`userReservePercent + taskBufferPercent + activeInFlight ×
+  inFlightTaskPercent`）、`softBudget` 上限与 `maxConcurrency`
+  并发门**保持不变**，继续作为并行时的真实配额护栏。
+
+该字段随 `admission` 整体被 `preservePoolAdmission` 在配置再生时保留。
+
+**UI 开关**：Quota Routing 页面上，凡配置了 `admission` 的 PoolCard
+在 Cool down 按钮旁显示「Human + auto parallel」开关；点击经
+`quotaRouting:setPoolManualActivityPolicy` IPC 把
+`manualActivityPolicy` 原子写回 `agent-quota-routing.json`
+（tmp+rename，校验失败不写盘）并立即 `reloadConfig()` 生效、跨重启
+持久化。未配置 `admission` 的池不显示开关；服务端同样拒绝对这类池
+写入，避免制造半配置状态。卡片同时渲染 `snapshot.admission` 的 held
+原因（`Auto admission held · <reason>`），切到 `allow_parallel` 后
+人工相关 hold 立即消失。
+
 ## 4. 与 activity evidence 的关系
 
 admission 只是配额门之一。同一 verdict 还要求**人工活动证据**
 （`activity_unverified` / `manual_activity` held）：pool 必须能把在途终端
 归因到候选模型（`observationIsAttributed`），且操作者标记的 manual
-activity 会 hold 到解除。窗口池还要求 `live_quota` 观测新鲜
-（`AUTO_LIVE_QUOTA_MAX_SNAPSHOT_AGE_MS` = 4min）且已归因。
+activity 会 hold 到解除——除非该池声明
+`admission.manualActivityPolicy: "allow_parallel"`（§3.3），此时人工
+活动与冷却不再锁池，但配额与并发门依旧。窗口池还要求 `live_quota`
+观测新鲜（`AUTO_LIVE_QUOTA_MAX_SNAPSHOT_AGE_MS` = 4min）且已归因。
 
 ## 5. 运维速查
 
@@ -99,7 +134,7 @@ activity 会 hold 到解除。窗口池还要求 `live_quota` 观测新鲜
 | `admission_unverified` | pool 无 `admission` 配置，或 verdict 非 admitted/held 之外状态 | 按本文补规则 |
 | `window_missing` | `admission.windows` 的 windowMinutes 与观测不符 | 按实测窗口修正 |
 | `quota_unobserved` | softBudget 池缺 `pool.softBudget` 或用量读数缺失 | 补 softBudget / 查 usage provider |
-| `activity_unverified` / `manual_activity` | 缺人工活动证据或被手动 hold | 查归因与 manual cooldown |
+| `activity_unverified` / `manual_activity` | 缺人工活动证据或被手动 hold | 查归因与 manual cooldown；白天人机并行可在 Quota Routing 页把该池切到 `allow_parallel`（§3.3） |
 | `window_insufficient` / softBudget 超限 | 配额真实不足 | 属正常节流，等窗口重置 |
 
 排错入口：Center snapshot 的 `health.projects[].pools[poolId].admission`

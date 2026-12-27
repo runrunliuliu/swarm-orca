@@ -4690,6 +4690,7 @@
           "title": "Live Routing Preview"
         },
         "PoolCard": {
+          "admissionHeldBanner": "Auto admission held · {{value0}}",
           "agentDisabled": "Disabled",
           "agentReady": "Ready",
           "agentRecommended": "Recommended",
@@ -4702,6 +4703,8 @@
           "inFlight": "{{value0}}/{{value1}} in flight",
           "liveQuota": "Live quota",
           "localBudget": "Local budget",
+          "manualPolicyToggle": "Human + auto parallel",
+          "manualPolicyToggleTooltip": "On: auto launches keep running alongside manual activity in this pool — concurrency and quota reserves still apply. Off: pause auto launches during manual activity and its cooldown.",
           "noAgents": "No agents bound to this pool.",
           "offPeakActive": "Off-peak {{value0}}% off",
           "quotaUnknown": "Quota unknown · no observation yet",

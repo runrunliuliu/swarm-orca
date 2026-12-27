@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   reloadConfig: vi.fn(),
   setPoolCooldown: vi.fn(),
   clearPoolCooldown: vi.fn(),
+  setPoolManualActivityPolicy: vi.fn(),
   recommend: vi.fn(),
   overlayVisible: false
 }))
@@ -153,6 +154,7 @@ function stubQuotaRoutingApi(status: QuotaRoutingStatus, decision = makeDecision
   mocks.reloadConfig.mockResolvedValue(status)
   mocks.setPoolCooldown.mockResolvedValue(undefined)
   mocks.clearPoolCooldown.mockResolvedValue(true)
+  mocks.setPoolManualActivityPolicy.mockResolvedValue(true)
   mocks.recommend.mockResolvedValue(decision)
   Object.assign(window, {
     api: {
@@ -161,6 +163,7 @@ function stubQuotaRoutingApi(status: QuotaRoutingStatus, decision = makeDecision
         reloadConfig: mocks.reloadConfig,
         setPoolCooldown: mocks.setPoolCooldown,
         clearPoolCooldown: mocks.clearPoolCooldown,
+        setPoolManualActivityPolicy: mocks.setPoolManualActivityPolicy,
         recommend: mocks.recommend
       }
     }
@@ -224,6 +227,138 @@ describe('QuotaRoutingPage', () => {
     )
     expect(mocks.clearPoolCooldown).toHaveBeenCalledWith('devin_backup')
     await waitFor(() => expect(mocks.recommend).toHaveBeenCalledTimes(3))
+  })
+
+  it('shows the manual-activity policy toggle only on admission pools and persists the choice', async () => {
+    stubQuotaRoutingApi(
+      makeStatus({
+        pools: [
+          makePool({
+            poolId: 'codex_primary',
+            label: 'Codex Primary',
+            config: {
+              admission: {
+                windows: [
+                  { windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 }
+                ]
+              }
+            }
+          }),
+          makePool({ poolId: 'devin_backup', label: 'Devin Backup' })
+        ],
+        poolCount: 2
+      })
+    )
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('Codex Primary')
+    const toggle = within(poolCard('codex_primary')).getByRole('switch', {
+      name: 'Human + auto parallel'
+    })
+    expect(toggle).toHaveAttribute('data-state', 'unchecked')
+    expect(
+      within(poolCard('devin_backup')).queryByRole('switch')
+    ).not.toBeInTheDocument()
+
+    await userEvent.click(toggle)
+    expect(mocks.setPoolManualActivityPolicy).toHaveBeenCalledWith(
+      'codex_primary',
+      'allow_parallel'
+    )
+    await waitFor(() => expect(mocks.recommend).toHaveBeenCalledTimes(2))
+  })
+
+  it('disables the manual-activity toggle while the policy write is in flight', async () => {
+    stubQuotaRoutingApi(
+      makeStatus({
+        pools: [
+          makePool({
+            poolId: 'codex_primary',
+            label: 'Codex Primary',
+            config: {
+              admission: {
+                windows: [
+                  { windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 }
+                ]
+              }
+            }
+          })
+        ]
+      })
+    )
+    let resolvePolicy: ((value: boolean) => void) | undefined
+    mocks.setPoolManualActivityPolicy.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolvePolicy = resolve
+        })
+    )
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('Codex Primary')
+    const card = poolCard('codex_primary')
+    const toggle = within(card).getByRole('switch', { name: 'Human + auto parallel' })
+    await userEvent.click(toggle)
+
+    await waitFor(() => expect(toggle).toBeDisabled())
+    resolvePolicy?.(true)
+    await waitFor(() =>
+      expect(
+        within(card).getByRole('switch', { name: 'Human + auto parallel' })
+      ).toBeEnabled()
+    )
+  })
+
+  it('shows the admission hold and clears it after switching to allow_parallel', async () => {
+    const admission = {
+      windows: [{ windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 }]
+    }
+    const heldStatus = makeStatus({
+      pools: [
+        makePool({
+          poolId: 'codex_primary',
+          label: 'Codex Primary',
+          config: { admission },
+          snapshot: {
+            admission: {
+              status: 'held',
+              reason: 'manual_activity',
+              detail: 'pool codex_primary manual activity hold'
+            }
+          }
+        })
+      ]
+    })
+    const admittedStatus = makeStatus({
+      pools: [
+        makePool({
+          poolId: 'codex_primary',
+          label: 'Codex Primary',
+          config: { admission: { ...admission, manualActivityPolicy: 'allow_parallel' } },
+          snapshot: { admission: { status: 'admitted' } }
+        })
+      ]
+    })
+    stubQuotaRoutingApi(heldStatus)
+    mocks.getStatus.mockResolvedValueOnce(heldStatus).mockResolvedValue(admittedStatus)
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('Codex Primary')
+    const card = poolCard('codex_primary')
+    expect(within(card).getByTestId('admission-hold')).toHaveTextContent('manual_activity')
+
+    await userEvent.click(
+      within(card).getByRole('switch', { name: 'Human + auto parallel' })
+    )
+    await waitFor(() =>
+      expect(mocks.setPoolManualActivityPolicy).toHaveBeenCalledWith(
+        'codex_primary',
+        'allow_parallel'
+      )
+    )
+    await waitFor(() =>
+      expect(within(card).queryByTestId('admission-hold')).not.toBeInTheDocument()
+    )
   })
 
   it('draws live quota windows with reset countdowns and flags stale snapshots', async () => {
