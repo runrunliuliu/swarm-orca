@@ -344,3 +344,98 @@ describe('evaluatePoolAdmission softBudget ceiling (issue #324)', () => {
     })
   })
 })
+
+describe('manualActivityPolicy allow_parallel (issue #596)', () => {
+  const WINDOWS = [
+    { windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 },
+    { windowMinutes: 10080, userReservePercent: 30, taskBufferPercent: 8 }
+  ]
+  const PARALLEL_POOL = pool({
+    admission: { windows: WINDOWS, manualActivityPolicy: 'allow_parallel' }
+  })
+  const BUSY = { nonAutoAgentActive: true, nonAutoAgentEndedAt: null, ptyActivity: [] }
+  const COOLING = {
+    nonAutoAgentActive: false,
+    nonAutoAgentEndedAt: NOW - 1_000,
+    ptyActivity: [{ inputAt: NOW - 2_000, outputAt: NOW - 1_000 }]
+  }
+
+  it('admits through manual_activity, manual_cooldown and missing evidence', () => {
+    for (const activity of [BUSY, COOLING, null]) {
+      expect(evaluatePoolAdmission(PARALLEL_POOL, snapshot(), activity, NOW)).toEqual({
+        status: 'admitted'
+      })
+    }
+  })
+
+  it('still enforces the window reserve, freshness and attribution gates', () => {
+    expect(
+      evaluatePoolAdmission(
+        PARALLEL_POOL,
+        snapshot({ secondaryWindow: window(90, 10080) }),
+        BUSY,
+        NOW
+      )
+    ).toMatchObject({ status: 'held', reason: 'window_insufficient' })
+    expect(
+      evaluatePoolAdmission(PARALLEL_POOL, snapshot({ isStale: true }), null, NOW)
+    ).toMatchObject({ status: 'held', reason: 'window_stale' })
+    expect(
+      evaluatePoolAdmission(
+        PARALLEL_POOL,
+        snapshot({ observationIsAttributed: false }),
+        BUSY,
+        NOW
+      )
+    ).toMatchObject({ status: 'held', reason: 'quota_unobserved' })
+  })
+
+  it('applies to softBudget admission too', () => {
+    const softParallel = pool({
+      kind: 'credits',
+      rateLimitSource: undefined,
+      admission: {
+        softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 },
+        manualActivityPolicy: 'allow_parallel'
+      },
+      softBudget: { window: 'daily', usageProvider: 'pi', maxCostUsd: 5 }
+    })
+    const softSnapshot = snapshot({
+      source: 'local_budget',
+      primaryWindow: null,
+      secondaryWindow: null,
+      localBudgetUsedPercent: 40,
+      localBudgetFreshness: 'fresh'
+    })
+    expect(evaluatePoolAdmission(softParallel, softSnapshot, BUSY, NOW)).toEqual({
+      status: 'admitted'
+    })
+    expect(
+      evaluatePoolAdmission(softParallel, softSnapshot, null, NOW)
+    ).toEqual({ status: 'admitted' })
+    expect(
+      evaluatePoolAdmission(
+        softParallel,
+        { ...softSnapshot, localBudgetUsedPercent: 95 },
+        BUSY,
+        NOW
+      )
+    ).toMatchObject({ status: 'held', reason: 'soft_budget_exhausted' })
+  })
+
+  it('hold and absent policy keep the manual-activity holds', () => {
+    const holdPool = pool({
+      admission: { windows: WINDOWS, manualActivityPolicy: 'hold' }
+    })
+    for (const configured of [holdPool, pool()]) {
+      expect(evaluatePoolAdmission(configured, snapshot(), BUSY, NOW)).toMatchObject({
+        status: 'held',
+        reason: 'manual_activity'
+      })
+      expect(evaluatePoolAdmission(configured, snapshot(), null, NOW)).toMatchObject({
+        status: 'held',
+        reason: 'activity_unverified'
+      })
+    }
+  })
+})

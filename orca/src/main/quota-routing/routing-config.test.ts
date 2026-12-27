@@ -2,9 +2,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { PoolManualActivityPolicy } from '../../shared/agent-quota-routing-types'
 import {
   AGENT_QUOTA_ROUTING_CONFIG_FILENAME,
   loadAgentQuotaRoutingConfig,
+  updatePoolManualActivityPolicy,
   validateAgentQuotaRoutingConfig
 } from './routing-config'
 
@@ -365,6 +367,149 @@ describe('routing-config', () => {
     if (!bothRules.ok) {
       expect(bothRules.errors.some((error) => error.includes('not both'))).toBe(true)
     }
+  })
+
+  it('validates admission.manualActivityPolicy on both rule branches (issue #596)', () => {
+    const windowPool = {
+      poolId: 'pool_a',
+      label: 'Pool A',
+      kind: 'window',
+      costTier: 'subscription',
+      maxConcurrency: 2,
+      defaultCooldownSec: 120
+    }
+    const softPool = {
+      poolId: 'pool_b',
+      label: 'Pool B',
+      kind: 'credits',
+      costTier: 'credits',
+      maxConcurrency: 2,
+      defaultCooldownSec: 120,
+      softBudget: { window: 'daily', usageProvider: 'pi', maxCostUsd: 5 }
+    }
+    const config = (admission: Record<string, unknown>) => ({
+      schemaVersion: 1,
+      pools: [
+        {
+          ...windowPool,
+          admission: {
+            windows: [{ windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 }],
+            ...admission
+          }
+        },
+        {
+          ...softPool,
+          admission: {
+            softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 },
+            ...admission
+          }
+        }
+      ],
+      candidates: []
+    })
+
+    for (const policy of ['hold', 'allow_parallel']) {
+      const result = validateAgentQuotaRoutingConfig(config({ manualActivityPolicy: policy }))
+      expect(result.ok).toBe(true)
+      if (result.ok) {
+        expect(result.config.pools[0].admission?.manualActivityPolicy).toBe(policy)
+        expect(result.config.pools[1].admission?.manualActivityPolicy).toBe(policy)
+      }
+    }
+
+    // Absent stays legal and means 'hold'.
+    const absent = validateAgentQuotaRoutingConfig(
+      config({ manualActivityPolicy: undefined })
+    )
+    expect(absent.ok).toBe(true)
+    if (absent.ok) {
+      expect(absent.config.pools[0].admission).not.toHaveProperty('manualActivityPolicy')
+    }
+
+    for (const bad of ['parallel', 'ALLOW_PARALLEL', 1, true]) {
+      const result = validateAgentQuotaRoutingConfig(config({ manualActivityPolicy: bad }))
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(
+          result.errors.some((error) => error.includes('manualActivityPolicy'))
+        ).toBe(true)
+      }
+    }
+  })
+
+  it('updatePoolManualActivityPolicy writes atomically and preserves unrelated fields', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-routing-config-'))
+    tempDirs.push(dir)
+    const document = {
+      schemaVersion: 1,
+      customTopLevel: { keep: 'me' },
+      pools: [
+        {
+          poolId: 'pool_a',
+          label: 'Pool A',
+          kind: 'window',
+          costTier: 'subscription',
+          maxConcurrency: 2,
+          defaultCooldownSec: 120,
+          admission: {
+            windows: [{ windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 }]
+          }
+        },
+        {
+          poolId: 'pool_b',
+          label: 'Pool B',
+          kind: 'credits',
+          costTier: 'credits',
+          maxConcurrency: 2,
+          defaultCooldownSec: 120
+        }
+      ],
+      candidates: []
+    }
+    writeFileSync(
+      join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME),
+      JSON.stringify(document)
+    )
+
+    expect(updatePoolManualActivityPolicy(dir, 'pool_a', 'allow_parallel')).toBe(true)
+    const written: {
+      customTopLevel: unknown
+      pools: { admission?: Record<string, unknown> }[]
+    } = JSON.parse(readFileSync(join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME), 'utf-8'))
+    expect(written.pools[0].admission?.manualActivityPolicy).toBe('allow_parallel')
+    expect(written.customTopLevel).toEqual({ keep: 'me' })
+    expect(written.pools[1]).not.toHaveProperty('admission')
+    // Reload sees the new policy.
+    const loaded = loadAgentQuotaRoutingConfig(dir)
+    expect(loaded.status).toBe('loaded')
+    if (loaded.status === 'loaded') {
+      expect(loaded.config.pools[0].admission?.manualActivityPolicy).toBe('allow_parallel')
+    }
+
+    // Switching back writes 'hold' explicitly.
+    expect(updatePoolManualActivityPolicy(dir, 'pool_a', 'hold')).toBe(true)
+    const held: { pools: { admission?: Record<string, unknown> }[] } = JSON.parse(
+      readFileSync(join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME), 'utf-8')
+    )
+    expect(held.pools[0].admission?.manualActivityPolicy).toBe('hold')
+
+    // Refusals write nothing.
+    const before = readFileSync(join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME), 'utf-8')
+    expect(updatePoolManualActivityPolicy(dir, 'pool_b', 'allow_parallel')).toBe(false)
+    expect(updatePoolManualActivityPolicy(dir, 'missing', 'allow_parallel')).toBe(false)
+    expect(
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: exercising the runtime fail-closed path for values the IPC boundary could still deliver.
+      updatePoolManualActivityPolicy(dir, 'pool_a', 'bogus' as PoolManualActivityPolicy)
+    ).toBe(false)
+    expect(readFileSync(join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME), 'utf-8')).toBe(before)
+  })
+
+  it('updatePoolManualActivityPolicy fails closed on a missing or invalid file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-routing-config-'))
+    tempDirs.push(dir)
+    expect(updatePoolManualActivityPolicy(dir, 'pool_a', 'allow_parallel')).toBe(false)
+    writeFileSync(join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME), 'not json')
+    expect(updatePoolManualActivityPolicy(dir, 'pool_a', 'allow_parallel')).toBe(false)
   })
 
   it('validates optional candidate resetFitBonus bounds and tiers (issue #260)', () => {

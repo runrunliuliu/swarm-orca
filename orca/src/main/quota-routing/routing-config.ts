@@ -1,9 +1,10 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   AGENT_QUOTA_RESET_FIT_MAX_POINTS,
   type AgentCandidateConfig,
   type AgentQuotaRoutingConfig,
+  type PoolManualActivityPolicy,
   type QuotaCostTier,
   type QuotaPoolConfig,
   type QuotaPoolKind,
@@ -375,4 +376,53 @@ export function loadAgentQuotaRoutingConfig(userDataDir: string): RoutingConfigL
     config: validation.config,
     error: null
   }
+}
+
+/** Update one pool's `admission.manualActivityPolicy` in place (issue #596).
+ *  Reads the raw JSON object so unrelated fields and key order survive, then
+ *  re-validates the whole document and writes back via tmp+rename. Returns
+ *  false — writing nothing — for a missing/invalid file, an unknown pool, a
+ *  pool without `admission`, or an invalid policy value. */
+export function updatePoolManualActivityPolicy(
+  userDataDir: string,
+  poolId: string,
+  policy: PoolManualActivityPolicy
+): boolean {
+  if (policy !== 'hold' && policy !== 'allow_parallel') {
+    return false
+  }
+  const configPath = resolveAgentQuotaRoutingConfigPath(userDataDir)
+  let raw: unknown
+  try {
+    raw = JSON.parse(readFileSync(configPath, 'utf-8'))
+  } catch {
+    return false
+  }
+  if (!isRecord(raw) || !Array.isArray(raw.pools)) {
+    return false
+  }
+  const pool = raw.pools.find(
+    (entry): entry is Record<string, unknown> =>
+      isRecord(entry) && entry.poolId === poolId
+  )
+  if (!pool || !isRecord(pool.admission)) {
+    return false
+  }
+  pool.admission.manualActivityPolicy = policy
+  if (!validateAgentQuotaRoutingConfig(raw).ok) {
+    return false
+  }
+  const tmpPath = `${configPath}.tmp.${process.pid}`
+  try {
+    writeFileSync(tmpPath, `${JSON.stringify(raw, null, 2)}\n`, 'utf-8')
+    renameSync(tmpPath, configPath)
+  } catch {
+    try {
+      rmSync(tmpPath, { force: true })
+    } catch {
+      // Best-effort cleanup; the original config file is untouched either way.
+    }
+    return false
+  }
+  return true
 }

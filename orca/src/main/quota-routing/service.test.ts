@@ -1,4 +1,11 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +14,10 @@ import {
   collectModelResolverTerminals,
   type AgentModelResolver
 } from './agent-model-resolver'
-import { collectPoolActivityEvidence } from './pool-activity-evidence'
+import {
+  collectPoolActivityEvidence,
+  type PoolActivityEvidence
+} from './pool-activity-evidence'
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
 import { AUTO_CONFIG, autoLimits } from './auto-admission-fixture'
 import type { ProviderRateLimits } from '../../shared/rate-limit-types'
@@ -722,6 +732,7 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
         getCatalog(): AntigravityModelCatalog | null
       }
       rateLimits?: () => ReturnType<typeof autoLimits>
+      activityEvidence?: PoolActivityEvidence
     } = {}
   ) {
     userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
@@ -732,10 +743,11 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     return new AgentQuotaRoutingService({
       userDataDir,
       getRateLimitState: overrides.rateLimits ?? limits,
-      getPoolActivityEvidence: () => ({
-        byPool: new Map(),
-        poolsWithUnattributedRows: new Set()
-      }),
+      getPoolActivityEvidence: () =>
+        overrides.activityEvidence ?? {
+          byPool: new Map(),
+          poolsWithUnattributedRows: new Set()
+        },
       readDefaultLaunchIdentity:
         overrides.launchIdentity ??
         ((agent, profile) => {
@@ -907,6 +919,52 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     const decision = await service.recommend({ mode: 'auto' }, NOW)
     expect(decision.selectedCandidateId).toBeNull()
     expect(decision.rankedCandidates[0]?.skipReasons).toContain('pool_admission_held')
+  })
+
+  it('setPoolManualActivityPolicy persists allow_parallel and admits under fresh manual activity', async () => {
+    const busyEvidence: PoolActivityEvidence = {
+      byPool: new Map([
+        [
+          'codex_pool',
+          {
+            nonAutoAgentActive: true,
+            nonAutoAgentEndedAt: null,
+            ptyActivity: [],
+            evidenceAvailable: true
+          }
+        ]
+      ]),
+      poolsWithUnattributedRows: new Set()
+    }
+    const service = makeAutoService({ activityEvidence: busyEvidence })
+    const held = await service.recommend({ mode: 'auto' }, NOW)
+    expect(held.poolSnapshots.codex_pool?.admission).toMatchObject({
+      status: 'held',
+      reason: 'manual_activity'
+    })
+    expect(held.selectedCandidateId).toBeNull()
+
+    expect(service.setPoolManualActivityPolicy('codex_pool', 'allow_parallel')).toBe(true)
+    const onDisk: { pools: { admission?: Record<string, unknown> }[] } = JSON.parse(
+      readFileSync(service.getConfigPath(), 'utf-8')
+    )
+    expect(onDisk.pools[0].admission?.manualActivityPolicy).toBe('allow_parallel')
+
+    // reloadConfig cleared the pool's activity state; the still-busy evidence
+    // re-arms but allow_parallel no longer consults it.
+    const admitted = await service.recommend({ mode: 'auto' }, NOW)
+    expect(admitted.poolSnapshots.codex_pool?.admission).toEqual({ status: 'admitted' })
+    expect(admitted.selectedCandidateId).toBe('codex:default')
+  })
+
+  it('setPoolManualActivityPolicy refuses pools without admission or unknown ids', () => {
+    const config = {
+      ...AUTO_CONFIG,
+      pools: AUTO_CONFIG.pools.map(({ admission: _admission, ...pool }) => pool)
+    }
+    const service = makeAutoService({ config })
+    expect(service.setPoolManualActivityPolicy('codex_pool', 'allow_parallel')).toBe(false)
+    expect(service.setPoolManualActivityPolicy('missing_pool', 'allow_parallel')).toBe(false)
   })
 
   it('verifies post-launch identity from the host status row and disables on mismatch', async () => {

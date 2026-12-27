@@ -141,15 +141,21 @@ export function evaluatePoolAdmission(
       `pool ${pool.poolId} admission mixes window and soft-budget rules`
     )
   }
-  if (activity === null) {
-    return held('activity_unverified', `pool ${pool.poolId} has no manual-activity evidence`)
-  }
-  const manual = evaluateManualActivity(activity, now)
-  if (manual.held) {
-    return held(
-      manual.reason ?? 'manual_activity',
-      `pool ${pool.poolId} manual activity hold${manual.until !== null ? ` until ${manual.until}` : ''}`
-    )
+  // allow_parallel (issue #596) skips only the manual-activity and
+  // activity-evidence holds; quota freshness, attribution and the
+  // windows/softBudget reserve gates below still apply.
+  const parallel = config.manualActivityPolicy === 'allow_parallel'
+  if (!parallel) {
+    if (activity === null) {
+      return held('activity_unverified', `pool ${pool.poolId} has no manual-activity evidence`)
+    }
+    const manual = evaluateManualActivity(activity, now)
+    if (manual.held) {
+      return held(
+        manual.reason ?? 'manual_activity',
+        `pool ${pool.poolId} manual activity hold${manual.until !== null ? ` until ${manual.until}` : ''}`
+      )
+    }
   }
   if (config.windows && config.windows.length > 0) {
     if (snapshot.source !== 'live_quota' || snapshot.isStale || !(snapshot.observedAt <= now)) {
