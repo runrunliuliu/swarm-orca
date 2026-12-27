@@ -42,6 +42,7 @@ import auto_evolve_emergency as emergency
 import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_plan as planner
+import auto_evolve_recovery as recovery
 import auto_evolve_scheduler_fault as scheduler_fault
 
 SCHEMA_VERSION = 4
@@ -848,8 +849,30 @@ class SchedulerStore:
         connection.execute('PRAGMA synchronous = FULL')
         return connection
 
+    def _check_existing_schema_ro(self):
+        """Read-only schemaVersion gate before any DDL or write transaction."""
+        conn = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True,
+                               timeout=2.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        try:
+            table = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='meta'"
+            ).fetchone()
+            if table is None:
+                return
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'schemaVersion'"
+            ).fetchone()
+            if row is not None:
+                require(row['value'] in ('1', '2', '3', str(SCHEMA_VERSION)),
+                        'scheduler_schema_unsupported', row['value'])
+        finally:
+            conn.close()
+
     def _initialize(self):
         existed = self.path.exists()
+        if existed:
+            self._check_existing_schema_ro()
         with self._transaction(write=True) as connection:
             # Execute the DDL in the same transaction as the backfill and index swap.
             for statement in _SCHEMA.split(';'):
@@ -4004,6 +4027,10 @@ class SchedulerStore:
                 and request.get('launchMode') != 'mentored',
                 'emergency_single_only')
         at = _at(at, self.clock)
+        layer_state = recovery.layer_stop_state(
+            self.state_dir, 'emergency_dispatch')
+        if layer_state.get('stopped'):
+            raise SchedulerError('layer_stopped', layer_state)
         refusal = self._emergency_dispatch_refusal(
             request_id=request_id, issue=issue, issue_evidence=issue_evidence,
             at=at)
@@ -4355,6 +4382,11 @@ class SchedulerStore:
                          issue_evidence, limits, pool_snapshot, max_age,
                          at, attempt_id):
         at = _at(at, self.clock)
+        layer_state = recovery.layer_stop_state(
+            self.state_dir, 'emergency_dispatch')
+        if layer_state.get('stopped'):
+            return {'action': 'no_launch', 'reason': 'layer_stopped',
+                    'detail': layer_state, 'at': at}
         selected = self.pending_emergency_request(at=at)
         if selected is None:
             return {'action': 'no_launch', 'reason': 'no_emergency_request',

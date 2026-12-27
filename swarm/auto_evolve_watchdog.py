@@ -70,6 +70,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 import auto_evolve_lifecycle as lifecycle
+import auto_evolve_recovery as recovery
 import auto_evolve_scheduler as scheduler
 
 SCHEMA_VERSION = 1
@@ -1937,6 +1938,10 @@ def _analyze_pending(wd, snapshot, config, at, diagnose, runner):
     pending = _pending_events(wd)
     if not pending:
         return []
+    layer_state = recovery.layer_stop_state(wd.state_dir, 'diagnosis')
+    if layer_state.get('stopped'):
+        return [_mark_clues_only(wd, pending, config, at,
+                                 'layer_stopped:diagnosis')]
     diagnosis_ready = _diagnosis_ready(config, diagnose)
     outcomes = []
     if not diagnosis_ready:
