@@ -119,6 +119,25 @@ export function decisionOptionLabel(decisionType: string, option: string): strin
   return option
 }
 
+const RETRY_GATE_REASON_LABELS: Record<string, string> = {
+  process_not_terminated: 'Original process not proven terminated',
+  workspace_undisposed: 'Workspace not proven disposed',
+  reconcile_required: 'Reconciliation still pending',
+  manual_takeover: 'Attempt was taken over manually',
+  unversioned_attempt: 'Attempt predates versioning',
+  schema_not_current: 'Store schema not current',
+  attempt_in_flight: 'A newer attempt is in flight',
+  stale_attempt: 'Displayed attempt is stale',
+  claim_held: 'Issue claim still held',
+  retry_state_not_allowed: 'Terminal state is not retryable',
+  no_prior_attempt: 'No prior attempt'
+}
+
+/** Readable retry-gate refusal; unknown codes degrade to their underscored text. */
+export function retryGateReasonLabel(reason: string): string {
+  return RETRY_GATE_REASON_LABELS[reason] ?? reason.replace(/_/g, ' ')
+}
+
 /** Human label for a task state; unknown states pass through unchanged. */
 export function itemStateLabel(state: string): string {
   switch (state) {

@@ -72,6 +72,15 @@ export type AutoEvolveCenterModel = {
     attemptId: string,
     options: { taskKey?: string; process: 'running' | 'exited' | 'unknown'; reason: string }
   ) => Promise<boolean>
+  /** Operator-approved single retry for a terminal Failed/Cancelled attempt
+   *  (#592); bound to the exact displayed attemptId and re-verified by the
+   *  scheduler's retry gate — it never bypasses isolation proofs. */
+  authorizeRetry: (
+    repo: string,
+    taskKey: string,
+    attemptId: string,
+    reason: string
+  ) => Promise<boolean>
   /** Read-only tail of host-configured tick log (#365); never accepts a path from UI. */
   loadTickLog: (lines?: number) => Promise<AutoEvolveTickLog | null>
 }
@@ -379,6 +388,30 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const authorizeRetry = useCallback(
+    async (repo: string, taskKey: string, attemptId: string, reason: string) => {
+      const ok =
+        (await runAction(`authorize-retry:${repo}:${attemptId}`, {
+          action: 'authorize-retry',
+          repo,
+          taskKey,
+          attemptId,
+          reason,
+          confirmed: true
+        })) !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.activity.retryAuthorized',
+            'Retry authorized for the next generation only.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
   const loadTickLog = useCallback(async (lines?: number): Promise<AutoEvolveTickLog | null> => {
     const result = await callCenter(
       lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines }
@@ -416,6 +449,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       rebindRuntime,
       renewAuthorization,
       takeover,
+      authorizeRetry,
       loadTickLog
     }),
     [
@@ -438,6 +472,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       rebindRuntime,
       renewAuthorization,
       takeover,
+      authorizeRetry,
       loadTickLog
     ]
   )

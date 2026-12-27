@@ -109,6 +109,60 @@ class ClaimAndOccupancyTests(LifecycleCase):
         with self.assertRaisesRegex(lifecycle.LifecycleError, 'manual_hold'):
             self.reserve('attempt-2')
 
+
+class RetryAuthorizationTests(LifecycleCase):
+    """Issue #592: the ledger 'retry-authorized' event is audit only."""
+
+    def failed(self, attempt='attempt-1', allow_auto_retry=False):
+        ref = self.running(attempt)
+        lifecycle.transition(self.root, ref, 'Failed',
+                             reason='development_failed',
+                             allow_auto_retry=allow_auto_retry)
+        return ref
+
+    def test_event_is_recorded_but_never_authorizes_a_reserve_alone(self):
+        ref = self.failed()
+        result = lifecycle.authorize_retry(
+            self.root, ref, reason='operator approved', actor='operator')
+        self.assertEqual((result['authorized'], result['duplicate']), (True, False))
+        self.assertEqual(self.attempt(ref)['retryAuthorized']['reason'],
+                         'operator approved')
+        # No scheduler row vouches for this ledger-only state dir, so the
+        # audit event must not open admission by itself.
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'retry_not_allowed'):
+            self.reserve('attempt-2')
+        again = lifecycle.authorize_retry(
+            self.root, ref, reason='again', actor='operator')
+        self.assertEqual(again['duplicate'], True)
+        self.assertEqual(again['reason'], 'already_recorded')
+
+    def test_authorize_retry_binds_latest_terminal_and_state(self):
+        # allow_auto_retry lets a second attempt reserve on the same task.
+        ref = self.failed(allow_auto_retry=True)
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'retry_not_latest'):
+            lifecycle.authorize_retry(
+                self.root, {'taskKey': ref['taskKey'], 'attemptId': 'other'},
+                reason='x')
+        second = self.running('attempt-2')
+        lifecycle.transition(self.root, second, 'ManualTakeover',
+                             reason='human_takeover')
+        # ManualTakeover is the latest terminal now: attempt-1 is stale.
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'retry_not_latest'):
+            lifecycle.authorize_retry(self.root, ref, reason='x')
+        with self.assertRaisesRegex(lifecycle.LifecycleError,
+                                    'retry_state_not_allowed'):
+            lifecycle.authorize_retry(self.root, second, reason='x')
+
+    def test_authorize_retry_refuses_while_newer_attempt_is_active(self):
+        # allow_auto_retry occupancy lets attempt-2 reserve without operator
+        # approval; authorizing attempt-1 now is stale even when the
+        # scheduler row has not caught up with the newer ledger attempt.
+        ref = self.failed(allow_auto_retry=True)
+        active = self.reserve('attempt-2')
+        self.assertEqual(self.attempt(active)['state'], 'Reserved')
+        with self.assertRaisesRegex(lifecycle.LifecycleError, 'retry_not_latest'):
+            lifecycle.authorize_retry(self.root, ref, reason='x')
+
     def test_occupancy_table(self):
         held = {'issueClaim': 'held', 'executionSlot': 'held', 'reservation': 'held',
                 'allowAutoRetry': None}

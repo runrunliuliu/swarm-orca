@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import type { AutoEvolveItem } from '../../../../shared/auto-evolve-center-types'
+import { retryGateReasonLabel } from './auto-evolve-center-labels'
 import { itemProject } from './auto-evolve-center-model'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
@@ -187,8 +189,116 @@ export function DeliveryStream({ items }: { items: AutoEvolveItem[] }): React.JS
   )
 }
 
+/** Operator retry approval for a terminal Failed/Cancelled attempt (#592).
+ *  The button only appears while the scheduler reports the displayed attempt
+ *  eligible; the backend re-verifies every proof before flipping permission. */
+function RetryApproval({
+  model,
+  item
+}: {
+  model: AutoEvolveCenterModel
+  item: AutoEvolveItem
+}): React.JSX.Element | null {
+  const retry = item.retry
+  const taskKey = item.taskKey
+  const [confirming, setConfirming] = useState(false)
+  const [reason, setReason] = useState('')
+  if (!retry || !taskKey) {
+    return null
+  }
+  const pending = model.pending.has(`authorize-retry:${item.repo}:${retry.attemptId}`)
+  if (retry.authorized) {
+    return (
+      <span className="mt-0.5 block text-[11px] text-muted-foreground">
+        {translate(
+          'auto.components.auto-evolve-center.retry.authorized',
+          'Retry authorized — applies to the next generation only.'
+        )}
+      </span>
+    )
+  }
+  if (!retry.eligible) {
+    return (
+      <span className="mt-0.5 block text-[11px] text-muted-foreground">
+        {translate(
+          'auto.components.auto-evolve-center.retry.blocked',
+          'Retry blocked: {{reason}}',
+          { reason: retry.reason ? retryGateReasonLabel(retry.reason) : '—' }
+        )}
+      </span>
+    )
+  }
+  if (!confirming) {
+    return (
+      <span className="mt-0.5 block">
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={pending}
+          onClick={() => setConfirming(true)}
+        >
+          {translate(
+            'auto.components.auto-evolve-center.retry.authorizeButton',
+            'Authorize retry'
+          )}
+        </Button>
+      </span>
+    )
+  }
+  return (
+    <span className="mt-1 flex flex-col gap-1.5">
+      <span className="text-[11px] text-muted-foreground">
+        {translate(
+          'auto.components.auto-evolve-center.retry.hint',
+          'Approves exactly one new generation for this attempt. The scheduler still requires the recorded process-exit and workspace-disposal proofs; a later failure does not re-arm retry.'
+        )}
+      </span>
+      <span className="flex items-center gap-2">
+        <input
+          type="text"
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+          aria-label={translate(
+            'auto.components.auto-evolve-center.retry.reasonLabel',
+            'Retry reason'
+          )}
+          className="h-7 min-w-0 flex-1 rounded border border-border bg-background px-2 text-xs text-foreground"
+        />
+        <Button
+          size="xs"
+          disabled={pending || !reason.trim()}
+          onClick={() =>
+            void model
+              .authorizeRetry(item.repo, taskKey, retry.attemptId, reason.trim())
+              .then((ok) => {
+                if (ok) {
+                  setConfirming(false)
+                  setReason('')
+                }
+              })
+          }
+        >
+          {translate(
+            'auto.components.auto-evolve-center.retry.confirm',
+            'Confirm retry'
+          )}
+        </Button>
+        <Button size="xs" variant="ghost" disabled={pending} onClick={() => setConfirming(false)}>
+          {translate('auto.components.auto-evolve-center.activity.cancel', 'Cancel')}
+        </Button>
+      </span>
+    </span>
+  )
+}
+
 /** Notifications stream: informational only — nothing here requires an answer. */
-export function NotificationStream({ items }: { items: AutoEvolveItem[] }): React.JSX.Element {
+export function NotificationStream({
+  model,
+  items
+}: {
+  model: AutoEvolveCenterModel
+  items: AutoEvolveItem[]
+}): React.JSX.Element {
   if (items.length === 0) {
     return (
       <p className="rounded-md border border-dashed border-border/70 px-4 py-6 text-center text-xs text-muted-foreground">
@@ -225,6 +335,7 @@ export function NotificationStream({ items }: { items: AutoEvolveItem[] }): Reac
                 {item.occupancy.reservation}
               </span>
             )}
+            <RetryApproval model={model} item={item} />
           </span>
         </li>
       ))}

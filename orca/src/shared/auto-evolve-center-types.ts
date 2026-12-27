@@ -97,6 +97,15 @@ export type AutoEvolveItem = AutoEvolveDeliveryFields & {
   budgetOk: boolean
   decision?: AutoEvolveDecision
   delivery?: AutoEvolveDelivery
+  /** Operator retry-approval state (#592); present only on items whose latest
+   *  scheduler attempt is a Failed/Cancelled terminal. `reason` names the
+   *  first blocking condition while `eligible` is false. */
+  retry?: {
+    attemptId: string
+    eligible: boolean
+    authorized: boolean
+    reason: string | null
+  }
 }
 
 export type AutoEvolveCandidateReason = {
@@ -626,6 +635,14 @@ export type AutoEvolveCenterRequest =
       attemptId: string
       taskKey?: string
       process: 'running' | 'exited' | 'unknown'
+      reason: string
+      confirmed: true
+    }
+  | {
+      action: 'authorize-retry'
+      repo: string
+      taskKey: string
+      attemptId: string
       reason: string
       confirmed: true
     }

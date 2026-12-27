@@ -3119,6 +3119,76 @@ class TickTests(LifecycleCase):
         self.assertEqual(report['reconciliation'][1]['decisionRequest'],
                          {'ok': True, 'state': 'NeedsDecision', 'duplicate': False})
 
+    def sweep_round(self):
+        args = SimpleNamespace(state_dir=str(self.state), metadata='fake',
+                               runtime_id='rt', status_timeout=30,
+                               worktree_limit=200, execute=True)
+        return tick.Round(args, self.transport, lambda: self.at,
+                          lambda: self.at / 1000, self.advance)
+
+    def failed_attempt_missing_evidence(self):
+        """A sent attempt settled Failed with no recorded retry proofs."""
+        self.authorize()
+        lifecycle = tick.ops.lifecycle
+        auth = self.store.authorization()
+        key = lifecycle.task_key(self.auth['repo'],
+                                 self.auth['providerIdentity'], 1)
+        self.store.reserve(
+            attempt_id='attempt-old', issue=1, task_key=key, pool_id='pool',
+            request={'repo': self.auth['repo'],
+                     'providerIdentity': self.auth['providerIdentity'],
+                     'runtimeId': 'rt', 'issue': 1, 'poolId': 'pool',
+                     'attemptId': 'attempt-old', 'authId': auth['authId']})
+        self.store.start('attempt-old')
+        self.store.record_launch('attempt-old', {
+            'status': 'started',
+            'worktree': {'id': 'repo-test::/old',
+                         'agentTerminalHandle': 'term-old'}})
+        self.store.settle('attempt-old', 'Running', evidence={
+            'delivery': lifecycle.DELIVERY_STARTED,
+            'identity': {'status': 'verified', 'poolId': 'pool'}})
+        self.store.settle('attempt-old', 'Failed', reason='development_failed')
+        return key
+
+    def test_retry_evidence_sweep_records_proofs_outside_candidate_path(self):
+        # Issue #592: a failed task is excluded from planning while
+        # allowAutoRetry is unset, so check_candidate's probe never runs for
+        # it — the execute tick's bounded sweep must gather the proofs that
+        # operator retry approval requires.
+        key = self.failed_attempt_missing_evidence()
+        self.assertEqual(self.store.retry_authorization(key)['reason'],
+                         'process_not_terminated')
+        self.is_running_agent = False
+        self.fake.worktrees['worktrees'] = [
+            {'id': 'repo-test::/old', 'isArchived': True}]
+        self.parallel_terminals = {'repo-test::/old': {
+            'worktreeId': 'repo-test::/old', 'handle': 'term-old'}}
+        self.sweep_round()._probe_retry_evidence_sweep()
+        verdict = self.store.retry_authorization(key)
+        self.assertEqual((verdict['eligible'], verdict['reason']), (True, None))
+
+    def test_retry_evidence_sweep_is_runtime_scoped_and_never_raises(self):
+        key = self.failed_attempt_missing_evidence()
+        # Another runtime's pending row is skipped even when its proofs are
+        # observable; a broken store read must not break the round either.
+        self.is_running_agent = False
+        self.fake.worktrees['worktrees'] = [
+            {'id': 'repo-test::/old', 'isArchived': True}]
+        args = SimpleNamespace(state_dir=str(self.state), metadata='fake',
+                               runtime_id='rt-other', status_timeout=30,
+                               worktree_limit=200, execute=True)
+        tick.Round(args, self.transport, lambda: self.at,
+                   lambda: self.at / 1000, self.advance
+                   )._probe_retry_evidence_sweep()
+        self.assertEqual(self.store.retry_authorization(key)['reason'],
+                         'process_not_terminated')
+        args.runtime_id = 'rt'
+        with patch.object(tick.scheduler.SchedulerStore, 'retry_evidence_pending',
+                          side_effect=OSError('db gone')):
+            tick.Round(args, self.transport, lambda: self.at,
+                       lambda: self.at / 1000, self.advance
+                       )._probe_retry_evidence_sweep()
+
 
 class MentoredTickTests(TickTests):
     """Issue #526: an explicit mentored grant drives the paired launch lifecycle."""

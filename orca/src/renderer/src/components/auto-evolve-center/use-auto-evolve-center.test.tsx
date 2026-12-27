@@ -363,6 +363,33 @@ describe('useAutoEvolveCenter', () => {
     })
   })
 
+  it('sends the authorize-retry payload bound to the displayed attempt', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    let ok = false
+    await act(async () => {
+      ok = await result.current.authorizeRetry(
+        'id:repo-1',
+        'task-9',
+        'attempt-7',
+        'reviewed the failure'
+      )
+    })
+    expect(ok).toBe(true)
+    expect(mocks.request).toHaveBeenCalledWith({
+      action: 'authorize-retry',
+      repo: 'id:repo-1',
+      taskKey: 'task-9',
+      attemptId: 'attempt-7',
+      reason: 'reviewed the failure',
+      confirmed: true
+    })
+  })
+
   it('sends pause and revoke payloads', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
     await act(async () => {

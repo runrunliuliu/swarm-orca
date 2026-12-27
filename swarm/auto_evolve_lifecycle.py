@@ -30,6 +30,10 @@ STATES = (
     'Cancelled', 'Failed', 'ReadyForReview', 'Accepted', 'Rejected',
 )
 TERMINAL_STATES = frozenset({'ManualTakeover', 'Cancelled', 'Failed', 'Accepted', 'Rejected'})
+# Terminal states an operator may approve one retry for (issue #592).
+# ManualTakeover hands the task to a human and Accepted/Rejected are review
+# outcomes, so neither is retry-authorizable.
+RETRY_AUTHORIZABLE_STATES = frozenset({'Failed', 'Cancelled'})
 ENTRY_STATES = frozenset({'Candidate', 'Eligible'})
 
 # Exactly the edges of development-plan.md M2. Unconfirmed has no direct
@@ -59,7 +63,7 @@ EDGES = {
 
 EVENT_KINDS = frozenset({
     'attempt-opened', 'transition', 'delivery', 'identity', 'worktree', 'snapshot',
-    'evidence', 'intervention', 'intervention-summary',
+    'evidence', 'intervention', 'intervention-summary', 'retry-authorized',
 })
 
 LAUNCH_MODES = frozenset({'single', 'mentored'})
@@ -445,6 +449,19 @@ def _latest_terminal(events):
     return last
 
 
+def _latest_attempt_id(events):
+    """The attemptId owning the newest attempt-bearing event, or None."""
+    found = None
+    for event in events:
+        attempt_id = event.get('attemptId')
+        if not attempt_id:
+            continue
+        seq = event.get('seq') or 0
+        if found is None or seq >= found[0]:
+            found = (seq, attempt_id)
+    return found[1] if found else None
+
+
 def _normalize_archive_dir(value):
     if value is None:
         return None
@@ -469,7 +486,28 @@ def reserve(root, ref, task, attempt, *, at=None, archive_dir=None):
             previous = _latest_terminal(events)
             if previous is not None and (previous.get('occupancy') or {}).get(
                     'allowAutoRetry') is not True:
-                raise LifecycleError('retry_not_allowed', previous.get('attemptId'))
+                # Operator-approved retry (issue #592): the scheduler row is
+                # the authority, bound to this exact predecessor attempt and
+                # limited to the states ``authorize_retry`` can flip. A
+                # ledger 'retry-authorized' event is audit only — it must
+                # never open admission without the scheduler flip, or a
+                # ledger-only write could authorize an independent reserve
+                # after a scheduler refusal. Newer scheduler rows for the
+                # same task are expected here: the paired reserve creates
+                # them before this ledger row opens.
+                scheduler_row = _legacy_scheduler_attempt(
+                    root, previous.get('attemptId'))
+                ledger_authorized = any(
+                    event.get('kind') == 'retry-authorized'
+                    and event.get('attemptId') == previous.get('attemptId')
+                    for event in events)
+                if not (isinstance(scheduler_row, dict)
+                        and scheduler_row.get('taskKey') == ref['taskKey']
+                        and scheduler_row.get('state') in RETRY_AUTHORIZABLE_STATES
+                        and scheduler_row.get('allowAutoRetry') is True
+                        and ledger_authorized):
+                    raise LifecycleError('retry_not_allowed',
+                                         previous.get('attemptId'))
         claim = acquire_claim(task_dir, ref['attemptId'], at)
         if claim['acquired']:
             launch = normalize_launch_metadata(
@@ -607,6 +645,52 @@ def transition(root, ref, to, *, reason=None, detail=None, evidence=None, at=Non
 
 def starting(root, ref, *, at=None):
     return transition(root, ref, 'Starting', reason='intent_recorded', at=at)
+
+
+def authorize_retry(root, ref, *, reason, actor='operator', at=None):
+    """Append the audit event for an operator-approved single retry (#592).
+
+    The event is audit only: ``reserve`` honors retry permission through the
+    scheduler row, never through this record, so a ledger write can neither
+    open admission by itself nor block a scheduler-authorized retry. The
+    authorization binds the latest terminal attempt and only ``Failed`` /
+    ``Cancelled`` states are authorizable; repeating the call is a duplicate.
+    """
+    at = _at(at)
+    require(isinstance(reason, str) and reason.strip(), 'retry_reason_required')
+    require(isinstance(actor, str) and actor.strip(), 'retry_actor_required')
+    task_dir = _existing_task_dir(root, ref['taskKey'])
+    with _lock(task_dir):
+        events = _events(task_dir)
+        previous = _latest_terminal(events)
+        require(previous is not None
+                and previous.get('attemptId') == ref['attemptId'],
+                'retry_not_latest', ref['attemptId'])
+        state = _attempt_state(events, ref['attemptId'])
+        require(state in RETRY_AUTHORIZABLE_STATES,
+                'retry_state_not_allowed', state)
+        # Strict matching (issue #592): the approved attempt must still be
+        # the ledger's latest attempt and no other attempt may hold the
+        # issue claim. A newer active attempt makes this approval stale even
+        # when the scheduler row has not caught up yet.
+        require(_latest_attempt_id(events) == ref['attemptId'],
+                'retry_not_latest', ref['attemptId'])
+        claim_path = Path(task_dir) / 'claim.json'
+        if claim_path.exists():
+            raise LifecycleError('claim_held',
+                                 _read(claim_path).get('attemptId'))
+        if (previous.get('occupancy') or {}).get('allowAutoRetry') is True:
+            return {'authorized': False, 'duplicate': True,
+                    'reason': 'already_allowed', 'state': state}
+        if any(event.get('kind') == 'retry-authorized'
+               and event.get('attemptId') == ref['attemptId'] for event in events):
+            return {'authorized': False, 'duplicate': True,
+                    'reason': 'already_recorded', 'state': state}
+        event = _append_event(task_dir, 'retry-authorized', {
+            'attemptId': ref['attemptId'], 'at': at, 'state': state,
+            'reason': reason.strip(), 'actor': actor.strip()})
+        return {'authorized': True, 'duplicate': False, 'state': state,
+                'event': event}
 
 
 def normalize_identity(outcome):
@@ -1066,7 +1150,7 @@ def _fold(task_dir, events, attempt_id):
         'workerAgent': None, 'mentorAgent': None,
         'mentorCandidateId': None, 'mentorProfile': None, 'mentorModelId': None,
         'delivery': None, 'identity': None, 'worktree': None, 'timeline': {},
-        'occupancy': None,
+        'occupancy': None, 'retryAuthorized': None,
         'failure': None, 'transitions': [],
         'quota': {'opening': None, 'closing': None},
         'evidence': {'change': None, 'verification': [], 'review': None, 'merge': None},
@@ -1147,6 +1231,10 @@ def _fold(task_dir, events, attempt_id):
             record['interventionSummary'] = {'count': event.get('count'),
                                              'source': event.get('source'),
                                              'at': event.get('at')}
+        elif kind == 'retry-authorized':
+            record['retryAuthorized'] = {'at': event.get('at'),
+                                         'reason': event.get('reason'),
+                                         'actor': event.get('actor')}
     record.update(normalize_launch_metadata(
         record, authorization=record.get('authorization'),
         recommendation=record.get('recommendation'),
@@ -1453,8 +1541,8 @@ def _legacy_scheduler_attempt(state_dir, attempt_id):
         if 'attempts' not in tables:
             return None
         row = connection.execute(
-            'SELECT state, allow_auto_retry, ever_started, termination, worktree '
-            'FROM attempts WHERE attempt_id = ?', (attempt_id,)).fetchone()
+            'SELECT task_key, state, allow_auto_retry, ever_started, termination, '
+            'worktree FROM attempts WHERE attempt_id = ?', (attempt_id,)).fetchone()
     except sqlite3.Error:
         return None
     finally:
@@ -1462,12 +1550,12 @@ def _legacy_scheduler_attempt(state_dir, attempt_id):
     if row is None:
         return None
     worktree = None
-    if row[4]:
+    if row[5]:
         try:
-            worktree = json.loads(row[4])
+            worktree = json.loads(row[5])
         except ValueError:
             worktree = None
-    return {'state': row[0],
-            'allowAutoRetry': (None if row[1] is None else bool(row[1])),
-            'everStarted': bool(row[2]), 'termination': row[3],
+    return {'taskKey': row[0], 'state': row[1],
+            'allowAutoRetry': (None if row[2] is None else bool(row[2])),
+            'everStarted': bool(row[3]), 'termination': row[4],
             'worktree': worktree if isinstance(worktree, dict) else None}

@@ -226,6 +226,49 @@ def takeover(state_dir, attempt_id, *, process, reason, detail=None,
                     scheduler_result=scheduler_result, process=process)
 
 
+# ------------------------------------------------------------- retry approval
+
+
+def authorize_retry(state_dir, task_key, *, attempt_id, reason, actor='operator',
+                    at=None):
+    """Approve one new generation for a terminal Failed/Cancelled attempt.
+
+    Order is precheck → ledger audit → scheduler flip, and the ledger task
+    must exist: a missing ledger fails closed before either store is
+    written. The scheduler row is the admission authority and its
+    ``allow_auto_retry`` flip commits *last*: a ledger failure therefore
+    leaves admission closed, and a scheduler refusal after the ledger event
+    leaves only an audit record that ``reserve`` never honors on its own —
+    ``reserve`` now demands both the flipped scheduler row and the matching
+    ledger ``retry-authorized`` event. Both sides are idempotent, so
+    re-running after a partial write completes it.
+    """
+    task_key = _text(task_key, 'task_key_required')
+    attempt_id = _text(attempt_id, 'retry_attempt_required')
+    reason = _text(reason, 'retry_reason_required')
+    actor = _text(actor, 'retry_actor_required')
+    at = _resolve_at(at)
+    root = state_root(state_dir)
+    store = _store(root, required=True, at=at)
+    verdict = store.retry_authorization(task_key, attempt_id=attempt_id)
+    # ``authorized`` alone is not enough: a stale attemptId or a later
+    # evidence gap still carries a refusal reason that must surface.
+    require(verdict['eligible']
+            or (verdict['authorized'] and verdict['reason'] is None),
+            verdict['reason'] or 'retry_not_allowed', verdict['attemptId'])
+    ctx = {'store': store, 'taskKey': task_key, 'scheduler': None,
+           'ledgerKey': task_key, 'ledger': None}
+    try:
+        ledger_result = lifecycle.authorize_retry(
+            root, _ref(task_key, attempt_id), reason=reason, actor=actor, at=at)
+    except lifecycle.LifecycleError as error:
+        raise OpsError(error.code, error.detail) from error
+    scheduler_result = store.authorize_retry(
+        task_key, attempt_id=attempt_id, reason=reason, actor=actor, at=at)
+    return _outcome(attempt_id, ctx, ledger=ledger_result,
+                    scheduler_result=scheduler_result)
+
+
 # ------------------------------------------------------------------- cancel
 
 
