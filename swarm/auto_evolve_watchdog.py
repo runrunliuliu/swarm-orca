@@ -805,23 +805,27 @@ def _ingest_tick(connection, wd, seq, domain, repo, attempt_id, at, payload,
         launchable = payload.get('launchable')
         slots = payload.get('slots') or {}
         available = slots.get('available')
+        row = connection.execute(
+            'SELECT since_at FROM queue_watch WHERE domain = ?',
+            (domain,)).fetchone()
+        since = row['since_at'] if row is not None else None
         if type(launchable) is int and type(available) is int:
-            row = connection.execute(
-                'SELECT since_at FROM queue_watch WHERE domain = ?',
-                (domain,)).fetchone()
-            since = row['since_at'] if row is not None else None
             eligible = launchable > 0 and available > 0
             if eligible and since is None:
                 since = at
             elif not eligible:
                 since = None
-            connection.execute(
-                '''INSERT INTO queue_watch(domain, since_at, updated_at)
-                   VALUES (?, ?, ?)
-                   ON CONFLICT(domain) DO UPDATE SET
-                       since_at = excluded.since_at,
-                       updated_at = excluded.updated_at''',
-                (domain, since, at))
+        else:
+            # Missing launchable/slots fields are unknown, not eligible:
+            # stale eligibility must not keep accruing stall time.
+            since = None
+        connection.execute(
+            '''INSERT INTO queue_watch(domain, since_at, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(domain) DO UPDATE SET
+                   since_at = excluded.since_at,
+                   updated_at = excluded.updated_at''',
+            (domain, since, at))
 
 
 def _ingest_launch_receipt(connection, wd, seq, domain, row, detail, at,
@@ -887,16 +891,36 @@ def _latest_obs_seq(connection, domain):
 
 def _detect_queue(connection, wd, domain, at, hits):
     row = connection.execute(
-        'SELECT since_at FROM queue_watch WHERE domain = ?', (domain,)).fetchone()
+        'SELECT since_at, updated_at FROM queue_watch WHERE domain = ?',
+        (domain,)).fetchone()
     if row is None or row['since_at'] is None:
         return
-    if at - row['since_at'] >= wd.config['queueStallMs']:
+    since, updated = row['since_at'], row['updated_at']
+    if type(since) is not int or type(updated) is not int:
+        return
+    # Only *observed* eligible time counts: updated_at freezes at the last
+    # execute round, so silence cannot grow the streak. The observation must
+    # also still be fresh — inside the heartbeat-loss horizon for this
+    # domain (or one stall window when no period is configured) — so a dead
+    # or paused scheduler surfaces as heartbeat_loss, never as a stale
+    # queue_no_progress.
+    observed_ms = updated - since
+    heartbeat = connection.execute(
+        'SELECT last_period_ms FROM heartbeat WHERE domain = ?',
+        (domain,)).fetchone()
+    period = heartbeat['last_period_ms'] if heartbeat is not None else None
+    fresh_ms = (wd.config['heartbeatPeriods'] * period
+                + wd.config['heartbeatGraceMs']
+                if type(period) is int and period > 0
+                else wd.config['queueStallMs'])
+    if observed_ms >= wd.config['queueStallMs'] \
+            and 0 <= at - updated <= fresh_ms:
         seq = _latest_obs_seq(connection, domain)
         hits.append(_hit(
             'queue_no_progress', domain, None, 'queue', 'no_progress',
             domain, at, seq,
-            {'sinceAt': row['since_at'],
-             'elapsedMs': at - row['since_at']},
+            {'sinceAt': since, 'observedMs': observed_ms,
+             'freshMs': fresh_ms, 'elapsedMs': at - since},
             [seq] if seq is not None else []))
 
 
@@ -1386,6 +1410,10 @@ Answer with exactly one JSON object and nothing else:
  "baseline": "{baseline_digest}"}}
 
 Rules:
+- classification must be one of the covered events' signal, stage or
+  normalized reason values, or exactly "mixed", "unknown" or
+  "insufficient_evidence". Any other label contradicts the detector facts
+  and fails validation.
 - evidenceRefs may only cite ids listed in the pack's evidence index, and
   only ids that belong to the covered events' core evidence (each event's
   "evidenceIds"). Citing unrelated valid ids is a validation failure.
@@ -1477,6 +1505,19 @@ def validate_diagnosis(report, pack):
     if not isinstance(report['classification'], str) \
             or not report['classification'].strip():
         return False, 'classification_empty'
+    # The classification must stay inside what the detector actually
+    # observed: a covered event's signal, stage or normalized reason, or an
+    # explicit honesty label. Any other label asserts a fault class the
+    # detector facts contradict.
+    classification = report['classification'].strip()
+    observed = {'mixed', 'unknown', 'insufficient_evidence'}
+    for event in pack.get('events') or []:
+        for value in (event.get('signal'), event.get('stage'),
+                      event.get('reason')):
+            if isinstance(value, str) and value:
+                observed.add(value)
+    if classification not in observed:
+        return False, 'classification_unbound:' + classification
     if not isinstance(report['impact'], str) or not report['impact'].strip():
         return False, 'impact_empty'
     refs = report['evidenceRefs']
@@ -1544,19 +1585,17 @@ def validate_diagnosis(report, pack):
     return True, 'structural_pass'
 
 
-def _reserve_analysis(connection, pending, config, at):
-    """Reserve one analysis slot atomically; (id, None) or (None, reason).
+def _reclaim_stale_analyses(connection, config, at):
+    """Fail ``analyzing`` rows older than two timeouts and re-pend their events.
 
-    Runs entirely inside the caller's write transaction: interrupted
-    ``analyzing`` rows older than two timeouts are failed and their events
-    returned to ``pending_analysis``; the claimed event set is re-read and
-    must still match ``pending`` exactly, so a stale claimant (e.g. a second
-    scanner whose pending list predates another finisher) is refused rather
-    than double-analyzed.
+    Runs inside the caller's write transaction. Must run on every scan —
+    including scans whose pending set is empty — because a crashed analysis
+    parks its events in ``analyzing`` and only this reclaim returns them to
+    ``pending_analysis``.
     """
     stale_before = at - 2 * config['analysisTimeoutSeconds'] * 1000
     stale = connection.execute(
-        "SELECT analysis_id, event_keys FROM analyses "
+        "SELECT analysis_id FROM analyses "
         "WHERE status = 'analyzing' AND started_at < ?",
         (stale_before,)).fetchall()
     for row in stale:
@@ -1569,6 +1608,19 @@ def _reserve_analysis(connection, pending, config, at):
             "analysis_id = NULL, updated_at = ? "
             "WHERE analysis_id = ? AND state = 'analyzing'",
             (at, row['analysis_id']))
+
+
+def _reserve_analysis(connection, pending, config, at):
+    """Reserve one analysis slot atomically; (id, None) or (None, reason).
+
+    Runs entirely inside the caller's write transaction: interrupted
+    ``analyzing`` rows older than two timeouts are failed and their events
+    returned to ``pending_analysis``; the claimed event set is re-read and
+    must still match ``pending`` exactly, so a stale claimant (e.g. a second
+    scanner whose pending list predates another finisher) is refused rather
+    than double-analyzed.
+    """
+    _reclaim_stale_analyses(connection, config, at)
     event_keys = [row['event_key'] for row in pending]
     ran = connection.execute(
         'SELECT COUNT(*) FROM analyses WHERE ran = 1 AND created_at >= ?',
@@ -1830,6 +1882,45 @@ def _consume(wd, rows, busy_lines, snapshot, at, ledger_states, runner,
     return hits, outcomes
 
 
+def _writer_lock_error(scheduler_dir):
+    """Validate the scheduler ``writer.lock`` lease file without touching it.
+
+    ``SchedulerStore.tick`` opens ``writer.lock`` with
+    ``O_RDWR | O_CREAT | O_NOFOLLOW``; a symlink, a non-regular file or an
+    unopenable path makes every tick fail before it can record anything.
+    The watchdog never takes the lock — it only checks the path is one the
+    scheduler can actually open. ``None`` means absent-or-valid.
+    """
+    path = Path(scheduler_dir) / 'writer.lock'
+    try:
+        if path.is_symlink():
+            return 'writer_lock_symlink'
+        if not path.exists():
+            return None
+        if not path.is_file():
+            return 'writer_lock_not_regular'
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError as error:
+        return 'writer_lock_unopenable:' + type(error).__name__
+    os.close(fd)
+    return None
+
+
+def _storage_manual(wd, domain, reason, detail, at, report):
+    """Record a storage anomaly as an explicit manual-handoff fault event."""
+    with wd._transaction(write=True) as connection:
+        _upsert_fault_event(connection, wd, _hit(
+            'watchdog', domain, None, 'storage', reason, domain, at, None,
+            detail, []), at)
+        connection.execute(
+            "UPDATE fault_events SET state = 'manual', updated_at = ? "
+            "WHERE signal = 'watchdog' AND domain = ? "
+            "AND state = 'pending_analysis'",
+            (at, domain))
+    report['manual'].append({'signal': 'watchdog', 'reason': reason})
+    report['ok'] = False
+
+
 def _pending_events(wd):
     with wd._transaction() as connection:
         return [dict(row) for row in connection.execute(
@@ -1837,7 +1928,13 @@ def _pending_events(wd):
             'ORDER BY first_seen_at, event_key')]
 
 
-def _analyze_pending(wd, pending, snapshot, config, at, diagnose, runner):
+def _analyze_pending(wd, snapshot, config, at, diagnose, runner):
+    # Reclaim interrupted claims before reading the pending set: a crashed
+    # analysis leaves its events in 'analyzing', so an empty pending list
+    # can still hide work that only this pass returns to 'pending_analysis'.
+    with wd._transaction(write=True) as connection:
+        _reclaim_stale_analyses(connection, config, at)
+    pending = _pending_events(wd)
     if not pending:
         return []
     diagnosis_ready = _diagnosis_ready(config, diagnose)
@@ -1897,20 +1994,12 @@ def scan(state_dir, *, config=None, diagnose=False, clock=None, now=None,
         # A busy log that cannot be read is a storage anomaly: explicit
         # manual handoff, never silently swallowed.
         busy_error = type(error).__name__
+    lock_error = _writer_lock_error(scheduler_dir)
 
     if store_error is not None:
         # 写锁失效/共享存储异常：明确转人工，只写自己的 watchdog 目录。
-        with wd._transaction(write=True) as connection:
-            _upsert_fault_event(connection, wd, _hit(
-                'watchdog', domain_default, None, 'storage', store_error,
-                domain_default, at, None, {'error': store_error}, []), at)
-            connection.execute(
-                "UPDATE fault_events SET state = 'manual', updated_at = ? "
-                "WHERE signal = 'watchdog' AND domain = ? "
-                "AND state = 'pending_analysis'",
-                (at, domain_default))
-        report['manual'].append({'signal': 'watchdog', 'reason': store_error})
-        report['ok'] = False
+        _storage_manual(wd, domain_default, store_error,
+                        {'error': store_error}, at, report)
         return report
 
     ledger_states = {}
@@ -1929,22 +2018,14 @@ def scan(state_dir, *, config=None, diagnose=False, clock=None, now=None,
     report['hitCount'] = len(hits)
 
     if busy_error is not None:
-        with wd._transaction(write=True) as connection:
-            _upsert_fault_event(connection, wd, _hit(
-                'watchdog', domain_default, None, 'storage',
-                'busy_log_unreadable:' + busy_error, domain_default, at,
-                None, {'error': busy_error}, []), at)
-            connection.execute(
-                "UPDATE fault_events SET state = 'manual', updated_at = ? "
-                "WHERE signal = 'watchdog' AND domain = ? "
-                "AND state = 'pending_analysis'",
-                (at, domain_default))
-        report['manual'].append({'signal': 'watchdog',
-                                 'reason': 'busy_log_unreadable'})
-        report['ok'] = False
+        _storage_manual(wd, domain_default,
+                        'busy_log_unreadable:' + busy_error,
+                        {'error': busy_error}, at, report)
+    if lock_error is not None:
+        _storage_manual(wd, domain_default, lock_error,
+                        {'error': lock_error}, at, report)
 
-    pending = _pending_events(wd)
-    report['analyses'] = _analyze_pending(wd, pending, snapshot, config, at,
+    report['analyses'] = _analyze_pending(wd, snapshot, config, at,
                                           diagnose, runner)
     report['pending'] = len(_pending_events(wd))
     report['faultEvents'] = wd.report(at=at)['faultEvents']
@@ -2008,8 +2089,7 @@ def replay(events_path, state_dir, *, config=None, now=None, clock=None,
                               ledger_states, runner, False,
                               busy_cursor=('busy:' + domain_default,
                                            len(busy_lines)))
-    analyses = _analyze_pending(wd, _pending_events(wd), snapshot, config,
-                                at, False, runner)
+    analyses = _analyze_pending(wd, snapshot, config, at, False, runner)
     report = wd.report(at=at)
     report['replay'] = {'events': len(rows), 'busyLines': len(busy_lines),
                         'hitOutcomes': outcomes, 'now': at,

@@ -193,12 +193,19 @@ class ReplayCase(unittest.TestCase):
     # ------------------------------------------------------ queue_no_progress
 
     def test_queue_no_progress_fires_after_window(self):
-        rows = [meta(), tick(1, T0, launchable=1, available=1,
-                             reason='all_candidates_blocked')]
+        # Eligible observations must span the whole stall window *and* be
+        # fresh at scan time — one tick plus silence proves nothing.
+        rows = [meta(),
+                tick(1, T0, launchable=1, available=1,
+                     reason='all_candidates_blocked'),
+                tick(2, T0 + 8 * 60_000, launchable=1, available=1,
+                     reason='all_candidates_blocked'),
+                tick(3, T0 + 16 * 60_000, launchable=1, available=1,
+                     reason='all_candidates_blocked')]
         self.write_events(rows)
-        early = self.replay(T0 + 60_000)
+        early = self.replay(T0 + 9 * 60_000)
         self.assertNotIn('queue_no_progress', self.events_of(early))
-        late = self.replay(T0 + 16 * 60_000)
+        late = self.replay(T0 + 17 * 60_000)
         event = self.events_of(late)['queue_no_progress']
         self.assertEqual(event['state'], 'clues_only')
 
@@ -224,6 +231,42 @@ class ReplayCase(unittest.TestCase):
         self.assertNotIn('queue_no_progress', self.events_of(report))
         self.assertEqual(self.events_of(report)['heartbeat_loss']['state'],
                          'clues_only')
+
+    def test_queue_stale_eligibility_stops_counting(self):
+        # Eligible rounds, then rounds whose payloads lack
+        # launchable/slots entirely (unknown, not eligible — the streak is
+        # broken), then a resumed streak that spans the stall window but
+        # goes silent afterwards. Observed eligible time is
+        # updated_at - since_at: it cannot grow during silence, and the
+        # last observation must stay inside the heartbeat horizon.
+        bare = []
+        for seq, offset in ((3, 2 * PERIOD), (4, 3 * PERIOD)):
+            item = tick(seq, T0 + offset)
+            del item['detail']['launchable']
+            del item['detail']['slots']
+            bare.append(item)
+        rows = [meta(),
+                tick(1, T0, launchable=1, available=1),
+                tick(2, T0 + PERIOD, launchable=1, available=1),
+                *bare,
+                tick(5, T0 + 10 * 60_000, launchable=1, available=1),
+                tick(6, T0 + 11 * 60_000, launchable=1, available=1),
+                tick(7, T0 + 12 * 60_000, launchable=1, available=1),
+                tick(8, T0 + 25 * 60_000, launchable=1, available=1)]
+        self.write_events(rows)
+        # T0+20min: the resumed streak's last observation is still in the
+        # future relative to this scan — nothing fires early.
+        early = self.replay(T0 + 20 * 60_000)
+        self.assertNotIn('queue_no_progress', self.events_of(early))
+        # T0+30min: observed span is 15min but the last eligible observation
+        # is 5min old — past the 4min heartbeat horizon. Silence surfaces
+        # as heartbeat_loss, never as a stale queue fault.
+        stale = self.replay(T0 + 30 * 60_000)
+        self.assertNotIn('queue_no_progress', self.events_of(stale))
+        self.assertIn('heartbeat_loss', self.events_of(stale))
+        # Scanning while the observation is fresh fires the real fault.
+        fresh = self.replay(T0 + 25 * 60_000 + 30_000)
+        self.assertIn('queue_no_progress', self.events_of(fresh))
 
     # ------------------------------------------------------- startup_anomaly
 
@@ -365,9 +408,27 @@ class ReplayCase(unittest.TestCase):
                 tick(2, T0 + PERIOD, checks=[check('tk-a', 556)]),
                 tick(3, T0 + 2 * PERIOD, checks=[check('tk-a', 556)]),
                 tick(4, T0 + 3 * PERIOD, launchable=1, available=1,
+                     reason='all_candidates_blocked'),
+                # Eligible observations must span the 15min stall window;
+                # the last one stays fresh for the first replay below.
+                tick(5, T0 + 10 * 60_000, launchable=1, available=1,
+                     reason='all_candidates_blocked'),
+                tick(6, T0 + 16 * 60_000, launchable=1, available=1,
                      reason='all_candidates_blocked')]
         self.write_events(rows)
-        report = self.replay(T0 + 20 * 60_000)
+        report = self.replay(T0 + 17 * 60_000)
+        observed = sorted(
+            (e['signal'], e['object']) for e in report['faultEvents'])
+        # Scheduler alive (fresh heartbeat) + 16min observed eligibility:
+        # queue_no_progress and repeated_blocking, no heartbeat_loss.
+        self.assertEqual(observed, [
+            ('queue_no_progress', 'dom'),
+            ('repeated_blocking', 'tk-a'),
+        ])
+        self.assertEqual(report['replay']['hitOutcomes'].get('created'), 2)
+        # Once the scheduler goes silent past the heartbeat horizon the
+        # same store reports heartbeat_loss; the queue event persists.
+        report = self.replay(T0 + 21 * 60_000)
         observed = sorted(
             (e['signal'], e['object']) for e in report['faultEvents'])
         self.assertEqual(observed, [
@@ -375,7 +436,6 @@ class ReplayCase(unittest.TestCase):
             ('queue_no_progress', 'dom'),
             ('repeated_blocking', 'tk-a'),
         ])
-        self.assertEqual(report['replay']['hitOutcomes'].get('created'), 3)
         # Every event degraded to clues_only with deterministic clues; no
         # analysis ran (ran=0) so there is no model cost to report.
         for analysis in report['analyses']:
@@ -609,13 +669,75 @@ class SchedulerShapedCase(unittest.TestCase):
             sorted(events['startup_anomaly']['detail']['failedAttempts']),
             ['att-0', 'att-1', 'att-2'])
 
+    def test_scan_reclaims_interrupted_analysis_with_empty_pending(self):
+        # A real scan produces a fault event; then a crashed analysis parks
+        # it in 'analyzing' under a stale claim. With zero pending events a
+        # later scan must still reclaim the interrupted analysis — the old
+        # empty-pending early return left it stuck forever.
+        for i in range(3):
+            self.tick_event(T0 + i * PERIOD,
+                            [{'issue': 556, 'taskKey': 'tk-a',
+                              'category': 'local',
+                              'reason': 'intent_exists', 'poolId': None}])
+        first = watchdog.scan(str(self.root), now=T0 + 3 * PERIOD)
+        key = next(e['event_key'] for e in first['faultEvents']
+                   if e['signal'] == 'repeated_blocking')
+        wd = watchdog.WatchdogStore(self.root)
+        started = T0  # far older than two analysis timeouts at scan time
+        with wd._transaction(write=True) as connection:
+            connection.execute(
+                "UPDATE fault_events SET state = 'analyzing', "
+                "analysis_id = 'ana-stale' WHERE event_key = ?", (key,))
+            connection.execute(
+                '''INSERT INTO analyses(
+                       analysis_id, event_keys, status, agent, model,
+                       started_at, ran, created_at)
+                   VALUES ('ana-stale', ?, 'analyzing', 'codex', 'm', ?, 1, ?)''',
+                (watchdog._json([key]), started, started))
+        # The pending set is genuinely empty: the only event is 'analyzing'.
+        with wd._transaction() as connection:
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM fault_events "
+                "WHERE state = 'pending_analysis'").fetchone()[0], 0)
+        second = watchdog.scan(str(self.root), now=T0 + 30 * 60_000)
+        self.assertTrue(second['ok'])
+        stored = wd.report(at=T0 + 30 * 60_000)
+        stale = next(a for a in stored['analyses']
+                     if a['analysis_id'] == 'ana-stale')
+        self.assertEqual(stale['status'], 'failed')
+        self.assertEqual(stale['reason'], 'interrupted')
+        event = next(e for e in stored['faultEvents']
+                     if e['event_key'] == key)
+        # Reclaimed then degraded to clues_only — never stuck 'analyzing'.
+        self.assertEqual(event['state'], 'clues_only')
+
+    def test_invalid_writer_lock_is_manual_handoff(self):
+        # scheduler.tick opens writer.lock O_RDWR|O_NOFOLLOW: a symlink makes
+        # every tick fail before it can record anything. The watchdog must
+        # surface that as an explicit manual fault, not stay silent.
+        lock = self.root / 'scheduler' / 'writer.lock'
+        if lock.is_symlink() or lock.exists():
+            lock.unlink()
+        lock.symlink_to(self.root / 'missing-target')
+        report = watchdog.scan(str(self.root), now=T0)
+        self.assertFalse(report['ok'])
+        self.assertTrue(any(str(m['reason']).startswith('writer_lock')
+                            for m in report['manual']))
+        stored = watchdog.WatchdogStore(self.root).report(at=T0)
+        event = next(e for e in stored['faultEvents']
+                     if e['signal'] == 'watchdog')
+        self.assertEqual(event['state'], 'manual')
+        self.assertEqual(event['reason'], 'writer_lock_symlink')
+
 
 # -------------------------------------------------------- diagnosis
 
 def _valid_report(pack):
     core = pack['coreEvidenceIds'][0] if pack['coreEvidenceIds'] else None
     return {
-        'classification': 'persisted-intent-block',
+        # Classification must stay inside the detector-observed facts:
+        # a covered event's signal, stage or normalized reason.
+        'classification': pack['events'][0]['signal'],
         'impact': 'scheduler domain dom cannot launch issue 556',
         'evidenceRefs': [{'id': core, 'note': 'blocked check observation'}],
         'counterEvidence': [],
@@ -690,6 +812,20 @@ class DiagnosisCase(unittest.TestCase):
         ok, reason = watchdog.validate_diagnosis(bad, pack)
         self.assertFalse(ok)
         self.assertTrue('object' in reason)
+
+    def test_validate_diagnosis_rejects_contrary_classification(self):
+        pending, pack = self._pending_and_pack()
+        good = _valid_report(pack)
+        # A label the detector never observed asserts a contrary fault class.
+        bad = dict(good, classification='scheduler_defect')
+        ok, reason = watchdog.validate_diagnosis(bad, pack)
+        self.assertFalse(ok)
+        self.assertTrue(reason.startswith('classification_unbound'))
+        # Explicit honesty labels remain valid.
+        for label in ('mixed', 'unknown', 'insufficient_evidence'):
+            ok, reason = watchdog.validate_diagnosis(
+                dict(good, classification=label), pack)
+            self.assertTrue(ok, (label, reason))
 
     def _runner(self, report):
         def run(argv, input=None, text=None, cwd=None, capture_output=None,
