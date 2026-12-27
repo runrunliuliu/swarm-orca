@@ -96,6 +96,22 @@ class TerminalSupervisor:
         log = AppendLog(slot_dir / controller_module.INTENTS)
         return log.append({"intent": "release", "schemaVersion": 1})
 
+    def request_respawn(self, slot_id, *, member_id, generation):
+        """Tell the controller one member's captured generation may be released and respawned."""
+        slot_dir = self.state_dir / "slots" / slot_id
+        log = AppendLog(slot_dir / controller_module.INTENTS)
+        return log.append({"intent": "generation_release_and_respawn",
+                           "memberId": member_id, "generation": generation,
+                           "schemaVersion": 1})
+
+    def request_freeze(self, slot_id, *, member_id, generation, reason):
+        """Freeze one member's rotation: its settled Dispatch is never respawned."""
+        slot_dir = self.state_dir / "slots" / slot_id
+        log = AppendLog(slot_dir / controller_module.INTENTS)
+        return log.append({"intent": "generation_freeze", "memberId": member_id,
+                           "generation": generation, "reason": reason,
+                           "schemaVersion": 1})
+
     def reclaim(self, slot_id, *, terminal=None):
         """Close the controller terminal and require positive exit evidence."""
         handle = terminal or self._terminals.get(slot_id)

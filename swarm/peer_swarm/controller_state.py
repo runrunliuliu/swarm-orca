@@ -89,7 +89,10 @@ def fold(records):
     facts = {"runId": None, "generation": None, "members": {}, "cutoff": {},
              "cutoffReasons": {}, "completed": {}, "messages": {}, "deliveries": {},
              "termination": None,
-             "usage": {}, "released": {}, "unknown": [], "failed": [], "phase": "prepared",
+             "usage": {}, "released": {}, "releasedDispatch": {}, "releaseStamps": {},
+             "generations": {}, "dispatchIndex": {}, "awaitingCapture": {},
+             "frozenMembers": {},
+             "unknown": [], "failed": [], "phase": "prepared",
              "retired": False, "board": {}, "gaps": []}
     for record in records:
         event = record.get("event")
@@ -112,11 +115,22 @@ def fold(records):
             # reservation because release cannot be proven.
             facts["phase"] = "owner_unavailable"
         elif event == "worker_started" and member:
+            generation = details.get("generation") or 1
+            facts["generations"][member] = generation
             facts["members"][member] = {
                 "dispatchId": details.get("dispatchId"), "taskId": details.get("taskId"),
                 "state": "started", "startedAt": record.get("observedAt"),
-                "launch": details.get("launch"),
+                "launch": details.get("launch"), "generation": generation,
             }
+            dispatch_id = details.get("dispatchId")
+            if dispatch_id:
+                # dispatchId -> (memberId, generation): the index a late replayed worker_done
+                # is checked against before it may count as the live generation's completion.
+                facts["dispatchIndex"][dispatch_id] = {"memberId": member,
+                                                       "generation": generation}
+            awaiting = facts["awaitingCapture"].get(member)
+            if awaiting and awaiting.get("generation") != generation:
+                facts["awaitingCapture"].pop(member, None)
         elif event == "worker_start_unknown" and member:
             facts["members"][member] = {"dispatchId": None, "state": "unknown",
                                         "reason": details.get("reason"),
@@ -162,11 +176,29 @@ def fold(records):
                     facts["messages"].setdefault(row["id"], row.get("type"))
         elif event == "worker_done" and member:
             # A report, not inferred idleness: it names the exact Dispatch the worker settled.
-            facts["completed"][member] = {
-                "dispatchId": details.get("dispatchId"), "taskId": details.get("taskId"),
-                "outcome": details.get("outcome"), "messageId": details.get("messageId"),
-                "observedAt": record.get("observedAt"),
-            }
+            # Only the member's *current* generation may complete it: a late replay of an older
+            # generation's worker_done is a gap, never a kill of the live generation.
+            generation = details.get("generation") or facts["generations"].get(member, 1)
+            current = facts["generations"].get(member, 1)
+            if generation != current:
+                facts["gaps"].append({"code": "worker_done_stale_generation", "memberId": member,
+                                      "generation": generation, "currentGeneration": current,
+                                      "dispatchId": details.get("dispatchId"),
+                                      "messageId": details.get("messageId")})
+            else:
+                facts["completed"][member] = {
+                    "dispatchId": details.get("dispatchId"), "taskId": details.get("taskId"),
+                    "outcome": details.get("outcome"), "messageId": details.get("messageId"),
+                    "generation": generation,
+                    "observedAt": record.get("observedAt"),
+                }
+        elif event == "worker_done_stale_generation" and member:
+            # `_record_message` already classified this replay; fold keeps it visible as a
+            # gap instead of dropping the journaled fact on the floor.
+            facts["gaps"].append({"code": "worker_done_stale_generation",
+                                  "memberId": member,
+                                  "dispatchId": details.get("dispatchId"),
+                                  "generation": details.get("generation")})
         elif event == "worker_done_unattributed":
             facts["gaps"].append({"code": "worker_done_unattributed",
                                   "dispatchId": details.get("dispatchId"),
@@ -198,6 +230,32 @@ def fold(records):
                                       "reason": details.get("reason")}
         elif event == "worker_released" and member:
             facts["released"][member] = details
+            dispatch_id = details.get("dispatchId")
+            if dispatch_id:
+                # Release truth is per Dispatch, not per member: a member that rotates
+                # generations releases each generation's Dispatch separately, and the Run-end
+                # release must still reach the *latest* one.
+                facts["releasedDispatch"][dispatch_id] = member
+        elif event == "generation_awaiting_capture" and member:
+            facts["awaitingCapture"][member] = {
+                "generation": details.get("generation"),
+                "dispatchId": details.get("dispatchId"),
+                "observedAt": record.get("observedAt")}
+        elif event == "generation_released" and member:
+            facts["members"].setdefault(member, {})["state"] = "released"
+            stamp_key = (member, details.get("generation"))
+            facts["releaseStamps"][stamp_key] = record.get("observedAt")
+            facts["awaitingCapture"].pop(member, None)
+        elif event == "generation_retired" and member:
+            facts["members"].setdefault(member, {})["state"] = "done"
+            facts["awaitingCapture"].pop(member, None)
+        elif event == "generation_frozen" and member:
+            facts["frozenMembers"][member] = {"generation": details.get("generation"),
+                                              "reason": details.get("reason")}
+            state = (facts["members"].get(member) or {}).get("state")
+            if state in ("stopped", "released"):
+                facts["members"][member]["state"] = "done"
+            facts["awaitingCapture"].pop(member, None)
         elif event == "worker_release_unknown" and member:
             # Not a release: a retained/pending/unknown answer leaves the resource in place, so it
             # must not count towards "every member was released".

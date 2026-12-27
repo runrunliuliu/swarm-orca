@@ -48,6 +48,22 @@ _UNHANDLED_TYPES = frozenset({"question", "escalation", "decision_gate", "handof
                               "dispatch", "merge_ready"})
 
 
+def _instant_or_none(value):
+    """Parse an ISO-8601 instant, tolerating a bare `Z`; `None` when it is not one."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
 class Controller:
     def __init__(self, assignment_path, *, native, clock=None, sleep=None,
                  max_release_wait=None):
@@ -132,7 +148,10 @@ class Controller:
             if run is None:
                 return self._finish("owner_unavailable")
             self._dispatch(grant, run)
-            self._watch(grant, run)
+            if self._rolling():
+                self._watch_rolling(grant, run)
+            else:
+                self._watch(grant, run)
             return self._finish(self.facts()["phase"])
         except ControllerOwnerLost as refusal:
             self._record("owner_unavailable", code=refusal.code)
@@ -168,6 +187,19 @@ class Controller:
             # Board ON and OFF are different approvals; a plan that disagrees with the grant it
             # pins is not a trial whose membership or sharing can be trusted.
             refuse("peer_grant_mismatch", field="boardConfig.boardEnabled")
+        if self._rolling():
+            # §4.1.2: the live grant must name the same membership policy the plan declares,
+            # and its deadline must cover the plan's trial deadline — a grant that expires
+            # first would let later generations run past their authorization.
+            if board.get("membershipPolicy") != "rolling_generation_v1":
+                refuse("peer_grant_mismatch", field="boardConfig.membershipPolicy",
+                       membershipPolicy=board.get("membershipPolicy"))
+            deadline = _instant_or_none(grant.get("deadline")
+                                        or document["record"].get("deadline"))
+            trial_deadline = _instant_or_none(self.plan["limits"]["trialDeadlineAt"])
+            if deadline is None or trial_deadline is None or deadline < trial_deadline:
+                refuse("peer_grant_mismatch", field="deadline",
+                       reason="grant_deadline_before_trial_deadline")
         bound = shown.get("run")
         facts = self.facts()
         if bound and facts.get("runId") is None:
@@ -223,7 +255,8 @@ class Controller:
             self._write_evaluator_binding(member, run)
             outcome = self.lifecycle.start(
                 member=member, run_id=run["runId"], prompt=prompt,
-                launch=launch, trial_id=self.plan["trialId"])
+                launch=launch, trial_id=self.plan["trialId"],
+                generation=1 if self._rolling() else None)
             if outcome.status != STARTED:
                 # Roster sequencing stays here: the unit journals this member's own answer, the
                 # controller records the abort and skips every member after it. No replacement and
@@ -376,6 +409,285 @@ class Controller:
             self._await_release(grant, run)
             return
 
+    # -- rolling generations (plan v2 `lifecycle.mode == "rolling_generation") -----------------
+
+    def _rolling(self):
+        return (self.plan.get("lifecycle") or {}).get("mode") == "rolling_generation"
+
+    def _watch_rolling(self, grant, run):
+        """Per-member generation rotation instead of one Run-wide cutoff.
+
+        A member whose Dispatch settles for a rotation reason (a current-generation
+        `worker_done`, or its per-generation duration elapsing) records
+        `generation_awaiting_capture` and waits for the scheduler's capture → reset →
+        `generation_release_and_respawn` intent; only then is the Dispatch released and the
+        next generation dispatched into the same worktree. A member the scheduler freezes
+        (`generation_freeze`) or whose respawn cannot be proven (`generation_frozen`) keeps
+        its settled Dispatch and never blocks a healthy peer in the same Run — the Run-wide
+        `awaiting_release` phase is reached only when every member is done, failed or frozen.
+        """
+        lifecycle_cfg = self.plan["lifecycle"]
+        board = self.plan["board"]["enabled"]
+        prompt = self.plan["task"]["prompt"]
+        launch = plan_module.launch_config(self.plan)
+        trial_id = self.plan["trialId"]
+        trial_deadline = _instant_or_none(self.plan["limits"]["trialDeadlineAt"])
+        while True:
+            intents = self._pending_intents()
+            release = any(record.get("intent") == "release" for record in intents)
+            # Read the Run's lifecycle inbox before deciding anything from the clock, same
+            # as `_watch`: a settled `worker_done` is evidence, an elapsed clock is not.
+            self._consume_mail(run)
+            facts = self.facts()
+            now = self._clock()
+            stop = self._stop_requested()
+            trial_cutoff = any(record.get("intent") == "cutoff"
+                               and record.get("memberId") is None for record in intents)
+            trial_ending = stop is not None or release or trial_cutoff \
+                or (trial_deadline is not None and now >= trial_deadline)
+
+            # Pass 1: settle live Dispatches whose generation or the Run has ended.
+            for member in self.assignment["members"]:
+                member_id = member["memberId"]
+                state = facts["members"].get(member_id) or {}
+                if state.get("state") != "started":
+                    continue
+                generation = facts["generations"].get(member_id, 1)
+                done = facts["completed"].get(member_id)
+                completion = done if (done is not None
+                                      and (done.get("generation") or 1) == generation) \
+                    else None
+                reason = None
+                if completion is not None:
+                    reason = "completed"
+                else:
+                    scoped = next((record for record in intents
+                                   if record.get("intent") == "cutoff"
+                                   and record.get("memberId") == member_id), None)
+                    if trial_ending:
+                        reason = ((stop or {}).get("reason")
+                                  or (scoped or {}).get("reason") or "trial_deadline")
+                    elif scoped is not None:
+                        reason = scoped.get("reason") or "cutoff"
+                    else:
+                        cutoff_at = self._generation_cutoff(state, lifecycle_cfg,
+                                                            trial_deadline)
+                        if cutoff_at is not None and now >= cutoff_at:
+                            reason = ("trial_deadline"
+                                      if trial_deadline is not None
+                                      and now >= trial_deadline
+                                      else "generation_duration")
+                if reason is None:
+                    continue
+                fence = self._fence_member(run, member_id, state, reason, board)
+                if completion is not None:
+                    self._record("completion", memberId=member_id, reason=reason,
+                                 outcome=completion.get("outcome"),
+                                 dispatchId=completion.get("dispatchId"),
+                                 generation=generation, fence=fence)
+                elif reason == "generation_duration":
+                    # A rotation stop, not a Run cutoff: journaled per generation so the
+                    # scheduler's capture step and a restart can tell the two apart.
+                    self._record("generation_ended", memberId=member_id,
+                                 generation=generation, reason=reason,
+                                 dispatchId=state.get("dispatchId"), fence=fence)
+                else:
+                    self._record("cutoff", memberId=member_id, reason=reason, fence=fence)
+                self.lifecycle.stop(member_id, state.get("dispatchId"), reason)
+
+            # Pass 2: rotation bookkeeping on settled Dispatches.
+            for member in self.assignment["members"]:
+                self._advance_rolling_member(
+                    member, run, intents, now, trial_ending,
+                    lifecycle_cfg, prompt, launch, trial_id)
+
+            facts = self.facts()
+            if not self._rolling_finished(facts, trial_ending=trial_ending):
+                self._sleep(self._poll_seconds())
+                continue
+            termination = facts.get("termination") or self._termination_reason(facts)
+            if not facts.get("termination"):
+                self._record("run_termination", reason=termination)
+            if stop is not None and board and not facts.get("boardClosed"):
+                self._close_board(run["runId"])
+            if release:
+                self._release(grant, run)
+                return
+            if not facts.get("quiescentRecorded"):
+                self._record("quiescent", phase="awaiting_release", reason=termination)
+            self._await_release(grant, run)
+            return
+
+    def _generation_cutoff(self, state, lifecycle_cfg, trial_deadline):
+        """When this generation's Dispatch must stop: its own duration, bounded by the trial."""
+        started = state.get("startedAt")
+        if not started:
+            return None
+        start_at = _instant_or_none(started)
+        if start_at is None:
+            return None
+        end = start_at + timedelta(
+            milliseconds=lifecycle_cfg["perGenerationDurationMs"])
+        if trial_deadline is not None and trial_deadline < end:
+            end = trial_deadline
+        return end
+
+    def _fence_member(self, run, member_id, state, reason, board):
+        if not board:
+            return None
+        # Revoke before waiting for quiescence: the fence must not depend on settlement.
+        try:
+            return self.native.board_revoke_member(
+                run=run["runId"], dispatch=state.get("dispatchId"), reason=reason)
+        except Refusal as refusal:
+            self._record("board_fence_failed", memberId=member_id, code=refusal.code)
+            return {"error": refusal.code}
+
+    def _member_scoped_cutoff(self, intents, member_id):
+        return next((record for record in intents
+                     if record.get("intent") == "cutoff"
+                     and record.get("memberId") == member_id), None)
+
+    def _advance_rolling_member(self, member, run, intents, now, trial_ending,
+                                lifecycle_cfg, prompt, launch, trial_id):
+        """One settled member's rotation step: await capture, release, cooldown, respawn.
+
+        Runs once per watch pass per member; every step is journaled so a restart folds the
+        same position instead of repeating an RPC. A frozen member is retired in place —
+        `generation_retired` — and a member-scoped cutoff or a trial-wide ending retires the
+        settled Dispatch without rotating it.
+        """
+        member_id = member["memberId"]
+        facts = self.facts()
+        state = facts["members"].get(member_id) or {}
+        mstate = state.get("state")
+        generation = facts["generations"].get(member_id, 1)
+        if mstate == "unverifiable" and member_id not in facts["frozenMembers"]:
+            # A rotation stop that could not be proven settles nothing: the member freezes in
+            # place — named, not retried — and its Dispatch keeps the Run unresolved at release
+            # rather than being claimed back. Peers are unaffected.
+            self._record("generation_frozen", memberId=member_id,
+                         generation=generation, reason="stop_unproven")
+            return
+        if mstate not in ("stopped", "released"):
+            return
+        # The scheduler's freeze intent becomes this controller's own `generation_frozen`
+        # record — the slot log is the single source both sides fold.
+        freeze_intent = next((record for record in intents
+                              if record.get("intent") == "generation_freeze"
+                              and record.get("memberId") == member_id
+                              and record.get("generation") == generation), None)
+        if freeze_intent is not None and member_id not in facts["frozenMembers"]:
+            self._record("generation_frozen", memberId=member_id,
+                         generation=generation,
+                         reason=freeze_intent.get("reason") or "scheduler_freeze")
+            facts = self.facts()
+        frozen = facts["frozenMembers"].get(member_id) or {}
+        scoped = self._member_scoped_cutoff(intents, member_id)
+        if mstate == "stopped" and member_id in facts["frozenMembers"]:
+            self._record("generation_retired", memberId=member_id,
+                         generation=generation,
+                         reason=frozen.get("reason") or "frozen")
+            return
+        if trial_ending or scoped is not None:
+            if mstate == "released":
+                # The Dispatch is already released; only the member's place in the Run ends.
+                self._record("generation_retired", memberId=member_id,
+                             generation=generation,
+                             reason=(scoped or {}).get("reason") or "trial_ended")
+            return
+        if member_id in facts["frozenMembers"]:
+            self._record("generation_retired", memberId=member_id,
+                         generation=generation,
+                         reason=frozen.get("reason") or "frozen")
+            return
+        if mstate == "stopped":
+            awaiting = facts["awaitingCapture"].get(member_id)
+            if not awaiting or awaiting.get("generation") != generation:
+                self._record("generation_awaiting_capture", memberId=member_id,
+                             generation=generation,
+                             dispatchId=state.get("dispatchId"))
+                awaiting = {"generation": generation}
+            intent = next((record for record in intents
+                           if record.get("intent") == "generation_release_and_respawn"
+                           and record.get("memberId") == member_id
+                           and record.get("generation") == generation), None)
+            if intent is None:
+                return
+            dispatch_id = state.get("dispatchId")
+            if dispatch_id and dispatch_id not in facts["releasedDispatch"]:
+                if not state.get("stopSettled"):
+                    return
+                # The double gate: a settled stop *and* scheduler capture are both proven
+                # before this Dispatch is given back; the release itself is journaled by
+                # `worker_released`, and `generation_released` names the rotation boundary.
+                self.lifecycle.release(member_id, dispatch_id)
+                facts = self.facts()
+                if (facts["members"].get(member_id) or {}).get("dispatchId") \
+                        not in facts["releasedDispatch"]:
+                    return  # release unproven; retried on the next pass
+            self._record("generation_released", memberId=member_id,
+                         generation=generation, dispatchId=dispatch_id)
+            facts = self.facts()
+            state = facts["members"].get(member_id) or {}
+            mstate = state.get("state")
+        if mstate != "released":
+            return
+        if generation >= lifecycle_cfg["maxGenerationsPerSlot"]:
+            self._record("generation_retired", memberId=member_id,
+                         generation=generation, reason="max_generations_per_slot")
+            return
+        stamp = facts["releaseStamps"].get((member_id, generation))
+        earliest = now
+        released_at = _instant_or_none(stamp) if stamp else None
+        if released_at is not None:
+            earliest = released_at + timedelta(
+                milliseconds=lifecycle_cfg["respawnCooldownMs"])
+        if now < earliest:
+            return
+        self._respawn_member(member, run, generation + 1, prompt, launch, trial_id)
+
+    def _respawn_member(self, member, run, generation, prompt, launch, trial_id):
+        """Dispatch the next generation into the same (already reset) worktree.
+
+        Any non-`started` outcome freezes *this member only*: `generation_frozen` is
+        journaled, and for `launch_unproven` the member-scoped cutoff intent that
+        `MemberLifecycle.start` already appended settles the unproven Dispatch through the
+        normal stop path while every peer keeps rotating.
+        """
+        member_id = member["memberId"]
+        # The evaluator binding lives in the worktree, so the generation reset removed it;
+        # rewrite before the Dispatch exists, exactly as the initial dispatch does.
+        self._write_evaluator_binding(member, run)
+        outcome = self.lifecycle.start(
+            member=member, run_id=run["runId"], prompt=prompt, launch=launch,
+            trial_id=trial_id, generation=generation)
+        if outcome.status == STARTED:
+            return
+        self._record("generation_frozen", memberId=member_id, generation=generation,
+                     reason=outcome.reason or "start_failed")
+
+    def _rolling_finished(self, facts, *, trial_ending):
+        """Every member is done, failed, frozen or unverifiable — none still rotating.
+
+        `released` is *not* finished: it is the between-generations state, resolved by the
+        next pass (retire, cooldown-expired respawn, or freeze). A `stopped` member counts
+        as finished only when it is not waiting on this generation's scheduler capture —
+        or when the Run itself is ending (`trial_ending`), where capture is moot and the
+        release path gives the Dispatch back instead.
+        """
+        for member in self.assignment["members"]:
+            member_id = member["memberId"]
+            state = (facts["members"].get(member_id) or {}).get("state")
+            if state is None or state in ("started", "released"):
+                return False
+            if state == "stopped" and not trial_ending:
+                awaiting = facts["awaitingCapture"].get(member_id)
+                generation = facts["generations"].get(member_id, 1)
+                if awaiting and awaiting.get("generation") == generation:
+                    return False
+        return True
+
     # -- completion consumption ------------------------------------------------------------
 
     def _consume_mail(self, run):
@@ -454,27 +766,49 @@ class Controller:
                 self._record("mailbox_unhandled", messageId=message_id,
                              messageType=message.get("type"))
             return
-        member_id = self._member_for_completion(payload)
+        member_id, stale = self._member_for_completion(payload)
         if member_id is None:
             self._record("worker_done_unattributed", messageId=message_id,
                          dispatchId=payload.get("dispatchId"),
                          taskId=payload.get("taskId"))
             return
-        self._record("worker_done", memberId=member_id, messageId=message_id,
-                     dispatchId=payload.get("dispatchId"), taskId=payload.get("taskId"),
-                     outcome=payload.get("outcome"))
+        if stale:
+            # A replayed `worker_done` for a Dispatch that is not the member's current one —
+            # typical after a generation rotation. It is evidence about the past generation,
+            # never a completion of the live one.
+            index = (self.facts().get("dispatchIndex") or {}).get(
+                payload.get("dispatchId")) or {}
+            self._record("worker_done_stale_generation", memberId=member_id,
+                         messageId=message_id, dispatchId=payload.get("dispatchId"),
+                         taskId=payload.get("taskId"), generation=index.get("generation"))
+            return
+        details = {"memberId": member_id, "messageId": message_id,
+                   "dispatchId": payload.get("dispatchId"),
+                   "taskId": payload.get("taskId"),
+                   "outcome": payload.get("outcome")}
+        if self._rolling():
+            details["generation"] = self.facts()["generations"].get(member_id, 1)
+        self._record("worker_done", **details)
 
     def _member_for_completion(self, payload):
+        """`(memberId, stale)`: which member a `worker_done` belongs to, and whether the
+        Dispatch it names is an older generation's (the `dispatchId -> (memberId,
+        generation)` index `fold` keeps for exactly this check)."""
         facts = self.facts()
         dispatch = payload.get("dispatchId")
         task = payload.get("taskId")
         for member in self.assignment["members"]:
             state = facts["members"].get(member["memberId"]) or {}
             if dispatch and state.get("dispatchId") == dispatch:
-                return member["memberId"]
+                return member["memberId"], False
             if not dispatch and task and state.get("taskId") == task:
-                return member["memberId"]
-        return None
+                return member["memberId"], False
+        if dispatch:
+            hit = (facts.get("dispatchIndex") or {}).get(dispatch)
+            member_ids = {member["memberId"] for member in self.assignment["members"]}
+            if hit and hit.get("memberId") in member_ids:
+                return hit["memberId"], True
+        return None, False
 
     def _termination_reason(self, facts):
         """Why this Run ended: every member reported done, or the allowance/cutoff did.
@@ -532,25 +866,36 @@ class Controller:
             member_id = member["memberId"]
             facts = self.facts()
             state = facts["members"].get(member_id) or {}
-            if member_id in facts["released"]:
-                continue
             dispatch_id = state.get("dispatchId")
             if not dispatch_id:
                 # No Dispatch was ever recorded for this member: a refused start, a member skipped
                 # after the group was aborted, or an unknown one. Nothing was dispatched, so there
                 # is no terminal to give back.
                 continue
-            if state.get("state") not in ("stopped", "failed"):
-                # `stopped` is a settled stop and `failed` is a start that failed before its agent
-                # was ready (it still owns the terminal it created). An unproven stop (`started`,
-                # `unverifiable`) is neither: releasing it would claim a settlement nobody proved.
+            if dispatch_id in facts["releasedDispatch"]:
+                # Release truth is per Dispatch: a member that rotated generations already gave
+                # back earlier Dispatches, and `released[member]` names only the latest — the
+                # check must be on *this* Dispatch, not on the member.
+                continue
+            if state.get("state") not in ("stopped", "failed", "done"):
+                # `stopped` is a settled stop, `failed` is a start that failed before its agent
+                # was ready, and `done` is a generation the rotation retired; each still owns the
+                # terminal it created. An unproven stop (`started`, `unverifiable`, `released`
+                # awaiting its next generation) is none of those: releasing it would claim a
+                # settlement nobody proved.
                 continue
             self.lifecycle.release(member_id, dispatch_id)
         facts = self.facts()
         termination = facts.get("termination") or self._termination_reason(facts)
-        unresolved = [member["memberId"] for member in self.assignment["members"]
-                      if member["memberId"] not in facts["released"]
-                      and self._holds_a_dispatch(facts, member["memberId"])]
+        unresolved = []
+        for member in self.assignment["members"]:
+            member_id = member["memberId"]
+            state = facts["members"].get(member_id) or {}
+            dispatch_id = state.get("dispatchId")
+            if dispatch_id and dispatch_id in facts["releasedDispatch"]:
+                continue
+            if self._holds_a_dispatch(facts, member_id):
+                unresolved.append(member_id)
         if unresolved:
             self._record("run_retire_blocked", reason="unreleased_members",
                          members=unresolved)

@@ -45,9 +45,14 @@ class MemberLifecycle:
         self._record = record
         self._intents = intents
 
-    def start(self, *, member, run_id, prompt, launch, trial_id):
-        """Dispatch one member and verify the launch receipt; journal the member-level outcome."""
+    def start(self, *, member, run_id, prompt, launch, trial_id, generation=None):
+        """Dispatch one member and verify the launch receipt; journal the member-level outcome.
+
+        `generation` is the rolling-generation number this Dispatch belongs to; `None` keeps the
+        v1 journals byte-identical (the field is simply absent).
+        """
         member_id = member["memberId"]
+        generation_field = {"generation": generation} if generation is not None else {}
         try:
             # Dispatch on the assignment's selector, not the bare path: a peer trial's worktrees are
             # worktrees of the baseline repo, so several registrations scan the same path and a plain
@@ -81,7 +86,7 @@ class MemberLifecycle:
             return StartOutcome(ABORTED, "not_ready")
         self._record("worker_started", memberId=member_id,
                      dispatchId=result.get("dispatchId"),
-                     taskId=result.get("taskId"), launch=receipt)
+                     taskId=result.get("taskId"), launch=receipt, **generation_field)
         if receipt["verdict"] != LAUNCH_CONFIRMED:
             # The Worker exists (`ready`), so the dispatch is kept and settled through the normal
             # cutoff → stop → release path. What is refused is the *claim* that the plan's pin was

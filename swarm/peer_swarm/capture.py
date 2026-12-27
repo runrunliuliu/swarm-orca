@@ -91,6 +91,43 @@ def git_evidence(worktree, *, git="git", runner=None):
             "diffSha256": digest(diff.encode("utf-8")), "untracked": files}
 
 
+def reset_worktree(worktree, *, target, remote="origin", git="git", runner=None):
+    """Return one reused worktree to the integration branch's remote head.
+
+    `git fetch <remote>` refreshes the remote refs, `git checkout --detach <target>` moves
+    HEAD onto the pinned remote head without mutating any branch, and `git clean -ffdx`
+    removes untracked and ignored files — the next generation starts from the same bytes
+    generation 1 did. A final `status --porcelain` must be empty, so a reset that cannot
+    prove cleanliness fails instead of handing a dirty tree to the next Dispatch. Every
+    step's exit code is kept in `results` for the journal; nothing is retried here — the
+    caller decides freeze vs rotate.
+    """
+    runner = runner or _run
+    root = Path(worktree)
+    results = {}
+
+    def call(step, *args):
+        code, stdout, stderr = runner([git] + list(args), str(root))
+        results[step] = {"exitCode": code, "stderr": stderr.strip()[:500]}
+        return code, stdout
+
+    code, _ = call("fetch", "fetch", remote)
+    if code != 0:
+        return {"ok": False, "step": "fetch", "results": results}
+    code, _ = call("checkout", "checkout", "--detach", target)
+    if code != 0:
+        return {"ok": False, "step": "checkout", "results": results}
+    code, _ = call("clean", "clean", "-ffdx")
+    if code != 0:
+        return {"ok": False, "step": "clean", "results": results}
+    code, status = call("status", "status", "--porcelain=v1")
+    code_head, head = call("head", "rev-parse", "HEAD")
+    clean = code == 0 and not status.strip()
+    return {"ok": clean and code_head == 0, "step": None if clean else "status",
+            "head": head.strip() if code_head == 0 else None,
+            "results": results}
+
+
 def write_bundle(directory, files):
     """Write `{relative path: bytes}` inside one capture directory and hash what was written."""
     root = Path(directory)
