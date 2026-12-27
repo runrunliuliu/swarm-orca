@@ -28,7 +28,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from coordinator_io import write_new
+from coordinator_io import digest, write_new
 
 from . import candidate
 from . import capture as capture_module
@@ -397,6 +397,150 @@ class Scheduler:
                                 "members": list(result["members"]),
                                 "replayed": result.get("replayed") is True})
 
+    # -- rolling generations (plan v2 `lifecycle.mode == "rolling_generation") -----------------
+
+    def _rolling(self):
+        return (self.plan.get("lifecycle") or {}).get("mode") == "rolling_generation"
+
+    def _generation_progress(self, journal):
+        """Which `(memberId, generation)` rotations the journal already proves happened.
+
+        Four independent markers, so a restart re-derives the same position: `generation_captured`
+        (evidence bundle written), `generation_respawn_intent` (the controller may rotate),
+        `generation_frozen` (a freeze decision was recorded) and `generation_freeze_intent`
+        (the intent actually reached the controller's inbox).
+        """
+        captured, intents, frozen, freeze_sent = set(), set(), {}, set()
+        for record in journal.records():
+            details = record.get("details") or {}
+            key = (details.get("memberId"), details.get("generation"))
+            event = record.get("event")
+            if event == "generation_captured":
+                captured.add(key)
+            elif event == "generation_respawn_intent":
+                intents.add(key)
+            elif event == "generation_frozen":
+                frozen[key] = details.get("reason") or "generation_frozen"
+            elif event == "generation_freeze_intent":
+                freeze_sent.add(key)
+        return captured, intents, frozen, freeze_sent
+
+    def _service_generations(self, journal, slot, observation):
+        """Advance every member waiting on this generation's capture → reset → respawn.
+
+        Runs inside the schedule loop for started, non-terminal slots. Each step is journaled
+        before the next effect, so a scheduler restart folds the same position: capture is
+        skipped once `generation_captured` exists, the reset is idempotent and re-run until the
+        respawn intent is sent, and a freeze decision re-sends only its intent.
+        """
+        awaiting = (observation or {}).get("awaitingCapture") or {}
+        if not awaiting:
+            return
+        captured, intents, frozen, freeze_sent = self._generation_progress(journal)
+        members = {member["memberId"]: member
+                   for member in self._assignment(slot)["members"]}
+        run_id = (observation or {}).get("runId") or ""
+        for member_id in sorted(awaiting):
+            info = awaiting[member_id]
+            if not isinstance(info, dict):
+                continue
+            generation = info.get("generation")
+            member = members.get(member_id)
+            if generation is None or member is None:
+                continue
+            key = (member_id, generation)
+            if key in frozen:
+                if key not in freeze_sent:
+                    reason = frozen[key]
+                    self.supervisor.request_freeze(
+                        slot["slotId"], member_id=member_id, generation=generation,
+                        reason=reason)
+                    journal.append(state="running", event="generation_freeze_intent",
+                                   details={"slotId": slot["slotId"], "memberId": member_id,
+                                            "generation": generation, "reason": reason})
+                continue
+            if key in intents:
+                continue
+            if key not in captured and not self._capture_generation(
+                    journal, slot, member, info, generation, run_id):
+                continue  # the capture failure froze this member inside the helper
+            # The reset target is the integration branch's remote head — `origin/<mainBranch>`
+            # when integration is enabled, `origin/main` otherwise — resolved here because the
+            # plan, not the capture helper, owns that policy.
+            integration = self.plan.get("integration") or {}
+            branch = (integration.get("mainBranch")
+                      if integration.get("enabled") else None) or "main"
+            reset, gap = capture_module.call_bounded(
+                lambda member=member: capture_module.reset_worktree(
+                    member["worktree"], target="origin/%s" % branch),
+                self.capture_timeout)
+            if gap is not None or reset is None or not reset.get("ok"):
+                detail = gap or {"code": "worktree_reset_failed",
+                                 "step": (reset or {}).get("step")}
+                self._freeze_generation(journal, slot, member_id, generation,
+                                        "worktree_reset_failed", detail)
+                continue
+            journal.append(state="running", event="generation_reset",
+                           details={"slotId": slot["slotId"], "memberId": member_id,
+                                    "generation": generation, "head": reset.get("head")})
+            self.supervisor.request_respawn(slot["slotId"], member_id=member_id,
+                                            generation=generation)
+            journal.append(state="running", event="generation_respawn_intent",
+                           details={"slotId": slot["slotId"], "memberId": member_id,
+                                    "generation": generation})
+
+    def _capture_generation(self, journal, slot, member, info, generation, run_id):
+        """Persist one ended generation's usage + git evidence; False means it froze."""
+        member_id = member["memberId"]
+        directory = (self.state_dir / "generations" / slot["slotId"]
+                     / member_id / ("gen-%d" % generation))
+        usage_dir = directory / "usage"
+        usage_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        dispatch_id = info.get("dispatchId") or ""
+        usage = usage_module.capture_pre_release(
+            run_id=run_id, dispatch_id=dispatch_id,
+            output_path=usage_dir / ("%s.receipt.json" % member_id),
+            config=self.usage_config, timeout=self.capture_timeout)
+        evidence, gap = capture_module.call_bounded(
+            lambda member=member: capture_module.git_evidence(member["worktree"]),
+            self.capture_timeout)
+        if gap is not None or evidence is None:
+            # code_capture_failed / dirty-tree-unproven: freeze this member's slot — no
+            # clean, no rotate — and let healthy peers in the same Run keep going.
+            self._freeze_generation(journal, slot, member_id, generation,
+                                    "code_capture_failed",
+                                    gap or {"code": "no_git_evidence"})
+            return False
+        files = {"usage.json": capture_module.json_bytes(usage),
+                 "git/diff.patch": evidence["diff"],
+                 "git/head.txt": evidence["head"] + "\n",
+                 "git/status.txt": evidence["status"],
+                 "git/untracked.json": capture_module.json_bytes(evidence["untracked"])}
+        receipt = usage_dir / ("%s.receipt.json" % member_id)
+        if receipt.is_file() and not receipt.is_symlink():
+            files["usage/%s.receipt.json" % member_id] = receipt.read_bytes()
+        manifest = capture_module.write_bundle(directory, files)
+        journal.append(state="running", event="generation_captured",
+                       details={"slotId": slot["slotId"], "memberId": member_id,
+                                "generation": generation, "directory": str(directory),
+                                "manifestSha256": digest(capture_module.json_bytes(manifest)),
+                                "dispatchId": dispatch_id})
+        return True
+
+    def _freeze_generation(self, journal, slot, member_id, generation, reason, detail=None):
+        details = {"slotId": slot["slotId"], "memberId": member_id,
+                   "generation": generation, "reason": reason}
+        if detail is not None:
+            details["detail"] = detail
+        journal.append(state="running", event="generation_frozen", details=details)
+        self.gaps.append({"code": "generation_frozen", "slotId": slot["slotId"],
+                          "memberId": member_id, "generation": generation,
+                          "reason": reason})
+        self.supervisor.request_freeze(slot["slotId"], member_id=member_id,
+                                       generation=generation, reason=reason)
+        journal.append(state="running", event="generation_freeze_intent",
+                       details=details)
+
     def _record_evaluator_cutoff(self, journal, reason, *, members=None):
         """Fence the store at the same cutoff the controllers were given.
 
@@ -581,6 +725,8 @@ class Scheduler:
                 # The controller creates its Run; the store may only accept that Run's members
                 # once this binding exists, so it is recorded as soon as the Run is observable.
                 self._bind_evaluator_run(journal, slot, observation)
+                if self._rolling():
+                    self._service_generations(journal, slot, observation)
                 if observation.get("phase") in TERMINAL_PHASES:
                     teardown_module.teardown_slot(self, journal, slot, observation)
             started = self._started_slots(journal)
@@ -671,6 +817,11 @@ class Scheduler:
                                details={"slotId": slot["slotId"], "reason": "unresolved"})
 
     def _watchdog_at(self, started_at):
+        if self._rolling():
+            # Rolling generations are bounded by the trial deadline itself plus grace: the
+            # per-generation duration is the controller's rotation clock, not a reason to
+            # fence a healthy slot early.
+            return self._deadline() + self._grace_window()
         return (datetime.fromisoformat(started_at)
                 + timedelta(milliseconds=self.plan["limits"]["startupTimeoutMs"]
                             + self.plan["limits"]["perWorkerDurationMs"])
