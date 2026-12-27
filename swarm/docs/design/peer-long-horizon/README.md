@@ -330,9 +330,60 @@ class PeerHook:
 
 ---
 
-## 6. 分阶段开发计划（M0 → M4）
+## 6. 效果验证与本地 Bench 方案（含免 Docker 路径）
 
-每一步均按小切片独立交付、独立验证，先跑通 **D 级（确定性离线测试）**，再按需经单独授权进入 **I 级（隔离原生集成）** 与 **L 级（实机 Agent 试跑）**。
+借鉴 Agensh 的评测方法论（同栈控制变量 + 成本/时间双 Pareto 曲线 + 冻结主干独立判分 + 全口径计费），并结合**本地主机无 Docker** 的现实条件，设计分级 Bench 验证体系。
+
+### 6.1 核心评测纪律（吸收自 Agensh `REPRODUCE.md` 与源码实现）
+
+1. **同栈控制变量**：`1-agent` 基线必须跑在同一套 `peer-swarm` 栈（相同 prompt 骨架、worktree、Board、integrator、runtime pin）下，只改变并发槽位数 `N`，不拿裸单终端结果作对比。
+2. **双维度预算对照**：
+   - **固定墙钟对比**：例如统一 2h 或 4h，比较 `N=1` vs `N=4` 的最终隐藏测试通过率与达成时间；
+   - **固定总人时 / Token 预算对比（Pareto 前沿）**：例如统一 `8 agent-hours`（`1×8h` vs `4×2h`），按检查点（如每 1/4 总人时）冻结导出 `main` 测分，绘制 **累计 Token 成本 vs 通过率** 与 **墙钟时间 vs 通过率** 两条曲线。
+3. **全口径成本计量**：必须汇总全部代际的 `worker-usage-preserve` 记录，包含 Builder 历代换代、独立 `tester` 槽位以及失败/超时重试的消耗；任何缺失 usage 必须显式标为 gap，绝不当 `0` 处理。
+4. **只认冻结 `main` 的独立外部判分**：截止后仅导出 `integrator.py` 冻结的 `main` 快照（绝不替 Worker 自动提交未合入的脏改动），送入外部隐藏测试集判分；绝不采信 Worker 在终端或 Board 中自报的通过率。
+
+上述 4 条纪律在 `microsoft/Agensh` 中均有直接的源码级强制实现（不仅是论文/文档约定）：
+
+| 评测纪律 | `microsoft/Agensh` 源码落点 | 源码级保障机制 |
+|---|---|---|
+| 同栈控制变量 | `tasks/deepswe/scripts/{attempt,runner}.py`、`tasks/programbench/scripts/launch_single_node.sh`、`core/proxy/model_proxy.py` | `n=1` 与多 Agent 走同一 `TeamAttempt` 与服务栈（只改 `WORKERS` 参数）；`model_proxy.py` 统一剥离问人类工具（`UPSTREAM_DISABLED_TOOLS`）、强制 1 MiB 工具输出上限（`UPSTREAM_TOOL_OUTPUT_BYTES`）与凭证隔离 |
+| 多规模 / 多次重复与错峰调度 | `tasks/deepswe/scripts/{campaign,report}.py`、`core/common/{wake_schedule,run_control}.py` | 实现 `--rotate-repeats`、`--stagger-seconds`、多 team size × 多 repeats 编排、共享任务时钟与单 Agent `pass@k` 统计（ProgramBench 96 worker-hours 检查点 Pareto 曲线则由 `HOURS=$((96 / n))` 编排脚本与离线汇总脚本配合产出） |
+| 全口径成本计量 | `core/proxy/{usage_meter,model_proxy}.py`、`tasks/deepswe/scripts/{usage,report}.py` | Proxy 层直接解析 Responses / Chat Completions / Anthropic Messages（JSON 与 SSE）写 per-agent JSONL；汇总时按 usage ID 去重，并将 Skill Agent 消耗与失败流式输出一并计入总成本 |
+| 冻结 `main` 独立判分与失败不计分 | `tasks/programbench/scripts/{pbench_score_report,pbench_submission}.py`、`tasks/deepswe/scripts/{evaluate,grading,harbor}.py` | `pbench_score_report.py` 调用官方 `score_instance` 计算 canonical-kept 去重分（防 raw CLI 重复行虚高），遇 `error_code` 或 `test_branch_errors` 直接返回无分（exit 1）；DeepSWE 仅对 `exported` 的 attempt 导出冻结 `main` 的 `model.patch` 送 Harbor 独立验证，失败运行不计分 |
+
+### 6.2 免 Docker 本地 Bench 选型矩阵
+
+| 类别 | 推荐标的 | 仓库支持度 / 依赖 | 适合验证的能力 | 局限 |
+|---|---|---|---|---|
+| **已内置免 Docker 基准** | **MLS-Bench**（`container_runtime: local` / Miniforge Conda，如 `mlsys-moe-load-balance`） | 已有现成适配器（`peer_swarm/adapters/mls_bench.py`）与 [本地 Conda 部署指南](../../deploy/mls-bench-local-conda.md) | 现版 Peer Swarm 的并行探索、Board 共享发现、连续指标优化与隐藏压测 | 可编辑面小（单文件算法），测不出多模块大仓库合并与冲突 |
+| **微缩 ProgramBench（最推荐）** | **CommonMark + GFM 解析器**（650–800+ 官方 Spec JSON 用例）或 **`jq` 子集解释器**（`jq.test` 数百条黑盒用例）或 **SQLite 子集引擎**（`sqllogictest`） | 零 Docker、纯本地 Python/TS/Go/Rust 工具链，单轮评测秒级完成 | **最契合 M1–M4**：天然可按子模块并行认领、充分暴露换代收益、合入冲突与重复认领缩容 | 需一次性整理题面文档、公开 smoke tests 与外置隐藏测试脚本 |
+| **开源纯语言历史特性重建** | 选纯 Python / TS / Go / Rust 开源库，checkout 到某大型 Feature 合入前，把该 Feature 的测试集抽到外部 | 零 Docker，本地 `pytest` / `vitest` / `go test` 直接跑 | 类 DeepSWE-Hard 的既有代码库长程演进与跨文件重构 | 单题准备需人工剥离测试与整理需求文档 |
+| **本地多 Issue 打包（Dogfooding）** | 本地 Forgejo 隔离仓库中的 5–10 个关联功能/重构任务 + 预写外部集成测试 | 直接复用本地 Forgejo 与 `swarm-orca` 工具链 | 贴近真实日常工程流（PR / 冲突 / 回归） | 客观横向对比度弱于公开规范测试集 |
+
+### 6.3 推荐的首个本地免 Docker Bench 落地流程（CommonMark+GFM 或 `jq` 子集）
+
+1. **目录物理隔离**：
+   - `<bench_root>/repo.git`：本地 bare repo（或本地 Forgejo 仓库），初始 `main` 仅包含脚手架、CLI 入口契约、需求规范文档与 10–20 条公开 smoke tests；
+   - `<bench_root>/hidden_eval/`：放在 worktree 外部的只读目录，存放完整官方测试集（如 CommonMark Spec JSON 650+ 条）与确定性判分脚本（输出 `passed / total / pass_rate / failed_ids` JSON）。
+2. **执行对照实验**：
+   - **基线组（Arm A）**：`N = 1`（`fixed_roster_v1` 与 `rolling_generation_v1` 可分别测，量化单兵换代本身的收益）；
+   - **协同组（Arm B）**：`N = 4`（例如 `3 Builder + 1 Tester`，开启 M1 换代 + M2 确定性合入 + M3 `board-usage-v2-collab` + M4 Hooks）。
+   - 为降低随机方差，核心对比至少跑 **2–3 个独立重复（repeats）**。
+3. **无 Docker 条件下的最小隔离防线**：
+   - 评测脚本通过 `swarm/peer_swarm/runner.py` 的 `sanitize_environment` + 独立进程组（`start_new_session=True`）+ `setrlimit` / 超时强杀运行，屏蔽宿主凭证环境变量并防止死循环拖垮主机；
+   - Worker 的 prompt 与 worktree 授权严格限定在自身 worktree 目录内，评测阶段才将冻结 `main` 导出至临时目录执行 `hidden_eval`。
+4. **验收指标产出（单次 Bench 报告必须包含）**：
+   - 各检查点时间序列：`wall_time`、`cumulative_tokens`、`generations_completed`、`merges_ok / merges_fail / conflicts`、`hidden_pass_rate`；
+   - 归档证据：`plan.v1.json` 哈希、各代 `usage` 回执、冻结 `main` commit SHA、Board 完整导出、外部判分 JSON 与 SHA256 读回校验清单。
+
+---
+
+## 7. 分阶段开发计划（M0 → M4）
+
+> **前置重构**：在开始 M1/M3 编码前，先按 [Issue #597](https://github.com/runrunliuliu/swarm-orca/issues/597) 完成行为等价的局部结构整理（拆解 `controller.py` 日志折叠与单成员生命周期、瘦身 `scheduler.py` 终态收尾流水线并留回调口、对齐 TS/Python 双端 Plan 校验夹具），确保后续改造不形成巨石文件。
+
+每一步均按小切片独立交付、独立验证，先跑通 **D 级（确定性离线测试）**，再按需经单独授权进入 **I 级（隔离原生集成）** 与 **L 级（实机 Agent 试跑 + §6 本地 Bench）**。
 
 ### 阶段总览
 
