@@ -111,26 +111,28 @@
 | Controller Terminal (每 Run 1 个)       |        | Deterministic Integrator (非 LLM)      |
 | peer_controller.py (持有 owner proof)  |        | integrator.py                          |
 | - run-create --grant (rolling_gen_v1)  |        | - 监听待合入分支/PATCH_SUMMARY          |
-| - 单槽位代际闭环:                       |        | - 隔离 worktree rebase origin/main     |
-|   done/retire -> usage -> release      |        | - 沙箱跑验证命令 (复用 runner.py)        |
-|   -> respawn gen+1 (拉最新 main +      |        | - 通过: ff-push main + 记录 merge_ok   |
-|      Board 冷启动快照)                  |        | - 失败: 拒合并 + 记录 merge_fail        |
+| - 单槽位代际握手:                       |        | - 隔离 worktree rebase origin/main     |
+|   done/retire -> awaiting_capture      |        |   (写入 Peer-Source-Sha trailer)       |
+|   -> (Scheduler 捕获 usage/diff 并     |        | - 沙箱跑验证命令 (复用 runner.py)        |
+|      reset 固定 worktree 后发 intent)  |        | - 通过: ff-push main + integrator.jsonl|
+|   -> release -> respawn gen+1          |        | - 失败: 拒合并 + 只读状态文件/快照      |
 +-------------------+--------------------+        +--------------------+-------------------+
                     |                                                  |
      +--------------+--------------+                                   |
      |              |              |                                   |
      v              v              v                                   v
 [Builder S1]   [Builder S2]   [Tester S3]               +------------------------------+
-gen=k worktree gen=m worktree role=tester               | Shared Integration Remote    |
-     |              |              |                    | (本地 Forgejo 或 bare repo)  |
-     +--------------+--------------+                    | main 分支持续前进             |
-                    |                                   +------------------------------+
-                    | pull-only: board-post / board-list / board-read
+固定 worktree   固定 worktree   role=tester              | Shared Integration Remote    |
+(每代 reset)    (每代 reset)    (只读业务代码)            | (本地 Forgejo 或 bare repo)  |
+     |              |              |                    | main 分支持续前进             |
+     +--------------+--------------+                    +------------------------------+
+                    |                                   (禁止控制面写 Board；运行中 Worker
+                    | pull-only: board-post/list/read    主动 git fetch 感知 main 前进)
                     v
      +-------------------------------------------------------+
      | Orca Native Board (orchestration.board.*, SQLite)     |
-     | + board_protocol.py (受控 tag / evidence 校验 /       |
-     |   CLAIM TTL / 锚点去重 / 冷启动快照编译)               |
+     | + board_protocol.py (消费侧确定性校验 / CLAIM TTL /    |
+     |   锚点去重 / 冷启动快照编译)                           |
      +-------------------------------------------------------+
 ```
 
@@ -138,11 +140,11 @@ gen=k worktree gen=m worktree role=tester               | Shared Integration Rem
 
 | 组件 | 是否调用 LLM | 持有权限 | 允许动作 | 禁止动作 |
 |---|---|---|---|---|
-| `peer_runner.py` (Scheduler) | 否 | 控制面观察者 | 槽位预留、拉起 Controller/Integrator、执行治理 Hooks、汇总多代归档 | 直接创建 Run、启停 Worker、替 Worker 发研究内容 |
-| `peer_controller.py` | 否 | 该 Run 唯一 pinned owner proof | `run-create`、`worker-start`、`check`/`ack`、`worker-stop`、`worker-usage-preserve`、`worker-release`、单槽位换代、Run 退休 | 任务拆解、代码修改、绕过 `maxWorkers` |
-| `integrator.py` | 否 | 共享远端 `main` 写权限 | 按队列 rebase、沙箱测试、fast-forward 合入 `main`、输出合入结果记录 | 修改业务代码、忽略测试失败强推 |
-| Builder Worker | 是 | 自身 worktree + 活跃 Dispatch 成员 | 拉取 `main`、查 Board、发 `claim`/`fact`/`suggestion`/`patch_summary`/`retire`、推送特性分支 | 直接强推 `main`、调用 observer 接口、操作其他槽位 |
-| Tester Worker | 是 | 只读 `main` + 测试分支 + 活跃成员 | 拉取 `main`、编写/运行对抗与回归测试、发 `fail`/`fact`/`suggestion` | 修改业务实现代码、直接合入 `main` |
+| `peer_runner.py` (Scheduler) | 否 | 控制面观察者 | 槽位预留、拉起 Controller/Integrator、单代 usage/diff 捕获与固定 worktree 清理重置、预算与静默治理、多代归档 | 直接创建 Run、启停 Worker、调用 `boardPost` 写 Board |
+| `peer_controller.py` | 否 | 该 Run 唯一 pinned owner proof | `run-create`、`worker-start`、`check`/`ack`、`worker-stop`、`worker-release`、按 Scheduler 意图执行单槽位换代、Run 退休 | 任务拆解、代码修改、绕过 `maxWorkers`、调用 `boardPost` |
+| `integrator.py` | 否 | 共享远端 `main` 写权限 | 按队列 rebase（带 `Peer-Source-Sha` trailer）、沙箱测试、fast-forward 合入 `main`、写 `integrator.jsonl` 与只读状态文件 | 修改业务代码、忽略测试失败强推、调用 `boardPost` |
+| Builder Worker | 是 | 自身固定 worktree + 活跃 Dispatch 成员 | 拉取 `main`、查 Board、发 `claim`/`fact`/`suggestion`/`patch_summary`/`retire`、推送特性分支 | 强推 `main`、调用 observer 接口、操作其他槽位 |
+| Tester Worker | 是 | 自身固定 worktree（只读业务代码）+ 活跃成员 | 拉取 `main`、编写/运行对抗与回归测试、发 `fail`/`fact`/`suggestion` | 修改业务实现代码、直接合入 `main` |
 
 ---
 
@@ -150,21 +152,24 @@ gen=k worktree gen=m worktree role=tester               | Shared Integration Rem
 
 ### 4.1 M1：代际轮换与自组织生命周期
 
-#### 4.1.1 `orca/` 侧 `boardConfig` 扩展
-位置：`orca/src/main/runtime/orchestration/board-config.ts`、`orca/src/shared/orchestration-board-quotas.ts`
+#### 4.1.1 `orca/` 侧 `boardConfig` 扩展与 Wire Compatibility
+位置：`orca/src/main/runtime/orchestration/board-config.ts`、`orca/src/shared/orchestration-board-quotas.ts`、`orca/src/shared/rpc-contract/orchestration-peer-params.ts`、`orca/src/shared/peer-trial.ts`
 
 - 保留 `schemaVersion: 1`（`membershipPolicy: 'fixed_roster_v1'` + 原 14 项字面量配额）完全不变。
 - 新增 `boardConfigV2Schema`（`z.discriminatedUnion('schemaVersion', [boardConfigV1Schema, boardConfigV2Schema])`）：
   - `schemaVersion: z.literal(2)`
   - `boardEnabled: z.boolean()`
   - `membershipPolicy: z.enum(['fixed_roster_v1', 'rolling_generation_v1'])`
-  - `quotas`: 支持显式命名的长程配额档位（仍采用严格字段集合与字面量校验，避免客户端随意填无界值），例如 `maxPosts: 16384`、`maxAccessRows: 400000`、`maxAccessBytes: 268435456`，并同步纳入 `boardConfigHashOf`。
-- `run-create-board-config` 与 `board-admission.ts` 保持同一条校验与 hash 路径，旧客户端/旧 grant 行为零变化。
+  - `quotas`: **只调高 Run 累计总量**（如 `maxPosts: 16384`、`maxAccessRows: 400000`、`maxAccessBytes: 268435456`），**保持单帖上限（如 `bodyMaxBytes`、`titleMaxBytes`）与 V1 完全一致**，防止旧 CLI（`board-handlers.ts` 静态引用 `BOARD_CONFIG_QUOTAS.bodyMaxBytes`）的本地 `--body-file` 预检与服务端配额失配。底层 `orchestration_boards` 表已将 14 项配额实体化为列，V2 **无需改 SQLite DDL 或触发器**。
+- **远端兼容与能力协商（遵守 `remote-wire-compatibility.md` Rule 2 / Rule 3 / Rule 4）**：
+  - 新增独立 runtime capability（如 `orchestration.peer.long-horizon.v1`），并在 `peerLaunch` 侧对新字段走显式 `schemaVersion: 2`，确保旧宿主返回明确拒绝而非静默忽略；
+  - 任何通过 RPC 读取 `grant.boardConfig.membershipPolicy` 的读侧 schema 改为 `openEnum`（或按 capability 隔离），防止旧客户端因未知枚举值拒绝整个响应；
+  - 显式记录数据库单向升级语义：一旦 SQLite 库写入 `schemaVersion: 2` grant/board 配置，不支持原地回滚给旧版 Orca 读取。
 
-#### 4.1.2 `plan.py` 扩展（`lifecycle` 段）
-位置：`swarm/peer_swarm/plan.py`
+#### 4.1.2 双端 Plan 扩展（`lifecycle` 段与 `role`）
+位置：同步更新 TS 桥（`orca/src/shared/rpc-contract/orchestration-peer-params.ts`、`orca/src/shared/peer-trial.ts`、`orca/src/main/runtime/rpc/methods/orchestration/peer/peer-plan.ts`）与 Python 侧（`swarm/peer_swarm/plan.py`），两者均为 `.strict()` schema，必须用**同一份共享 JSON fixture** 钉住双端一致性。
 
-在 `peer-trial-v1` 的可选扩展（或 `schemaVersion: 2`）中增加 `lifecycle` 字段（缺省等价于 `mode: "fixed_roster"`）：
+在 `schemaVersion: 2` Plan 中增加 `lifecycle` 字段与 `members[].role`（`"builder" | "tester"`，缺省 `"builder"`）：
 
 ```jsonc
 {
@@ -174,45 +179,55 @@ gen=k worktree gen=m worktree role=tester               | Shared Integration Rem
     "maxGenerationsPerSlot": 20,          // 单槽位最大代际数，防止异常无限重启风暴
     "retireGraceMs": 120000,              // 软截止通知后的收尾宽限期
     "respawnCooldownMs": 5000,            // 槽位释放到下一代启动的最小间隔
-    "coldStartContextMaxBytes": 16384     // 注入新一代初始 prompt 的 Board 快照上限
+    "silenceTimeoutMs": 1200000,          // 单代静默超时（如 20 min 无新 commit 且无新发帖）
+    "coldStartContextMaxBytes": 16384     // 注入新一代初始 prompt 的组织现状快照上限
   }
 }
 ```
 
 校验规则：
-- `lifecycle.mode == "rolling_generation"` 时，必须满足 `board.enabled == true` 且 grant 的 `boardConfig.membershipPolicy == "rolling_generation_v1"`，否则启动前直接拒绝（`peer_plan_invalid` / `peer_grant_mismatch`）。
-- 单槽位 `perGenerationDurationMs` 必须 `<=` 全局剩余时间；不允许绕过 `trialDeadlineAt`。
+- `lifecycle.mode == "rolling_generation"` 时，必须满足 `board.enabled == true` 且 grant 的 `boardConfig.membershipPolicy == "rolling_generation_v1"`，否则启动前拒绝（`peer_plan_invalid` / `peer_grant_mismatch`）。
+- Controller 的 `_revalidate_grant()` 启动前必须显式校验 **`grant.deadline >= trialDeadlineAt`**，防止前几代正常、后几代突发 `start_grant_expired`。
+- 预算字段与现有 `budget.maxCostUnits` 统一语义（或在 v2 中明确区分 `budget.maxCostUnits` 与 `budget.maxTokens`，避免命名分裂）。
 
-#### 4.1.3 `controller.py` 单槽位代际状态机
-位置：`swarm/peer_swarm/controller.py`
+#### 4.1.3 跨进程单槽位代际握手与固定 worktree 复用
+位置：`swarm/peer_swarm/controller.py`、`swarm/peer_swarm/scheduler.py`
 
-每个槽位（`memberId` / `slotSeat`）独立维护当前代际 `gen`（从 `1` 开始），状态流转如下：
+不把 `usage` / `git` 捕获搬进 `controller.py`（保持 Controller 仅做薄生命周期 RPC，避免破坏 `usage-before-release` 窗口），也不每代新建 worktree（避免撞 `start_grant.repos[].worktreeIds` 白名单与每代 40–200s 的 Orca 异步 Git 扫描）：
 
 ```text
 starting(gen) -> running(gen)
-  --[收到 worker_done 或 达到 perGenerationDurationMs 或 收到 hook 回收意图]-->
-stopping(gen) -> usage_preserved(gen) -> released(gen)
-  --[未到 trialDeadlineAt && 未触达 budget/stop.v1.json && gen < maxGenerationsPerSlot && 未被缩容暂停]-->
+  --[匹配当前 dispatchId 的 worker_done / 达 perGenerationDurationMs / 静默超时]-->
+stopping(gen) [确认 worker-stop settled，dispatch_contexts 离开 pending/dispatched]
+  -> Controller 记 generation_awaiting_capture
+  -> Scheduler 捕获该代 usage + diff/commit 证据
+  -> Scheduler 在同一固定 worktree 执行:
+       git fetch origin && git checkout --detach origin/<mainBranch> && git clean -fdx
+     并验证工作树干净（无残余锁/只读文件/未退出子进程）
+  -> Scheduler 写 generation_release_and_respawn intent
+  -> Controller 执行 worker-release [确认 releaseState == "released"]
+  --[未到 trialDeadlineAt && 未触达 stop.v1.json/budget && gen < maxGenerationsPerSlot]-->
 respawning(gen+1) -> starting(gen+1)
 ```
 
 关键工程约束：
-1. **严格先释放再启动**：必须先完成 `worker-stop`（带正退出证据）→ `worker-usage-preserve` → `worker-release`，确认 `releaseState == "released"` 后才允许拉起 `gen+1`，避免同时占用 2 个 `grant.maxWorkers` 槽位。
-2. **`unknown` 不盲目补位**：若旧代 `worker-start` 或 `worker-stop` 落入 `unknown`，**禁止**为该槽位拉起下一代，保留槽位并记 gap（延续现有安全不变量）。
-3. **worktree 策略**：新一代使用新的独立 worktree 目录（`<worktreeRoot>/<memberId>-g<gen>`）从最新集成 `main` 检出，旧代 worktree 在完成 diff/证据捕获后按策略保留只读或归档，避免脏工作区污染新一代。
-4. **日志与崩溃恢复**：`controller.jsonl` 新增结构化事件 `generation_started`、`generation_retire_requested`、`generation_retired`、`generation_respawn_skipped`；`fold()` 按 `(memberId, generation)` 折叠历史代际与当前活跃代际，Controller 重启后能精确恢复到断点，不重复拉起同一代。
+1. **双重释放门禁**：拉起 `gen+1` 前必须同时确认旧代 **`worker-stop` 已 settled**（使 `start-grant-spawn.ts` 的 `activeDispatches` 计数下降）**且 `worker-release` 已 released**，绝不触发 `start_grant_worker_limit`。
+2. **单槽位故障隔离**：`gen >= 2` 发生 `worker_start_failed`、`launch_unproven` 或 `worker-stop` 落入 `unknown` 时，**仅冻结该故障槽位并记 gap**，不再调用 `_abort_remaining` 连坐中止同 Run 的其他健康槽位。
+3. **Watchdog 语义修正**：在 `rolling_generation` 下，Scheduler 的 `_watchdog_at` 改为绑定 **`trialDeadlineAt`**（另辅以单代心跳/静默超时），不再按单代 `perWorkerDurationMs` 误杀整组。
+4. **防迟到 `worker_done` 竞态**：`fold()` 建立 `dispatchId -> (memberId, generation)` 索引，仅接受匹配当前活跃代次 `dispatchId` 的 `worker_done`，防止 FIFO at-least-once 重放的旧代完成消息误杀 `gen+1`。
+5. **固定 worktree 复用边界**：在 `git clean -fdx` 前必须已完成该代的 diff/commit 捕获与落盘；重置前检查无残留进程且清理失败时冻结该槽位并记 gap，绝不在脏工作区启动 `gen+1`。
 
-#### 4.1.4 多代投影与汇总
+#### 4.1.4 多代投影与汇总（兼容 `remote-wire-compatibility.md` Rule 3）
 位置：`swarm/peer_swarm/overview.py`、`swarm/peer_swarm/summary.py`、`swarm/peer_swarm/capture.py`
 
-- `members.v1.json` 在原有每成员摘要上增加 `currentGeneration`、`completedGenerations` 与 `generations[]` 明细（每代独立记录 `dispatchId`、`startedAt`、`endedAt`、`exitReason`、`usage`、`branch`、`headSha`、`mergeStatus`）。
-- `trial-summary.json` 汇总全 Run 的总代数、总 Token 消耗（仅累加实测非 null 的代际，缺失仍显式标 gap，绝不伪造为 0）、合入次数与回退次数。
+- **不破坏 `members.v1.json` 既有语义**：`peer-overview-projection.ts` 对 `members.v1.json` 默认 `.strip()`，若直接塞入新字段会导致旧客户端误把“当前代”当“全槽位累计”。因此保持 `members.v1.json` 语义稳定，另增独立投影文件 **`generations.v1.json`** 按 `(slotId, generation)` 记录历代 `dispatchId`、`startedAt`、`endedAt`、`exitReason`、`usage`、`branch`、`headSha`、`mergeStatus`。
+- `trial-summary.json` 汇总全 Run 的总代数、总 Token 消耗（仅累加实测非 null 的代际，缺失仍显式标 gap，绝不伪造为 0）、合入次数与冲突/失败次数。
 
 ---
 
 ### 4.2 M2：共享集成主干与确定性合入闸门（`integrator.py`）
 
-#### 4.2.1 `plan.py` 新增 `integration` 段
+#### 4.2.1 Plan 新增 `integration` 段
 ```jsonc
 {
   "integration": {
@@ -233,21 +248,21 @@ respawning(gen+1) -> starting(gen+1)
 - `verifyCommand` 必须以显式 argv 数组声明（禁止 `shell=True`）。
 
 #### 4.2.2 确定性合入流水线（`swarm/peer_swarm/integrator.py`）
-由 `Scheduler` 在独立线程/子进程中驱动（持有 `<stateDir>/integrator.lock` 与 append-only `<stateDir>/integrator.jsonl`）：
+由 `Scheduler` 托管（持有 `<stateDir>/integrator.lock` 与 append-only `<stateDir>/integrator.jsonl`）：
 
 1. **发现待合入候选**：
-   - 从 `board-inspect` 读取新的 `patch_summary` 帖子，解析其 `branch=` 与 `head_sha=`（或在 Forgejo 模式下轮询指定前缀的开放 PR）；
-   - 按 `(branch, head_sha)` 去重，已在 `integrator.jsonl` 中结算的 SHA 永不重复处理。
+   - 通过 `board-inspect`（合法 observer 权限）读取新的 `patch_summary` 帖子，做消费侧确定性校验（解析 `branch=`、`head_sha=`、`evidence=`；无有效 `evidence=` 直接拒收并记 `rejected_missing_evidence`）；或在 Forgejo 模式下轮询指定前缀的开放 PR。
+   - **崩溃幂等对账**：为避免“`git push main` 成功但在写 `integrator.jsonl` 前崩溃”导致重启重复合入或误判冲突，rebase 产出的提交必须写入确定性 trailer **`Peer-Source-Sha: <head_sha>`**；重启恢复时先扫描 `origin/<mainBranch>` 近期提交的 trailer（或 `git merge-base --is-ancestor`）补齐已合入状态，再处理队列。
 2. **隔离 Rebase 与沙箱验证**：
    - 在 `<stateDir>/integrator-worktree/` 执行 `git fetch origin` 与 `git checkout --detach origin/<mainBranch>`；
-   - 拉取候选 `head_sha` 并尝试 `git rebase origin/<mainBranch>`；
-   - 若 rebase 冲突：立即 `git rebase --abort`，记录 `merge_conflict`（附冲突文件清单）；
-   - 若 rebase 成功：复用 <ref_file file="/Users/liu/apps/swarm-orca/swarm/peer_swarm/runner.py" /> 的 `sanitize_environment` + `run()` 在隔离环境中执行 `verifyCommand`。
-3. **原子推送与状态回写**：
-   - 验证退出码为 0：执行 `git push origin HEAD:refs/heads/<mainBranch>`（非 force push，利用 Git 服务端原子 CAS 防止并发覆盖）；
-   - 推送成功：写 `integrator.jsonl` 的 `merge_ok`（含 `newMainSha`、`sourceBranch`、`sourceSha`、`verifyDurationMs`）；
-   - 验证失败：写 `merge_fail`（含退出码、截断后的 stderr/stdout 摘要路径）；
-   - 合入结果由 Scheduler/Controller 投影进冷启动快照（以及可选的受控系统汇总），供后续换代或主动拉取的 Worker 获知 `main` 已前进或某分支合入失败。
+   - 拉取候选 `head_sha` 并尝试 `git rebase origin/<mainBranch>`；冲突则立即 `git rebase --abort` 并记录 `merge_conflict`（附冲突文件清单）；
+   - rebase 成功后复用 `swarm/peer_swarm/runner.py` 的 `sanitize_environment` + `run()` 在隔离环境中执行 `verifyCommand`。
+3. **原子推送、凭据安全与状态回写**：
+   - 验证退出码为 0：执行 `git push origin HEAD:refs/heads/<mainBranch>`（非 force push，利用 Git 原子 CAS 防并发覆盖）。
+   - **主干保护与凭据路径**：
+     - **本地 bare repo 模式**：在 bare repo 安装 `pre-receive` hook，拒绝非 fast-forward 推送及非受控前缀推送 `main`（同时显式声明：同 UID 无内核沙箱下仅防误操作，不构成恶意对抗隔离）；
+     - **本地 Forgejo 模式**：Integrator 写 token 通过 policy 中的 `bearerFile` 路径引用传递（不进 env，符合 `peer-policy.ts` 禁止 credential 环境变量的约束），并在 Forgejo 开启 `main` 分支保护仅允许 Integrator 账号推送。
+   - **严禁控制面写 Board**：合入结果写入 `integrator.jsonl`（每条 `merge_ok` 同时记录 `observedAt`、`newMainSha`、`sourceBranch`、`sourceSha`、`verifyDurationMs`、`cumulativeUsageSnapshot` 供 §6 离线重放）以及只读状态文件 `<stateDir>/integration-status.json`；新一代 Worker 通过冷启动快照读取，运行中 Worker 通过主动 `git fetch origin` 感知 `main` 前进。
 
 ---
 
@@ -255,65 +270,50 @@ respawning(gen+1) -> starting(gen+1)
 
 位置：新增 `swarm/peer_swarm/board_protocol.py` + 更新 `orca/src/shared/board-usage-prompt.ts`（新增 `board-usage-v2-collab`，保留 `board-usage-v1`）。
 
-#### 4.3.1 受控语义词表与确定性校验规则（零 SQLite schema 变更）
-直接复用现有 `orchestration.board.boardPost` 的 `title`（≤200B）、`body`（≤32KiB）、`tags`（≤8 个）：
+#### 4.3.1 受控语义词表与消费侧确定性校验（零 SQLite schema 变更、无额外发帖包装脚本）
+**不引入 `peer_board_post.py` 包装脚本**——Worker 已通过 preamble 拿到版本匹配的 `CLI orchestration board-post`；直接采用 **“Prompt 约定 + 消费侧（`board_protocol.py` / `integrator.py`）确定性校验与降级容错”**，不向 Worker 暴露控制平面内部路径。
 
-| 主 Tag（必选其一） | 用途 | 必填结构字段（位于 `body` 首段 `key=value`） | 确定性校验规则 |
+复用现有 `boardPost` 的 `title`（≤200B）、`body`（≤32KiB）、`tags`（≤8 个）：
+
+| 主 Tag（必选其一） | 用途 | 必填结构字段（位于 `body` 首段 `key=value`） | 消费侧确定性校验规则 |
 |---|---|---|---|
-| `claim` | 认领子任务 | `scope=<paths/symbols>`, `ttl=<min>` (默认 60) | 拒绝空 `scope`；超 TTL 在视图层自动折叠为过期 |
-| `fact` | 可复用事实/架构结论 | `anchor=<file[:symbol\|line]>` (可选) | 标题 ≤160 字符；同锚点自动折叠去重 |
+| `claim` | 认领子任务 | `scope=<paths/symbols>`, `ttl=<min>` (默认 60) | 缺 `scope` 标为 `malformed`；超 TTL 在视图层自动折叠为过期 |
+| `fact` | 可复用事实/架构结论 | `anchor=<file[:symbol\|line]>` (可选) | 同锚点自动折叠去重 |
 | `observed` | 实验/排查现象 | `anchor=` | 同上 |
-| `fail` | 失败路径或测试回归 | `repro=<cmd>`, `anchor=` | 拒绝无复现命令的空泛报错 |
-| `patch_summary` | 分支交付摘要 | `branch=`, `head_sha=`, `evidence=` | **强制校验 `evidence=` 非空且不含 `tbd`/`pending`/`unverified`/`todo` 占位符** |
+| `fail` | 失败路径或测试回归 | `repro=<cmd>`, `anchor=` | 缺 `repro` 降权展示 |
+| `patch_summary` | 分支交付摘要 | `branch=`, `head_sha=`, `evidence=` | **`integrator.py` 强制校验 `evidence=` 非空且不含 `tbd`/`pending`/`unverified`/`todo`，不合规不入队** |
 | `suggestion` | 跨边界改进建议（v1.5） | `target=<scope/member>`, `change=`, `evidence=` | **同上强制 `evidence=` 校验**；未回应建议在快照中置顶提醒 |
 | `suggestion_reply` | 对建议的采纳或拒绝说明 | `ref=<post_id>`, `decision=<adopt\|decline>`, `reason=` | 关闭对应 `suggestion` 的未回应状态 |
 | `retire` | 本代退休交接 | `generation=`, `status=<done\|handoff>`, `next=` | 标记本代所有活跃 `claim` 释放 |
 
-- 落地方式：提供一个极薄的纯标准库辅助 CLI（`swarm/peer_board_post.py`）封装 `orca orchestration board-post` 做发帖前确定性校验，同时在 `board_protocol.py` 读取/编译视图时对不合规帖子做降级标记（`malformed`），保证即使 Worker 绕过封装直调原生命令也不会崩掉视图层。
-
 #### 4.3.2 视图降噪与冷启动快照（`compile_onboarding_snapshot`）
 - **去重折叠**：对 `fact` / `observed` / `fail`，若规范化文本一致或共享同一代码锚点（文件 + 符号/行号/测试名），在快照中折叠为单条并标 `(xN)`。
-- **CLAIM 软过期与释放**：若某 `claim` 距今超过 TTL，或其作者随后发布了 `retire` / `merge_ok`，则从“活跃认领”区移出，避免长期锁死模块。
+- **CLAIM 软过期与释放**：超 TTL，或其作者随后发布了 `retire`，或对应分支已在 `integrator.jsonl` 中 `merge_ok`，则自动移出活跃认领区。
 - **冷启动注入边界**：
-  - 仅在 `gen >= 2` 启动时，由 Controller 调 `board-inspect`（合法 owner 权限，不污染 Worker 审计表）编译一份 `<= coldStartContextMaxBytes` 的紧凑 Markdown 快照，附在初始 prompt 中；
-  - 固定分区顺序：① 当前 `main` HEAD 与最近 5 条 `merge_ok`/`merge_fail`；② 活跃 `claim` 列表；③ 待回应 `suggestion` 列表；④ 活跃 `fail`（含 Tester 回归报告）；⑤ 折叠后的关键 `fact`；
+  - 仅在 `gen >= 2` 启动时，由 Scheduler/Controller 调 `board-inspect` + 读 `integrator.jsonl` 编译一份 `<= coldStartContextMaxBytes` 的紧凑 Markdown 快照附入初始 prompt；
+  - 固定分区顺序：① 当前 `main` HEAD 与最近 5 条 `merge_ok`/`merge_conflict`/`merge_fail`；② 活跃 `claim`；③ 待回应 `suggestion`；④ 活跃 `fail`（含 Tester 回归报告）；⑤ 折叠后的关键 `fact`；
   - Worker 启动后运行期间**严禁任何推送或终端注入**，完全保持 pull-only。
 
 #### 4.3.3 新版 Prompt Block（`board-usage-v2-collab`）
 在继承 `board-usage-v1` 安全与拒绝码规范的基础上，增加三条长程协作纪律：
-1. **先查后认领**：开始修改前先 `board-list` 检查活跃 `claim`，不重复认领同一 `scope`；
+1. **先查后认领**：开始修改前先 `board-list` 检查活跃 `claim` 并 `git fetch origin` 对齐最新 `main`，不重复认领同一 `scope`；
 2. **跨边界提建议**：发现非自己认领区域的问题时，不越权修改，发带 `evidence=` 的 `suggestion`；看到指向自己区域的 `suggestion` 时必须以 `suggestion_reply` 回应（采纳或说明原因）；
 3. **完成即退休**：完成一个独立可验证的子任务、推分支并发 `patch_summary` 后，发 `retire` 并正常结束本代会话，把长程全局探索交给新一代干净上下文。
 
 ---
 
-### 4.4 M4：纯标准库组织级治理 Hooks（`swarm/peer_swarm/hooks.py`）
+### 4.4 M4：轻量化内置治理与多后端用量补齐（裁剪过度设计）
 
-#### 4.4.1 事件接口设计
-不引入第三方插件框架，在 `swarm/peer_swarm/hooks.py` 定义纯标准库协议：
+评审后明确**砍掉通用插件框架 `hooks.py` 与易误杀的 `adaptive_concurrency`**（在 3–8 并发下按目录 Jaccard 重叠自动缩容极易误伤合理协作改同一模块的 Worker）。M4 收敛为 **3 项确定性、高杠杆的内置能力**：
 
-```python
-class HookContext:
-    # 只读视图：plan, now, journal_facts, slot_facts, board_view, merge_history, usage_totals
-    # 返回动作列表（确定性 intent，由 Scheduler 审核落盘，Hook 不直接调原生 RPC）
-
-class PeerHook:
-    name: str
-    def on_tick(self, ctx) -> list[dict]: ...
-    def on_generation_retired(self, ctx, event) -> list[dict]: ...
-    def on_merge_result(self, ctx, event) -> list[dict]: ...
-```
-
-所有 Hook 只能返回受控的确定性意图（如 `pause_respawn`、`request_slot_retire`、`request_trial_cutoff`、`record_advisory`），由 `Scheduler` 写入 `journal.v1.jsonl` / `intents.jsonl` 后按标准状态机执行，保证**可复现、可审计、可单测**。
-
-#### 4.4.2 四个内置高杠杆 Hook
-
-| Hook 名称 | 触发条件 | 动作 | 防误伤兜底 |
-|---|---|---|---|
-| `tester_slot` | 计划声明 `role: "tester"` 的槽位 | 使用专用 tester prompt（只读业务代码、持续基于 `main` 补写边界/回归测试、发 `fail` 到 Board） | 独立于 builder 合并队列，不阻塞业务分支验证 |
-| `adaptive_concurrency` | 连续 `K` 次（默认 3）新 `claim` 与当前活跃 `claim` 的路径前缀 Jaccard 重叠度 `>= 0.7` 且过去 1 窗口无新 `merge_ok` | 对空闲/刚退休槽位下发 `pause_respawn`，动态降低有效并发（最低保留 1 个 builder + tester） | 一旦出现新 `fail` 或新 `suggestion` 或 `main` 前进，自动恢复补位 |
-| `budget_guard` | 历代 `worker-usage-preserve` 累加 Token 达到 `budget.maxTokens` 的 70% / 90% / 100% | 70%/90% 记入冷启动快照预警；100% 写 `stop.v1.json` 触发平滑 `cutoff → drain → archive` | 若某代 usage 为 `unknown`，按策略记 gap 而非当 0 处理 |
-| `silence_guard` | 某活跃槽位超过 `silenceTimeoutMs`（默认 20 min）既无本地新 commit 也无新 Board 发帖 | 向该槽位下发 `request_slot_retire`，由 Controller 提前回收并触发换代 | 仅作用于单槽位，不影响同 Run 其他健康 Worker |
+1. **`role: "tester"` 专用槽位**（属于 `plan.members[].role` + 专用 prompt，不另造插件层）：
+   - 占 1 个常规并发槽位，只读业务代码、持续拉取最新 `origin/main` 补写边界/回归测试，把复现失败的用例以 `fail`（带 `repro=`）发到 Board；独立于 builder 合并队列，不阻塞业务分支验证。
+2. **内置 `silence_guard` 与确定性上限**（直接内建于 `controller._watch` / `scheduler`）：
+   - 某活跃槽位超过 `lifecycle.silenceTimeoutMs`（默认 20 min）既无本地新 commit 也无新 Board 发帖时，提前触发该单槽位平滑停止与换代，不影响同 Run 其他健康 Worker；
+   - 配合 `maxGenerationsPerSlot` 与 `trialDeadlineAt` 控制总成本边界，初期保持静态并发。
+3. **补齐多后端真实 Token 计量 + `budget_guard`**：
+   - **前置阻塞修复**：当前 `swarm/peer_swarm/usage.py` 仅支持 `trae` 且 `summary()` 将 `tokens` 硬编码为 `None`；必须先扩展 `usage.py` 解析目标 Agent（Claude Code / Codex / Devin 等）的真实会话 token 用量（并显式标注 `exact` / `partial` / `unknown`），或提供 Bench 专用的纯标准库本地透明 HTTP 转发计量器；
+   - 拿到真实累计用量后，`budget_guard` 在 70% / 90% 写入冷启动快照预警，100% 写 `stop.v1.json` 触发平滑 `cutoff → drain → archive`；遇到 `unknown` 代际显式记 gap，绝不当 `0` 处理。
 
 ---
 
@@ -321,27 +321,30 @@ class PeerHook:
 
 | 场景 | 处理机制 | 不变量保障 |
 |---|---|---|
-| **Scheduler 进程崩溃重启** | 读取 `journal.v1.jsonl` + 各槽位 `controller.jsonl` + `integrator.jsonl`，重新折叠 `ReservationBook` 与代际状态 | 不重置 `trialDeadlineAt`、不重放已合入 SHA、不创建第二个 Run |
-| **Controller 丢失 owner proof** | `controller.py` 捕获 `OWNER_LOSS_CODES` 记 `owner_unavailable` 并退出；不尝试伪造身份或跨进程借用凭证 | 沿用 M0 冻结的 N3 人工/operator 兜底路径 |
-| **旧代 `worker-stop` 返回 `unknown`** | 锁定该槽位，禁止拉起 `gen+1` 并记录 `quiescence_unproven` / `respawn_blocked_unknown` gap | 绝不突破 `grant.maxWorkers` 或制造孤儿进程风暴 |
-| **Integrator 验证超时或进程挂死** | `runner.py` 独立进程组（`start_new_session=True`）超时 `SIGKILL` 回收，记 `merge_fail(reason=timeout)` | 不阻塞后续分支队列，不泄露宿主凭证环境变量 |
-| **Board 配额打满（`board_quota_exceeded`）** | `schemaVersion: 2` 提高配额；若仍打满，Worker 按协议停止发帖并汇报，`budget_guard`/Scheduler 记录显式 gap，不绕过审计走本地文件旁路 | 审计完整性不被破坏 |
-| **混合版本 / 旧 grant 运行** | 旧 grant 无 `schemaVersion: 2` 或保持 `fixed_roster_v1`，`plan.py` 与 `controller.py` 自动拒绝启用 `rolling_generation` | E1 实验与历史离线测试零回归 |
+| **Scheduler 进程崩溃重启** | 读取 `journal.v1.jsonl` + 各槽位 `controller.jsonl` + `integrator.jsonl`，重新折叠 `ReservationBook` 与代际状态 | 不重置 `trialDeadlineAt`、不创建第二个 Run |
+| **Integrator push 后写日志前崩溃** | 重启先扫描 `origin/<mainBranch>` 近期提交的 `Peer-Source-Sha` trailer 做幂等对账 | 不重复合入、不因空 rebase 误报失败 |
+| **Controller 丢失 owner proof** | 捕获 `OWNER_LOSS_CODES` 记 `owner_unavailable` 并退出；不借用或伪造凭证 | 沿用 M0 冻结的 N3 人工/operator 兜底路径 |
+| **旧代 `worker-stop` 返回 `unknown` 或 `gen>=2` 启动失败** | 仅冻结该故障槽位、禁止拉起下一代并记 gap；不触发 `_abort_remaining` 牵连同 Run 其他健康槽位 | 绝不突破 `grant.maxWorkers`、不误杀健康 Worker |
+| **迟到重放的旧代 `worker_done`** | `fold()` 按 `dispatchId -> (memberId, generation)` 校验，忽略非当前活跃 `dispatchId` 的完成消息 | 不误杀 `gen+1` |
+| **本地 bare repo 同 UID 防护边界** | 安装 `pre-receive` hook 拦截非 fast-forward 推 `main`；Forgejo 模式用 `bearerFile` + 分支保护 | 明确声明本地 bare repo 同 UID 仅防误操作而非内核隔离 |
+| **混合版本 / Wire Compatibility** | 新增 `orchestration.peer.long-horizon.v1` capability、`schemaVersion: 2`、读侧 `openEnum`、多代明细独立写 `generations.v1.json` | 满足 `remote-wire-compatibility.md` Rule 2/3/4，E1 基线零回归 |
 
 ---
 
 ## 6. 效果验证与本地 Bench 方案（含免 Docker 路径）
 
-借鉴 Agensh 的评测方法论（同栈控制变量 + 成本/时间双 Pareto 曲线 + 冻结主干独立判分 + 全口径计费），并结合**本地主机无 Docker** 的现实条件，设计分级 Bench 验证体系。
+借鉴 Agensh 的评测方法论（同栈控制变量 + 成本/时间双 Pareto 曲线 + 冻结主干独立判分 + 全口径计费），并针对**本地主机无 Docker** 的现实条件补齐防泄漏、防联网污染与零干扰检查点重放机制。
 
 ### 6.1 核心评测纪律（吸收自 Agensh `REPRODUCE.md` 与源码实现）
 
-1. **同栈控制变量**：`1-agent` 基线必须跑在同一套 `peer-swarm` 栈（相同 prompt 骨架、worktree、Board、integrator、runtime pin）下，只改变并发槽位数 `N`，不拿裸单终端结果作对比。
-2. **双维度预算对照**：
-   - **固定墙钟对比**：例如统一 2h 或 4h，比较 `N=1` vs `N=4` 的最终隐藏测试通过率与达成时间；
-   - **固定总人时 / Token 预算对比（Pareto 前沿）**：例如统一 `8 agent-hours`（`1×8h` vs `4×2h`），按检查点（如每 1/4 总人时）冻结导出 `main` 测分，绘制 **累计 Token 成本 vs 通过率** 与 **墙钟时间 vs 通过率** 两条曲线。
-3. **全口径成本计量**：必须汇总全部代际的 `worker-usage-preserve` 记录，包含 Builder 历代换代、独立 `tester` 槽位以及失败/超时重试的消耗；任何缺失 usage 必须显式标为 gap，绝不当 `0` 处理。
-4. **只认冻结 `main` 的独立外部判分**：截止后仅导出 `integrator.py` 冻结的 `main` 快照（绝不替 Worker 自动提交未合入的脏改动），送入外部隐藏测试集判分；绝不采信 Worker 在终端或 Board 中自报的通过率。
+1. **同栈控制变量**：`1-agent` 基线必须跑在同一套 `peer-swarm` 栈（相同 prompt 骨架、固定 worktree、Board、integrator、runtime pin）下，只改变并发槽位数 `N`，不拿裸单终端结果作对比。
+2. **三组对照拆解收益 + 双维度 Pareto**：
+   - 固定三组对照：**Arm A1（`N=1, fixed_roster`）**、**Arm A2（`N=1, rolling_generation`）**、**Arm B（`N=4, rolling + integrator + tester`）**，把“换代清上下文的收益”和“多 Agent 并发协作的收益”彻底拆开；
+   - 同时评估**固定墙钟**（如 2h/4h）与**固定总人时/Token 预算**（如 `8 agent-hours`：`1×8h` vs `4×2h`）下的成本-性能与时间-性能 Pareto 曲线。
+3. **全口径成本计量**：汇总全部代际的真实 token 用量（含 Builder 历代换代、`tester` 槽位以及失败/超时重试）；在跑 Bench 前必须先补齐 `usage.py` 多后端解析或启用 Bench 专用本地透明 HTTP 转发计量器，缺失仍显式标 gap，绝不当 `0` 处理。
+4. **只认冻结 `main` 的事后离线重放判分（零在线干扰）**：
+   - 运行中**不插桩在线测分**；由 `integrator.jsonl` 在每次 `merge_ok` 时记录 `(observedAt, newMainSha, cumulativeUsageSnapshot)`；
+   - Run 结束后，由独立离线脚本按历史 `newMainSha` 序列批量 `git archive` 到临时目录跑隐藏测试集，既对运行态零干扰，又能画出任意粒度的时间/成本阶梯曲线。
 
 上述 4 条纪律在 `microsoft/Agensh` 中均有直接的源码级强制实现（不仅是论文/文档约定）：
 
@@ -357,25 +360,25 @@ class PeerHook:
 | 类别 | 推荐标的 | 仓库支持度 / 依赖 | 适合验证的能力 | 局限 |
 |---|---|---|---|---|
 | **已内置免 Docker 基准** | **MLS-Bench**（`container_runtime: local` / Miniforge Conda，如 `mlsys-moe-load-balance`） | 已有现成适配器（`peer_swarm/adapters/mls_bench.py`）与 [本地 Conda 部署指南](../../deploy/mls-bench-local-conda.md) | 现版 Peer Swarm 的并行探索、Board 共享发现、连续指标优化与隐藏压测 | 可编辑面小（单文件算法），测不出多模块大仓库合并与冲突 |
-| **微缩 ProgramBench（最推荐）** | **CommonMark + GFM 解析器**（650–800+ 官方 Spec JSON 用例）或 **`jq` 子集解释器**（`jq.test` 数百条黑盒用例）或 **SQLite 子集引擎**（`sqllogictest`） | 零 Docker、纯本地 Python/TS/Go/Rust 工具链，单轮评测秒级完成 | **最契合 M1–M4**：天然可按子模块并行认领、充分暴露换代收益、合入冲突与重复认领缩容 | 需一次性整理题面文档、公开 smoke tests 与外置隐藏测试脚本 |
+| **微缩 ProgramBench（最推荐）** | **CommonMark + GFM 解析器**（650–800+ 官方 Spec JSON 用例）或 **`jq` 子集解释器**（`jq.test` 数百条黑盒用例）或 **SQLite 子集引擎**（`sqllogictest`） | 零 Docker、纯本地 Python/TS/Go/Rust 工具链，单轮评测秒级完成 | **最契合 M1–M4**：预置清晰多模块骨架与接口契约后，可充分暴露并行认领、换代收益与合入冲突 | **必须禁用联网/Web 工具**防止 Agent 搜索网上现成实现与官方 spec |
 | **开源纯语言历史特性重建** | 选纯 Python / TS / Go / Rust 开源库，checkout 到某大型 Feature 合入前，把该 Feature 的测试集抽到外部 | 零 Docker，本地 `pytest` / `vitest` / `go test` 直接跑 | 类 DeepSWE-Hard 的既有代码库长程演进与跨文件重构 | 单题准备需人工剥离测试与整理需求文档 |
 | **本地多 Issue 打包（Dogfooding）** | 本地 Forgejo 隔离仓库中的 5–10 个关联功能/重构任务 + 预写外部集成测试 | 直接复用本地 Forgejo 与 `swarm-orca` 工具链 | 贴近真实日常工程流（PR / 冲突 / 回归） | 客观横向对比度弱于公开规范测试集 |
 
 ### 6.3 推荐的首个本地免 Docker Bench 落地流程（CommonMark+GFM 或 `jq` 子集）
 
-1. **目录物理隔离**：
-   - `<bench_root>/repo.git`：本地 bare repo（或本地 Forgejo 仓库），初始 `main` 仅包含脚手架、CLI 入口契约、需求规范文档与 10–20 条公开 smoke tests；
-   - `<bench_root>/hidden_eval/`：放在 worktree 外部的只读目录，存放完整官方测试集（如 CommonMark Spec JSON 650+ 条）与确定性判分脚本（输出 `passed / total / pass_rate / failed_ids` JSON）。
-2. **执行对照实验**：
-   - **基线组（Arm A）**：`N = 1`（`fixed_roster_v1` 与 `rolling_generation_v1` 可分别测，量化单兵换代本身的收益）；
-   - **协同组（Arm B）**：`N = 4`（例如 `3 Builder + 1 Tester`，开启 M1 换代 + M2 确定性合入 + M3 `board-usage-v2-collab` + M4 Hooks）。
-   - 为降低随机方差，核心对比至少跑 **2–3 个独立重复（repeats）**。
-3. **无 Docker 条件下的最小隔离防线**：
-   - 评测脚本通过 `swarm/peer_swarm/runner.py` 的 `sanitize_environment` + 独立进程组（`start_new_session=True`）+ `setrlimit` / 超时强杀运行，屏蔽宿主凭证环境变量并防止死循环拖垮主机；
-   - Worker 的 prompt 与 worktree 授权严格限定在自身 worktree 目录内，评测阶段才将冻结 `main` 导出至临时目录执行 `hidden_eval`。
+1. **OS 级防作弊与防联网污染（免 Docker 下的硬要求）**：
+   - **隐藏测试集物理隔离**：运行期绝不把 `hidden_eval/` 放在 worktree 相邻或父级目录（同 UID 下自主 Agent 可通过 `ls ..` / `find` 偷看）；须放在独立账号（`chmod 700`）或离线目录，在 macOS 上配合 `sandbox-exec` 限制 Worker 进程树的文件读范围，仅在 Run 结束后由外部评测脚本将历史 `newMainSha` 导出送测；
+   - **断网防污染**：评测配置显式禁用 Agent 的 Web Search / Web Fetch 工具，并通过本地代理白名单或 `sandbox-exec` **仅放行模型 API 域名**，阻断其他出网。
+2. **任务骨架设计**：
+   - `<bench_root>/repo.git` 初始 `main` 除需求规范与 10–20 条公开 smoke tests 外，**预置清晰的多模块目录骨架与接口契约**（如 `lexer/`、`parser/`、`eval/`、`builtins/`、`cli/`），避免 greenfield 单文件写法掩盖协作与合并冲突问题。
+3. **执行三组对照实验**：
+   - **Arm A1**：`N = 1`（`fixed_roster_v1`）；
+   - **Arm A2**：`N = 1`（`rolling_generation_v1`）；
+   - **Arm B**：`N = 4`（`3 Builder + 1 Tester`，`rolling_generation_v1` + `integrator` + `board-usage-v2-collab`）。
+   - 核心对比至少跑 **2–3 个独立重复（repeats）**。
 4. **验收指标产出（单次 Bench 报告必须包含）**：
-   - 各检查点时间序列：`wall_time`、`cumulative_tokens`、`generations_completed`、`merges_ok / merges_fail / conflicts`、`hidden_pass_rate`；
-   - 归档证据：`plan.v1.json` 哈希、各代 `usage` 回执、冻结 `main` commit SHA、Board 完整导出、外部判分 JSON 与 SHA256 读回校验清单。
+   - 离线重放阶梯曲线：`wall_time`、`cumulative_tokens`（标注 `exact/partial/unknown`）、`generations_completed`、`merges_ok / merges_fail / merge_conflicts`、`hidden_pass_rate`；
+   - 归档证据：`plan.v2.json` 哈希、各代 `usage` 回执、冻结 `main` commit SHA、Board 完整导出、外部判分 JSON 与 SHA256 读回校验清单。
 
 ---
 
@@ -389,42 +392,43 @@ class PeerHook:
 
 | 阶段 | 主题 | 涉及代码层 | 核心交付物 | 前置依赖 |
 |---|---|---|---|---|
-| **M0** | 契约冻结与 Schema 设计 | `orca/` + `swarm/docs/` | `boardConfig v2`（`rolling_generation_v1`）、`plan` 扩展 schema、`board_protocol` 规范冻结 | 无 |
-| **M1** | 单槽位代际轮换闭环 | `orca/` + `swarm/peer_swarm/` | `controller.py` 换代状态机、多代 `fold()`、`members.v1.json`/`summary.json` 聚合 | M0 |
-| **M2** | 结构化低噪 Board 协议 | `swarm/peer_swarm/` + `orca/src/shared/` | `board_protocol.py`、`peer_board_post.py`、冷启动快照、`board-usage-v2-collab` | M0 |
-| **M3** | 共享主干确定性合入器 | `swarm/peer_swarm/` | `integrator.py`、隔离 rebase + 沙箱测试 + CAS 推回 `main` + 冲突/失败回写 | M1, M2 |
-| **M4** | 组织级治理 Hooks 与长程演练 | `swarm/peer_swarm/` | `hooks.py`（`tester_slot` / `adaptive_concurrency` / `budget_guard` / `silence_guard`）+ 端到端离线回归 | M1, M2, M3 |
+| **M0** | 契约冻结、双端 Plan v2 与 `boardConfig` v2 | `orca/` + `swarm/` | `boardConfig v2`（仅调高累计配额）、TS/Python 双端 `.strict()` Plan 扩展、独立 capability、共享 fixture | Issue #597 |
+| **M1** | 单槽位复用 worktree + 代际轮换闭环 | `swarm/peer_swarm/` | `controller.py` + `scheduler.py` 跨进程换代握手、多代 `dispatchId` 索引 `fold()`、`generations.v1.json` | M0 |
+| **M2** | 结构化低噪 Board 协议与冷启动快照 | `swarm/peer_swarm/` + `orca/src/shared/` | `board_protocol.py`（消费侧校验 + 去重 + TTL + 快照编译）、`board-usage-v2-collab` | M0 |
+| **M3** | 共享主干确定性合入器 | `swarm/peer_swarm/` | `integrator.py`（rebase + `Peer-Source-Sha` 幂等 + 沙箱测试 + CAS 推 `main` + bare repo `pre-receive` / Forgejo `bearerFile`） | M1, M2 |
+| **M4** | 多后端真实用量 + 内置治理 + 本地 Bench | `swarm/peer_swarm/` | `usage.py` 多后端真实 token 解析、`role: tester`、`silence_guard`、`budget_guard` + §6 免 Docker Bench 演练 | M1, M2, M3 |
 
 ---
 
-### M0：契约冻结与原生 `boardConfig` v2 扩展
+### M0：契约冻结、双端 Plan v2 与原生 `boardConfig` v2 扩展
 
 **涉及文件**：
-- `orca/src/shared/orchestration-board-quotas.ts`（新增 V2 长程配额常量，不动 V1 常量）
-- `orca/src/main/runtime/orchestration/board-config.ts`（新增 `boardConfigV2Schema` 与 discriminated union）
-- `orca/src/main/runtime/orchestration/board-config.test.ts`（补充 V1/V2 共存、hash 规范化与非法值拒绝用例）
-- `swarm/peer_swarm/plan.py`（增加 `lifecycle`、`integration`、`hooks` 可选段解析与严格校验，缺省兼容 V1）
+- `orca/src/shared/orchestration-board-quotas.ts`（新增 V2 长程累计配额常量，保持单帖上限与 V1 常量不变）
+- `orca/src/main/runtime/orchestration/board-config.ts`（新增 `boardConfigV2Schema` 与 discriminated union；RPC 读侧兼容 `openEnum`）
+- `orca/src/shared/rpc-contract/orchestration-peer-params.ts`、`orca/src/shared/peer-trial.ts`、`orca/src/main/runtime/rpc/methods/orchestration/peer/peer-plan.ts`（新增 `orchestration.peer.long-horizon.v1` capability、`schemaVersion: 2`、`lifecycle`、`integration`、`members[].role`）
+- `swarm/peer_swarm/plan.py`（与 TS 侧完全对齐解析与校验，统一 `budget` 字段语义）
+- 共享测试夹具 + `board-config.test.ts` + `peer-plan.test.ts` + `test_peer_runner_plan.py`
 
 **验收标准与命令**：
-- Orca 定向单测：`cd orca && node node_modules/vitest/vitest.mjs run --config config/vitest.config.ts --maxWorkers=2 src/main/runtime/orchestration/board-config.test.ts src/main/runtime/orchestration/db/board/board-grant-integration.test.ts`
+- Orca 定向单测：`cd orca && node node_modules/vitest/vitest.mjs run --config config/vitest.config.ts --maxWorkers=2 src/main/runtime/orchestration/board-config.test.ts src/main/runtime/orchestration/db/board/board-grant-integration.test.ts src/main/runtime/rpc/methods/orchestration/peer/peer-plan.test.ts`
 - Python 离线测试：`cd swarm && tests/run_offline.sh --modules core.test_peer_runner_plan core.test_peer_trial_plan_example`
 
 ---
 
-### M1：代际轮换与自组织生命周期
+### M1：单槽位复用 worktree 与代际轮换闭环
 
 **涉及文件**：
-- `swarm/peer_swarm/controller.py`（单槽位 `rolling_generation` 闭环：`worker_done` / `perGenerationDurationMs` → `stop` → `usage` → `release` → `respawn gen+1`；`fold()` 支持多代）
-- `swarm/peer_swarm/scheduler.py`（感知多代状态、支持按槽位下发 `retire`/`pause_respawn` 意图、更新完成判定）
-- `swarm/peer_swarm/provision.py`（支持 `<memberId>-g<gen>` 代际 worktree 创建与基于最新 `main` 检出）
-- `swarm/peer_swarm/overview.py`、`swarm/peer_swarm/summary.py`（多代用量与指标聚合）
-- 新增/扩展测试：`swarm/tests/core/test_peer_rolling_generation.py`
+- `swarm/peer_swarm/controller.py`（`generation_awaiting_capture` → 等待 Scheduler `generation_release_and_respawn` intent → 双重释放门禁 `stop settled + release released` → `respawn gen+1`；`_revalidate_grant` 校验 `grant.deadline >= trialDeadlineAt`；`gen>=2` 故障单槽位隔离；`fold()` 按 `dispatchId` 建索引）
+- `swarm/peer_swarm/scheduler.py`（响应 `generation_awaiting_capture` 执行单代 `usage/diff` 捕获与原 worktree `git fetch + detach + clean -fdx` 重置；`rolling_generation` 下 `_watchdog_at` 绑定 `trialDeadlineAt`）
+- `swarm/peer_swarm/overview.py`、`swarm/peer_swarm/summary.py`（新增 `generations.v1.json`，保持 `members.v1.json` 兼容语义）
+- 新增测试：`swarm/tests/core/test_peer_rolling_generation.py`
 
 **验收标准（D 级必须全覆盖）**：
-1. 单个槽位完成 3 代轮换，全程活跃并发严格 `<= grant.maxWorkers`；
-2. 第 2 代停止时模拟 `unknown`，确认**不会**拉起第 3 代且准确记 gap；
-3. 在 `usage_preserved` 与 `released` 之间模拟 Controller 重启，`fold()` 精确恢复且不重复拉起同一代；
-4. 既有 `fixed_roster_v1` 全部用例零修改通过。
+1. 单个槽位在同一固定 worktree 上完成 3 代轮换，全程活跃并发严格 `<= grant.maxWorkers` 且不触发新 worktree 创建；
+2. 第 2 代停止时模拟 `unknown` 或启动失败，确认**仅冻结该槽位**、不连坐其他健康槽位且准确记 gap；
+3. 注入迟到重放的第 1 代 `worker_done`，确认不会误杀活跃的第 2 代；
+4. 在 `generation_awaiting_capture` 与 `released` 之间模拟重启，`fold()` 精确恢复且不重复拉起同一代；
+5. 既有 `fixed_roster_v1` 全部用例零回归。
 - 命令：`cd swarm && tests/run_blast.sh --range HEAD~1` 及 `tests/run_offline.sh --modules core.test_peer_controller core.test_peer_runner core.test_peer_runner_scheduler core.test_peer_rolling_generation`
 
 ---
@@ -432,16 +436,15 @@ class PeerHook:
 ### M2：结构化低噪 Board 协议与冷启动快照
 
 **涉及文件**：
-- 新增 `swarm/peer_swarm/board_protocol.py`（词表校验、占位符 `evidence=` 拦截、`claim` TTL 软过期、代码锚点去重、`compile_onboarding_snapshot`）
-- 新增 `swarm/peer_board_post.py`（Worker 可选调用的结构化发帖校验包装）
+- 新增 `swarm/peer_swarm/board_protocol.py`（消费侧词表校验、占位符 `evidence=` 拦截、`claim` TTL 软过期、代码锚点去重、`compile_onboarding_snapshot`）
 - `orca/src/shared/board-usage-prompt.ts` & `swarm/docs/peer-swarm/worker-board-block.md`（新增 `board-usage-v2-collab`，保留 `board-usage-v1` 原样与字数守卫）
-- `swarm/peer_swarm/controller.py`（在 `gen >= 2` 启动 prompt 中注入受字节上限约束的冷启动快照）
+- `swarm/peer_swarm/controller.py`（在 `gen >= 2` 启动 prompt 中注入受 `coldStartContextMaxBytes` 约束的冷启动快照）
 - 新增测试：`swarm/tests/core/test_peer_board_protocol.py`、`swarm/tests/core/test_peer_worker_board_block.py`
 
 **验收标准**：
-1. 无 `evidence=` 或含 `tbd`/`pending`/`unverified` 的 `patch_summary`/`suggestion` 被确定性拒绝；
-2. 超 TTL 或已 `retire` 的 `claim` 不再出现在冷启动快照的活跃认领区；
-3. 同锚点 `fact`/`fail` 正确折叠为 `(xN)`，且快照严格截断在 `coldStartContextMaxBytes` 内；
+1. 无 `evidence=` 或含 `tbd`/`pending`/`unverified` 的 `patch_summary`/`suggestion` 在消费侧被确定性拦截且不导致视图崩溃；
+2. 超 TTL、已 `retire` 或已 `merge_ok` 的 `claim` 自动移出冷启动快照的活跃认领区；
+3. 同锚点 `fact`/`fail` 正确折叠为 `(xN)`，快照严格截断在 `coldStartContextMaxBytes` 内；
 4. `board-usage-v1` 与 `board-usage-v2-collab` 均通过双端一致性测试。
 - 命令：`cd swarm && tests/run_offline.sh --modules core.test_peer_board_protocol core.test_peer_worker_board_block`
 
@@ -450,28 +453,28 @@ class PeerHook:
 ### M3：共享集成主干与确定性合入闸门
 
 **涉及文件**：
-- 新增 `swarm/peer_swarm/integrator.py`（队列消费、临时 worktree rebase、复用 `runner.py` 沙箱验证、fast-forward 原子推回 `main`、`integrator.jsonl` 幂等记录）
+- 新增 `swarm/peer_swarm/integrator.py`（消费 `board-inspect`、隔离 rebase 并写 `Peer-Source-Sha` trailer、复用 `runner.py` 沙箱测试、CAS 推回 `main`、写 `integrator.jsonl` 与只读 `integration-status.json`、重启扫 `main` trailer 幂等对账；严禁写 Board）
 - `swarm/peer_swarm/scheduler.py`（在 `integration.enabled == true` 时托管 Integrator 并在 `stopping` 阶段执行 drain）
-- 新增测试：`swarm/tests/core/test_peer_integrator.py`（使用真实本地临时 bare git repo 夹具，不依赖外部网络）
+- 新增测试：`swarm/tests/core/test_peer_integrator.py`（真实本地临时 bare git repo 夹具 + `pre-receive` hook 校验）
 
 **验收标准**：
-1. 2 个无冲突分支并发提交：自动串行 rebase → 沙箱测试通过 → 均合入 `main`，产生 2 条 `merge_ok`；
+1. 2 个无冲突分支并发提交：自动串行 rebase → 沙箱测试通过 → 均合入 `main`，产生 2 条 `merge_ok`（含 `Peer-Source-Sha` 与 `cumulativeUsageSnapshot`）；
 2. 1 个冲突分支 + 1 个测试失败分支：均被干净拒绝且不污染 `main` 与后续队列，记录 `merge_conflict` / `merge_fail`；
-3. Integrator 重启后读取 `integrator.jsonl`，不重复合入已处理 SHA；
-4. 验证命令超时触发进程组强杀，无僵尸子进程残留。
+3. 模拟“`git push main` 成功但写 `integrator.jsonl` 前崩溃”，重启后通过 `Peer-Source-Sha` 幂等对账不重复合入、不误报冲突；
+4. 验证命令超时触发进程组强杀，无僵尸子进程残留；bare repo `pre-receive` hook 拦截非 fast-forward 强推。
 - 命令：`cd swarm && tests/run_offline.sh --modules core.test_peer_integrator core.test_peer_runner_scheduler`
 
 ---
 
-### M4：组织级治理 Hooks 与端到端验收
+### M4：多后端真实用量、内置治理与本地 Bench 验收
 
 **涉及文件**：
-- 新增 `swarm/peer_swarm/hooks.py`（`HookContext`、`PeerHook` 及 4 个内置 Hook：`tester_slot`、`adaptive_concurrency`、`budget_guard`、`silence_guard`）
-- `swarm/peer_swarm/scheduler.py`（在 tick / 代际退休 / 合入结果节点调用 Hook 并落地意图）
+- `swarm/peer_swarm/usage.py`（扩展支持多 Agent 后端真实 token 解析，标注 `exact` / `partial` / `unknown`，解除 `tokens=None` 阻塞）
+- `swarm/peer_swarm/controller.py` & `swarm/peer_swarm/scheduler.py`（内置 `role: "tester"` 槽位 prompt 分发、`silence_guard` 单槽位回收换代、`budget_guard` 70%/90%/100% 闸门）
 - `swarm/examples/peer-long-horizon-project.example.json`（脱敏示例配置，不含任何私有路径/主机信息）
-- 新增测试：`swarm/tests/core/test_peer_hooks.py`
+- 新增测试：`swarm/tests/core/test_peer_long_horizon_governance.py`
 
 **验收标准**：
-- **D 级（必须通过）**：4 个内置 Hook 的触发、边界与恢复单测全绿，且 `tests/run_blast.sh` 无回归；
-- **I 级（需单独授权后执行）**：在隔离测试仓库 + 本地 Forgejo 上用确定性 stub Worker 跑通 3 槽位 × 2 代换代 + 分支合入 + 归档读回全链路；
-- **L 级（需单独授权后执行）**：小规模真实 Agent 试跑（例如 3 Builder + 1 Tester，2 小时预算，有明确测试集目标仓库），对照单 Agent 同等时间/Token 预算评估实际通过率与成本曲线，并按 `issue-retrospective` 归档证据。
+- **D 级（必须通过）**：多后端 `usage.py` 解析、`tester` 槽位、`silence_guard`、`budget_guard` 单测全绿，且 `tests/run_blast.sh` 无回归；
+- **I 级（需单独授权后执行）**：在隔离本地 bare repo / Forgejo 上用确定性 stub Worker 跑通 3 槽位 × 2 代复用 worktree 换代 + 分支合入 + 事后离线重放判分 + 归档读回全链路；
+- **L 级（需单独授权后执行）**：按 §6.3 在免 Docker 隔离环境下跑通 Arm A1 / Arm A2 / Arm B 三组对照（如 CommonMark+GFM 或 `jq` 子集），产出双轴 Pareto 曲线与归档证据。
