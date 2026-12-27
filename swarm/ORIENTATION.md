@@ -74,12 +74,12 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | judge 返回 `UNKNOWN: agent_unavailable`（`live.goals.judge` 的 agent CLI 不在 `PATH`） | `command -v <agent>`（host config `goals.judge.agent`，`codex`/`agy` 须在 PATH；judge 由 `auto_evolve_goal_judge.py` 以只读沙箱子进程调用） | `auto_evolve_goal_judge.py`、`auto_evolve_live_config.py` |
 | 调度停 `reconcile_blocked` / `runtime_identity_mismatch`（重启后 runtimeId 对账未通过） | `python3 -B auto_evolve_cli.py status --state-dir <dir>` 看 stops/occupancy 与 runtimeId；对账入口 `auto_evolve_tick.py --reconcile-only`，换绑 `rebind-runtime` 属写操作须单独授权 | `auto_evolve_scheduler.py`、`auto_evolve_tick.py` |
 
-## 符号索引（30 个：现行规范与角色技能点名的顶层定义与方法）
+## 符号索引（35 个：现行规范与角色技能点名的顶层定义与方法）
 
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
 | `Evidence` | `provider_capability.py:48-54` | `def Evidence` / `class Evidence` |
-| `Round` | `auto_evolve_tick.py:500-2401` | `def Round` / `class Round` |
+| `Round` | `auto_evolve_tick.py:237-746` | `def Round` / `class Round` |
 | `SchedulerStore` | `auto_evolve_scheduler.py:793-3618` | `def SchedulerStore` / `class SchedulerStore` |
 | `_baseline_check` | `native_preflight.py:436-482` | `def _baseline_check` / `class _baseline_check` |
 | `anomaly_pointers` | `session_retrospective.py:555-659` | `def anomaly_pointers` / `class anomaly_pointers` |
@@ -96,14 +96,19 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `fsync_dir` | `coordinator_io.py:250-256` | `def fsync_dir` / `class fsync_dir` |
 | `git_coverage` | `session_retrospective.py:1141-1189` | `def git_coverage` / `class git_coverage` |
 | `hand` | `start_grant.py:171-185` | `def hand` / `class hand` |
+| `issue_brief_text` | `auto_evolve_prompts.py:125-175` | 冻结 Issue 简报 |
+| `launch_mentor_pair` | `auto_evolve_mentor.py:252-332` | Mentor 启动失败与降级 |
 | `mint` | `start_grant.py:152-168` | `def mint` / `class mint` |
 | `native_plan` | `coordinator_strict.py:322-388` | `def native_plan` / `class native_plan` |
+| `observe_completion` | `auto_evolve_settlement.py:249-303` | 完成证据采集 |
 | `parse_comment` | `delivery_archive.py:274-290` | `def parse_comment` / `class parse_comment` |
 | `prefix_sha256` | `session_records.py:37-44` | `def prefix_sha256` / `class prefix_sha256` |
 | `publish_new` | `coordinator_io.py:267-279` | `def publish_new` / `class publish_new` |
 | `root_cause` | `auto_evolve_issue_registry.py:126-134` | `def root_cause` / `class root_cause` |
 | `run_preflight` | `native_preflight.py:566-766` | `def run_preflight` / `class run_preflight` |
+| `send_degraded_worker` | `auto_evolve_mentor.py:359-371` | 降级后向 Worker 补发任务 |
 | `session_id` | `pi_transcript.py:31-34` | `def session_id` / `class session_id` |
+| `settle_completion` | `auto_evolve_settlement.py:351-469` | 完成结算条件 |
 | `startup_gate` | `startup_execution.py:172-178` | `def startup_gate` / `class startup_gate` |
 | `state` | `start_grant.py:188-217` | `def state` / `class state` |
 | `strict_plan` | `coordinator_strict.py:195-295` | `def strict_plan` / `class strict_plan` |
