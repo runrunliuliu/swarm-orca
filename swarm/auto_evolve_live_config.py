@@ -8,7 +8,8 @@ policy boundary cannot drift between them or from the #339 live runner
 
 Canonical live contract:
 - `live.authorization` {repo, enabled, paused, authorizedAt, expiresAt,
-  dailyCap, kinds:{failure,efficiency}}; top-level `live.paused` mirrors
+  dailyCap, kinds:{failure,efficiency,scheduler_fault}}; top-level
+  `live.paused` mirrors
   `authorization.paused`. Auto-development authorization files are never read.
 - `live.github.repo` and `live.sources.allowedRepos` mirror the whitelist.
 - `live.reviewer` metadata plus a backend-generated `command` argv array
@@ -61,7 +62,10 @@ LIVE_SCHEMA_VERSION = 1
 DEFAULT_GRANT_DAYS = 90
 DAY_MS = 24 * 60 * 60 * 1000
 AUTO_LABELS = ('auto-discovered', 'needs-triage')
-KINDS = ('failure', 'efficiency')
+KINDS = ('failure', 'efficiency', 'scheduler_fault')
+# scheduler_fault is opt-in: enabling the shared authorization never turns on
+# the new fault type implicitly (#568).
+KIND_DEFAULTS = {'failure': True, 'efficiency': True, 'scheduler_fault': False}
 COST_KINDS = ('development', 'analysis', 'review', 'maintenance')
 REASONING_EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 PRIMARY_METRICS = ('time', 'tokens', 'amount')
@@ -157,7 +161,8 @@ def default_live():
             'authorizedAt': None,
             'expiresAt': None,
             'dailyCap': 2,
-            'kinds': {'failure': True, 'efficiency': True},
+            'kinds': {'failure': True, 'efficiency': True,
+                      'scheduler_fault': False},
         },
         'github': {'repo': ''},
         'reviewer': {
@@ -497,7 +502,8 @@ def normalize_live(raw, *, strict=False):
         kinds_raw = {}
     kinds = _deep_copy(kinds_raw or {})
     for kind in KINDS:
-        kinds[kind] = _bool((kinds_raw or {}).get(kind), True, strict,
+        kinds[kind] = _bool((kinds_raw or {}).get(kind),
+                            KIND_DEFAULTS.get(kind, False), strict,
                             'live_publish_kind_invalid')
     authorization['kinds'] = kinds
 
@@ -947,7 +953,7 @@ def _day(at):
 def read_daily_usage(state_dirs, at):
     day = _day(at)
     used = 0
-    by_kind = {'failure': 0, 'efficiency': 0}
+    by_kind = {kind: 0 for kind in KINDS}
     for root in _state_roots(state_dirs):
         path = root / 'issue-registry' / 'state.sqlite3'
         if not path.is_file() or path.is_symlink():
@@ -964,8 +970,8 @@ def read_daily_usage(state_dirs, at):
                         by_kind[kind] += int(count)
         except sqlite3.Error:
             continue
-    return {'day': day, 'used': used, 'failure': by_kind['failure'],
-            'efficiency': by_kind['efficiency']}
+    return {'day': day, 'used': used,
+            **{kind: by_kind[kind] for kind in KINDS}}
 
 
 def _open_receipt_unknown(state_dirs):
@@ -1495,7 +1501,7 @@ def validate_live(host_doc, now, *, state_dirs=None, github_probe=None):
     if disabled_kinds:
         add('kinds', 'warn', 'Type switches', 'Disabled: ' + ', '.join(disabled_kinds))
     else:
-        add('kinds', 'ok', 'Failure and efficiency switches enabled', 'Shared daily quota %d' %
+        add('kinds', 'ok', 'Issue type switches enabled', 'Shared daily quota %d' %
             live['authorization']['dailyCap'])
 
     # Efficiency policy / costs
@@ -1568,8 +1574,7 @@ def _validate_save(live):
         require(authorization['dailyCap'] > 0, 'daily_cap_required_for_publish')
         require(repo in live['sources'].get('allowedRepos', []), 'repo_not_allowed')
         require(live['github'].get('repo') == repo, 'github_repo_mismatch')
-    require(authorization['kinds'].get('failure', False)
-            or authorization['kinds'].get('efficiency', False),
+    require(any(authorization['kinds'].get(kind, False) for kind in KINDS),
             'at_least_one_kind_enabled')
     return live
 

@@ -226,8 +226,21 @@ describe('releaseMentoredMentor', () => {
     expect(mockCallRuntimeRpc.mock.calls.map((call) => call[1])).toEqual([
       'orchestration.send',
       'orchestration.runUnbind',
-      'orchestration.inbox'
+      'orchestration.inbox',
+      'orchestration.mentoredPairPatch'
     ])
+    // The released state is also written to the runtime row, guarded by the
+    // pair's Run id so a stale release cannot land on a re-enabled pair (#599).
+    expect(mockCallRuntimeRpc).toHaveBeenCalledWith(
+      { kind: 'local' },
+      'orchestration.mentoredPairPatch',
+      expect.objectContaining({
+        worktreeId: WORKTREE_ID,
+        runId: 'run_1',
+        patch: expect.objectContaining({ status: 'released' })
+      }),
+      expect.anything()
+    )
     const released = getMentoredPair(WORKTREE_ID)
     expect(released?.status).toBe('released')
     expect(released?.lastTurnCount).toBe(5)
@@ -308,7 +321,8 @@ describe('releaseMentoredMentor', () => {
       'orchestration.send',
       'orchestration.runUnbind',
       'orchestration.runUnbind',
-      'orchestration.inbox'
+      'orchestration.inbox',
+      'orchestration.mentoredPairPatch'
     ])
     expect(getMentoredPair(WORKTREE_ID)?.status).toBe('released')
   })
@@ -346,8 +360,15 @@ describe('degradeMentoredPairToSingleAgent', () => {
     expect(prompt).not.toContain('run_1')
     expect(mockCallRuntimeRpc.mock.calls.map((call) => call[1])).toEqual([
       'orchestration.send',
-      'orchestration.runUnbind'
+      'orchestration.runUnbind',
+      'orchestration.mentoredPairDelete'
     ])
+    expect(mockCallRuntimeRpc).toHaveBeenCalledWith(
+      { kind: 'local' },
+      'orchestration.mentoredPairDelete',
+      { worktreeId: WORKTREE_ID },
+      expect.anything()
+    )
     expect(getMentoredPair(WORKTREE_ID)).toBeUndefined()
     expect(track).toHaveBeenLastCalledWith('mentored_pair_lifecycle', {
       ...lifecycleEvent,

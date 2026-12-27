@@ -91,13 +91,15 @@ def _issue_receipt(value):
         raise AdapterError('receipt_malformed')
     return {'number': number, 'url': value.get('url'),
             'labels': _label_names(value.get('labels')),
+            'state': value.get('state'),
+            'closedAt': value.get('closedAt'),
             'body': value.get('body')}
 
 
 class GhCliAdapter:
     """Minimal ``gh`` adapter: marker lookup, create, then receipt read-back."""
 
-    ISSUE_LIST_FIELDS = 'number,url,labels,body,state'
+    ISSUE_LIST_FIELDS = 'number,url,labels,body,state,closedAt'
 
     def __init__(self, repo, *, gh_argv=('gh',), timeout_seconds=30.0,
                  runner=None):

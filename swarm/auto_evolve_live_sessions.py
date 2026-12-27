@@ -454,6 +454,7 @@ def discover(ledger, sources, host, errors, *, roots, ledger_only=False,
         binding = binding[0] if len(binding) == 1 else None
         issue = binding[0]['issue'] if binding else None
         groups = defaultdict(list)
+        group_refs = defaultdict(list)
         path_pending = False
         for agent, file, meta in files + extra[path]:
             identity = os.path.realpath(file)
@@ -492,7 +493,13 @@ def discover(ledger, sources, host, errors, *, roots, ledger_only=False,
             if ledger_only and not bound:
                 continue
             # Keep unrelated observations independent, even in a shared checkout.
-            groups[None if bound else identity].append(row)
+            obs_key = None if bound else identity
+            groups[obs_key].append(row)
+            # The trajectory's pool refs carry every member session-file
+            # source key, so a confirmed file removal withdraws the
+            # occurrences it fed as source_removed — not a silent suspend.
+            group_refs[obs_key].append(
+                'session-file:' + _session_source_key(agent, identity))
         if store_unreadable and index is not None:
             # The agent store could not be listed: sessions it holds are
             # unknown, so neither bound nor observation groups are complete.
@@ -553,8 +560,18 @@ def discover(ledger, sources, host, errors, *, roots, ledger_only=False,
             counts = Counter(r['agent'] for r in sessions)
             report['agents'].update(counts)
             report['ledgerBound' if bound else 'observationOnly'].update(counts)
+            slot = 'sessions:%s' % lifecycle.digest(
+                lifecycle.canonical(['pool', key, os.path.realpath(path)]))
+            member_refs = sorted(set(group_refs.get(observation) or []))
             traces.append({'kind': 'session', 'ref': ref, 'inputDigest': digest,
-                           'trace': doc, 'meta': meta})
+                           'trace': doc, 'meta': meta,
+                           # Stable pool source slot: bound trajectory per
+                           # (task, worktree); content edits keep the slot
+                           # so vanished anchors withdraw, never suspend.
+                           # Member session-file keys join the ref set so
+                           # index-reported removals match source_removed.
+                           'poolRef': slot,
+                           'poolRefs': [slot] + member_refs})
     report['count'] = sum(report['agents'].values())
     report['scope'] = 'ledger' if ledger_only else 'repository'
     return traces, report

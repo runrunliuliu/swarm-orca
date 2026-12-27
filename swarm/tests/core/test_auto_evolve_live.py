@@ -174,6 +174,46 @@ class LiveRunnerCase(unittest.TestCase):
         read_status = report['detectionCounts']['statuses']['duplicate_read']
         self.assertEqual(read_status.get('hit'), 1)
 
+    def test_session_file_removal_matches_pool_removed_refs(self):
+        # A trajectory's poolRefs carry each member session-file key, so a
+        # confirmed file removal surfaces in index.removed_sources() under
+        # the same ref the pool stored — withdrawal as source_removed,
+        # never a silent suspend.
+        workspace = sessions.WORKTREE
+        host = {'repo': 'example/project', 'selector': 'id:repo-test',
+                'identity': {'provider': 'github', 'host': 'github.com',
+                             'owner': 'example', 'repo': 'project'}}
+        folder = self.root / retrospective.pi_slug(workspace)
+        folder.mkdir(parents=True)
+        session_file = folder / 'one.jsonl'
+        sessions.write_jsonl(session_file, sessions.pi_session())
+        member = ('session-file:' + live.live_sessions._session_source_key(
+            'pi', os.path.realpath(str(session_file))))
+        roots = {'pi': [str(self.root)], 'devin': []}
+        with patch.object(live.live_sessions, '_worktrees',
+                          return_value=({workspace}, False)):
+            index = live.incremental.open_index(
+                self.state, writable=True, scope='example/project')
+            try:
+                traces, _ = live.live_sessions.discover(
+                    self.state, [], host, [], roots=roots, index=index)
+                self.assertTrue(traces)
+                self.assertIn(member, traces[0]['poolRefs'])
+                index.commit()
+            finally:
+                index.close()
+            session_file.unlink()
+            index = live.incremental.open_index(
+                self.state, writable=True, scope='example/project')
+            try:
+                live.live_sessions.discover(
+                    self.state, [], host, [], roots=roots, index=index)
+                removed = {'%s:%s' % pair
+                           for pair in index.removed_sources()}
+                self.assertIn(member, removed)
+            finally:
+                index.close()
+
     def test_devin_needs_a_unique_binding_and_matching_user_intent(self):
         request = fixture.params(issue=89)
         task = live.lifecycle.task_record(request)
