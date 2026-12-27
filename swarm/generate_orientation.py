@@ -408,6 +408,16 @@ def named_in_docs(index: dict[str, list[tuple[str, int, int]]], texts: list[str]
     return sorted(chosen)
 
 
+# Give readers a searchable task name alongside the AST-derived range.
+TICK_ANCHORS = {
+    "issue_brief_text": "冻结 Issue 简报",
+    "observe_completion": "完成证据采集",
+    "settle_completion": "完成结算条件",
+    "launch_mentor_pair": "Mentor 启动失败与降级",
+    "send_degraded_worker": "降级后向 Worker 补发任务",
+}
+
+
 def render(index: dict[str, list[tuple[str, int, int]]], names: list[str]) -> str:
     lines = [
         "# ORIENTATION（生成文件，不要手改）",
@@ -475,7 +485,8 @@ def render(index: dict[str, list[tuple[str, int, int]]], names: list[str]) -> st
     ]
     for name in names:
         for file, start, end in index[name]:
-            lines.append(f"| `{name}` | `{file}:{start}-{end}` | `def {name}` / `class {name}` |")
+            anchor = TICK_ANCHORS.get(name, f"`def {name}` / `class {name}`")
+            lines.append(f"| `{name}` | `{file}:{start}-{end}` | {anchor} |")
     lines += [
         "",
         "## 不要这样做",

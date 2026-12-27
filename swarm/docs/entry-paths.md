@@ -51,6 +51,10 @@ brief / 提示词里的约束：Orca 的 `createRun` 不收这个参数；[start
 服务端计数，且只作用于已绑定 grant 的 Run）；入口说明见
 [Swarm README](../README.md) 的“先找对入口”表。
 
+排查 Auto Evolve 的单轮执行时，从符号索引按阶段跳转。冻结简报看 `issue_brief_text`，
+完成证据和结算条件分别看 `observe_completion`、`settle_completion`。
+Mentor 启动失败时，先看 `launch_mentor_pair` 的异常分支，再看 `send_degraded_worker` 如何补发任务。
+
 ## 3. 分层
 
 ```text
