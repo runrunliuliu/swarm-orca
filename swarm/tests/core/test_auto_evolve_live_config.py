@@ -125,7 +125,8 @@ class DefaultsAndPersistence(unittest.TestCase):
         self.assertIsNone(auth['authorizedAt'])
         self.assertIsNone(auth['expiresAt'])
         self.assertEqual(auth['dailyCap'], 2)
-        self.assertEqual(auth['kinds'], {'failure': True, 'efficiency': True})
+        self.assertEqual(auth['kinds'], {'failure': True, 'efficiency': True,
+                                         'scheduler_fault': False})
         self.assertEqual(live['github']['repo'], '')
         self.assertEqual(live['sources']['allowedRepos'], [])
         self.assertEqual(set(live['sources']['sessionRoots']), set(live_config.SESSION_AGENTS))
@@ -525,6 +526,9 @@ class GatesAndPolicy(unittest.TestCase):
                               'kinds': {'failure': True, 'efficiency': False}}})
         self.assertTrue(live_config.publish_gate(live, 'failure', NOW)['allowed'])
         self.assertEqual(live_config.publish_gate(live, 'efficiency', NOW)['reasons'],
+                         ['kind_disabled'])
+        self.assertFalse(live['authorization']['kinds']['scheduler_fault'])
+        self.assertEqual(live_config.publish_gate(live, 'scheduler_fault', NOW)['reasons'],
                          ['kind_disabled'])
         self.assertIn('authorization_expired',
                       live_config.publish_gate(live, 'failure', NOW + 2 * DAY)['reasons'])

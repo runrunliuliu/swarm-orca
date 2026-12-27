@@ -1,4 +1,4 @@
-"""Safe automatic issue publication for AE-13 (shared mechanism with AE-16).
+"""Safe automatic issue publication for AE-13/AE-16/#568.
 
 The publisher is the only component allowed to talk to the GitHub adapter,
 and even it is offline-by-default: the adapter is injected, so tests and
@@ -13,8 +13,8 @@ exclusive claim:
   evidence version and baseline;
 * the auto-issue authorization is enabled, unexpired, aimed at this repo,
   and not paused;
-* the shared daily cap (one counter for failure + efficiency analyzers)
-  still has room — reserved atomically before the external call.
+* the shared daily cap (one counter for failure + efficiency + scheduler
+  analyzers) still has room — reserved atomically before the external call.
 
 After the claim, the intent and payload digest are durable *before* the
 adapter runs. A timeout or lost receipt marks ``receipt_unknown`` and the
@@ -39,6 +39,37 @@ TRIAGE_STATES = frozenset({'untriaged', 'triaged', 'rejected'})
 AUTO_DISCOVERED_LABEL = 'auto-discovered'
 TRIAGE_LABEL = 'triaged'
 AEFP_MARKER = '<!-- ae-fp:'
+
+_REPO_PREFIXES = (
+    'https://github.com/', 'http://github.com/', 'git@github.com:',
+    'ssh://git@github.com/', 'github.com/', 'github:',
+)
+
+
+def repo_identity(value):
+    """Canonical ``owner/repo`` identity, or ``None`` when unparseable.
+
+    Case, a ``.git`` suffix and the common GitHub URL/SSH prefixes do not
+    change identity; anything that is not ``owner/repo`` stays verbatim so a
+    non-GitHub target is still comparable but never silently rewritten.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().lower()
+    for prefix in _REPO_PREFIXES:
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    if text.endswith('.git'):
+        text = text[:-4]
+    text = text.strip('/').strip()
+    if not text:
+        return None
+    if text.count('/') == 1:
+        owner, name = text.split('/', 1)
+        if owner and name:
+            return '%s/%s' % (owner, name)
+    return text
 
 
 class PublishRefused(Exception):
@@ -127,7 +158,7 @@ class Publisher:
     """One publish pipeline; the adapter is always injected."""
 
     def __init__(self, state_dir, *, registry_store=None, clock=None,
-                 efficiency_gate=None):
+                 efficiency_gate=None, scheduler_fault_gate=None):
         self.state_dir = Path(state_dir)
         require(self.state_dir.is_absolute(), 'absolute_state_dir_required')
         self.clock = clock or lifecycle.now_ms
@@ -139,6 +170,9 @@ class Publisher:
         # verifier is injected by the efficiency layer so this module keeps
         # no dependency on it; without one, efficiency publishes are refused.
         self.efficiency_gate = efficiency_gate
+        # #568: scheduler faults get the same treatment — the injected gate
+        # recomputes detector/replay/exclusion/repo evidence at the real entry.
+        self.scheduler_fault_gate = scheduler_fault_gate
 
     def _existing_coverage(self, adapter, fingerprint):
         """A prior issue (any state) covering this fingerprint → no new one."""
@@ -204,6 +238,23 @@ class Publisher:
                     (gate or {}).get('reasons') if isinstance(gate, dict)
                     else gate)
 
+        # Scheduler faults (#568) recompute their own evidence chain at the
+        # same entry: trusted detector, isolated baseline replay + control,
+        # exclusion of pause/permission/quota, repo scope and review binding.
+        if kind == 'scheduler_fault':
+            require(callable(self.scheduler_fault_gate),
+                    'scheduler_fault_gate_unavailable')
+            gate = self.scheduler_fault_gate(
+                candidate=candidate, draft_document=draft_document,
+                pass_record=pass_record, evidence_version=evidence_version,
+                baseline_sha=baseline_sha, authorization=authorization,
+                review_store_dir=self.state_dir)
+            require(isinstance(gate, dict)
+                    and gate.get('publishable') is True,
+                    'scheduler_fault_gate_refused',
+                    (gate or {}).get('reasons') if isinstance(gate, dict)
+                    else gate)
+
         # --- draft integrity: digest must cover the exact outbound bytes ---
         # A PASS binds draftDigest; recomputing it over the document's own
         # fields catches a body/label swap that left the digest untouched.
@@ -223,14 +274,33 @@ class Publisher:
         # --- authorization ---------------------------------------------
         # The live-config type switches travel with the authorization dict so
         # the execution side enforces them on every publish path (#341).
-        if isinstance(authorization, dict) and isinstance(authorization.get('kinds'), dict):
-            require(authorization['kinds'].get(kind) is True, 'kind_disabled', kind)
+        kinds = authorization.get('kinds') if isinstance(authorization, dict) \
+            else None
+        if kind == 'scheduler_fault':
+            # Opt-in means explicit: a present authorization without a
+            # scheduler_fault switch is a refusal, never an inheritance. An
+            # absent authorization still falls through to authorization_disabled.
+            if isinstance(authorization, dict):
+                require(isinstance(kinds, dict) and kinds.get(kind) is True,
+                        'kind_disabled', kind)
+        elif isinstance(kinds, dict):
+            require(kinds.get(kind) is True, 'kind_disabled', kind)
         auth = normalize_authorization(authorization, now=self.clock())
-        # A candidate that declares a repo must match the authorization's;
-        # an undeclared one inherits the authorized repo.
-        require(candidate.get('repo') in (None, auth.get('repo')),
-                'authorization_repo_mismatch')
         require(auth['enabled'], 'authorization_disabled', auth.get('reason'))
+        # A candidate that declares a repo must match the authorization's;
+        # an undeclared one (``repo`` absent/None) inherits the authorized
+        # repo. Identity, not the raw string, is compared so URL/case
+        # variants cannot fork a repo. A present-but-malformed repo — or an
+        # authorization whose repo cannot be resolved to an identity — is a
+        # refusal, never an inheritance.
+        raw_repo = candidate.get('repo')
+        candidate_repo = repo_identity(raw_repo)
+        auth_repo = repo_identity(auth.get('repo'))
+        require(auth_repo is not None, 'authorization_repo_mismatch')
+        if raw_repo is not None:
+            require(candidate_repo is not None
+                    and candidate_repo == auth_repo,
+                    'authorization_repo_mismatch')
 
         # --- payload whitelist + sensitive scan ------------------------
         try:

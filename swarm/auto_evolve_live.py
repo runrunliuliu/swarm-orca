@@ -45,6 +45,7 @@ import auto_evolve_trace_collect as trace_collect
 import auto_evolve_live_adapters as adapters
 import auto_evolve_live_config as live_config
 import auto_evolve_live_sessions as live_sessions
+import auto_evolve_scheduler_fault as scheduler_fault
 
 LIVE_SCHEMA_VERSION = 1
 LIVE_DIR = 'live'
@@ -1621,6 +1622,10 @@ def _round1_bundle(group, kind, evidence_items):
         return eff_review.round1_bundle(
             task_requirement=_task_requirement(group, kind),
             evidence=evidence_items)
+    if kind == 'scheduler_fault':
+        return scheduler_fault.round1_bundle(
+            task_requirement=_task_requirement(group, kind),
+            evidence=evidence_items)
     bundle = {'taskRequirement': _task_requirement(group, kind),
               'evidence': evidence_items,
               'reviewerPromptVersion': 'failure-reviewer/1',
@@ -1662,8 +1667,11 @@ def _run_review(state_dir, group, kind, config, clock, reviewer_fn):
             if review.check_evidence_refs({'evidence': evidence_items}, session.resolver):
                 outcome = {'status': 'manual_pending', 'reason': 'evidence_unresolvable'}
                 break
-            outcome = {'status': 'passed',
-                       'passRecord': session.state.get('passRecord')}
+            pass_record = dict(session.state.get('passRecord') or {})
+            # The publish gate re-reads this session; the fingerprint is the
+            # pointer, never the proof.
+            pass_record['reviewFingerprint'] = key
+            outcome = {'status': 'passed', 'passRecord': pass_record}
             break
         if status in ('rejected', 'manual_pending'):
             outcome = {'status': status,
@@ -1731,6 +1739,8 @@ def _publisher_for(state_dir, kind, config, clock):
             state_dir, policy=config.get('efficiencyPolicy'),
             new_costs=config.get('efficiencyNewCosts'),
             quality_risk=config.get('efficiencyQualityRisk'), clock=clock)
+    if kind == 'scheduler_fault':
+        return scheduler_fault.SchedulerFaultPublisher(state_dir, clock=clock)
     return publish.Publisher(state_dir, clock=clock)
 
 
