@@ -32,6 +32,7 @@ from pathlib import Path
 import auto_evolve_issue_draft as draft
 import auto_evolve_issue_registry as registry
 import auto_evolve_lifecycle as lifecycle
+import auto_evolve_recovery as recovery
 
 PUBLISH_SCHEMA_VERSION = 1
 AUTO_LABELS = ('auto-discovered', 'needs-triage')
@@ -188,6 +189,9 @@ class Publisher:
         ``create_issue(payload)`` and ``add_labels`` semantics inside
         ``create_issue``'s receipt (``labels`` applied list).
         """
+        layer_state = recovery.layer_stop_state(
+            self.state_dir, 'auto_publish')
+        require(not layer_state.get('stopped'), 'layer_stopped', layer_state)
         # --- candidate admission -------------------------------------
         admission = candidate.get('admission') or {}
         require(admission.get('admitted') is True, 'candidate_not_admitted',
