@@ -4299,6 +4299,136 @@ class SchedulerStore:
                                   'emergencyAuthId': ea_row['emergency_auth_id'],
                                   'rescueSlot': bool(ea_row['rescue_slot'])}}
 
+    def emergency_tick(self, *, launch, runtime_id, recommended=None,
+                       issue_evidence=None, limits=None, pool_snapshot=None,
+                       max_age=DEFAULT_MAX_SNAPSHOT_AGE_MS, at=None,
+                       attempt_id=None):
+        """One independent emergency dispatch round (issue #569).
+
+        The emergency executor's only entry point, independent of the
+        ordinary refill ``tick``: it shares the same ``writer.lock`` lease —
+        ``O_NOFOLLOW`` open plus ``LOCK_EX|LOCK_NB``, busy means
+        ``writer_busy`` — so an emergency dispatch and a normal round can
+        never overlap. Inside the lease it serializes select ->
+        ``reserve_emergency`` -> ``start`` -> ``launch`` ->
+        ``record_launch``/``_apply_outcome``. No SQLite transaction is held
+        across the launch RPC: ``reserve_emergency`` commits the claim
+        before ``launch`` runs, exactly like ``_round``. The request stays
+        ``dispatched`` after this call; recording its outcome through
+        ``record_emergency_outcome`` is the reconciler's later step, so an
+        unknown or failed launch result can never re-dispatch — a dispatched
+        request is never pending again and the fault fingerprint refuses
+        recursion.
+
+        ``recommended`` is the trusted policy's candidate for the scheduler
+        fault issue (dict, or callable ``(request_row) -> dict``);
+        ``issue_evidence`` is the freshly read live issue facts (dict or
+        callable); ``pool_snapshot`` is the fresh quota snapshot for the
+        candidate pool (dict or callable). ``limits`` mirrors ``reserve``'s
+        concurrency limits. Everything is re-validated inside
+        ``reserve_emergency``'s own transaction.
+        """
+        require(callable(launch), 'launch_adapter_required')
+        runtime_id = _text(runtime_id, 'runtime_identity_required')
+        fd = os.open(self.directory / 'writer.lock',
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {'action': 'no_launch', 'reason': 'writer_busy'}
+            round_started = self.clock()
+            result = self._emergency_round(
+                launch, runtime_id, recommended=recommended,
+                issue_evidence=issue_evidence, limits=limits,
+                pool_snapshot=pool_snapshot, max_age=max_age, at=at,
+                attempt_id=attempt_id)
+            round_finished = self.clock()
+            result.setdefault('roundStartedAt', round_started)
+            result['roundFinishedAt'] = round_finished
+            result['roundDurationMs'] = round_finished - round_started
+            return result
+        finally:
+            os.close(fd)
+
+    def _emergency_round(self, launch, runtime_id, *, recommended,
+                         issue_evidence, limits, pool_snapshot, max_age,
+                         at, attempt_id):
+        at = _at(at, self.clock)
+        selected = self.pending_emergency_request(at=at)
+        if selected is None:
+            return {'action': 'no_launch', 'reason': 'no_emergency_request',
+                    'at': at}
+        auth = self.authorization()
+        if auth is None:
+            return {'action': 'no_launch', 'reason': 'authorization_missing',
+                    'requestId': selected['requestId'], 'at': at}
+        candidate = recommended(selected) if callable(recommended) \
+            else recommended
+        require(isinstance(candidate, dict), 'emergency_candidate_required')
+        evidence = issue_evidence(selected) if callable(issue_evidence) \
+            else issue_evidence
+        require(isinstance(evidence, dict),
+                'emergency_issue_evidence_required')
+        snapshot = pool_snapshot(selected) if callable(pool_snapshot) \
+            else pool_snapshot
+        issue = selected['issue']
+        candidate_attempt = attempt_id or uuid.uuid4().hex
+        request = build_launch_request(auth, candidate, issue,
+                                       candidate_attempt)
+        try:
+            reserved = self.reserve_emergency(
+                request_id=selected['requestId'],
+                attempt_id=candidate_attempt, request=request, issue=issue,
+                task_key=selected['taskKey'] or request['taskKey'],
+                pool_id=request.get('poolId'), runtime_id=runtime_id,
+                issue_evidence=evidence, at=at, limits=limits,
+                pool_snapshot=snapshot, max_age=max_age)
+        except SchedulerError as error:
+            return {'action': 'no_launch', 'reason': error.code,
+                    'detail': error.detail, 'requestId': selected['requestId'],
+                    'at': self.clock()}
+        try:
+            started = self.start(candidate_attempt, at=self.clock())
+        except SchedulerError as error:
+            # The launch was never sent: release the reservation like
+            # ``_round`` and move the request to manual so the channel does
+            # not wait forever on an outcome that can never arrive.
+            aborted = self.abort_reservation(
+                candidate_attempt, reason='start_refused_' + error.code,
+                proof='launch_not_sent:' + error.code, allow_auto_retry=True,
+                at=self.clock())
+            self.record_emergency_outcome(
+                selected['requestId'], outcome='failed',
+                reason='start_refused_' + error.code, at=self.clock())
+            return {'action': 'no_launch',
+                    'reason': 'start_refused_' + error.code,
+                    'detail': error.detail, 'attemptId': candidate_attempt,
+                    'aborted': aborted, 'requestId': selected['requestId'],
+                    'at': self.clock()}
+        if started.get('duplicate'):
+            return {'action': 'no_launch', 'reason': 'duplicate_start',
+                    'attemptId': candidate_attempt,
+                    'requestId': selected['requestId'], 'at': self.clock()}
+        try:
+            outcome = launch(request)
+        except Exception as error:
+            outcome = {'status': 'unknown', 'reason': 'launch_outcome_unknown',
+                       'evidence': {'error': type(error).__name__}}
+        try:
+            normalized = normalize_launch_outcome(outcome)
+        except SchedulerError:
+            normalized = normalize_launch_outcome(None)
+        self.record_launch(candidate_attempt, normalized, at=self.clock())
+        final = self._apply_outcome(candidate_attempt, normalized,
+                                    at=self.clock())
+        return {'action': 'launched', 'reason': final['state'],
+                'attemptId': candidate_attempt, 'state': final['state'],
+                'refunded': final.get('refunded', False),
+                'occupancy': final.get('occupancy'), 'launch': normalized,
+                'requestId': selected['requestId'],
+                'emergency': reserved.get('emergency'), 'at': self.clock()}
+
     # ------------------------------------------------------------- reads
 
     def attempts(self):

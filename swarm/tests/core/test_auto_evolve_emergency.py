@@ -1,6 +1,8 @@
 """#569 emergency channel: L0 path guard, emergency authorization, one-shot
 triage permits, per-event requests and shared-claim emergency dispatch."""
 
+import fcntl
+import os
 import unittest
 
 import auto_evolve_emergency as emergency
@@ -688,6 +690,193 @@ class DispatchTests(EmergencyCase):
         normal = self.reserve_normal(93, 'n-b')
         self.assertEqual(normal['attemptId'], 'n-b')
         self.assertEqual(normal['origin'], 'auto_refill')
+
+
+class EmergencyTickTests(EmergencyCase):
+    """The independent executor entry: writer.lock lease, select -> reserve
+    -> launch -> receipt, and no re-dispatch of unknown/failed outcomes."""
+
+    def setUp(self):
+        super().setUp()
+        self.permit_row, self.req = self.emergency_pipeline()
+        self.recommended = {'agent': 'pi', 'profile': 'default',
+                            'modelId': 'model', 'poolId': 'pool',
+                            'title': 't', 'url': 'u'}
+        self.evidence = self.issue_evidence(self.permit_for(self.req))
+
+    def tick_kwargs(self, launch, **overrides):
+        options = {'launch': launch, 'runtime_id': 'runtime-test',
+                   'recommended': lambda row: dict(self.recommended),
+                   'issue_evidence': lambda row: dict(self.evidence),
+                   'limits': {'maxActive': 3, 'currentActive': 0},
+                   'pool_snapshot': lambda row: pool_snapshot(
+                       self.at, in_flight=self.launches())}
+        options.update(overrides)
+        return options
+
+    @staticmethod
+    def started_outcome(tag='tick'):
+        return {'status': 'started',
+                'worktree': {'id': 'wt-%s' % tag,
+                             'agentTerminalHandle': 'term_%s' % tag},
+                'identity': {'status': 'verified', 'poolId': 'pool'},
+                'delivery': {'verdict': 'development_started'}}
+
+    def test_writer_lock_shared_with_tick(self):
+        store = self.store()
+        calls = []
+        fd = os.open(store.directory / 'writer.lock',
+                     os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            busy = store.emergency_tick(
+                **self.tick_kwargs(lambda request: calls.append(request)
+                                   or self.started_outcome()))
+        finally:
+            os.close(fd)
+        self.assertEqual(busy['action'], 'no_launch')
+        self.assertEqual(busy['reason'], 'writer_busy')
+        self.assertEqual(calls, [])
+        self.assertEqual(self.store().emergency_request(self.req['requestId'])
+                         ['status'], 'pending')
+        # The lease is released with the fd; the same lock file then lets
+        # the emergency round dispatch — mutual exclusion with tick().
+        result = store.emergency_tick(
+            **self.tick_kwargs(lambda request: calls.append(request)
+                               or self.started_outcome(),
+                               attempt_id='ea-tick'))
+        self.assertEqual(result['action'], 'launched')
+        self.assertEqual(len(calls), 1)
+
+    def test_end_to_end_dispatch_and_no_redispatch(self):
+        store = self.store()
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return self.started_outcome()
+
+        result = store.emergency_tick(
+            **self.tick_kwargs(launch, attempt_id='ea-tick'))
+        self.assertEqual(result['action'], 'launched')
+        self.assertEqual(result['state'], 'Running')
+        self.assertEqual(result['requestId'], self.req['requestId'])
+        self.assertEqual(result['attemptId'], 'ea-tick')
+        self.assertEqual(result['emergency']['requestId'],
+                         self.req['requestId'])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]['issue'], 77)
+        self.assertEqual(calls[0]['attemptId'], 'ea-tick')
+        stored = self.store().emergency_request(self.req['requestId'])
+        self.assertEqual(stored['status'], 'dispatched')
+        self.assertEqual(stored['attemptId'], 'ea-tick')
+        self.assertEqual(self.permit_for(self.req)['status'], 'consumed')
+        self.assertEqual(self.store().attempt('ea-tick')['state'], 'Running')
+        # A second round finds nothing pending: the dispatched request can
+        # never be selected again, so the launch adapter is not re-called.
+        again = store.emergency_tick(**self.tick_kwargs(launch))
+        self.assertEqual(again['action'], 'no_launch')
+        self.assertEqual(again['reason'], 'no_emergency_request')
+        self.assertEqual(len(calls), 1)
+
+    def test_unknown_launch_outcome_stays_dispatched(self):
+        store = self.store()
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            raise RuntimeError('rpc lost')
+
+        result = store.emergency_tick(
+            **self.tick_kwargs(launch, attempt_id='ea-unk'))
+        self.assertEqual(result['action'], 'launched')
+        self.assertEqual(result['launch']['status'], 'unknown')
+        self.assertEqual(self.store().attempt('ea-unk')['state'],
+                         'Unconfirmed')
+        stored = self.store().emergency_request(self.req['requestId'])
+        self.assertEqual(stored['status'], 'dispatched')
+        again = store.emergency_tick(**self.tick_kwargs(launch))
+        self.assertEqual(again['reason'], 'no_emergency_request')
+        self.assertEqual(len(calls), 1)
+
+    def test_failed_launch_outcome_stays_dispatched(self):
+        store = self.store()
+        calls = []
+
+        def launch(request):
+            calls.append(request)
+            return {'ok': False,
+                    'error': {'code': 'workspace_create_failed'}}
+
+        result = store.emergency_tick(
+            **self.tick_kwargs(launch, attempt_id='ea-fail'))
+        self.assertEqual(result['launch']['status'], 'failed')
+        self.assertEqual(self.store().emergency_request(self.req['requestId'])
+                         ['status'], 'dispatched')
+        again = store.emergency_tick(**self.tick_kwargs(launch))
+        self.assertEqual(again['reason'], 'no_emergency_request')
+        self.assertEqual(len(calls), 1)
+
+    def test_no_pending_request(self):
+        self.store().record_emergency_outcome(
+            self.req['requestId'], outcome='cancelled', at=self.at)
+        result = self.store().emergency_tick(
+            launch=lambda request: self.started_outcome(),
+            runtime_id='runtime-test')
+        self.assertEqual(result['action'], 'no_launch')
+        self.assertEqual(result['reason'], 'no_emergency_request')
+
+    def test_missing_candidate_refused(self):
+        store = self.store()
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            store.emergency_tick(launch=lambda request: {},
+                                 runtime_id='runtime-test')
+        self.assertEqual(caught.exception.code,
+                         'emergency_candidate_required')
+
+    def test_reserve_refusal_returns_reason_without_dispatch(self):
+        store = self.store()
+        calls = []
+        # A mismatched runtime id fails inside reserve_emergency; the
+        # request stays pending for a corrected executor, nothing launches.
+        result = store.emergency_tick(
+            **self.tick_kwargs(lambda request: calls.append(request),
+                               runtime_id='runtime-other'))
+        self.assertEqual(result['action'], 'no_launch')
+        self.assertEqual(result['reason'], 'runtime_identity_mismatch')
+        self.assertEqual(result['requestId'], self.req['requestId'])
+        self.assertEqual(calls, [])
+        self.assertEqual(self.store().emergency_request(self.req['requestId'])
+                         ['status'], 'pending')
+
+    def test_start_refusal_aborts_and_escalates_to_manual(self):
+        store = self.store()
+        real_start = store.start
+
+        def refused_start(attempt_id, **kwargs):
+            raise scheduler.SchedulerError('consecutive_failures')
+
+        store.start = refused_start
+        try:
+            result = store.emergency_tick(
+                **self.tick_kwargs(lambda request: self.started_outcome(),
+                                   attempt_id='ea-stop'))
+        finally:
+            store.start = real_start
+        self.assertEqual(result['action'], 'no_launch')
+        self.assertEqual(result['reason'],
+                         'start_refused_consecutive_failures')
+        self.assertEqual(result['aborted']['state'], 'Cancelled')
+        stored = self.store().emergency_request(self.req['requestId'])
+        self.assertEqual(stored['status'], 'manual')
+        self.assertEqual(stored['detail']['reason'],
+                         'start_refused_consecutive_failures')
+        self.assertEqual(self.store().attempt('ea-stop')['state'],
+                         'Cancelled')
+        # Manual is terminal for the channel: no further dispatch.
+        again = store.emergency_tick(
+            **self.tick_kwargs(lambda request: self.started_outcome()))
+        self.assertEqual(again['reason'], 'no_emergency_request')
 
 
 if __name__ == '__main__':
