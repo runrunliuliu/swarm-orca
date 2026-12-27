@@ -404,6 +404,12 @@ import {
   RunParams,
   RunStopParams
 } from './orchestration-gates-params'
+import {
+  MentoredPairDeleteParams,
+  MentoredPairListParams,
+  MentoredPairPatchParams,
+  MentoredPairUpsertParams
+} from './orchestration-mentored-pair-params'
 import { OperatorRecoveryParams } from './orchestration-operator-recovery-params'
 import {
   AskParams,
@@ -1083,6 +1089,10 @@ export const RPC_PARAMS_BY_METHOD = {
   'orchestration.gateList': GateListParams,
   'orchestration.gateResolve': GateResolveParams,
   'orchestration.inbox': InboxParams,
+  'orchestration.mentoredPairDelete': MentoredPairDeleteParams,
+  'orchestration.mentoredPairList': MentoredPairListParams,
+  'orchestration.mentoredPairPatch': MentoredPairPatchParams,
+  'orchestration.mentoredPairUpsert': MentoredPairUpsertParams,
   'orchestration.operatorRelease': OperatorRecoveryParams,
   'orchestration.operatorStop': OperatorRecoveryParams,
   'orchestration.peerComposeConfirm': PeerBridgeRawParams,

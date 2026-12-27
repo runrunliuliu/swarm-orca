@@ -207,6 +207,25 @@ describe('launchMentoredPairAfterCreate', () => {
     for (const [, payload] of track.mock.calls) {
       expect(eventSchemas.mentored_pair_lifecycle.parse(payload)).toEqual(payload)
     }
+    // The durable runtime row is written once both prompts are delivered (#599);
+    // the default mock refuses it, proving a sync failure cannot fail a launch.
+    expect(mockCallRuntimeRpc).toHaveBeenCalledWith(
+      { kind: 'local' },
+      'orchestration.mentoredPairUpsert',
+      expect.objectContaining({
+        pair: expect.objectContaining({
+          worktreeId: WORKTREE_ID,
+          runId: 'run_1',
+          source: 'ui',
+          status: 'active',
+          workerAgent: 'pi',
+          mentorAgent: 'claude',
+          worker: expect.objectContaining({ handle: 'term_worker', ptyId: 'pty_worker' }),
+          mentor: expect.objectContaining({ handle: 'term_mentor', ptyId: 'pty_mentor' })
+        })
+      }),
+      expect.anything()
+    )
     expect(readSavedMentoredPairs()).toEqual([
       {
         worktreeId: WORKTREE_ID,

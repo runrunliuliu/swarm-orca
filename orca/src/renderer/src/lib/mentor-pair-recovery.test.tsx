@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useMentoredPairRecovery } from '@/app-shell/use-mentored-pair-recovery'
 import { MentoredPairBar } from '@/components/mentor-pair-bar'
 import { submitTaskWorkbenchDeliver } from './task-workbench/task-workbench-deliver-submit'
-import { recoverMentoredPair } from './mentor-pair-recovery'
+import { recoverMentoredPair, recoverMentoredPairs } from './mentor-pair-recovery'
 import { readSavedMentoredPairs, saveMentoredPair } from './mentor-pair-persistence'
 import { _resetMentoredPairsForTest, getMentoredPair, upsertMentoredPair } from './mentor-pair-state'
 
@@ -14,10 +14,10 @@ const { callRpc, degradePair, launchDelivery, route, state } = vi.hoisted(() => 
   degradePair: vi.fn(),
   launchDelivery: vi.fn(),
   route: vi.fn(),
-  state: { terminalStartupRestorationReady: true }
+  state: { terminalStartupRestorationReady: true, runtimeEnvironments: [] as unknown[] }
 }))
 vi.mock('@/lib/mentor-pair-lifecycle', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/mentor-pair-lifecycle')>()),
+  ...(await importOriginal<Record<string, unknown>>()),
   degradeMentoredPairToSingleAgent: degradePair
 }))
 vi.mock('@/store', () => ({
@@ -25,7 +25,10 @@ vi.mock('@/store', () => ({
     getState: () => state
   })
 }))
-vi.mock('@/runtime/runtime-rpc-client', () => ({ callRuntimeRpc: callRpc }))
+vi.mock('@/runtime/runtime-rpc-client', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  callRuntimeRpc: callRpc
+}))
 vi.mock('./worktree-operation-route', () => ({ resolveWorktreeOperationRoute: route }))
 vi.mock('./mentor-pair-launch', () => ({
   runtimeTargetForWorktree: () => ({ kind: 'local' }),
@@ -92,6 +95,53 @@ function writeSavedPair(runtimeEnvironmentId: string | null = null): void {
   _resetMentoredPairsForTest()
 }
 
+/** A `mentoredPairList` row as the runtime returns it — the #599 source of truth. */
+function runtimePairRecord(overrides: Record<string, unknown> = {}) {
+  return {
+    worktreeId,
+    runId: activeRun.id,
+    worker: {
+      handle: 'old-worker',
+      ptyId: 'worker-pty',
+      incarnationId: 'worker-incarnation',
+      executionHostId: 'local'
+    },
+    mentor: {
+      handle: 'old-mentor',
+      ptyId: 'mentor-pty',
+      incarnationId: 'mentor-incarnation',
+      executionHostId: 'local'
+    },
+    workerAgent: 'pi',
+    mentorAgent: 'claude',
+    mentorModel: null,
+    layout: 'split',
+    status: 'active',
+    source: 'auto_evolve',
+    releasedAt: null,
+    lastTurnCount: null,
+    barDismissed: false,
+    createdAt: 42,
+    updatedAt: 900,
+    ...overrides
+  }
+}
+
+function mockRuntimePairs(pairs: unknown[], run: unknown = activeRun): void {
+  callRpc.mockImplementation(async (_target: unknown, method: string) => {
+    if (method === 'orchestration.mentoredPairList') {
+      return { pairs }
+    }
+    if (method === 'terminal.list') {
+      return list
+    }
+    if (method === 'orchestration.runCurrent') {
+      return { run, coordinatorPolicy: null }
+    }
+    return {}
+  })
+}
+
 function Surface() {
   useMentoredPairRecovery()
   return <MentoredPairBar worktreeId={worktreeId} />
@@ -129,7 +179,16 @@ describe('after a renderer reload', () => {
           return { close: { handle: 'current-mentor', ptyKilled: true } }
         case 'orchestration.send':
         case 'orchestration.runUnbind':
+        case 'orchestration.mentoredPairPatch':
+        case 'orchestration.mentoredPairDelete':
           return {}
+        // An unreachable/old host answers mentoredPairList with a failure the
+        // wrappers map to null; an empty list keeps the localStorage backfill
+        // path exercised while the upsert refusal falls back to saved rows.
+        case 'orchestration.mentoredPairList':
+          return { pairs: [] }
+        case 'orchestration.mentoredPairUpsert':
+          throw new Error('upsert refused')
         default:
           throw new Error(`unexpected RPC ${method}`)
       }
@@ -206,11 +265,27 @@ describe('after a renderer reload', () => {
     ['replaced', { ...activeRun, id: 'another-run' }]
   ])('degrades a saved pair to released when its Run is %s', async (_name, run) => {
     writeSavedPair()
-    callRpc.mockResolvedValueOnce(list).mockResolvedValueOnce({ run, coordinatorPolicy: null })
+    callRpc.mockImplementation(async (_target: unknown, method: string) => {
+      if (method === 'terminal.list') {
+        return list
+      }
+      if (method === 'orchestration.runCurrent') {
+        return { run, coordinatorPolicy: null }
+      }
+      if (method === 'orchestration.mentoredPairList') {
+        return { pairs: [] }
+      }
+      if (method === 'orchestration.mentoredPairUpsert') {
+        throw new Error('upsert refused')
+      }
+      return {}
+    })
     await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
     expect(getMentoredPair(worktreeId)?.status).toBe('released')
     expect(readSavedMentoredPairs()).toMatchObject([{ worktreeId, status: 'released' }])
     expect(callRpc.mock.calls.map((call) => call[1])).toEqual([
+      'orchestration.mentoredPairList',
+      'orchestration.mentoredPairUpsert',
       'terminal.list',
       'orchestration.runCurrent'
     ])
@@ -239,16 +314,354 @@ describe('after a renderer reload', () => {
       releasedAt: 99,
       lastTurnCount: 4
     })
+    // Only the runtime row probe + refused backfill ran; a released saved row
+    // restores without touching live terminals.
+    expect(callRpc.mock.calls.map((call) => call[1])).toEqual([
+      'orchestration.mentoredPairList',
+      'orchestration.mentoredPairUpsert'
+    ])
+  })
+
+  it('restores an active pair that exists only as a runtime row (auto-evolve launch)', async () => {
+    // No localStorage entry at all: the runtime row alone must surface the bar.
+    expect(readSavedMentoredPairs()).toEqual([])
+    mockRuntimePairs([runtimePairRecord()])
+
+    await recoverMentoredPairs()
+
+    expect(getMentoredPair(worktreeId)).toMatchObject({
+      status: 'active',
+      runId: activeRun.id,
+      workerHandle: 'current-worker',
+      mentorHandle: 'current-mentor',
+      workerAgent: 'pi',
+      mentorAgent: 'claude'
+    })
+    expect(callRpc).toHaveBeenCalledWith(
+      { kind: 'local' },
+      'orchestration.mentoredPairList',
+      {},
+      expect.anything()
+    )
+  })
+
+  it('restores a released runtime row without reading live terminals', async () => {
+    mockRuntimePairs([
+      runtimePairRecord({
+        status: 'released',
+        releasedAt: 55,
+        lastTurnCount: 2,
+        updatedAt: 901
+      })
+    ])
+
+    await recoverMentoredPairs()
+
+    expect(getMentoredPair(worktreeId)).toMatchObject({
+      status: 'released',
+      releasedAt: 55,
+      lastTurnCount: 2
+    })
+    expect(callRpc.mock.calls.map((call) => call[1])).toEqual([
+      'orchestration.mentoredPairList'
+    ])
+  })
+
+  it('marks a dead runtime row released and patches the runtime with the runId guard', async () => {
+    mockRuntimePairs([runtimePairRecord({ updatedAt: 902 })], null)
+
+    await recoverMentoredPairs()
+
+    expect(getMentoredPair(worktreeId)?.status).toBe('released')
+    expect(callRpc).toHaveBeenCalledWith(
+      { kind: 'local' },
+      'orchestration.mentoredPairPatch',
+      {
+        worktreeId,
+        runId: activeRun.id,
+        patch: expect.objectContaining({ status: 'released' })
+      },
+      expect.anything()
+    )
+  })
+
+  it('re-probes the runtime row for a cached released pair (A→B re-enable)', async () => {
+    writeSavedPair()
+    mockRuntimePairs([
+      runtimePairRecord({ status: 'released', releasedAt: 77, updatedAt: 910 })
+    ])
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
+    expect(getMentoredPair(worktreeId)?.status).toBe('released')
+
+    // The pair was re-enabled under a new Run: the cached `released` record
+    // must not short-circuit the probe or mask the row's newer verdict.
+    mockRuntimePairs(
+      [
+        runtimePairRecord({
+          runId: 'run_2',
+          status: 'active',
+          releasedAt: null,
+          updatedAt: 950
+        })
+      ],
+      { ...activeRun, id: 'run_2' }
+    )
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
+    expect(getMentoredPair(worktreeId)).toMatchObject({
+      status: 'active',
+      runId: 'run_2'
+    })
+  })
+
+  it('blocks the delivery lookup when the runtime list is unverifiable', async () => {
+    // Timeout/transport/malformed is not "no pair": a runtime-only active
+    // Mentor would be invisible, so the gate must answer false and let the
+    // caller retry — even when a stale localStorage copy exists (#599).
+    writeSavedPair()
+    callRpc.mockImplementation(async (_target: unknown, method: string) => {
+      if (method === 'orchestration.mentoredPairList') {
+        throw new Error('runtime unreachable')
+      }
+      if (method === 'terminal.list') {
+        return list
+      }
+      if (method === 'orchestration.runCurrent') {
+        return { run: activeRun, coordinatorPolicy: null }
+      }
+      return {}
+    })
+
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(false)
+    expect(getMentoredPair(worktreeId)).toBeUndefined()
+    expect(readSavedMentoredPairs()).toHaveLength(1)
+  })
+
+  it('blocks the delivery lookup on timeout with no local data at all', async () => {
+    callRpc.mockImplementation(async (_target: unknown, method: string) => {
+      if (method === 'orchestration.mentoredPairList') {
+        throw new Error('runtime unreachable')
+      }
+      return {}
+    })
+
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(false)
+    expect(getMentoredPair(worktreeId)).toBeUndefined()
+  })
+
+  it('blocks the delivery lookup on a malformed list answer', async () => {
+    callRpc.mockImplementation(async (_target: unknown, method: string) => {
+      if (method === 'orchestration.mentoredPairList') {
+        return { pairs: 'not-an-array' }
+      }
+      return {}
+    })
+
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(false)
+  })
+
+  it('keeps a cached released pair blocked while the runtime is unverifiable', async () => {
+    // The row could have been re-enabled under a new Run; an unreachable
+    // runtime cannot prove otherwise, so released-cache is not an answer.
+    writeSavedPair()
+    mockRuntimePairs([
+      runtimePairRecord({ status: 'released', releasedAt: 77, updatedAt: 910 })
+    ])
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
+    expect(getMentoredPair(worktreeId)?.status).toBe('released')
+
+    callRpc.mockImplementation(async (_target: unknown, method: string) => {
+      if (method === 'orchestration.mentoredPairList') {
+        throw new Error('runtime unreachable')
+      }
+      return {}
+    })
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(false)
+    expect(getMentoredPair(worktreeId)?.status).toBe('released')
+  })
+
+  it('treats method_not_found as an old host and uses the saved path', async () => {
+    writeSavedPair()
+    const missing = Object.assign(new Error('unknown method'), {
+      code: 'method_not_found'
+    })
+    callRpc.mockImplementation(async (_target: unknown, method: string) => {
+      if (method === 'orchestration.mentoredPairList') {
+        throw missing
+      }
+      if (method === 'terminal.list') {
+        return list
+      }
+      if (method === 'orchestration.runCurrent') {
+        return { run: activeRun, coordinatorPolicy: null }
+      }
+      return {}
+    })
+
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
+    expect(getMentoredPair(worktreeId)?.status).toBe('active')
+  })
+
+  it('answers true on a verified empty list with no local data', async () => {
+    mockRuntimePairs([])
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
+    expect(getMentoredPair(worktreeId)).toBeUndefined()
+  })
+
+  it('blocks the delivery lookup when the worktree route cannot be resolved', async () => {
+    // Ambiguous/missing owner: no runtime target can be proven, so neither a
+    // runtime row nor a saved row is verifiable — the gate fails closed even
+    // with nothing cached locally.
+    route.mockReturnValue(null)
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(false)
+    expect(getMentoredPair(worktreeId)).toBeUndefined()
     expect(callRpc).not.toHaveBeenCalled()
+  })
+
+  it('blocks the delivery lookup on an unresolvable route even with a saved pair', async () => {
+    writeSavedPair()
+    route.mockReturnValue(null)
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(false)
+    expect(getMentoredPair(worktreeId)).toBeUndefined()
+    expect(readSavedMentoredPairs()).toHaveLength(1)
+  })
+
+  it('lets an unverifiable sweep leave saved rows untouched for the gate to judge', async () => {
+    // unavailable must not write fallback state: the sweep skips the target
+    // entirely and the gate independently answers false on its own probe.
+    writeSavedPair()
+    callRpc.mockImplementation(async (_target: unknown, method: string) => {
+      if (method === 'orchestration.mentoredPairList') {
+        throw new Error('runtime unreachable')
+      }
+      return {}
+    })
+
+    await recoverMentoredPairs()
+    expect(getMentoredPair(worktreeId)).toBeUndefined()
+    expect(readSavedMentoredPairs()).toHaveLength(1)
+
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(false)
+    expect(getMentoredPair(worktreeId)).toBeUndefined()
+  })
+
+  it('does not let a sweep saved-fallback satisfy the delivery gate', async () => {
+    // The sweep's saved-kind reconcile is non-authoritative: while it is
+    // still in flight the gate must run its own runtime probe instead of
+    // adopting the fallback's result through a shared in-flight slot.
+    writeSavedPair()
+    let listCalls = 0
+    let releaseSweepList!: (value: unknown) => void
+    const sweepListGate = new Promise((resolve) => {
+      releaseSweepList = resolve
+    })
+    callRpc.mockImplementation(async (_target: unknown, method: string) => {
+      if (method === 'orchestration.mentoredPairList') {
+        return { pairs: [] }
+      }
+      if (method === 'orchestration.mentoredPairUpsert') {
+        throw new Error('upsert refused')
+      }
+      if (method === 'terminal.list') {
+        listCalls += 1
+        if (listCalls === 1) {
+          return sweepListGate
+        }
+        return list
+      }
+      if (method === 'orchestration.runCurrent') {
+        return { run: activeRun, coordinatorPolicy: null }
+      }
+      return {}
+    })
+
+    const sweep = recoverMentoredPairs()
+    // Let the sweep reach its hanging terminal.list inside the saved reconcile.
+    await vi.waitFor(() => expect(listCalls).toBe(1))
+
+    await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
+    // The gate reconciled on its own read (second terminal.list), not by
+    // awaiting the sweep's saved fallback.
+    expect(listCalls).toBe(2)
+    expect(getMentoredPair(worktreeId)?.status).toBe('active')
+
+    releaseSweepList(list)
+    await sweep
+  })
+
+  it('retires the localStorage copy once the runtime row is authoritative', async () => {
+    writeSavedPair()
+    mockRuntimePairs([runtimePairRecord()])
+
+    await recoverMentoredPairs()
+
+    expect(readSavedMentoredPairs()).toEqual([])
+    expect(getMentoredPair(worktreeId)?.status).toBe('active')
+  })
+
+  it('migrates a saved row into the runtime and retires the localStorage copy', async () => {
+    writeSavedPair()
+    const runtimeRows: Record<string, unknown>[] = []
+    callRpc.mockImplementation(
+      async (_target: unknown, method: string, params?: { pair?: Record<string, unknown> }) => {
+        if (method === 'orchestration.mentoredPairList') {
+          return { pairs: runtimeRows }
+        }
+        if (method === 'orchestration.mentoredPairUpsert') {
+          const pair = { ...params?.pair, updatedAt: 901 }
+          runtimeRows.push(pair)
+          return { pair }
+        }
+        if (method === 'terminal.list') {
+          return list
+        }
+        if (method === 'orchestration.runCurrent') {
+          return { run: activeRun, coordinatorPolicy: null }
+        }
+        return {}
+      }
+    )
+
+    await recoverMentoredPairs()
+
+    expect(readSavedMentoredPairs()).toEqual([])
+    expect(getMentoredPair(worktreeId)?.status).toBe('active')
+  })
+
+  it('removes a cached pair the authoritative runtime no longer lists', async () => {
+    mockRuntimePairs([runtimePairRecord()])
+    await recoverMentoredPairs()
+    expect(getMentoredPair(worktreeId)?.status).toBe('active')
+
+    mockRuntimePairs([])
+    await recoverMentoredPairs()
+
+    expect(getMentoredPair(worktreeId)).toBeUndefined()
   })
 
   it('does not substitute a new Mentor PTY or degrade its saved identity during host loss', async () => {
     writeSavedPair()
     const replacement = { ...terminals[1], incarnationId: 'different-incarnation' }
-    callRpc.mockResolvedValueOnce({
-      ...list,
-      terminals: [terminals[0], replacement],
-      hostScope: { hostIds: [], omittedHostIds: ['local'] }
+    let hostLost = true
+    callRpc.mockImplementation(async (_target: unknown, method: string) => {
+      if (method === 'terminal.list') {
+        return hostLost
+          ? {
+              ...list,
+              terminals: [terminals[0], replacement],
+              hostScope: { hostIds: [], omittedHostIds: ['local'] }
+            }
+          : { ...list, terminals: [terminals[0], replacement] }
+      }
+      if (method === 'orchestration.runCurrent') {
+        return { run: activeRun, coordinatorPolicy: null }
+      }
+      if (method === 'orchestration.mentoredPairList') {
+        return { pairs: [] }
+      }
+      if (method === 'orchestration.mentoredPairUpsert') {
+        throw new Error('upsert refused')
+      }
+      return {}
     })
     await expect(submitTaskWorkbenchDeliver(delivery)).resolves.toEqual({
       ok: false,
@@ -258,7 +671,7 @@ describe('after a renderer reload', () => {
     expect(getMentoredPair(worktreeId)).toBeUndefined()
     expect(readSavedMentoredPairs()).toHaveLength(1)
 
-    callRpc.mockResolvedValueOnce({ ...list, terminals: [terminals[0], replacement] })
+    hostLost = false
     await expect(recoverMentoredPair(worktreeId)).resolves.toBe(true)
     expect(getMentoredPair(worktreeId)?.status).toBe('released')
     expect(readSavedMentoredPairs()).toMatchObject([{ worktreeId, status: 'released' }])
