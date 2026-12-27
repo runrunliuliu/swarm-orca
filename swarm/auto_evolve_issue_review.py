@@ -26,6 +26,34 @@ MAX_REVISIONS = 2
 ROUND1_FORBIDDEN = frozenset({
     'draft', 'draftDigest', 'drafter', 'author', 'score', 'scores',
     'conclusion', 'attribution', 'fixRecords',
+    # Scheduler-fault / draft-adjacent material is equally forbidden in
+    # round 1: the Deep Agent diagnosis, suggested fix, draft fields and
+    # reviewer-side scores must stay invisible until round 2.
+    'diagnosis', 'analysis', 'analysisReport', 'modelReport', 'classification',
+    'impact', 'reproSteps', 'expected', 'actual', 'acceptance',
+    'acceptanceCriteria', 'suggestedFix', 'suggestions', 'scorecard',
+    'counterEvidence', 'missingFacts', 'objects', 'baseline', 'candidate',
+    'candidates', 'group', 'admission', 'fingerprint', 'mechanism',
+    'location', 'signature', 'repo', 'evidenceVersion', 'baselineSha',
+    'passRecord', 'privateEvidence', 'detector', 'detectorVersion',
+    'persistentImpact', 'exclusions', 'baselineReproduction', 'control',
+    'verification', 'netBenefit', 'avoidableCost', 'expectedOccurrences',
+    'qualityRisk', 'verificationPlan', 'verdict', 'findings',
+    'round1Verdict', 'round2',
+})
+# Evidence items may carry detector-owned metadata (mechanism, detector name,
+# baseline references) inside a sanitized snapshot, so the recursive check is
+# limited to keys that can only come from a draft, a diagnosis or a reviewer.
+ROUND1_NESTED_FORBIDDEN = frozenset({
+    'draft', 'draftDigest', 'drafter', 'author', 'score', 'scores',
+    'conclusion', 'attribution', 'fixRecords', 'diagnosis', 'analysis',
+    'analysisReport', 'modelReport', 'classification', 'impact', 'reproSteps',
+    'expected', 'actual', 'acceptance', 'acceptanceCriteria', 'suggestedFix',
+    'suggestions', 'scorecard', 'counterEvidence', 'missingFacts',
+    'passRecord', 'privateEvidence', 'netBenefit', 'avoidableCost',
+    'expectedOccurrences', 'qualityRisk', 'verificationPlan',
+    'baselineReproduction', 'control', 'exclusions', 'persistentImpact',
+    'verdict', 'findings', 'round1Verdict', 'round2', 'rationale',
 })
 SESSION_STATUSES = frozenset({
     'round1', 'round2', 'revising', 'passed', 'rejected',
@@ -87,6 +115,23 @@ def validate_verdict(value):
             'suggestions': list(value.get('suggestions') or [])}
 
 
+def _nested_forbidden(value, path='evidence'):
+    """First draft/diagnosis/reviewer-side key found below an evidence item."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in ROUND1_NESTED_FORBIDDEN:
+                return '%s.%s' % (path, key)
+            found = _nested_forbidden(item, '%s.%s' % (path, key))
+            if found:
+                return found
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found = _nested_forbidden(item, '%s[%d]' % (path, index))
+            if found:
+                return found
+    return None
+
+
 def assert_round1_isolated(bundle):
     """Round 1 must not contain draft-side material; refuse, don't redact."""
     leaked = sorted(set(bundle) & ROUND1_FORBIDDEN)
@@ -99,6 +144,11 @@ def assert_round1_isolated(bundle):
     for item in evidence:
         require(isinstance(item, dict) and item.get('ref')
                 and item.get('digest'), 'review_evidence_item')
+        direct = sorted(set(item) & ROUND1_FORBIDDEN)
+        require(not direct, 'review_round1_leak',
+                ['evidence.%s' % key for key in direct])
+        nested = _nested_forbidden(item)
+        require(nested is None, 'review_round1_leak', [nested])
     return True
 
 

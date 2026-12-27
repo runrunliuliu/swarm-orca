@@ -1,7 +1,8 @@
-"""Shared root-cause registry, exclusive claim and daily cap for AE-13/AE-16.
+"""Shared root-cause registry, exclusive claim and daily cap for issue filing.
 
 One SQLite store per execution environment, shared by the failure analyzer
-(AE-13) and the efficiency analyzer (AE-16). The registry answers, inside a
+(AE-13), the efficiency analyzer (AE-16) and the scheduler-fault publisher
+(#568). The registry answers, inside a
 single ``BEGIN IMMEDIATE`` transaction:
 
 * has this root-cause fingerprint already produced an issue (open or
@@ -29,7 +30,7 @@ STORE_RELATIVE = Path('issue-registry') / 'state.sqlite3'
 
 INTENT_OPEN = frozenset({'intent', 'submitted', 'receipt_unknown'})
 INTENT_DONE = frozenset({'published', 'failed', 'rejected', 'superseded'})
-KINDS = frozenset({'failure', 'efficiency'})
+KINDS = frozenset({'failure', 'efficiency', 'scheduler_fault'})
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS root_causes (

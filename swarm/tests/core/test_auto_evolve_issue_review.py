@@ -54,6 +54,13 @@ class Round1Tests(ReviewCase):
         self.assert_code('review_round1_leak',
                          lambda: session.round1(leaked))
 
+    def test_nested_diagnosis_inside_evidence_is_refused(self):
+        session = self.session(lambda b: verdict('PASS'))
+        leaked = bundle(evidence=[{'ref': 'ev-1', 'digest': 'd' * 64,
+                                   'snapshot': {'diagnosis': 'model conclusion'}}])
+        self.assert_code('review_round1_leak',
+                         lambda: session.round1(leaked))
+
     def test_reviewer_must_differ_from_drafter(self):
         self.assert_code('reviewer_not_independent',
                          lambda: review.ReviewSession(
