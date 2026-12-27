@@ -239,7 +239,16 @@ def reconcile(ctx):
         elif attempt and attempt['state'] in ('Running', 'Validating'):
             settle_completion(ctx, None, attempt, facts, task_key=entry['taskKey'])
         _escalate_permission(ctx, entry, row, attempt, request, facts)
+        _escalate_mentor(ctx, entry, row, attempt, request, facts)
     return {}
+
+
+def _decision_authorization(ctx):
+    auth = ctx.store.authorization() or {}
+    valid_until = auth.get('deadlineAt')
+    if type(valid_until) is not int or valid_until <= ctx.clock():
+        return None
+    return valid_until
 
 
 def _escalate_permission(ctx, entry, row, attempt, request, facts):
@@ -271,9 +280,8 @@ def _escalate_permission(ctx, entry, row, attempt, request, facts):
     # center drops a decision whose validUntil has already passed, so
     # escalating with no live authorization would strand the attempt
     # instead of escalating it. Without one, keep reconciling as before.
-    auth = ctx.store.authorization() or {}
-    valid_until = auth.get('deadlineAt')
-    if type(valid_until) is not int or valid_until <= ctx.clock():
+    valid_until = _decision_authorization(ctx)
+    if valid_until is None:
         return
     question = (
         f"Agent {agent} on issue #{issue} is waiting for a permission decision "
@@ -330,6 +338,97 @@ def _escalate_permission(ctx, entry, row, attempt, request, facts):
         'ok': True,
         'state': 'NeedsDecision',
         'duplicate': bool((result.get('ledger') or {}).get('duplicate')),
+    }
+
+
+def _escalate_mentor(ctx, entry, row, attempt, request, facts):
+    """Turn an unhandled Mentor ``escalate`` verdict into NeedsDecision (#594)."""
+    if (facts.get('error') or ctx.store is None
+            or request.get('runtimeId') != ctx.args.runtime_id):
+        return
+    mentor = facts.get('mentor')
+    if not (isinstance(mentor, dict)
+            and mentor.get('verdict') == 'escalate'
+            and facts.get('mentorGate') == 'mentor_escalate'):
+        return
+    aid = request['attemptId']
+    if not (attempt and attempt.get('attemptId') == aid
+            and attempt.get('state') == 'Running'):
+        return
+    ref = {'taskKey': entry['taskKey'], 'attemptId': aid}
+    if ledger.attempt_state(ctx.root, ref) != 'Running':
+        return
+    if row is not None and (ctx.store.attempt(aid) or {}).get('state') != 'Running':
+        return
+    valid_until = _decision_authorization(ctx)
+    if valid_until is None:
+        return
+    issue = request.get('issue') if request.get('issue') is not None else entry.get('issue')
+    checkpoint = mentor.get('checkpoint') or 'unknown'
+    message_key = mentor.get('messageKey') or 'unknown'
+    summary = mentor.get('summary') or 'Mentor escalated without a summary.'
+    question = (
+        f"Mentor escalated mentored attempt {aid} on issue #{issue} at "
+        f"checkpoint {checkpoint}. {summary} Leave this decision pending to "
+        "keep waiting with the Mentor pair bound, or use takeover/cancel to "
+        "stop the attempt."
+    )
+    card = {
+        'type': 'mentor_escalate',
+        'recommended': 'continue',
+        'impact': (
+            'The mentored pair is paused on an explicit Mentor escalate '
+            'verdict and continues holding its execution slot until resolved.'
+        ),
+        'consequence': (
+            'Continuing returns the attempt to Running so the next tick can '
+            'observe the authorized follow-up cycle; leaving the card '
+            'unresolved keeps it in NeedsDecision and preserves the pair.'
+        ),
+        'evidence': (
+            f"Latest Mentor verdict in pair run {mentor.get('runId')} is "
+            f"escalate at checkpoint {checkpoint} (message {message_key}). "
+            f"{summary}"
+        ),
+        'rollback': (
+            'Use takeover or cancel on this attempt if the pair should stop '
+            'instead of continuing.'
+        ),
+        'reversibility': 'reversible',
+        'comparison': {
+            'continue': {
+                'benefit': 'Resumes reconciliation without recycling the Mentor or unbinding the pair Run.',
+                'cost': 'Requires the operator to authorize and drive the bounded follow-up cycle.',
+                'risk': 'If no newer Mentor verdict arrives, the attempt remains paused rather than settling.',
+            },
+        },
+        'context': {
+            'worktreeId': (facts.get('workspace') or {}).get('id') or '',
+            'terminalHandle': (facts.get('terminal') or {}).get('handle') or '',
+            'mentorHandle': mentor.get('mentorHandle'),
+            'mentorRunId': mentor.get('runId'),
+            'workerHandle': mentor.get('workerHandle'),
+            'checkpoint': checkpoint,
+            'mentorMessageKey': message_key,
+            'mentorMessageId': mentor.get('messageId'),
+            'mentorSequence': mentor.get('sequence'),
+            'escalation': summary[:800],
+        },
+    }
+    try:
+        result = ops.request_decision(
+            ctx.root, aid, question=question,
+            options=['continue'],
+            valid_until=valid_until, task_key=entry['taskKey'],
+            at=ctx.clock(), card=card)
+    except ops.OpsError as error:
+        facts['mentorDecision'] = {'code': error.code}
+        return
+    facts['mentorDecision'] = {
+        'ok': True,
+        'state': 'NeedsDecision',
+        'duplicate': bool((result.get('ledger') or {}).get('duplicate')),
+        'messageKey': message_key,
     }
 
 
