@@ -3,24 +3,40 @@ import { hashCanonical } from '../rpc/orchestration-mutation-receipt'
 import {
   assertBoardConfigPair,
   BOARD_CONFIG_QUOTAS,
+  BOARD_CONFIG_QUOTAS_V2,
   boardConfigHashOf,
   boardConfigPairProblem,
+  boardConfigMembershipPolicyReadSchema,
   boardConfigQuotasSchema,
+  boardConfigQuotasV2Schema,
   boardConfigSchema,
+  boardConfigV2Schema,
   requireGrantBoardConfig,
-  type BoardConfig
+  type BoardConfig,
+  type BoardConfigV1,
+  type BoardConfigV2
 } from './board-config'
 
 const GRANT = '2f6f2b0e-3a4c-4b6f-9a9f-1f0f9c3f5d21'
 
-function config(overrides: Partial<BoardConfig> = {}): BoardConfig {
-  return {
+function config(overrides: Partial<BoardConfigV1> = {}): BoardConfig {
+  const base: BoardConfigV1 = {
     schemaVersion: 1,
     boardEnabled: true,
     membershipPolicy: 'fixed_roster_v1',
-    quotas: { ...BOARD_CONFIG_QUOTAS },
-    ...overrides
+    quotas: { ...BOARD_CONFIG_QUOTAS }
   }
+  return { ...base, ...overrides }
+}
+
+function configV2(overrides: Partial<BoardConfigV2> = {}): BoardConfig {
+  const base: BoardConfigV2 = {
+    schemaVersion: 2,
+    boardEnabled: true,
+    membershipPolicy: 'rolling_generation_v1',
+    quotas: { ...BOARD_CONFIG_QUOTAS_V2 }
+  }
+  return { ...base, ...overrides }
 }
 
 function issuePaths(input: unknown): string[] {
@@ -79,11 +95,11 @@ describe('board configuration record', () => {
     for (const key of Object.keys(BOARD_CONFIG_QUOTAS)) {
       const quotas: Record<string, number> = { ...BOARD_CONFIG_QUOTAS }
       delete quotas[key]
-      expect(rejectedAt(config({ quotas: quotas as BoardConfig['quotas'] }), 'quotas'), key).toBe(
+      expect(rejectedAt(config({ quotas: quotas as BoardConfigV1['quotas'] }), 'quotas'), key).toBe(
         true
       )
     }
-    expect(rejectedAt(config({ quotas: {} as BoardConfig['quotas'] }), 'quotas')).toBe(true)
+    expect(rejectedAt(config({ quotas: {} as BoardConfigV1['quotas'] }), 'quotas')).toBe(true)
   })
 
   it('refuses a different number instead of filling in a standard one', () => {
@@ -101,12 +117,66 @@ describe('board configuration record', () => {
   })
 
   it('pins the version and the membership policy to their frozen literals', () => {
-    expect(rejectedAt(config({ schemaVersion: 2 as never }), 'schemaVersion')).toBe(true)
-    expect(rejectedAt(config({ schemaVersion: 0 as never }), 'schemaVersion')).toBe(true)
+    expect(boardConfigV2Schema.parse(configV2())).toEqual(configV2())
+    // V2 admits both frozen policies; V1 still refuses the rolling one.
+    expect(boardConfigV2Schema.safeParse({ ...configV2(), membershipPolicy: 'fixed_roster_v1' }).success).toBe(true)
+    expect(boardConfigV2Schema.safeParse({ ...configV2(), membershipPolicy: 'dynamic_v1' as never }).success).toBe(false)
+    expect(boardConfigSchema.safeParse({ ...config(), membershipPolicy: 'rolling_generation_v1' as never }).success).toBe(false)
+    // A v1 record cannot be relabelled v2 (its quotas are the v1 literals), and an unknown
+    // version matches no arm at all.
+    expect(boardConfigSchema.safeParse(config({ schemaVersion: 2 as never })).success).toBe(false)
+    expect(boardConfigSchema.safeParse(config({ schemaVersion: 0 as never })).success).toBe(false)
     expect(
       rejectedAt(config({ membershipPolicy: 'dynamic_v1' as never }), 'membershipPolicy')
     ).toBe(true)
     expect(rejectedAt(config({ boardEnabled: 'yes' as never }), 'boardEnabled')).toBe(true)
+  })
+
+  it('accepts v2 cumulative quotas above the v1 frozen envelope', () => {
+    const v2 = boardConfigV2Schema.parse(configV2())
+    expect(v2.quotas.maxPosts).toBe(BOARD_CONFIG_QUOTAS_V2.maxPosts)
+    expect(v2.quotas.maxPosts).toBeGreaterThan(BOARD_CONFIG_QUOTAS.maxPosts)
+    expect(v2.quotas.maxAccessRows).toBeGreaterThan(BOARD_CONFIG_QUOTAS.maxAccessRows)
+    expect(v2.quotas.maxAccessBytes).toBeGreaterThan(BOARD_CONFIG_QUOTAS.maxAccessBytes)
+    // Only the Run-cumulative totals move; the ten per-post/window/list bounds stay v1 literals.
+    for (const field of [
+      'titleMaxBytes',
+      'bodyMaxBytes',
+      'maxTags',
+      'tagMaxBytes',
+      'maxAccessRowBytes',
+      'maxPostsPerWorkerPerWindow',
+      'maxAccessesPerWorkerPerWindow',
+      'rateWindowSeconds',
+      'listDefaultLimit',
+      'listMaxLimit'
+    ] as const) {
+      expect(v2.quotas[field]).toBe(BOARD_CONFIG_QUOTAS[field])
+    }
+    expect(v2.quotas.maxBodyBytesTotal).toBe(BOARD_CONFIG_QUOTAS_V2.maxBodyBytesTotal)
+    expect(v2.quotas.maxBodyBytesTotal).toBeGreaterThan(BOARD_CONFIG_QUOTAS.maxBodyBytesTotal)
+    expect(boardConfigQuotasV2Schema.parse(v2.quotas)).toEqual(v2.quotas)
+  })
+
+  it('degrades an unknown membership policy to "unknown" only on the read projection', () => {
+    expect(boardConfigMembershipPolicyReadSchema.parse('fixed_roster_v1')).toBe('fixed_roster_v1')
+    expect(boardConfigMembershipPolicyReadSchema.parse('rolling_generation_v1')).toBe(
+      'rolling_generation_v1'
+    )
+    expect(boardConfigMembershipPolicyReadSchema.parse('policy_from_the_future')).toBe('unknown')
+    // The write/approval schema is still closed: the same value is refused there.
+    expect(
+      boardConfigV2Schema.safeParse({ ...configV2(), membershipPolicy: 'policy_from_the_future' as never })
+        .success
+    ).toBe(false)
+  })
+
+  it('keeps v1 and v2 member boards distinguishable without mutating submitted bytes', () => {
+    const v1 = config()
+    const v2 = configV2()
+    expect(boardConfigSchema.parse(v1)).toEqual(v1)
+    expect(boardConfigV2Schema.parse(v2)).toEqual(v2)
+    expect(hashCanonical(v1)).not.toBe(hashCanonical(v2))
   })
 
   it('accepts a Board-OFF peer configuration: "off" is a configuration, not a missing field', () => {

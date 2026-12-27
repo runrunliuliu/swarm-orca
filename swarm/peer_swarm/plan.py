@@ -1,7 +1,8 @@
 """The fixed `peer-trial-v1` plan, read and re-verified by the Python Runner.
 
 The bridge (`orchestration.peerLaunch`, issue #147) validates the same document before it writes
-`plan.v1.json` and starts the supervised scheduler. The Runner re-reads it because it is the party
+`plan.v1.json` (schemaVersion 1) or `plan.v2.json` (schemaVersion 2, the long-horizon contract)
+and starts the supervised scheduler. The Runner re-reads it because it is the party
 that will act on the contents: a plan that drifted between launch and read is a different plan, and
 recomputing its hash here is what makes that visible instead of inheriting whatever file happens to
 be there.
@@ -28,6 +29,8 @@ from coordinator_io import canonical, digest
 from .errors import refuse
 
 SCHEMA_VERSION = 1
+SCHEMA_VERSION_V2 = 2
+PLAN_SCHEMA_VERSIONS = (SCHEMA_VERSION, SCHEMA_VERSION_V2)
 GRANT_SCHEMA_VERSION = 1
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -61,9 +64,21 @@ _EFFORT_EXEMPT_AGENTS = ("pi",)
 
 _PLAN_FIELDS = ("schemaVersion", "trialId", "task", "runtime", "baseline", "members", "limits",
                 "budget", "board", "evaluator", "selection")
+_PLAN_FIELDS_V2 = _PLAN_FIELDS + ("lifecycle", "integration")
 _LIMIT_FIELDS = ("maxWorkers", "controllerLimit", "launchSkewMs", "startupTimeoutMs",
                  "perWorkerDurationMs", "trialDeadlineAt", "stopGraceMs", "evaluatorDrainMs")
 _RUNTIME_FIELDS = ("cli", "agent", "model", "effort", "backendVariant")
+_MEMBER_FIELDS = ("memberId", "group", "order", "grantRef")
+_MEMBER_FIELDS_V2 = _MEMBER_FIELDS + ("role",)
+_MEMBER_ROLES = ("builder", "tester")
+_LIFECYCLE_FIELDS = ("mode", "perGenerationDurationMs", "maxGenerationsPerSlot",
+                     "retireGraceMs", "respawnCooldownMs", "silenceTimeoutMs",
+                     "coldStartContextMaxBytes")
+_INTEGRATION_DISABLED_FIELDS = ("enabled",)
+_INTEGRATION_ENABLED_FIELDS = ("enabled", "remoteUrl", "mainBranch", "branchPrefix",
+                               "verifyCommand", "verifyTimeoutMs", "verifyLimits",
+                               "mergeStrategy", "maxQueueDepth")
+_VERIFY_LIMIT_FIELDS = ("cpuSeconds", "memoryBytes")
 
 
 def _object(value, *, code, field, keys, required=None):
@@ -139,16 +154,24 @@ def prompt_hash(prompt):
 
 
 def validate(raw, *, now=None, require_future_deadline=True):
-    """Validate one `peer-trial-v1` document and return it normalised.
+    """Validate one `peer-trial-v1`/`peer-trial-v2` document and return it unmutated.
 
     Mirrors the frozen schema: unknown fields are refused rather than stripped, because a plan the
-    Runner silently narrows is not the plan the caller hashed.
+    Runner silently narrows is not the plan the caller hashed. Optional members such as
+    `members[].role` and `integration` are validated when present but never defaulted into the
+    returned document, so `plan_hash` still covers exactly the submitted bytes.
     """
     code = "peer_plan_invalid"
-    plan = _object(raw, code=code, field="plan", keys=_PLAN_FIELDS)
-    if plan["schemaVersion"] != SCHEMA_VERSION:
-        refuse("peer_schema_unsupported", schemaVersion=plan["schemaVersion"],
-               supported=SCHEMA_VERSION)
+    if not isinstance(raw, dict):
+        refuse(code, field="plan", reason="object_required")
+    version = raw.get("schemaVersion")
+    if version not in PLAN_SCHEMA_VERSIONS:
+        refuse("peer_schema_unsupported", schemaVersion=version,
+               supported=list(PLAN_SCHEMA_VERSIONS))
+    is_v2 = version == SCHEMA_VERSION_V2
+    fields = _PLAN_FIELDS_V2 if is_v2 else _PLAN_FIELDS
+    required = [field for field in fields if field != "integration"]
+    plan = _object(raw, code=code, field="plan", keys=fields, required=required)
     _string(plan["trialId"], code=code, field="trialId", high=128)
 
     task = _object(plan["task"], code=code, field="task", keys=("prompt", "promptSha256"))
@@ -192,14 +215,18 @@ def validate(raw, *, now=None, require_future_deadline=True):
     members = plan["members"]
     if not isinstance(members, list) or not 1 <= len(members) <= 64:
         refuse(code, field="members", reason="count_out_of_range")
+    member_fields = _MEMBER_FIELDS_V2 if is_v2 else _MEMBER_FIELDS
     seen_ids, seen_seats = set(), set()
     for index, raw_member in enumerate(members):
         member = _object(raw_member, code=code, field="members[%d]" % index,
-                         keys=("memberId", "group", "order", "grantRef"))
+                         keys=member_fields, required=_MEMBER_FIELDS)
         _path_component(member["memberId"], code=code,
                         field="members[%d].memberId" % index)
         _string(member["group"], code=code, field="members[%d].group" % index, high=128)
         _integer(member["order"], code=code, field="members[%d].order" % index, low=0, high=63)
+        if is_v2 and "role" in member and member["role"] not in _MEMBER_ROLES:
+            refuse(code, field="members[%d].role" % index, reason="member_role_unsupported",
+                   supported=list(_MEMBER_ROLES))
         ref = _object(member["grantRef"], code=code, field="members[%d].grantRef" % index,
                       keys=("path", "sha256"))
         _absolute(ref["path"], code=code, field="members[%d].grantRef.path" % index)
@@ -224,19 +251,45 @@ def validate(raw, *, now=None, require_future_deadline=True):
         _integer(limits[field], code=code, field="limits." + field, low=low, high=high)
     _instant(limits["trialDeadlineAt"], code=code, field="limits.trialDeadlineAt")
 
-    # `maxCostUnits` is the one optional plan field (the frozen schema declares it `.optional()`),
-    # so it is checked only when present.
-    budget = _object(plan["budget"], code=code, field="budget",
-                     keys=("maxSubmissions", "maxCostUnits"), required=("maxSubmissions",))
+    # `maxCostUnits` is the provider-agnostic cost cap; Plan v2 adds `maxTokens`, the cumulative
+    # token cap evaluated against `usage.tokens` (an `unknown` generation is a gap, never a zero).
+    budget_keys = ("maxSubmissions", "maxCostUnits", "maxTokens") if is_v2 \
+        else ("maxSubmissions", "maxCostUnits")
+    budget = _object(plan["budget"], code=code, field="budget", keys=budget_keys,
+                     required=("maxSubmissions",))
     _integer(budget["maxSubmissions"], code=code, field="budget.maxSubmissions",
              low=1, high=100_000)
     if "maxCostUnits" in budget:
         _integer(budget["maxCostUnits"], code=code, field="budget.maxCostUnits",
                  low=0, high=1_000_000_000)
+    if is_v2 and "maxTokens" in budget:
+        _integer(budget["maxTokens"], code=code, field="budget.maxTokens",
+                 low=0, high=1_000_000_000)
 
     _object(plan["board"], code=code, field="board", keys=("enabled",))
     if not isinstance(plan["board"]["enabled"], bool):
         refuse(code, field="board.enabled", reason="boolean_required")
+
+    if is_v2:
+        lifecycle = _object(plan["lifecycle"], code=code, field="lifecycle",
+                            keys=_LIFECYCLE_FIELDS)
+        if lifecycle["mode"] != "rolling_generation":
+            refuse(code, field="lifecycle.mode", reason="lifecycle_mode_unsupported",
+                   supported=["rolling_generation"])
+        for field, low, high in (
+                ("perGenerationDurationMs", 1_000, 604_800_000),
+                ("maxGenerationsPerSlot", 1, 1_000),
+                ("retireGraceMs", 0, 3_600_000),
+                ("respawnCooldownMs", 0, 600_000),
+                ("silenceTimeoutMs", 1_000, 604_800_000),
+                ("coldStartContextMaxBytes", 1_024, 1_048_576)):
+            _integer(lifecycle[field], code=code, field="lifecycle." + field,
+                     low=low, high=high)
+        if not plan["board"]["enabled"]:
+            refuse(code, field="board.enabled", reason="rolling_generation_requires_board")
+        if "integration" in plan:
+            # Present-but-null is not "absent": the TS schema is `.optional()`, which refuses null.
+            _validate_integration(plan["integration"], code=code)
 
     evaluator = plan["evaluator"]
     if evaluator is not None:
@@ -274,6 +327,44 @@ def validate(raw, *, now=None, require_future_deadline=True):
                 refuse(code, field="members", reason="board_off_member_must_be_its_own_group",
                        group=group["group"])
     return plan
+
+
+def _validate_integration(integration, *, code):
+    """Plan v2 `integration` (§4.2.1): disabled carries only `enabled`; enabled is fully pinned."""
+    if integration is None:
+        refuse(code, field="integration", reason="object_required")
+    if not isinstance(integration, dict):
+        refuse(code, field="integration", reason="object_required")
+    enabled = integration.get("enabled")
+    if enabled is False:
+        _object(integration, code=code, field="integration",
+                keys=_INTEGRATION_DISABLED_FIELDS, required=_INTEGRATION_DISABLED_FIELDS)
+        return
+    if enabled is not True:
+        refuse(code, field="integration.enabled", reason="boolean_required")
+    section = _object(integration, code=code, field="integration",
+                      keys=_INTEGRATION_ENABLED_FIELDS, required=_INTEGRATION_ENABLED_FIELDS)
+    _string(section["remoteUrl"], code=code, field="integration.remoteUrl", high=4096)
+    _string(section["mainBranch"], code=code, field="integration.mainBranch", high=256)
+    _string(section["branchPrefix"], code=code, field="integration.branchPrefix", high=256)
+    command = section["verifyCommand"]
+    if not isinstance(command, list) or not 1 <= len(command) <= 64:
+        refuse(code, field="integration.verifyCommand", reason="argv_required")
+    for index, arg in enumerate(command):
+        _string(arg, code=code, field="integration.verifyCommand[%d]" % index, high=4096)
+    _integer(section["verifyTimeoutMs"], code=code, field="integration.verifyTimeoutMs",
+             low=1, high=3_600_000)
+    limits = _object(section["verifyLimits"], code=code, field="integration.verifyLimits",
+                     keys=_VERIFY_LIMIT_FIELDS)
+    _integer(limits["cpuSeconds"], code=code, field="integration.verifyLimits.cpuSeconds",
+             low=0, high=86_400)
+    _integer(limits["memoryBytes"], code=code, field="integration.verifyLimits.memoryBytes",
+             low=0, high=1_099_511_627_776)
+    if section["mergeStrategy"] != "rebase_ff_only":
+        refuse(code, field="integration.mergeStrategy", reason="merge_strategy_unsupported",
+               supported=["rebase_ff_only"])
+    _integer(section["maxQueueDepth"], code=code, field="integration.maxQueueDepth",
+             low=1, high=1024)
 
 
 def launch_config(plan):
@@ -314,6 +405,11 @@ def group_members(plan, *, code="peer_plan_invalid"):
         group["grantRef"] = {"path": path, "sha256": sha}
         group["runSlot"] = "%s-%s" % (plan["trialId"], group["group"])
     return groups
+
+
+def member_role(member):
+    """Plan v2 role read helper: absent means `builder`; the stored plan is never mutated."""
+    return member.get("role") or "builder"
 
 
 def resolved(plan):

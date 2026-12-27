@@ -14,6 +14,7 @@ import type { PeerTrialLaunchRecord } from '../../../../orchestration/db/peer-tr
 import { assertPeerEnvelope, parsePeerBody, peerRefusal } from './peer-refusal'
 import {
   assertPeerTrialPlanHash,
+  assertPeerTrialPlanSchemaVersion,
   readPeerTrialPlan,
   resolvePeerDirectories,
   resolvePeerTrial
@@ -38,6 +39,9 @@ export async function runPeerLaunch(
 ): Promise<PeerTrialLaunchResult> {
   const envelope = assertPeerEnvelope(params, PEER_LAUNCH_KEYS)
   assertPeerControllerRoleAvailable()
+  // Why before the body schema: an unsupported plan version is a negotiation refusal
+  // (`peer_schema_unsupported`), not a malformed-plan refusal (`peer_plan_invalid`).
+  assertPeerTrialPlanSchemaVersion(envelope.plan)
   const request = parsePeerBody(PeerLaunchParams, envelope, CODES.planInvalid, 'The launch request')
   // Why the hash comes before the semantic plan rules: a replay answers about the launch that
   // exists. A deadline that has since passed, or a working directory that has since been removed,

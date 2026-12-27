@@ -92,7 +92,7 @@ class PlanTest(unittest.TestCase):
 
     def test_unknown_schema_version_is_refused_by_name(self):
         document = plan_document([member("peer-1", "team-a")])
-        document["schemaVersion"] = 2
+        document["schemaVersion"] = 3
         with self.assertRaises(Refusal) as raised:
             plan_module.validate(document)
         self.assertEqual(raised.exception.code, "peer_schema_unsupported")

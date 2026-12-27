@@ -25,3 +25,18 @@ export const BOARD_CONFIG_QUOTAS = {
 } as const
 
 export type BoardConfigQuotaValues = typeof BOARD_CONFIG_QUOTAS
+
+/**
+ * `boardConfig` schemaVersion 2 raises only the Run-cumulative totals; every per-post, per-window
+ * and list bound stays byte-identical to V1 so an older CLI's local pre-read cannot disagree with
+ * the enforced server quota (`peer-long-horizon` README §4.1.1).
+ */
+export const BOARD_CONFIG_QUOTAS_V2 = {
+  ...BOARD_CONFIG_QUOTAS,
+  maxPosts: 16_384,
+  maxBodyBytesTotal: 536_870_912,
+  maxAccessRows: 400_000,
+  maxAccessBytes: 268_435_456
+} as const
+
+export type BoardConfigQuotaValuesV2 = typeof BOARD_CONFIG_QUOTAS_V2

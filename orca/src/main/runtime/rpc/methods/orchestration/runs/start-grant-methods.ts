@@ -12,6 +12,7 @@ import {
   readStartGrantRevocation,
   type StartGrant
 } from '../../../../orchestration/start-grant-policy'
+import { boardConfigMembershipPolicyReadSchema } from '../../../../orchestration/board-config'
 import { requireStrictTerminalCaller } from '../../../strict-coordinator-authority'
 import { grantActiveWorkers } from '../../../../orchestration/start-grant-spawn'
 import {
@@ -154,7 +155,16 @@ function exposeGrant(db: OrchestrationDb, grant: StartGrant) {
     // configuration and never a Board-OFF grant with no configuration at all.
     grant: {
       ...grant,
-      boardConfig: grant.boardConfig ?? null,
+      // Read-side only: the stored approval stays strict, while an unknown future membership
+      // policy degrades to `unknown` instead of rejecting the whole grant reply (Rule 4).
+      boardConfig: grant.boardConfig
+        ? {
+            ...grant.boardConfig,
+            membershipPolicy: boardConfigMembershipPolicyReadSchema.parse(
+              grant.boardConfig.membershipPolicy
+            )
+          }
+        : null,
       boardConfigHash: grant.boardConfigHash ?? null
     },
     state: {

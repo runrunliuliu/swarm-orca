@@ -3,7 +3,7 @@ import type { RpcContext } from '../../../core'
 import { OrchestrationDb } from '../../../../orchestration/db'
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { PEER_TRIAL_ERROR_CODES as CODES } from '../../../../../../shared/orchestration-peer-codes'
-import type { PeerTrialPlan } from '../../../../../../shared/peer-trial'
+import type { PeerTrialPlanV1 } from '../../../../../../shared/peer-trial'
 import { peerTrialPlanSha256 } from '../../../../../../shared/peer-trial-plan-hash'
 import { runPeerList } from './peer-list-method'
 import {
@@ -66,7 +66,7 @@ describe('peer list', () => {
   function storedLaunch(
     idempotencyKey: string,
     trialId: string,
-    overrides: Partial<PeerTrialPlan> = {}
+    overrides: Partial<PeerTrialPlanV1> = {}
   ): string {
     const plan = peerPlanFixture({ trialId, ...overrides })
     const stored = h.db.createPeerTrialLaunch({

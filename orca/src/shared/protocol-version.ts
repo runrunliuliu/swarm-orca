@@ -435,6 +435,9 @@ export const RUNTIME_CAPABILITIES = [
   // peerLaunch/peerList/peerStatus/peerStop exist on the runtime both the desktop and the headless
   // server share; a renderer needs neither a credential nor a terminal handle to use them (#147).
   'orchestration.peer.v1',
+  // Why: Plan v2 (`lifecycle`/`integration`/member roles) and `boardConfig` schemaVersion 2 are a
+  // separate wire surface; a host without it must refuse rather than silently ignore the fields.
+  'orchestration.peer.long-horizon.v1',
   ORCHESTRATION_OPERATOR_RECOVERY_RUNTIME_CAPABILITY,
   SESSION_TAB_CLOSE_INTENT_RUNTIME_CAPABILITY,
   SESSION_TABS_AUTHORITATIVE_INVENTORY_RUNTIME_CAPABILITY,
