@@ -26,6 +26,12 @@ python3 -B auto_evolve_live.py summary
 
 `sources.backfillBudget`（默认 500，范围 1..100000）限制每轮新解析的来源数；超出部分记 `pending`，下一轮续算，报告 `incremental.pending` 与游标。回填未完成时新 Issue 发布延后（`backfill_incomplete`），既有回执对账不受影响。`--full-scan` 完全绕过索引与行缓存，等价旧全量路径。只读预演使用只读连接，不建库、不写游标；索引损坏时受限重建，未完成前暂停依赖发布。报告 `incremental` 段给出复用/重算/回退/待办计数、按调用类别的次数、字节与耗时。
 
+## 问题池与只读对照（#584 M3）
+
+有效执行批次在状态目录维护可撤销的问题池（`auto_evolve_problem_pool.py`，`live/problem-pool/pool.sqlite`）。每个检测器事件按（taskKey、attemptId、detectorId、锚点摘要）落一条 occurrence，携带机制、决策阶段、具体原因、位置、基线复现判定、尝试结局与事件时间；同一 occurrence 被多个来源上报时合并 `source_refs`，不重复计数。来源被完整重扫但未再观察到的 occurrence 记 `withdrawn(not_reobserved)`，来源从索引移除记 `withdrawn(source_removed)`，来源本轮未被观察只记 `suspended`——绝不据此推断删除。同一 occurrence 出现相互矛盾的结论记 `conflict`，对应问题暂停待人工复核。
+
+池按（scope、repo、mechanism、stage、reason、location）聚合 problem_key，分别对 failure 与 efficiency 做准入判定：failure 要求窗口内至少两个独立 taskKey 的 attempt 级 `confirmed_failure` 且基线复现为真；efficiency 另过收益与质量门槛。事件时间缺失、证据缺口、未复现或结局未知的行只进未验证/仅观察计数，不进合格集。报告 `problemPool` 段给出漏斗（occurrences→problems→admitted）、每个问题的首个阻塞原因、issue 链接状态（关闭后无新事件 covered、有新事件 recurrence_candidate、关闭时间未知 recurrence_unverified）以及与当轮实际发布准入结果的逐组对照（agree/delta/split_manual_check/unmapped）。池是纯只读对照：不写发布路径、不产生草稿，dry-run 不建库。
+
 下方 JSON 可放在宿主文件的 `live` 字段，也可通过 `--config` 单独指定，后者优先。宿主模式可省略 `github.repo` 和 `sources.allowedRepos`，默认只允许宿主仓库。未指定 `sources.baselines` 时，仅在本地源码的 origin 与宿主仓库一致时使用本地默认分支 SHA，不自动拉取。自动开发使用的 `authorizationFile` 不授予提单权限。
 
 基线复现判定：观测基线 SHA 与当前基线相等即复现；观测 SHA 是当前基线祖先时，仅当该机制受控路径集合（`auto_evolve_live.MECHANISM_PATHS`）在两点间无变更才判复现，相关路径有变更判未复现；观测 SHA 缺失、非祖先、机制无受控路径或 git 不可用一律按未核实处理。判定使用的检出依次取 `sources.baselines[repo].repoPath`、任务 meta 的 `repoPath`、宿主自身检出。

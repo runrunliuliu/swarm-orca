@@ -45,6 +45,7 @@ import auto_evolve_trace_collect as trace_collect
 import auto_evolve_live_adapters as adapters
 import auto_evolve_live_config as live_config
 import auto_evolve_live_sessions as live_sessions
+import auto_evolve_problem_pool as problem_pool
 import auto_evolve_scheduler_fault as scheduler_fault
 
 LIVE_SCHEMA_VERSION = 1
@@ -229,6 +230,18 @@ def load_config(path, host=None):
             'config_max_groups')
     detector_policy = efficiency_cfg.get('detectorPolicy') or {}
     require(isinstance(detector_policy, dict), 'config_detector_policy')
+    pool_cfg = value.get('problemPool')
+    if pool_cfg is not None:
+        require(isinstance(pool_cfg, dict), 'config_problem_pool')
+        if 'enabled' in pool_cfg:
+            require(type(pool_cfg['enabled']) is bool,
+                    'config_problem_pool_enabled')
+        if 'windowDays' in pool_cfg:
+            require(type(pool_cfg['windowDays']) is int
+                    and problem_pool.MIN_WINDOW_DAYS
+                    <= pool_cfg['windowDays']
+                    <= problem_pool.MAX_WINDOW_DAYS,
+                    'config_problem_pool_window')
     backfill_budget = sources_cfg.get(
         'backfillBudget', incremental.DEFAULT_BACKFILL_BUDGET)
     require(type(backfill_budget) is int
@@ -260,6 +273,7 @@ def load_config(path, host=None):
         'efficiencyNewCosts': efficiency_cfg.get('newCosts'),
         'efficiencyQualityRisk': efficiency_cfg.get('qualityRisk'),
         'detectorPolicy': detector_policy,
+        'problemPool': pool_cfg,
         'backfillBudget': backfill_budget,
         'longSession': long_session,
         'baselineMinSamples': efficiency_cfg.get('baselineMinSamples', 2),
@@ -708,6 +722,10 @@ def _load_explicit(kind, path, loader, index, stats):
     if loaded is not None:
         stats.note(incremental.STATUS_REUSED)
         stats.reason('verified_by_digest')
+        slot = 'file:%s:%s' % (kind, os.path.realpath(path))
+        for item in loaded:
+            item['poolRef'] = slot
+            item['poolRefs'] = [slot]
         return loaded
     if index is not None and not stats.spend('file-parse', '%s:%s' % (kind, path)):
         stats.note(incremental.STATUS_PENDING)
@@ -718,6 +736,14 @@ def _load_explicit(kind, path, loader, index, stats):
         loaded = loader(path, raw=raw)
     if index is not None and index.writable:
         index.artifact_put('file-sources', key, loaded)
+    # The pool's source identity is the stable input slot (kind + real
+    # path), never the content digest: an edited file keeps its slot so
+    # vanished anchors withdraw as not-reobserved instead of suspending
+    # forever under a dead digest ref.
+    slot = 'file:%s:%s' % (kind, os.path.realpath(path))
+    for item in loaded:
+        item['poolRef'] = slot
+        item['poolRefs'] = [slot]
     stats.note(incremental.STATUS_ADDED)
     return loaded
 
@@ -887,14 +913,89 @@ def _attempt_outcome_label(doc, attempt_id, fallback):
     return fallback
 
 
+def _pool_event_reason(detector_id, item, result):
+    """The specific per-event cause a problem key groups by (M3).
+
+    Read from the detector row itself — never from the legacy candidate's
+    mechanism-only fields. ``None`` keeps the occurrence observation-only.
+    """
+    if detector_id == detector.QUOTA_ADMISSION:
+        reasons = item.get('reasons')
+        if isinstance(reasons, list) and reasons:
+            return ';'.join(sorted(str(reason) for reason in reasons))
+        mechanism = item.get('mechanism') or result.get('mechanism')
+        if mechanism == 'quota_below_reserve':
+            return 'windows_below_reserve'
+        return None
+    if detector_id == detector.STARTUP_DELIVERY:
+        match = re.search(r'reason=(\S+)', item.get('note') or '')
+        return match.group(1) if match else None
+    reason = item.get('reason')
+    return reason if isinstance(reason, str) and reason else None
+
+
+def _pool_events(doc, detector_id, result, items, *, site=None):
+    """Resolve detector evidence items to stable per-event anchors.
+
+    The anchor digests the underlying step's (kind, at, clockSource,
+    detail) — content identity, not the per-document ``seq`` — so the same
+    event reached through two sources merges only when the event itself is
+    identical. ``eventAt`` is epoch-ms only; anything else stays None and
+    can never prove within-window eligibility.
+    """
+    index = _step_index(doc)
+    task_label = ((doc.get('outcome') or {}).get('task') or {}).get('label')
+    events = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        attempt_id = item.get('attemptId')
+        step = index.get((attempt_id, item.get('seq')))
+        if step is not None:
+            anchor = lifecycle.digest(lifecycle.canonical({
+                'kind': step.get('kind'), 'at': step.get('at'),
+                'clockSource': step.get('clockSource'),
+                'detail': step.get('detail')}))
+            at = step.get('at')
+            event_at = int(at) if step.get('clockSource') == 'epoch_ms' \
+                and isinstance(at, (int, float)) \
+                and not isinstance(at, bool) and at >= 100_000_000_000 \
+                else None
+        else:
+            anchor = lifecycle.digest(lifecycle.canonical({
+                'item': {key: item.get(key) for key in
+                         ('attemptId', 'seq', 'kind', 'note', 'mechanism',
+                          'reasons')}}))
+            event_at = None
+        events.append({
+            'attemptId': attempt_id,
+            'anchor': anchor,
+            'eventAt': event_at,
+            'reason': _pool_event_reason(detector_id, item, result),
+            'mechanism': item.get('mechanism') or result.get('mechanism'),
+            'outcome': _attempt_outcome_label(doc, attempt_id, task_label),
+            'site': site,
+            'evidence': [{key: item.get(key) for key in
+                          ('attemptId', 'seq', 'kind', 'note', 'mechanism',
+                           'reasons', 'phase') if item.get(key) is not None}],
+        })
+    return events
+
+
+def _efficiency_site(entry):
+    """Stable digest of the efficiency entry's read site (path+range)."""
+    return lifecycle.digest(lifecycle.canonical(
+        [entry.get('path'), entry.get('range')]))[:16]
+
+
 def _failure_candidate(doc, detector_id, result, mechanism, evidence,
-                       task, repo, meta, label):
+                       task, repo, meta, label, events=None):
     first = evidence[0] if evidence and isinstance(evidence[0], dict) else {}
     signature = detector.MECHANISM_SIGNATURES.get(mechanism) \
         or result.get('signature')
     attempt_id = first.get('attemptId')
     outcome = _attempt_outcome_label(doc, attempt_id, label)
-    return {
+    candidate = {
         'kind': 'failure', 'outcome': outcome, 'taskKey': task.get('taskKey'),
         'attemptId': attempt_id,
         'case': 'trace:%s' % str(doc.get('traceId'))[:12],
@@ -913,6 +1014,9 @@ def _failure_candidate(doc, detector_id, result, mechanism, evidence,
         'evidenceRefs': ['trace:%s' % doc.get('traceId')],
         'observationGap': outcome == 'unknown',
     }
+    if events:
+        candidate['poolEvents'] = events
+    return candidate
 
 
 def _failure_candidates(doc, detections, meta):
@@ -940,12 +1044,61 @@ def _failure_candidates(doc, detections, meta):
             for (_attempt_id, mechanism), rows in groups.items():
                 candidates.append(_failure_candidate(
                     doc, detector_id, result, mechanism, rows,
-                    task, repo, meta, label))
+                    task, repo, meta, label,
+                    events=_pool_events(doc, detector_id, result, rows)))
             continue
         candidates.append(_failure_candidate(
             doc, detector_id, result, result.get('mechanism'), evidence,
-            task, repo, meta, label))
+            task, repo, meta, label,
+            events=_pool_events(doc, detector_id, result, evidence)))
     return candidates
+
+
+def _efficiency_pool_event(doc, detector_id, result, entry):
+    """One occurrence per verified efficiency entry (the read-group event).
+
+    The anchor binds the entry's stable content — detector, read site,
+    content digest, member attempts and read count — never per-document
+    seqs, so a re-collected trajectory of the same task re-judges the same
+    occurrence instead of double-counting it.
+    """
+    site = _efficiency_site(entry)
+    attempt_ids = sorted({
+        item.get('attemptId') for item in (entry.get('evidence') or [])
+        if isinstance(item, dict) and item.get('attemptId')})
+    step_index = _step_index(doc)
+    stamps = []
+    for item in entry.get('evidence') or []:
+        if not isinstance(item, dict):
+            continue
+        step = step_index.get((item.get('attemptId'), item.get('seq')))
+        at = (step or {}).get('at')
+        if (step or {}).get('clockSource') == 'epoch_ms' \
+                and isinstance(at, (int, float)) \
+                and not isinstance(at, bool) and at >= 100_000_000_000:
+            stamps.append(int(at))
+    # Event times are part of the anchor: two read groups over the same
+    # site with identical content but different timestamps (e.g. the same
+    # segment re-read across a write) are different events, not one.
+    anchor = lifecycle.digest(lifecycle.canonical([
+        'efficiency-entry', detector_id, site,
+        entry.get('contentDigest'), attempt_ids, entry.get('reads'),
+        sorted(set(stamps))]))
+    first = ((entry.get('evidence') or [{}])[0] or {})
+    return {
+        'attemptId': first.get('attemptId'),
+        'anchor': anchor,
+        'eventAt': max(stamps) if stamps else None,
+        'reason': result.get('signature'),
+        'mechanism': result.get('mechanism'),
+        'outcome': ((doc.get('outcome') or {}).get('task') or {})
+        .get('label'),
+        'site': site,
+        'evidence': [{'path': entry.get('path'),
+                      'range': entry.get('range'),
+                      'reads': entry.get('reads'),
+                      'contentDigest': entry.get('contentDigest')}],
+    }
 
 
 def _efficiency_candidates(doc, detections, meta):
@@ -961,7 +1114,7 @@ def _efficiency_candidates(doc, detections, meta):
             continue
         for position, entry in enumerate(result.get('candidates') or []):
             avoidable, observed_at = _entry_avoidable_ms(entry, index)
-            candidates.append({
+            candidate = {
                 'kind': 'efficiency',
                 'outcome': ((doc.get('outcome') or {}).get('task') or {})
                 .get('label'),
@@ -985,7 +1138,10 @@ def _efficiency_candidates(doc, detections, meta):
                 'avoidableMs': avoidable, 'observedAt': observed_at,
                 'observationGap': bool(entry.get('gaps')),
                 'evidenceRefs': ['trace:%s' % doc.get('traceId')],
-            })
+            }
+            candidate['poolEvents'] = [
+                _efficiency_pool_event(doc, detector_id, result, entry)]
+            candidates.append(candidate)
     return candidates
 
 
@@ -1006,6 +1162,7 @@ def _trace_row(state_dir, source, index=None, use_cache=True):
         [LIVE_SCHEMA_VERSION, trace_id, source.get('inputDigest'), meta,
          policy, detector.detector_versions(),
          eff_detect.detector_versions(), efficiency.EFFICIENCY_SCHEMA_VERSION,
+         problem_pool.POOL_EVENTS_VERSION,
          incremental.efficiency_fingerprint()]))
     cache = Path(state_dir) / LIVE_DIR / 'traces' / (cache_key + '.json')
     if use_cache and cache.is_file():
@@ -1062,6 +1219,8 @@ def _trace_row(state_dir, source, index=None, use_cache=True):
         'schemaVersion': LIVE_SCHEMA_VERSION,
         'traceId': trace_id,
         'kind': source.get('kind'), 'ref': source.get('ref'),
+        'poolRef': source.get('poolRef'),
+        'poolRefs': source.get('poolRefs'),
         'inputDigest': source.get('inputDigest'),
         'task': {
             'taskKey': (doc.get('task') or {}).get('taskKey'),
@@ -1380,6 +1539,105 @@ def _with_reproduction(candidate, row, config, cache=None, index=None,
     return candidate
 
 
+def _pool_occurrence_inputs(candidates):
+    """Expand post-reproduction candidates into pool occurrence inputs.
+
+    One input per (candidate, poolEvent): the candidate carries the shared
+    reproduction verdict and publish fingerprint, the event carries the
+    per-occurrence anchor, event time, specific reason and attempt outcome.
+    Candidates without detector-row events contribute nothing — the pool
+    never guesses evidence the detectors did not record.
+    """
+    inputs = []
+    for candidate in candidates or []:
+        events = candidate.get('poolEvents') or []
+        if not events:
+            continue
+        kind = candidate.get('kind')
+        detector_id = candidate.get('detector')
+        mechanism = candidate.get('mechanism')
+        if not mechanism or not detector_id:
+            continue
+        stage = (problem_pool.STAGE_BY_DETECTOR.get(detector_id)
+                 or (problem_pool.EFFICIENCY_STAGE
+                     if kind == 'efficiency' else 'unknown'))
+        fingerprint = None
+        signature = candidate.get('signature')
+        location_legacy = 'auto-evolve.%s' % mechanism
+        if signature:
+            try:
+                fingerprint = cluster.fingerprint_for({
+                    'mechanism': mechanism, 'location': location_legacy,
+                    'signature': signature})
+            except lifecycle.LifecycleError:
+                fingerprint = None
+        check = candidate.get('baselineCheck') or {}
+        source_refs = candidate.get('poolSourceRefs') \
+            or ([candidate['poolSourceRef']]
+                if candidate.get('poolSourceRef') else [])
+        for event in events:
+            if kind == 'efficiency':
+                location = '%s%s#%s' % (
+                    problem_pool.EFFICIENCY_LOCATION_PREFIX, detector_id,
+                    event.get('site') or '')
+            else:
+                location = '%s%s' % (problem_pool.FAILURE_LOCATION_PREFIX,
+                                     detector_id)
+            inputs.append({
+                'kind': kind, 'detectorId': detector_id,
+                'detectorVersion': candidate.get('detectorVersion'),
+                'mechanism': event.get('mechanism') or mechanism,
+                'stage': stage, 'reason': event.get('reason'),
+                'location': location, 'site': event.get('site'),
+                'repo': candidate.get('repo'),
+                'baselineSha': candidate.get('baselineSha'),
+                'observedBaselineSha': candidate.get('observedBaselineSha'),
+                'reproducibleOnBaseline':
+                    candidate.get('reproducibleOnBaseline'),
+                'baselineCheck': check,
+                'outcome': event.get('outcome')
+                or candidate.get('outcome'),
+                'eventAt': event.get('eventAt'),
+                'anchor': event.get('anchor'),
+                'taskKey': candidate.get('taskKey'),
+                'attemptId': event.get('attemptId')
+                or candidate.get('attemptId'),
+                'sourceRef': source_refs[0] if source_refs else None,
+                'sourceRefs': list(source_refs),
+                'traceId': candidate.get('poolTraceId'),
+                'fingerprint': fingerprint,
+                'avoidableMs': candidate.get('avoidableMs'),
+                'observedAt': candidate.get('observedAt'),
+                'observationGap': candidate.get('observationGap'),
+                'evidence': event.get('evidence'),
+            })
+    return inputs
+
+
+def _pool_issue_state_fn(gh_adapter):
+    """Bounded issue-state lookup for recurrence checks (execute only).
+
+    The marker is the publish fingerprint; the adapter's read-only
+    ``find_by_marker`` already scans open and closed issues. Any failure
+    degrades to 'unknown' — never a guessed closure.
+    """
+    def lookup(marker):
+        try:
+            receipt = gh_adapter.find_by_marker(marker)
+        except Exception:
+            return {'state': 'unknown', 'closedAt': None}
+        if not receipt:
+            return {'state': 'unknown', 'closedAt': None}
+        raw_state = receipt.get('state')
+        state = (raw_state.lower() if isinstance(raw_state, str)
+                 else 'unknown')
+        if state not in ('open', 'closed'):
+            state = 'unknown'
+        return {'state': state,
+                'closedAt': problem_pool.iso_ms(receipt.get('closedAt'))}
+    return lookup
+
+
 # ---------------------------------------------------------------------------
 # Grouping, admission and kind selection (failure wins a shared fingerprint).
 # ---------------------------------------------------------------------------
@@ -1450,11 +1708,18 @@ def _efficiency_economics(group, config, at):
     return group
 
 
+_POOL_ONLY_KEYS = frozenset(
+    {'poolEvents', 'poolSourceRef', 'poolSourceRefs', 'poolTraceId'})
+
+
 def _publish_group(group, kind):
     """The kind-pure candidate view the publisher/reviewer may see."""
     merged = {k: v for k, v in group.items() if k != '_rows'}
-    merged['candidates'] = [c for c in group.get('candidates') or []
-                            if c.get('kind') == kind]
+    merged['candidates'] = [
+        {key: value for key, value in c.items()
+         if key not in _POOL_ONLY_KEYS}
+        for c in group.get('candidates') or []
+        if c.get('kind') == kind]
     merged['kinds'] = [kind]
     merged['admission'] = (group.get('failureAdmission')
                            if kind == 'failure'
@@ -1925,6 +2190,11 @@ def _run_once(args, stack):
             candidate = _with_reproduction(
                 candidate, row, config, repro_cache, index=index,
                 stats=index.stats if index is not None else None)
+            candidate['poolSourceRef'] = row.get('poolRef') or row.get('ref')
+            candidate['poolSourceRefs'] = row.get('poolRefs') \
+                or ([candidate['poolSourceRef']]
+                    if candidate['poolSourceRef'] else [])
+            candidate['poolTraceId'] = row.get('traceId')
             repo = candidate.get('repo')
             if ((allowed and repo not in allowed)
                     or (config.get('githubRepo') and repo != config['githubRepo'])):
@@ -1963,6 +2233,47 @@ def _run_once(args, stack):
                 'samples': [{k: v for k, v in sample.items()
                              if k not in ('comparability', 'outliers')}
                             for sample in baseline['baselines']]}
+
+    # M3 problem pool (issue #584): revocable occurrence store plus a
+    # read-only admission comparison. Writes happen only on an effective
+    # execute run — same contract as the incremental index — and the pool
+    # never feeds the publish path; evaluate() runs after the remote block.
+    pool = None
+    pool_update = None
+    pool_error = None
+    if problem_pool.enabled_from(config):
+        try:
+            pool = problem_pool.open_pool(
+                state_dir,
+                scope=config.get('githubRepo') or 'default',
+                writable=effective_execute,
+                window_days=problem_pool.window_days_from(config))
+        except Exception as error:
+            pool_error = getattr(error, 'code', type(error).__name__)
+    if pool is not None:
+        stack.enter_context(pool)
+        if pool.writable:
+            try:
+                complete_refs = set()
+                for row in rows:
+                    if (row.get('meta') or {}).get('observationOnly'):
+                        continue
+                    members = row.get('poolRefs') \
+                        or ([row['poolRef']] if row.get('poolRef') else []) \
+                        or ([row['ref']] if row.get('ref') else [])
+                    complete_refs.update(m for m in members if m)
+                removed_refs = set()
+                if index is not None:
+                    removed_refs = {
+                        '%s:%s' % (adapter, key)
+                        for adapter, key in index.removed_sources()}
+                pool_update = pool.update(
+                    _pool_occurrence_inputs(candidates),
+                    complete_refs=complete_refs, removed_refs=removed_refs,
+                    at=at)
+            except Exception as error:
+                pool_error = getattr(error, 'code', type(error).__name__)
+                pool_update = None
 
     long_sessions = _long_sessions(rows)
     long_session_summary = _long_session_summary(long_sessions)
@@ -2028,6 +2339,7 @@ def _run_once(args, stack):
 
     # Every run — even with zero new hits — reconciles receipt_unknown
     # intents first when execute is effective. Dry-run never calls gh.
+    gh_adapter = None
     if effective_execute:
         stage = 'github_adapter'
         try:
@@ -2163,6 +2475,80 @@ def _run_once(args, stack):
         report['errors'].append({'stage': 'limit',
                                  'error': 'max_groups_exceeded',
                                  'detail': len(draft_worthy)})
+
+    # M3 read-only comparison: pool verdicts next to the actual legacy
+    # admission AND publish outcome — zeroDraftReasons names the real
+    # blocker per group (gate, cap, review, refusal, dry-run precheck).
+    # Issue links resolve only through the shared registry; issue state
+    # only through the already-authorized gh adapter and only for bounded
+    # recurrence candidates. Dry-run gets no remote lookups, no registry
+    # writes, and the snapshot is marked stale rather than compared as
+    # current.
+    group_outcomes = {}
+    for detail in report.get('groupsDetail') or []:
+        publish_result = detail.get('publish') or {}
+        review_outcome = publish_result.get('review') or {}
+        entry = {'action': publish_result.get('action'),
+                 'code': publish_result.get('code'),
+                 'error': publish_result.get('error'),
+                 'reviewStatus': review_outcome.get('status'),
+                 'reviewReason': review_outcome.get('reason')}
+        if detail.get('precheck') is not None:
+            entry['precheck'] = detail['precheck']
+        if detail.get('fingerprint'):
+            group_outcomes[detail['fingerprint']] = entry
+    pool_context = {
+        'groupOutcomes': group_outcomes,
+        'groupsTotal': len(groups),
+        'observationOnlyRows': sum(
+            1 for row in rows
+            if (row.get('meta') or {}).get('observationOnly')),
+        'skippedRepos': skipped_repos,
+        'baselinePending': sum(
+            1 for c in candidates
+            if c.get('reproducibleOnBaseline') is None),
+    }
+    if pool is not None:
+        cause_lookup = None
+        issue_state_fn = None
+        if effective_execute:
+            try:
+                cause_registry = registry.IssueRegistry(state_dir)
+
+                def cause_lookup(fingerprint,
+                                 _reg=cause_registry):
+                    cause = _reg.root_cause(fingerprint)
+                    if not cause:
+                        return None
+                    return {'issue_number': cause.get('issueNumber')}
+            except Exception:
+                cause_lookup = None
+            if gh_adapter is not None:
+                issue_state_fn = _pool_issue_state_fn(gh_adapter)
+        try:
+            report['problemPool'] = pool.evaluate(
+                groups=groups, cause_lookup=cause_lookup,
+                issue_state_fn=issue_state_fn, config=config, at=at,
+                fresh=pool_update is not None, context=pool_context)
+        except Exception as error:
+            report['problemPool'] = {
+                'schemaVersion': problem_pool.POOL_SCHEMA_VERSION,
+                'error': getattr(error, 'code', type(error).__name__)}
+        report['problemPool']['update'] = pool_update
+        if pool_error is not None:
+            report['problemPool']['error'] = pool_error
+    elif pool_error is not None:
+        report['problemPool'] = {
+            'schemaVersion': problem_pool.POOL_SCHEMA_VERSION,
+            'enabled': True, 'error': pool_error}
+    else:
+        report['problemPool'] = {
+            'schemaVersion': problem_pool.POOL_SCHEMA_VERSION,
+            'enabled': False}
+    report['problemPool'].setdefault(
+        'enabled', problem_pool.enabled_from(config))
+    report['problemPool'].setdefault(
+        'windowDays', problem_pool.window_days_from(config))
 
     summary = _summary(report)
     report['summary'] = summary
@@ -2742,6 +3128,7 @@ def _summary(report):
         'candidates': report.get('candidates'),
         'groups': report.get('groups'),
         'draftWorthy': report.get('draftWorthy'),
+        'problemPool': (report.get('problemPool') or {}).get('funnel'),
         'reviewed': len(reviews),
         'passed': sum(1 for r in reviews if r.get('status') == 'passed'),
         'manualPending': sum(1 for r in reviews

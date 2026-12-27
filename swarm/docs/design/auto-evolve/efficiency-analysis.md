@@ -18,6 +18,7 @@
 | `auto_evolve_issue_draft.py` | `build_draft(..., kind='efficiency')` 措辞分支（可避免开销口径）；白名单、敏感扫描、摘要不变 |
 | `auto_evolve_issue_publish.py` | `Publisher.publish` 对 `kind='efficiency'` 强制调用注入的 `efficiency_gate`，无校验器或门禁不通过即拒绝——`admission.admitted=True` 不再是充分条件 |
 | `auto_evolve_incremental.py` | #583 M2 增量索引（与故障侧共用）：效率检测工件键含检测器版本与 `detectorPolicy`/效率策略摘要，`efficiency.analyze` 结果按 schema+代码指纹缓存；策略或算法升级只重算受影响记录，回填未完成时新发布延后但回执对账照常 |
+| `auto_evolve_problem_pool.py` | #584 M3 问题池（与故障侧共用）：效率候选按读组事件落 occurrence，准入需窗口内复现基线加收益/质量门槛，缺时间证据只计 `timingUnknown`；池只做只读对照，不进入发布路径 |
 
 Devin 的 `ATIF-v1.*` JSON 也通过 `session_adapters` 进入逐调用 Trace。适配器用
 `tool_call_id` 与 `observation.results[].source_call_id` 做一对一配对，并用共享工具分类
