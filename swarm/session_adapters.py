@@ -1113,6 +1113,10 @@ def parse_devin_db(path, session_id):
     try:
         with closing(sqlite3.connect(Path(db_file).as_uri() + "?mode=ro",
                                      uri=True)) as conn:
+            # One read transaction = one consistent snapshot: a late UPDATE
+            # landing between the tip lookup and the node scan can never mix
+            # revisions inside a single parse (daily-discovery §3.1).
+            conn.execute("BEGIN")
             tables = {row[0] for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'")}
             node_cols = {row[1] for row in conn.execute(

@@ -20,6 +20,12 @@ python3 -B auto_evolve_live.py summary
 
 可用 `live.sources.sessionScope` 设为 `ledger` 限定为已绑定会话。设置 `live.sources.discoverSessions` 为 `false` 或显式传入 Trace、会话、复盘文件时跳过自动发现。
 
+## 增量索引（#583 M2）
+
+执行批次在状态目录维护可重建的 SQLite 索引（`auto_evolve_incremental.py`，`live/incremental/index.sqlite`），按来源修订标记、文件标记（stat+大小+mtime）与目录标记决定是否重读。账本任务目录、显式 `--trace`/`--session`/`--facts` 文件、会话文件与轨迹文档的解析结果、逐检测器命中、效率分析与基线复现判定都按版本化键缓存：检测器 ID+算法版本、效率策略摘要、分析 schema 与代码指纹进入键，单个检测器升级只重算其适用记录。绑定（taskKey+issue+SHA）变化的会话按新上下文重算；仅观察会话不落库。Devin `sessions.db` 每轮在单个只读事务快照内重读，从不复用缓存结果。
+
+`sources.backfillBudget`（默认 500，范围 1..100000）限制每轮新解析的来源数；超出部分记 `pending`，下一轮续算，报告 `incremental.pending` 与游标。回填未完成时新 Issue 发布延后（`backfill_incomplete`），既有回执对账不受影响。`--full-scan` 完全绕过索引与行缓存，等价旧全量路径。只读预演使用只读连接，不建库、不写游标；索引损坏时受限重建，未完成前暂停依赖发布。报告 `incremental` 段给出复用/重算/回退/待办计数、按调用类别的次数、字节与耗时。
+
 下方 JSON 可放在宿主文件的 `live` 字段，也可通过 `--config` 单独指定，后者优先。宿主模式可省略 `github.repo` 和 `sources.allowedRepos`，默认只允许宿主仓库。未指定 `sources.baselines` 时，仅在本地源码的 origin 与宿主仓库一致时使用本地默认分支 SHA，不自动拉取。自动开发使用的 `authorizationFile` 不授予提单权限。
 
 基线复现判定：观测基线 SHA 与当前基线相等即复现；观测 SHA 是当前基线祖先时，仅当该机制受控路径集合（`auto_evolve_live.MECHANISM_PATHS`）在两点间无变更才判复现，相关路径有变更判未复现；观测 SHA 缺失、非祖先、机制无受控路径或 git 不可用一律按未核实处理。判定使用的检出依次取 `sources.baselines[repo].repoPath`、任务 meta 的 `repoPath`、宿主自身检出。
@@ -44,7 +50,8 @@ python3 -B auto_evolve_live.py summary
   "github": {"repo": "owner/repo", "command": ["gh"], "timeoutSeconds": 30},
   "sources": {
     "allowedRepos": ["owner/repo"],
-    "baselines": {"owner/repo": {"baselineSha": "<40-hex>"}}
+    "baselines": {"owner/repo": {"baselineSha": "<40-hex>"}},
+    "backfillBudget": 500
   },
   "authorization": {"repo": "owner/repo", "enabled": false, "paused": false,
                     "expiresAt": 0, "dailyCap": 5},

@@ -17,6 +17,7 @@
 | `auto_evolve_efficiency_replay.py` | 可回放离线报告与合成夹具数据集：逐案分析 + 检测器 + 反例核对 + draftWorthy 汇总，确定性输出；`_candidate_rows` 只把 `status='hit'` 转候选，且显式跳过 `OBSERVER_DETECTORS`——纯观察项永不进入建单、净收益或审核链路（P1-3 硬边界） |
 | `auto_evolve_issue_draft.py` | `build_draft(..., kind='efficiency')` 措辞分支（可避免开销口径）；白名单、敏感扫描、摘要不变 |
 | `auto_evolve_issue_publish.py` | `Publisher.publish` 对 `kind='efficiency'` 强制调用注入的 `efficiency_gate`，无校验器或门禁不通过即拒绝——`admission.admitted=True` 不再是充分条件 |
+| `auto_evolve_incremental.py` | #583 M2 增量索引（与故障侧共用）：效率检测工件键含检测器版本与 `detectorPolicy`/效率策略摘要，`efficiency.analyze` 结果按 schema+代码指纹缓存；策略或算法升级只重算受影响记录，回填未完成时新发布延后但回执对账照常 |
 
 Devin 的 `ATIF-v1.*` JSON 也通过 `session_adapters` 进入逐调用 Trace。适配器用
 `tool_call_id` 与 `observation.results[].source_call_id` 做一对一配对，并用共享工具分类
