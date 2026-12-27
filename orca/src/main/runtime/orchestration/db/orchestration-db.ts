@@ -19,6 +19,7 @@ import { START_GRANT_SCHEMA_SQL } from './schema/start-grant-schema'
 import { STRICT_OPERATOR_RECOVERY_SCHEMA_SQL } from './schema/strict-operator-recovery-schema'
 import { PEER_TRIAL_SCHEMA_SQL } from './schema/peer-trial-schema'
 import { PEER_COMPOSE_SCHEMA_SQL } from './schema/peer-compose-schema'
+import { MENTORED_PAIR_SCHEMA_SQL } from './schema/mentored-pair-schema'
 import { backfillStructuredWorkerOrcaSessionIds } from './schema/structured-worker-orca-session-backfill'
 import { assertStrictContinuityDatabaseWritable } from '../strict-continuity-admission'
 import { hasStrictContinuityResume } from '../strict-continuity-resume'
@@ -85,6 +86,9 @@ class OrchestrationDbCore {
     // Same reasoning as the peer trial tables: new tables, not an altered row shape, so
     // `CREATE TABLE IF NOT EXISTS` lands them on both a fresh and an existing database (#168).
     this.db.exec(PEER_COMPOSE_SCHEMA_SQL)
+    // Same reasoning again: a new table for mentored-pair state (#599), landed idempotently on
+    // both fresh and existing databases without a schema-version bump.
+    this.db.exec(MENTORED_PAIR_SCHEMA_SQL)
     if (this.db.prepare('SELECT 1 FROM administrative_history_permits LIMIT 1').get()) {
       this.db.close()
       throw new Error('administrative_history_unfinished_permit')

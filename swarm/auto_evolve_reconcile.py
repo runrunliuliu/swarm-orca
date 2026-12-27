@@ -35,6 +35,30 @@ def blocked_recovery(row, attempt):
             and attempt.get('attemptId') == row.get('attemptId'))
 
 
+def _pair_mentor_terminal(known, worker_handle, terminal):
+    """True only for the live Mentor terminal of the recorded active pair.
+
+    Every part of the pair identity must check out — an active status, a
+    non-empty recorded handle equal to this terminal's, a Run id and a
+    worker handle matching the one being proven gone. Anything less
+    (degraded residue, a missing field, a different handle) keeps the
+    terminal counted as a possible surviving agent (#594 + #599).
+    """
+    mentor = known.get('mentor') if isinstance(known, dict) else None
+    if not isinstance(mentor, dict) or mentor.get('status') != 'active':
+        return False
+    handle = mentor.get('mentorHandle')
+    if not (isinstance(handle, str) and handle
+            and handle == terminal.get('handle')):
+        return False
+    run_id = mentor.get('runId')
+    if not (isinstance(run_id, str) and run_id):
+        return False
+    bound_worker = mentor.get('workerHandle')
+    return (isinstance(bound_worker, str) and bool(bound_worker)
+            and bound_worker == worker_handle)
+
+
 def observe(ctx, request, known, *, probe_identity=False, runtime_adopted=False):
     # ``runtime_adopted`` lets an orphaned attempt keep its workspace /
     # terminal / agent checks once the scheduler row carries this runtime's
@@ -80,9 +104,13 @@ def observe(ctx, request, known, *, probe_identity=False, runtime_adopted=False)
         if not matches:
             # Another terminal in the same workspace may be a surviving
             # agent under a fresh handle: absence is only provable when
-            # the workspace has no terminal left at all.
-            rpc.require(not any(t.get('worktreeId') == wid for t in entries),
-                        'terminal_not_unique')
+            # the workspace has no terminal left at all — the verified
+            # Mentor terminal of the recorded active pair aside (#594
+            # verdict gates + #599 runtime pair).
+            survivors = [t for t in entries
+                         if t.get('worktreeId') == wid
+                         and not _pair_mentor_terminal(known, expected, t)]
+            rpc.require(not survivors, 'terminal_not_unique')
             # A complete binding-scoped listing no longer contains the
             # recorded terminal: the original process handle is gone
             # (e.g. after an Orca/runtime restart). Workspace binding was

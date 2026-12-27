@@ -1,216 +1,251 @@
 import { useAppStore } from '@/store'
-import { callRuntimeRpc, type RuntimeClientTarget } from '@/runtime/runtime-rpc-client'
+import type { RuntimeClientTarget } from '@/runtime/runtime-rpc-client'
 import { resolveWorktreeOperationRoute } from './worktree-operation-route'
-import { getMentoredPair, upsertMentoredPair } from './mentor-pair-state'
-import { MENTORED_RUN_OBJECTIVE_PREFIX } from './mentor-pair-runtime'
-import { trackMentoredPair } from './mentor-pair-telemetry'
 import {
+  getMentoredPair,
+  getMentoredPairsSnapshot,
+  removeMentoredPair
+} from './mentor-pair-state'
+import {
+  forgetSavedMentoredPairs,
+  listRuntimeMentoredPairs,
   readSavedMentoredPairs,
-  saveMentoredPair,
+  savedToMentoredPairUpsert,
+  upsertRuntimeMentoredPair,
+  type RuntimeMentoredPair,
   type SavedMentoredPair
 } from './mentor-pair-persistence'
-import type {
-  RuntimeTerminalListResult,
-  RuntimeTerminalSummary
-} from '../../../shared/runtime-terminal-contracts'
+import {
+  reconcileMentoredPair,
+  runtimeStamp,
+  savedFromRuntime
+} from './mentor-pair-reconcile'
 
+// Authoritative reconciles only: the delivery gate and runtime-row sweeps.
+// A saved-row fallback result is best-effort and must never satisfy the gate,
+// so it dedups on savedInFlight instead (issue #599 pre-delivery review).
 const inFlight = new Map<string, Promise<boolean>>()
+const savedInFlight = new Map<string, Promise<boolean>>()
+// Last reconciled runtime stamp per target+worktree: a sweep refreshes a cached
+// record only when the row actually changed (release, re-enable, dismiss).
+const reconciledStamps = new Map<string, string>()
 
-function matchingTerminal(
-  terminals: readonly RuntimeTerminalSummary[],
-  pair: SavedMentoredPair,
-  saved: SavedMentoredPair['worker']
-): RuntimeTerminalSummary | undefined {
-  return terminals.find(
-    (terminal) =>
-      terminal.worktreeId === pair.worktreeId &&
-      terminal.connected &&
-      terminal.ptyId === saved.ptyId &&
-      (saved.executionHostId === null || terminal.executionHostId === saved.executionHostId) &&
-      // A runtime restart can remint the handle for the same live PTY.
-      (saved.incarnationId === null
-        ? terminal.handle === saved.handle
-        : terminal.incarnationId === saved.incarnationId)
-  )
+function targetKey(target: RuntimeClientTarget): string {
+  return target.kind === 'environment' ? `env:${target.environmentId}` : 'local'
 }
 
-function inventoriedTerminal(
-  list: RuntimeTerminalListResult,
-  saved: SavedMentoredPair['worker']
-): boolean {
-  const host = saved.executionHostId
-  return (
-    !list.truncated &&
-    host !== null &&
-    list.hostScope?.hostIds.some((id) => id === host) === true &&
-    !list.hostScope.omittedHostIds.some((id) => id === host)
-  )
+function targetForEnvironmentId(environmentId: string | null): RuntimeClientTarget {
+  return environmentId ? { kind: 'environment', environmentId } : { kind: 'local' }
 }
 
-function restoreAsReleased(
+/** Reconcile one runtime row; cached records refresh only when the row changed. */
+async function reconcileRuntimeRow(
+  pair: RuntimeMentoredPair,
+  target: RuntimeClientTarget
+): Promise<void> {
+  const existing = getMentoredPair(pair.worktreeId)
+  // A UI launch/retry in flight owns the record until it settles.
+  if (existing && (existing.status === 'launching' || existing.status === 'mentor-failed')) {
+    return
+  }
+  if (inFlight.has(pair.worktreeId) || savedInFlight.has(pair.worktreeId)) {
+    return
+  }
+  const stamp = runtimeStamp(pair)
+  if (existing && reconciledStamps.get(`${targetKey(target)}|${pair.worktreeId}`) === stamp) {
+    return
+  }
+  const recovery = reconcileMentoredPair(savedFromRuntime(pair, target), target, {
+    kind: 'runtime',
+    pair
+  }).finally(() => inFlight.delete(pair.worktreeId))
+  inFlight.set(pair.worktreeId, recovery)
+  if (await recovery) {
+    reconciledStamps.set(`${targetKey(target)}|${pair.worktreeId}`, stamp)
+  }
+}
+
+/** Legacy localStorage reconcile for hosts without the mentoredPair RPCs. */
+async function reconcileSavedRow(
   saved: SavedMentoredPair,
-  target: RuntimeClientTarget,
-  releasedAt: number | null
-): void {
-  upsertMentoredPair({
-    worktreeId: saved.worktreeId,
-    runtimeTarget: target,
-    runId: saved.runId,
-    workerHandle: saved.worker.handle,
-    mentorHandle: saved.mentor.handle,
-    workerPtyId: saved.worker.ptyId,
-    workerIdentity: saved.worker,
-    workerTabId: null,
-    mentorPtyId: saved.mentor.ptyId,
-    mentorIdentity: saved.mentor,
-    mentorTabId: null,
-    mentorSurfaceRemote: target.kind === 'environment',
-    mentorSurfaceClosed: true,
-    workerAgent: saved.workerAgent,
-    mentorAgent: saved.mentorAgent,
-    ...(saved.mentorModel !== undefined ? { mentorModel: saved.mentorModel } : {}),
-    layout: saved.layout,
-    status: 'released',
-    releasedAt,
-    lastTurnCount: saved.lastTurnCount ?? null,
-    barDismissed: saved.barDismissed ?? false,
-    workerPromptDelivered: true,
-    retry: null,
-    createdAt: saved.createdAt
-  })
-  trackMentoredPair(saved, 'restore', 'released')
+  target: RuntimeClientTarget
+): Promise<boolean> {
+  if (getMentoredPair(saved.worktreeId)) {
+    return true
+  }
+  // Non-authoritative: the delivery gate must run its own runtime probe
+  // rather than adopt this saved-fallback result, so it dedups separately.
+  if (inFlight.has(saved.worktreeId) || savedInFlight.has(saved.worktreeId)) {
+    return true
+  }
+  const recovery = reconcileMentoredPair(saved, target, { kind: 'saved' }).finally(() =>
+    savedInFlight.delete(saved.worktreeId)
+  )
+  savedInFlight.set(saved.worktreeId, recovery)
+  return recovery
 }
 
-async function reconcileSavedPair(saved: SavedMentoredPair): Promise<boolean> {
-  const { worktreeId, runtimeEnvironmentId } = saved
-  const route = resolveWorktreeOperationRoute(useAppStore.getState(), worktreeId)
-  if (!route || route.runtimeEnvironmentId !== runtimeEnvironmentId) {
-    return false
+async function recoverSavedPairsForTarget(target: RuntimeClientTarget): Promise<void> {
+  const environmentId = target.kind === 'environment' ? target.environmentId : null
+  for (const saved of readSavedMentoredPairs()) {
+    if (saved.runtimeEnvironmentId === environmentId) {
+      await reconcileSavedRow(saved, target)
+    }
   }
-  if (
-    runtimeEnvironmentId === null &&
-    saved.worker.executionHostId !== null &&
-    route.executionHostId !== saved.worker.executionHostId
-  ) {
-    return false
-  }
-  const target: RuntimeClientTarget = runtimeEnvironmentId
-    ? { kind: 'environment', environmentId: runtimeEnvironmentId }
-    : { kind: 'local' }
-  if (saved.status === 'released') {
-    restoreAsReleased(saved, target, saved.releasedAt ?? null)
-    return true
-  }
-  const options = { timeoutMs: 10_000 }
-  const stillCurrent = (): boolean => {
-    const currentRoute = resolveWorktreeOperationRoute(useAppStore.getState(), worktreeId)
-    return (
-      currentRoute?.executionHostId === route.executionHostId &&
-      currentRoute.runtimeEnvironmentId === runtimeEnvironmentId &&
-      readSavedMentoredPairs().some((pair) => JSON.stringify(pair) === JSON.stringify(saved))
+}
+
+/** Sweep every runtime this client can reach; runtime rows are authoritative. */
+export async function recoverMentoredPairs(): Promise<void> {
+  const state = useAppStore.getState()
+  const targets: RuntimeClientTarget[] = [
+    { kind: 'local' },
+    ...state.runtimeEnvironments.map((environment) => ({
+      kind: 'environment' as const,
+      environmentId: environment.id
+    }))
+  ]
+  for (const target of targets) {
+    const list = await listRuntimeMentoredPairs(target)
+    if (list.kind === 'unsupported') {
+      // Explicit old host: localStorage is the only pair store it can have.
+      await recoverSavedPairsForTarget(target)
+      continue
+    }
+    if (list.kind !== 'ok') {
+      // Unavailable: an absent or unreadable row proves nothing — no
+      // authoritative claims and no saved-fallback writes on unverifiable
+      // state; cached records simply stay as they are.
+      continue
+    }
+    const pairs = list.pairs
+    const runtimeIds = new Set(pairs.map((pair) => pair.worktreeId))
+    for (const pair of pairs) {
+      await reconcileRuntimeRow(pair, target)
+    }
+    const environmentId = target.kind === 'environment' ? target.environmentId : null
+    const savedPairs = readSavedMentoredPairs().filter(
+      (saved) => saved.runtimeEnvironmentId === environmentId
     )
-  }
-  try {
-    const list = await callRuntimeRpc<RuntimeTerminalListResult>(
-      target,
-      'terminal.list',
-      {
-        worktree: `id:${worktreeId}`,
-        limit: 100,
-        requireFreshPtyLiveness: true,
-        includeVisualLayouts: false
-      },
-      options
-    )
-    const worker = matchingTerminal(list.terminals, saved, saved.worker)
-    const mentor = matchingTerminal(list.terminals, saved, saved.mentor)
-    const current = worker
-      ? await callRuntimeRpc<{
-          run: { id: string; kind: string; objective: string; retired_at: string | null } | null
-          coordinatorPolicy: string | null
-        }>(target, 'orchestration.runCurrent', { from: worker.handle }, options)
-      : null
-    // A launch or workspace purge can land while the read is in flight.
-    if (getMentoredPair(worktreeId)) {
-      return true
+    // One-time backfill: localStorage rows the runtime does not know yet.
+    // onlyIfAbsent keeps an existing runtime row authoritative, and every
+    // row the runtime does know retires its legacy copy — otherwise a later
+    // runtime delete would resurrect the pair from stale localStorage.
+    for (const saved of savedPairs) {
+      if (runtimeIds.has(saved.worktreeId)) {
+        forgetSavedMentoredPairs([saved.worktreeId])
+        continue
+      }
+      const migrated = await upsertRuntimeMentoredPair(
+        target,
+        savedToMentoredPairUpsert(saved),
+        { onlyIfAbsent: true }
+      )
+      if (migrated) {
+        forgetSavedMentoredPairs([saved.worktreeId])
+        await reconcileRuntimeRow(migrated, target)
+      } else {
+        await reconcileSavedRow(saved, target)
+      }
     }
-    if (!stillCurrent()) {
-      return !readSavedMentoredPairs().some((pair) => pair.worktreeId === worktreeId)
+    // The runtime answered authoritatively: a cached record it and localStorage
+    // no longer know is an orphan (purged or fully migrated away), not a pair.
+    // Its stamp goes too — a later row must reconcile against a clean cache.
+    const knownIds = new Set([...runtimeIds, ...savedPairs.map((s) => s.worktreeId)])
+    for (const record of getMentoredPairsSnapshot().pairs.values()) {
+      if (
+        record.runtimeTarget &&
+        targetKey(record.runtimeTarget) === targetKey(target) &&
+        record.status !== 'launching' &&
+        record.status !== 'mentor-failed' &&
+        !knownIds.has(record.worktreeId)
+      ) {
+        reconciledStamps.delete(`${targetKey(target)}|${record.worktreeId}`)
+        removeMentoredPair(record.worktreeId)
+      }
     }
-    if (
-      (current &&
-        (current.run?.id !== saved.runId ||
-          current.run.retired_at !== null ||
-          current.run.kind !== 'manual' ||
-          !current.run.objective.startsWith(MENTORED_RUN_OBJECTIVE_PREFIX) ||
-          current.coordinatorPolicy !== null)) ||
-      (!worker && inventoriedTerminal(list, saved.worker)) ||
-      (!mentor && inventoriedTerminal(list, saved.mentor))
-    ) {
-      // Issue #552: an unbound Run or exited Mentor degrades to `released`
-      // instead of silently discarding history and the re-enable entry.
-      const releasedAt = saved.releasedAt ?? Date.now()
-      saveMentoredPair({
-        ...saved,
-        status: 'released',
-        releasedAt,
-        barDismissed: saved.barDismissed ?? false
-      })
-      restoreAsReleased(saved, target, releasedAt)
-      return true
-    }
-    if (!worker || !mentor || worker.handle === mentor.handle) {
-      return false
-    }
-    const localTabs =
-      target.kind === 'local' ? (useAppStore.getState().tabsByWorktree?.[worktreeId] ?? []) : []
-    const localWorkerTabId = localTabs.find((tab) => tab.ptyId === worker.ptyId)?.id ?? null
-    const localMentorTabId = localTabs.find((tab) => tab.ptyId === mentor.ptyId)?.id ?? null
-    upsertMentoredPair({
-      worktreeId,
-      runtimeTarget: target,
-      runId: saved.runId,
-      workerHandle: worker.handle,
-      mentorHandle: mentor.handle,
-      workerPtyId: worker.ptyId,
-      workerIdentity: saved.worker,
-      workerTabId: localWorkerTabId,
-      mentorPtyId: mentor.ptyId,
-      mentorIdentity: saved.mentor,
-      // Local hydrated tabs can be stopped in place; unhydrated or remote panes fall back to terminal.close by handle.
-      mentorTabId: localMentorTabId,
-      mentorSurfaceRemote: target.kind === 'environment',
-      workerAgent: saved.workerAgent,
-      mentorAgent: saved.mentorAgent,
-      ...(saved.mentorModel !== undefined ? { mentorModel: saved.mentorModel } : {}),
-      layout: saved.layout,
-      status: 'active',
-      workerPromptDelivered: true,
-      retry: null,
-      createdAt: saved.createdAt
-    })
-    trackMentoredPair(saved, 'restore', 'active')
-    return true
-  } catch {
-    // Transport loss and partial inventories leave the saved identity available for another read.
-    return false
   }
 }
 
 /** True once delivery can rely on the renderer's pair lookup for this workspace. */
 export function recoverMentoredPair(worktreeId: string): Promise<boolean> {
-  if (getMentoredPair(worktreeId)) {
+  const cached = getMentoredPair(worktreeId)
+  // Active and launch-owned records are already authoritative for the gate; a
+  // `released` (or any terminal) record must re-probe the runtime row — another
+  // client or auto-evolve may have re-enabled the pair under a new Run.
+  if (cached && cached.status !== 'released' && cached.status !== 'degraded') {
     return Promise.resolve(true)
   }
   const pending = inFlight.get(worktreeId)
   if (pending) {
     return pending
   }
-  const saved = readSavedMentoredPairs().find((pair) => pair.worktreeId === worktreeId)
-  if (!saved) {
-    return Promise.resolve(true)
-  }
-  const recovery = reconcileSavedPair(saved).finally(() => inFlight.delete(worktreeId))
+  const route = resolveWorktreeOperationRoute(useAppStore.getState(), worktreeId)
+  const target = route ? targetForEnvironmentId(route.runtimeEnvironmentId) : null
+  const recovery = (async (): Promise<boolean> => {
+    if (!route) {
+      // Ambiguous or missing owner: no runtime target can be proven, so
+      // neither a runtime row nor a saved row can be verified for this
+      // worktree — an unverifiable lookup must not pass the delivery gate.
+      return false
+    }
+    if (target) {
+      const list = await listRuntimeMentoredPairs(target, worktreeId)
+      if (list.kind === 'ok') {
+        const row = list.pairs.find((pair) => pair.worktreeId === worktreeId)
+        if (row) {
+          // The runtime row is authoritative; retire any legacy localStorage copy.
+          forgetSavedMentoredPairs([worktreeId])
+          return reconcileMentoredPair(savedFromRuntime(row, target), target, {
+            kind: 'runtime',
+            pair: row
+          })
+        }
+        // The runtime is authoritative and has no row: backfill a stale
+        // localStorage copy once, then reconcile whatever the runtime holds.
+        const saved = readSavedMentoredPairs().find((pair) => pair.worktreeId === worktreeId)
+        if (saved && saved.runtimeEnvironmentId === route?.runtimeEnvironmentId) {
+          const migrated = await upsertRuntimeMentoredPair(
+            target,
+            savedToMentoredPairUpsert(saved),
+            { onlyIfAbsent: true }
+          )
+          if (migrated) {
+            forgetSavedMentoredPairs([worktreeId])
+            return reconcileMentoredPair(savedFromRuntime(migrated, target), target, {
+              kind: 'runtime',
+              pair: migrated
+            })
+          }
+          // A refused backfill still owes the saved row its reconcile; call
+          // reconcileMentoredPair directly — this worktree's inFlight slot is
+          // the recovery promise itself, so reconcileSavedRow would return it.
+          if (getMentoredPair(worktreeId)) {
+            return true
+          }
+          return reconcileMentoredPair(saved, target, { kind: 'saved' })
+        }
+        return true
+      }
+      if (list.kind === 'unavailable') {
+        // Timeout, transport loss or a malformed answer: an absent row proves
+        // nothing and a runtime-only active pair is invisible here. Delivery
+        // must not proceed on an unverifiable lookup — it retries later.
+        return false
+      }
+      // 'unsupported': an old host has no runtime rows at all; fall through
+      // to the localStorage path, which is the only pair store it can have.
+    }
+    const saved = readSavedMentoredPairs().find((pair) => pair.worktreeId === worktreeId)
+    if (!saved || getMentoredPair(worktreeId)) {
+      return true
+    }
+    // Same in-flight self-reference as above: reconcile directly.
+    return reconcileMentoredPair(
+      saved,
+      target ?? targetForEnvironmentId(saved.runtimeEnvironmentId),
+      { kind: 'saved' }
+    )
+  })().finally(() => inFlight.delete(worktreeId))
   inFlight.set(worktreeId, recovery)
   return recovery
 }
