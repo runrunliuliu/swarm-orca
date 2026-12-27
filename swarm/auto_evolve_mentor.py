@@ -23,10 +23,10 @@ MENTOR_CHECKPOINTS = frozenset(
 MENTOR_VERDICT_LINE = re.compile(r'verdict:\s*([A-Za-z]+)\s*$', re.IGNORECASE)
 MENTOR_CHECKPOINT_LINE = re.compile(
     r'checkpoint:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$', re.IGNORECASE)
-# Settled scheduler states whose mentored pair still owes a Mentor recycle.
-# ManualTakeover deliberately stays live for the human-driven follow-up.
+# Terminal scheduler states whose mentored pair still owes a Mentor recycle.
+# ReadyForReview and ManualTakeover stay live for review/delivery (#617).
 MENTOR_RECYCLE_STATES = frozenset({
-    'ReadyForReview', 'Failed', 'Accepted', 'Rejected', 'Cancelled'})
+    'Failed', 'Accepted', 'Rejected', 'Cancelled'})
 
 
 def _refusal_reason(response, fallback):
@@ -764,25 +764,6 @@ def mentor_escalate_handled(attempt, message_key):
     return False
 
 
-def pre_delivery_go(ctx, row, facts=None):
-    """Recycle gate for ReadyForReview: only a current pre-delivery go counts."""
-    observed = (facts or {}).get('mentor')
-    if isinstance(observed, dict) and observed.get('available') is True:
-        cleared = (observed.get('verdict') == 'go'
-                   and observed.get('checkpoint') == 'pre-delivery'
-                   and observed.get('pendingWorkerCheckpoint') is not True)
-        return cleared, None if cleared else 'pre_delivery_go_required'
-    observed = observe_mentor_checkpoint(ctx, row)
-    if observed is None:
-        return True, None
-    if observed.get('available') is not True:
-        return False, observed.get('error') or 'mentor_inbox_unavailable'
-    cleared = (observed.get('verdict') == 'go'
-               and observed.get('checkpoint') == 'pre-delivery'
-               and observed.get('pendingWorkerCheckpoint') is not True)
-    return cleared, None if cleared else 'pre_delivery_go_required'
-
-
 # ------------------------------------------------- mentor recycle (issue #526)
 
 
@@ -835,12 +816,6 @@ def recycle_mentored(ctx, row, facts):
     recycle = dict(known.get('mentorRecycle') or {})
     if recycle.get('closed') is True and recycle.get('unbound') is True:
         return
-    if current['state'] == 'ReadyForReview' and _mentor_pair(current) is not None:
-        cleared, detail = pre_delivery_go(ctx, current, facts)
-        if not cleared:
-            facts['mentorRecycle'] = {'pending': True,
-                                      'reason': detail or 'pre_delivery_go_required'}
-            return
     record = {'at': ctx.clock()}
     handle = mentor.get('mentorHandle')
     if isinstance(handle, str) and handle and recycle.get('closed') is not True:
