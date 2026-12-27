@@ -30,6 +30,7 @@ import auto_evolve_lifecycle as lifecycle
 import auto_evolve_plan as planner
 import auto_evolve_project_policy as project_policy
 import auto_evolve_scheduler as scheduler
+import auto_evolve_taskflow as taskflow
 
 SCHEMA_VERSION = 1
 
@@ -617,6 +618,48 @@ def record_review(state_dir, attempt_id, *, verdict, reviewer, reviewed_head,
                     scheduler_result=scheduler_result, verdict=verdict)
 
 
+# ----------------------------------------------------------- task flow (#623)
+
+
+def _taskflow_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except taskflow.TaskflowError as error:
+        raise OpsError(error.code, error.detail) from error
+
+
+def task_reverify(state_dir, task_key, *, at=None, policy=None, actor='operator'):
+    """「重新验收」: read-only re-assessment of a Failed task's bound worktree."""
+    return _taskflow_call(taskflow.reverify_task, state_root(state_dir), task_key,
+                          at=at, policy=policy, actor=actor)
+
+
+def task_review(state_dir, task_key, review, *, at=None, policy=None,
+                actor='operator'):
+    """Task-level review verdict bound to a ready reverify's head."""
+    return _taskflow_call(taskflow.record_task_review, state_root(state_dir),
+                          task_key, review, at=at, policy=policy, actor=actor)
+
+
+def task_sync_delivery(state_dir, task_key, *, at=None, policy=None,
+                       actor='operator', repo_dir=None, target_branch=None,
+                       head_sha=None, merge_commit=None, pr=None,
+                       remote_probe=None):
+    """「同步交付状态」: record a proven merge fact, or refuse with a reason."""
+    return _taskflow_call(
+        taskflow.sync_task_delivery, state_root(state_dir), task_key,
+        at=at, policy=policy, actor=actor, repo_dir=repo_dir,
+        target_branch=target_branch, head_sha=head_sha,
+        merge_commit=merge_commit, pr=pr, remote_probe=remote_probe)
+
+
+def task_sync_pending(state_dir, *, at=None, policy=None,
+                      actor='system:reconcile', limit=16):
+    """Bounded background sweep; dry-run callers must not invoke this."""
+    return taskflow.sync_pending(state_root(state_dir), at=at, policy=policy,
+                                 actor=actor, limit=limit)
+
+
 # --------------------------------------------------------------- decisions
 
 
@@ -963,6 +1006,7 @@ def collect_status(state_dir, *, policy=None):
             if lattempt is not None else None
         entries.append({
             'taskKey': key,
+            'taskFlow': _task_flow(report, lattempt),
             'issue': (srow or {}).get('issue', task.get('issue')),
             'repo': (srow or {}).get('repo', task.get('repo')),
             'title': task.get('title'),
@@ -989,6 +1033,27 @@ def collect_status(state_dir, *, policy=None):
                           'status': scheduler_status},
             'ledger': {'present': bool(reports), 'tasks': reports},
             'tasks': entries, 'diagnostics': diagnostics}
+
+
+def _task_flow(report, attempt):
+    """Derived task-level flow for one status entry (issue #623).
+
+    The live worktree HEAD is read only for terminal attempts — the states
+    ``derive_task_flow`` can act on — so a busy status view never pays a git
+    call per live task. A flow failure degrades to ``None`` rather than
+    breaking the whole status read.
+    """
+    if not isinstance(report, dict) or attempt is None:
+        return None
+    live = None
+    if attempt.get('state') in lifecycle.TERMINAL_STATES:
+        path = (attempt.get('worktree') or {}).get('path')
+        if isinstance(path, str) and path:
+            live = taskflow.worktree_head(path)
+    try:
+        return taskflow.derive_task_flow(report, live_head=live)
+    except (ValueError, OSError, KeyError, TypeError):
+        return None
 
 
 def launch_fields(entry):

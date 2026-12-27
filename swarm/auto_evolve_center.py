@@ -921,6 +921,11 @@ def _item(root, entry, status, revision, at, *, policy=None, retry=None):
                          and auth['startsUsed'] <= auth['maxStarts']
                          and row.get('reservation') == 'held' and row.get('counted')),
     }
+    flow = entry.get('taskFlow')
+    if isinstance(flow, dict):
+        # Task-level recovery/delivery state (issue #623) rides on the item so
+        # the renderer can offer 重新验收 / 审查 / 同步交付状态 without a second read.
+        item['taskFlow'] = flow
     if retry is not None:
         # Operator retry approval state (#592): eligible/authorized plus the
         # first blocking reason (missing isolation proof, stale attempt, ...)
@@ -1585,6 +1590,64 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             host_config_path=host_config_path, single_root=single_root)
         ops.record_review(root, attempt, verdict=request['verdict'], reviewer='operator',
                           reviewed_head=item['head'], at=at, policy=policy)
+        return None
+    if action in ('task-reverify', 'task-review', 'task-sync-delivery'):
+        # Task-level recovery and delivery facts (issue #623). The reviewed
+        # head always comes from the server-derived flow, never the request;
+        # remote probes and arbitrary evidence stay operator-side inputs the
+        # taskflow layer validates before anything is recorded.
+        item = items.get(request['id'])
+        require(item is not None, 'stale_item')
+        flow = item.get('taskFlow')
+        delivery = item.get('delivery') \
+            if isinstance(item.get('delivery'), dict) else None
+        require(isinstance(flow, dict) or delivery is not None,
+                'task_flow_unavailable')
+        root, _, _ = targets[item['id']]
+        policy = _policy_for_root(
+            root, launch_file_path=launch_file_path,
+            host_config_path=host_config_path, single_root=single_root)
+        state = (flow or {}).get('state')
+        if action == 'task-reverify':
+            require(isinstance(flow, dict)
+                    and state in ('failed', 'pending_reverify')
+                    and flow.get('reverifyEligible') is True,
+                    'task_reverify_not_allowed', state)
+            ops.task_reverify(root, item['taskKey'], at=at, policy=policy)
+        elif action == 'task-review':
+            require(isinstance(flow, dict) and state == 'pending_review',
+                    'task_review_not_allowed', state)
+            review = {
+                'verdict': request.get('verdict'),
+                'reviewedHeadSha': flow.get('headSha'),
+                'targetBranch': request.get('targetBranch')
+                or flow.get('targetBranch'),
+                'reviewer': request.get('reviewer') or 'operator',
+            }
+            if request.get('notes') is not None:
+                review['notes'] = request['notes']
+            ops.task_review(root, item['taskKey'], review, at=at, policy=policy)
+        else:
+            require(not isinstance(flow, dict)
+                    or state in ('failed', 'pending_reverify', 'pending_review',
+                                 'pending_merge'),
+                    'task_sync_not_allowed', state)
+            kwargs = {}
+            for key, param in (('targetBranch', 'target_branch'),
+                               ('headSha', 'head_sha'),
+                               ('mergeCommit', 'merge_commit')):
+                if request.get(key) is not None:
+                    kwargs[param] = request[key]
+            if not kwargs.get('head_sha'):
+                declared = (flow or {}).get('headSha') \
+                    or (delivery or {}).get('reviewedHead')
+                if declared:
+                    kwargs['head_sha'] = declared
+            if request.get('pr') is not None:
+                require(isinstance(request['pr'], dict), 'task_sync_pr_invalid')
+                kwargs['pr'] = request['pr']
+            ops.task_sync_delivery(root, item['taskKey'], at=at, policy=policy,
+                                   **kwargs)
         return None
 
     decisions = [item for item in items.values() if item['kind'] == 'decision']

@@ -320,3 +320,44 @@ python3 -B auto_evolve_center.py --state-dir "$STATE_A" --state-dir "$STATE_B" \
 - 调度调用方可在处理待决队列时显式传 `--request '{"action":"recheck"}'`；
   仅唯一匹配、无禁止且逐项复核通过的选项可恢复原阶段。快照不触发执行。撤销后返回重新读取的
   队列，后续复核不再使用已撤销策略，不倒退已经恢复的任务。跨库部分成功仍按第 9 节对账。
+
+## 11. 任务级恢复与交付记录（issue #623）
+
+终态 Attempt（`Failed`/`Accepted` 等）不再被当作任务主状态的终点。任务级恢复与交付事实以
+`task-record` 事件追加到账本任务目录（`recordType` ∈ `reverify` / `task-review` / `delivery`，
+经 `auto_evolve_lifecycle.record_task_record`，同内容去重、异内容冲突），由
+`auto_evolve_taskflow.derive_task_flow` 统一派生任务主状态：`failed` → `pending_reverify` →
+`pending_review` → `pending_merge` → `merged`。记录携带 `sourceAttemptId` 做代际隔离：
+更新的 Attempt 不继承旧代的恢复状态；无记录的旧任务保持原显示。Attempt 本身永不回退、
+不占新开发配额，首次失败原因与原始证据永久保留。
+
+三个人工操作的适用条件（Center 动作 `task-reverify` / `task-review` /
+`task-sync-delivery` 与 `auto_evolve_ops.task_*` 包装同入口）：
+
+- **重新验收（`task-reverify`）**：适用于 `Failed`（含 HEAD 漂移的 `pending_reverify`）任务。
+  只读复用 `completion.assess` + `evidence.ready_for_review` 复核原工作区绑定、基线、
+  当前 HEAD、实际差异与并发占用（`claim_held`/`manual_hold` 拒绝）；绝不执行归档中的
+  命令。证据缺失、head 过期、退出码非零或日志哈希不符记 `failed` 并给出原因码；
+  通过记 `ready`，任务进入 `pending_review`。「批准重试」（`authorize-retry`）是另一
+  条路径：它为旧 Attempt 派发全新开发，要求旧进程退出与工作区处置；重新验收不启动
+  新 Agent、不消耗派发配额，两者不互相替代。
+- **任务审查（`task-review`）**：仅 `pending_review`。被审 HEAD 必须等于最新 `ready`
+  reverify 的 head，且提交前重跑同一评估（证据在两次操作间被篡改则 `reverify_stale`）；
+  live HEAD 漂移拒绝。同 head 同判定幂等，异判定 `review_conflict`。
+- **同步交付状态（`task-sync-delivery`）**：手动刷新与后台对账共用
+  `derive_task_flow`/`sync_task_delivery` 判定。候选来自已接受的任务审查、仍待合并的
+  `Accepted` Attempt，或显式声明的 head。合并事实只在三条证据通道之一成立时记录：
+  绑定仓库本地 `merge-base --is-ancestor`（仅对候选 head 本身，裸 `merge_commit` 不算
+  证明）、与候选 head/目标分支匹配的已合并 PR（squash/rebase 的唯一关联）、或调用方注入
+  的远端探测。仓库/分支不符、证据冲突、远端不可用、仅关闭 Issue 均保留原状态并给原因。
+  候选 head 等于基线提交直接拒绝（`candidate_is_baseline`）。
+
+后台对账：`--execute` tick 在每轮后运行有界 `sync_pending`（仅本地引用，无远端探测），
+除 `pending_merge` 外也检查 `pending_review`/`pending_reverify`/`failed`/未合并
+`Accepted`——跳过系统内提审、人工直接把工作区 HEAD 合入目标分支的情形同样能被识别，
+审查与验收缺失时如实显示 `unknown`，绝不补造 `Accepted`。`--dry-run`/`--reconcile-only`
+不运行该扫描；sweep 失败按既有 post-round 侧路径隔离，绝不令 tick 失败。
+
+已合并任务经 `dependency_terminal_observations` 以 `ledger_task_delivery` 来源进入依赖
+终态观察（仅最新代记录生效），不再重复派发；Center 快照在 `tasks[].taskFlow` 暴露派生态，
+`merged` 详情保留首次失败原因与人工恢复来源。

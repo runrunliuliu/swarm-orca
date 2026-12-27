@@ -14,11 +14,14 @@ from unittest.mock import patch
 
 import auto_evolve_center as center
 import auto_evolve_cli as cli
+import auto_evolve_evidence as evidence
+import auto_evolve_taskflow as taskflow
 import auto_evolve_tick as tick
-from auto_evolve_fixture import LifecycleCase, window
+from auto_evolve_fixture import LifecycleCase, change, params, window
 from auto_evolve_plan_fixture import NOW, issue, quota
 from core.test_auto_evolve_plan import FakeTransport
 from core.test_auto_evolve_scheduler import queue
+from core.test_auto_evolve_taskflow import commit_file, git
 
 
 class TickTests(LifecycleCase):
@@ -3188,6 +3191,62 @@ class TickTests(LifecycleCase):
             tick.Round(args, self.transport, lambda: self.at,
                        lambda: self.at / 1000, self.advance
                        )._probe_retry_evidence_sweep()
+
+    def test_task_delivery_sweep_shares_sync_pending_and_is_isolated(self):
+        # Issue #623: the execute tick's post-round sweep runs the same
+        # sync_pending the Center's manual refresh uses — here against a
+        # ledger Failed task whose worktree HEAD already sits on main, so
+        # the skipped-review manual merge is recorded, and a sweep crash
+        # never fails the round.
+        repo = self.root / 'repo'
+        repo.mkdir()
+        git(repo, 'init', '-b', 'main')
+        git(repo, 'config', 'user.email', 'test@example.com')
+        git(repo, 'config', 'user.name', 'Test')
+        base = commit_file(repo, 'app.py', 'base\n', 'base')
+        head = commit_file(repo, 'app.py', 'fixed\n', 'fix')
+        archive = self.root / 'archive'
+        archive.mkdir()
+        lifecycle = tick.ops.lifecycle
+        request = params('attempt-t1', 77)
+        request['baseBranch'] = base
+        ref = lifecycle.attempt_ref(request)
+        lifecycle.reserve(
+            self.state, ref, lifecycle.task_record(request), {
+                'origin': 'auto_refill', 'runtimeId': 'runtime-test',
+                'recommendation': {'candidateId': 'pi:default',
+                                   'agent': 'pi', 'profile': 'default',
+                                   'modelId': 'model', 'poolId': 'pool'},
+                'quotaOpening': None, 'retryAuthorized': False},
+            archive_dir=str(archive))
+        lifecycle.starting(self.state, ref)
+        lifecycle.record_delivery(self.state, ref, {
+            'verdict': 'development_started', 'evidence': {'reason': 'x'}})
+        lifecycle.record_identity(self.state, ref, {
+            'ok': True, 'result': {'status': 'verified', 'poolId': 'pool'}})
+        lifecycle.record_worktree(self.state, ref, {'result': {'worktree': {
+            'id': 'wt-t1', 'path': str(repo), 'head': head,
+            'branch': 'main', 'createdWithAgent': 'pi'}}})
+        evidence.record_change(self.state, ref, change(
+            head='d' * 40, attempt='attempt-t1', worktree=str(repo)))
+        lifecycle.transition(self.state, ref, 'Failed',
+                             reason='verification_failed')
+
+        rnd = self.sweep_round()
+        rnd._sync_task_deliveries()
+        sync = rnd.report.get('taskDeliverySync')
+        self.assertIsNotNone(sync)
+        self.assertEqual(sync['merged'][0]['taskKey'], ref['taskKey'])
+        flow = taskflow.derive_task_flow(lifecycle.status(self.state, ref['taskKey']))
+        self.assertEqual(flow['state'], 'merged')
+        self.assertEqual(flow['review'], 'unknown')
+
+        # A crashing sweep is isolated: the round survives and records nothing.
+        with patch.object(tick.taskflow, 'sync_pending',
+                          side_effect=OSError('ledger gone')):
+            rnd2 = self.sweep_round()
+            rnd2._sync_task_deliveries()
+        self.assertNotIn('taskDeliverySync', rnd2.report)
 
 
 class MentoredTickTests(TickTests):

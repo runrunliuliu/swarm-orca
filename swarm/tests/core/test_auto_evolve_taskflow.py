@@ -1,0 +1,626 @@
+"""Issue #623: task-level recovery, re-verification, review and delivery sync."""
+
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import auto_evolve_center as center
+import auto_evolve_evidence as evidence
+import auto_evolve_lifecycle as lifecycle
+import auto_evolve_ops as ops
+import auto_evolve_scheduler as scheduler
+import auto_evolve_taskflow as taskflow
+from auto_evolve_fixture import LifecycleCase, change, params
+
+
+def git(repo, *args, check=True):
+    proc = subprocess.run(['git', '-C', str(repo), *args],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if check and proc.returncode != 0:
+        raise AssertionError('git %s failed: %s' % (args, proc.stderr))
+    return proc.stdout.decode().strip()
+
+
+def commit_file(repo, name, content, message):
+    path = Path(repo) / name
+    path.write_text(content)
+    git(repo, 'add', name)
+    git(repo, 'commit', '-m', message)
+    return git(repo, 'rev-parse', 'HEAD')
+
+
+RECOMMENDATION = {'candidateId': 'pi:default', 'agent': 'pi',
+                  'profile': 'default', 'modelId': 'model', 'poolId': 'pool'}
+
+
+class TaskflowCase(LifecycleCase):
+    def setUp(self):
+        super().setUp()
+        folders = tempfile.TemporaryDirectory()
+        self.addCleanup(folders.cleanup)
+        self.scratch = Path(folders.name)
+        self.repo = self.scratch / 'repo'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-b', 'main')
+        git(self.repo, 'config', 'user.email', 'test@example.com')
+        git(self.repo, 'config', 'user.name', 'Test')
+        git(self.repo, 'remote', 'add', 'origin',
+            'https://github.com/example/project.git')
+        self.base_sha = commit_file(self.repo, 'app.py', 'base\n', 'base')
+        self.archive = self.scratch / 'archive'
+        self.archive.mkdir()
+        self._issue = 600
+
+    def _open(self, attempt, issue, *, worktree=None, change_head='c' * 40,
+              archive=None):
+        """Reserve + start + bind worktree + record change; returns the ref."""
+        self._issue += 1
+        request = params(attempt, issue if issue is not None else self._issue)
+        request['baseBranch'] = self.base_sha
+        ref = lifecycle.attempt_ref(request)
+        lifecycle.reserve(
+            self.root, ref, lifecycle.task_record(request), {
+                'origin': 'auto_refill', 'runtimeId': 'runtime-test',
+                'recommendation': RECOMMENDATION,
+                'quotaOpening': None, 'retryAuthorized': False},
+            archive_dir=str(archive if archive is not None else self.archive))
+        lifecycle.starting(self.root, ref)
+        lifecycle.record_delivery(self.root, ref, {
+            'verdict': 'development_started', 'evidence': {'reason': 'x'}})
+        lifecycle.record_identity(self.root, ref, {
+            'ok': True, 'result': {'status': 'verified', 'poolId': 'pool'}})
+        wt = worktree if worktree is not None else str(self.repo)
+        lifecycle.record_worktree(self.root, ref, {'result': {'worktree': {
+            'id': 'wt-%s' % attempt, 'path': wt,
+            'head': taskflow.worktree_head(wt) or 'a' * 40,
+            'branch': 'main', 'createdWithAgent': 'pi'}}})
+        evidence.record_change(self.root, ref, change(
+            head=change_head, attempt=attempt, worktree=wt))
+        return ref
+
+    def failed_attempt(self, *, head='c' * 40, attempt='attempt-1',
+                       worktree=None, write_verification=True,
+                       verification_head=None, issue=None,
+                       archive=None):
+        """One attempt driven to Failed after recording change evidence."""
+        ref = self._open(attempt, issue, worktree=worktree,
+                         change_head=head, archive=archive)
+        lifecycle.transition(self.root, ref, 'Failed',
+                             reason='verification_failed')
+        if write_verification:
+            wt = worktree if worktree is not None else str(self.repo)
+            self.write_verification(
+                verification_head or taskflow.worktree_head(wt))
+        return ref
+
+    def live_attempt(self, *, attempt='attempt-1', issue=None):
+        """A still-Running attempt on its own task."""
+        return self._open(attempt, issue)
+
+    def write_verification(self, head_sha, *, command='tests/run_offline.sh',
+                           log=None):
+        record = {'command': command, 'cwd': str(self.repo),
+                  'startedAt': 10, 'finishedAt': 20, 'exitCode': 0,
+                  'passed': True, 'headSha': head_sha, 'scope': 'targeted'}
+        if log is not None:
+            record['log'] = log
+        (self.archive / 'verification.json').write_text(json.dumps([record]))
+
+    def status(self, ref):
+        return lifecycle.status(self.root, ref['taskKey'])
+
+    def flow(self, ref, live=None):
+        return taskflow.derive_task_flow(self.status(ref), live_head=live)
+
+
+class ReverifyTests(TaskflowCase):
+    def test_reverify_ready_then_review_then_merge_ancestor(self):
+        # Human fix lands on main: the worktree HEAD is the delivered commit.
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.failed_attempt(head='d' * 40, verification_head=head)
+        self.assertEqual(self.attempt(ref)['state'], 'Failed')
+
+        # Recorded head differs from live HEAD -> pending re-acceptance.
+        flow = self.flow(ref, live=taskflow.worktree_head(str(self.repo)))
+        self.assertEqual(flow['state'], 'pending_reverify')
+        self.assertEqual(flow['reason'], 'head_changed')
+
+        result = taskflow.reverify_task(self.root, ref['taskKey'], at=1000)
+        self.assertEqual(result['assessment']['verdict'], 'ready')
+        self.assertEqual(result['record']['headSha'], head)
+        self.assertEqual(self.attempt(ref)['state'], 'Failed')
+
+        flow = self.flow(ref, live=head)
+        self.assertEqual(flow['state'], 'pending_review')
+        self.assertEqual(flow['verification'], 'passed')
+        self.assertEqual(flow['review'], 'unknown')
+
+        taskflow.record_task_review(self.root, ref['taskKey'], {
+            'verdict': 'accepted', 'reviewer': 'operator',
+            'reviewedHeadSha': head, 'targetBranch': 'main'}, at=1001)
+        flow = self.flow(ref, live=head)
+        self.assertEqual(flow['state'], 'pending_merge')
+        self.assertEqual(flow['review'], 'accepted')
+
+        synced = taskflow.sync_task_delivery(
+            self.root, ref['taskKey'], at=1002, target_branch='main')
+        self.assertTrue(synced['merged'])
+        self.assertEqual(synced['record']['commit'], head)
+        self.assertEqual(synced['basis']['kind'], 'ancestor')
+
+        flow = self.flow(ref, live=head)
+        self.assertEqual(flow['state'], 'merged')
+        self.assertEqual(flow['review'], 'accepted')
+        self.assertEqual(flow['verification'], 'passed')
+        self.assertEqual(flow['commit'], head)
+        # The attempt stays Failed forever; recovery is task-level only.
+        self.assertEqual(self.attempt(ref)['state'], 'Failed')
+
+        again = taskflow.sync_task_delivery(
+            self.root, ref['taskKey'], at=1003, target_branch='main')
+        self.assertTrue(again['merged'])
+        self.assertTrue(again['duplicate'])
+
+    def test_reverify_never_executes_archived_commands(self):
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        marker = self.scratch / 'pwned'
+        ref = self.failed_attempt(head='d' * 40, verification_head=head)
+        self.write_verification(head, command='touch %s' % marker)
+        taskflow.reverify_task(self.root, ref['taskKey'], at=1000)
+        self.assertFalse(marker.exists())
+
+    def test_reverify_refuses_non_failed_and_missing_context(self):
+        live_ref = self.live_attempt(attempt='attempt-live')
+        self.assertEqual(self.attempt(live_ref)['state'], 'Validating')
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.reverify_task(self.root, live_ref['taskKey'], at=1)
+        self.assertEqual(caught.exception.code, 'source_state_not_allowed')
+
+        # A Failed attempt whose archive directory does not exist refuses
+        # before any assessment runs.
+        missing = self.scratch / 'no-such-archive'
+        ref = self.failed_attempt(attempt='attempt-bare',
+                                  archive=missing, write_verification=False)
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.reverify_task(self.root, ref['taskKey'], at=1)
+        self.assertEqual(caught.exception.code, 'archive_unavailable')
+
+    def test_review_requires_ready_reverify_and_rejects_drift(self):
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.failed_attempt(head='d' * 40, verification_head=head)
+        # No reverify yet.
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.record_task_review(self.root, ref['taskKey'], {
+                'verdict': 'accepted', 'reviewer': 'op',
+                'reviewedHeadSha': head, 'targetBranch': 'main'})
+        self.assertEqual(caught.exception.code, 'reverify_required')
+
+        taskflow.reverify_task(self.root, ref['taskKey'], at=1000)
+        # Tamper with the archived verification: the review re-assessment
+        # refuses instead of trusting the earlier ready record.
+        (self.archive / 'verification.json').write_text('[]')
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.record_task_review(self.root, ref['taskKey'], {
+                'verdict': 'accepted', 'reviewer': 'op',
+                'reviewedHeadSha': head, 'targetBranch': 'main'})
+        self.assertEqual(caught.exception.code, 'reverify_stale')
+
+        # Restore and reverify again, then drift the HEAD.
+        self.write_verification(head)
+        taskflow.reverify_task(self.root, ref['taskKey'], at=1001)
+        commit_file(self.repo, 'app.py', 'drift\n', 'drift')
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.record_task_review(self.root, ref['taskKey'], {
+                'verdict': 'accepted', 'reviewer': 'op',
+                'reviewedHeadSha': head, 'targetBranch': 'main'})
+        self.assertEqual(caught.exception.code, 'head_drift')
+
+    def test_review_conflict_and_duplicate(self):
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.failed_attempt(head='d' * 40, verification_head=head)
+        taskflow.reverify_task(self.root, ref['taskKey'], at=1000)
+        taskflow.record_task_review(self.root, ref['taskKey'], {
+            'verdict': 'accepted', 'reviewer': 'op',
+            'reviewedHeadSha': head, 'targetBranch': 'main'}, at=1001)
+        # Identical repeat is a duplicate, not a second fact.
+        again = taskflow.record_task_review(self.root, ref['taskKey'], {
+            'verdict': 'accepted', 'reviewer': 'op',
+            'reviewedHeadSha': head, 'targetBranch': 'main'}, at=1002)
+        self.assertTrue(again['duplicate'])
+        # A contradictory verdict for the same head is refused.
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.record_task_review(self.root, ref['taskKey'], {
+                'verdict': 'rejected', 'reviewer': 'op',
+                'reviewedHeadSha': head, 'targetBranch': 'main'})
+        self.assertEqual(caught.exception.code, 'review_conflict')
+
+    def test_claim_held_by_other_attempt_refuses(self):
+        ref = self.failed_attempt()
+        (self.root / 'ledger' / 'tasks' / ref['taskKey']
+         / 'claim.json').write_text(json.dumps(
+             {'attemptId': 'attempt-other'}))
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.reverify_task(self.root, ref['taskKey'], at=1)
+        self.assertEqual(caught.exception.code, 'claim_held')
+
+    def test_reverify_gate_rejects_unproven_verification(self):
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        # Verification covers a different head -> stale, never ready.
+        ref = self.failed_attempt(head='d' * 40, verification_head='f' * 40)
+        result = taskflow.reverify_task(self.root, ref['taskKey'], at=1000)
+        self.assertEqual(result['assessment']['verdict'], 'failed')
+        self.assertEqual(result['assessment']['reason'], 'verification_stale')
+        self.assertEqual(self.flow(ref, live=head)['state'], 'failed')
+        self.assertEqual(self.flow(ref, live=head)['reason'],
+                         'verification_stale')
+
+        # A failed run (exitCode=1) is evidence, but not a pass.
+        self.write_verification(head)
+        record = json.loads(
+            (self.archive / 'verification.json').read_text())[0]
+        record['exitCode'] = 1
+        record['passed'] = False
+        (self.archive / 'verification.json').write_text(json.dumps([record]))
+        result = taskflow.reverify_task(self.root, ref['taskKey'], at=1001)
+        self.assertEqual(result['assessment']['verdict'], 'failed')
+        self.assertEqual(result['assessment']['reason'], 'verification_failed')
+
+        # A tampered log hash fails validation inside assess itself.
+        log_path = self.scratch / 'run.log'
+        log_path.write_text('real bytes\n')
+        record['exitCode'] = 0
+        record['passed'] = True
+        record['log'] = {'path': str(log_path), 'sha256': '0' * 64}
+        (self.archive / 'verification.json').write_text(json.dumps([record]))
+        result = taskflow.reverify_task(self.root, ref['taskKey'], at=1002)
+        self.assertEqual(result['assessment']['verdict'], 'failed')
+        self.assertNotEqual(result['assessment']['verdict'], 'ready')
+        self.assertEqual(self.flow(ref, live=head)['state'], 'failed')
+
+
+class GenerationScopeTests(TaskflowCase):
+    def test_records_from_older_attempts_are_invisible(self):
+        ref = self.failed_attempt(head='d' * 40, write_verification=False)
+        key = ref['taskKey']
+        # A merged delivery and an accepted review bound to a previous
+        # generation must not leak into the latest attempt's flow.
+        lifecycle.record_task_record(self.root, key, {
+            'recordType': 'delivery', 'sourceAttemptId': 'attempt-0',
+            'merged': True, 'headSha': 'a' * 40, 'commit': 'a' * 40,
+            'targetBranch': 'main', 'review': 'accepted', 'actor': 't'},
+            at=1)
+        lifecycle.record_task_record(self.root, key, {
+            'recordType': 'task-review', 'sourceAttemptId': 'attempt-0',
+            'headSha': 'a' * 40, 'verdict': 'accepted', 'reviewer': 'op',
+            'targetBranch': 'main', 'actor': 't'}, at=2)
+        flow = self.flow(ref, live='d' * 40)
+        self.assertEqual(flow['state'], 'failed')
+        self.assertEqual(flow['recordCount'], 0)
+
+    def test_newer_reverify_head_is_not_shadowed_by_older_review(self):
+        ref = self.failed_attempt(head='d' * 40, write_verification=False)
+        key = ref['taskKey']
+        head1, head2 = 'b' * 40, 'c' * 40
+        for record in (
+                {'recordType': 'reverify', 'headSha': head1,
+                 'verdict': 'ready', 'targetBranch': 'main'},
+                {'recordType': 'task-review', 'headSha': head1,
+                 'verdict': 'accepted', 'reviewer': 'op',
+                 'targetBranch': 'main'},
+                {'recordType': 'reverify', 'headSha': head2,
+                 'verdict': 'ready', 'targetBranch': 'main'}):
+            lifecycle.record_task_record(self.root, key, {
+                'sourceAttemptId': 'attempt-1', 'actor': 't', **record},
+                at=10)
+        flow = self.flow(ref)
+        self.assertEqual(flow['state'], 'pending_review')
+        self.assertEqual(flow['headSha'], head2)
+
+
+class DeliverySyncTests(TaskflowCase):
+    def squash_setup(self):
+        """Candidate head on a linked worktree; main holds a different commit."""
+        wt = self.scratch / 'wt'
+        git(self.repo, 'worktree', 'add', str(wt), '-b', 'feature')
+        head = commit_file(wt, 'app.py', 'squashed-content\n', 'candidate')
+        main_commit = commit_file(self.repo, 'other.py', 'main\n', 'main work')
+        return wt, head, main_commit
+
+    def test_squash_merge_via_pr_evidence(self):
+        wt, head, main_commit = self.squash_setup()
+        ref = self.failed_attempt(head='d' * 40, worktree=str(wt),
+                                  verification_head=head)
+        # Head is not an ancestor of main -> only PR evidence can prove it.
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.sync_task_delivery(
+                self.root, ref['taskKey'], at=1, target_branch='main',
+                head_sha=head)
+        self.assertEqual(caught.exception.code, 'delivery_not_proven')
+
+        pr = {'url': 'https://github.com/example/project/pull/5',
+              'state': 'merged', 'baseBranch': 'main', 'headSha': head,
+              'mergeCommitSha': main_commit}
+        synced = taskflow.sync_task_delivery(
+            self.root, ref['taskKey'], at=2, target_branch='main',
+            head_sha=head, pr=pr)
+        self.assertTrue(synced['merged'])
+        self.assertEqual(synced['record']['commit'], main_commit)
+        self.assertEqual(synced['record']['prUrl'], pr['url'])
+        self.assertEqual(synced['basis']['kind'], 'merged_pr')
+
+        flow = self.flow(ref, live=head)
+        self.assertEqual(flow['state'], 'merged')
+        # The manual merge skipped the whole recovery chain: review and
+        # verification stay honestly unknown, never back-filled.
+        self.assertEqual(flow['review'], 'unknown')
+        self.assertEqual(flow['verification'], 'unknown')
+
+    def test_pr_evidence_negative_cases(self):
+        wt, head, main_commit = self.squash_setup()
+        ref = self.failed_attempt(head='d' * 40, worktree=str(wt),
+                                  verification_head=head)
+        base_pr = {'url': 'https://github.com/example/project/pull/5',
+                   'state': 'merged', 'baseBranch': 'main', 'headSha': head,
+                   'mergeCommitSha': main_commit}
+        for mutate, reason in (
+                ({'state': 'open'}, 'pr_not_merged'),
+                ({'headSha': 'e' * 40}, 'pr_head_mismatch'),
+                ({'baseBranch': 'dev'}, 'pr_branch_mismatch'),
+                ({'url': 'https://github.com/other/project/pull/5'},
+                 'pr_repo_mismatch'),
+                ({'url': 'https://github.com/example/project/issues/5'},
+                 'pr_url_invalid')):
+            pr = {**base_pr, **mutate}
+            with self.assertRaises(taskflow.TaskflowError) as caught:
+                taskflow.sync_task_delivery(
+                    self.root, ref['taskKey'], at=1, target_branch='main',
+                    head_sha=head, pr=pr)
+            self.assertEqual(caught.exception.code, 'delivery_not_proven')
+            self.assertEqual(caught.exception.detail, reason)
+        # Issue-close-only is not evidence: no PR, no ancestor, no probe.
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.sync_task_delivery(
+                self.root, ref['taskKey'], at=1, target_branch='main',
+                head_sha=head)
+        self.assertEqual(caught.exception.code, 'delivery_not_proven')
+        self.assertEqual(caught.exception.detail, 'head_not_ancestor')
+
+    def test_bare_merge_commit_is_not_proof(self):
+        wt, head, main_commit = self.squash_setup()
+        ref = self.failed_attempt(head='d' * 40, worktree=str(wt),
+                                  verification_head=head)
+        # main_commit is an ancestor of main but is not bound to the
+        # candidate head: a bare merge_commit must not prove delivery.
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.sync_task_delivery(
+                self.root, ref['taskKey'], at=1, target_branch='main',
+                head_sha=head, merge_commit=main_commit)
+        self.assertEqual(caught.exception.code, 'delivery_not_proven')
+        # A merge_commit contradicting the PR's own mergeCommitSha conflicts.
+        pr = {'url': 'https://github.com/example/project/pull/5',
+              'state': 'merged', 'baseBranch': 'main', 'headSha': head,
+              'mergeCommitSha': 'f' * 40}
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.sync_task_delivery(
+                self.root, ref['taskKey'], at=2, target_branch='main',
+                head_sha=head, merge_commit=main_commit, pr=pr)
+        self.assertEqual(caught.exception.code, 'delivery_not_proven')
+        self.assertEqual(caught.exception.detail, 'merge_commit_conflict')
+
+    def test_remote_probe_and_repo_mismatch(self):
+        wt, head, main_commit = self.squash_setup()
+        ref = self.failed_attempt(head='d' * 40, worktree=str(wt),
+                                  verification_head=head)
+        # Remote probe supplies fresh remote evidence when local refs cannot.
+        def probe(repo_dir, branch, candidate):
+            return {'merged': True, 'commit': main_commit,
+                    'prUrl': 'https://github.com/example/project/pull/9'}
+        synced = taskflow.sync_task_delivery(
+            self.root, ref['taskKey'], at=1, target_branch='main',
+            head_sha=head, remote_probe=probe)
+        self.assertTrue(synced['merged'])
+        self.assertEqual(synced['basis']['kind'], 'remote_probe')
+
+        # A bound repo whose origin is a different repository refuses.
+        git(self.repo, 'remote', 'set-url', 'origin',
+            'https://github.com/evil/other.git')
+        ref9 = self.failed_attempt(attempt='attempt-9', worktree=str(wt),
+                                   verification_head=head)
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.sync_task_delivery(
+                self.root, ref9['taskKey'], at=1, target_branch='main',
+                head_sha=head)
+        self.assertEqual(caught.exception.code, 'delivery_not_proven')
+        self.assertEqual(caught.exception.detail, 'repo_mismatch')
+
+
+class DeriveAndRecordTests(TaskflowCase):
+    def test_old_tasks_without_records_keep_display(self):
+        # An Accepted attempt with no task records derives nothing.
+        ref = self._open('attempt-1', None)
+        evidence.record_verification(self.root, ref, {
+            'command': 'x', 'cwd': '/tmp', 'startedAt': 1, 'finishedAt': 2,
+            'exitCode': 0, 'passed': True, 'headSha': 'c' * 40})
+        evidence.submit_for_review(self.root, ref)
+        evidence.record_review(self.root, ref, {
+            'verdict': 'accepted', 'reviewer': 'op',
+            'reviewedHeadSha': 'c' * 40, 'at': 5})
+        self.assertIsNone(self.flow(ref))
+        # A Failed task with matching HEAD and no records is plain failed.
+        ref2 = self.failed_attempt(head='d' * 40, write_verification=False)
+        flow = self.flow(ref2, live='d' * 40)
+        self.assertEqual(flow['state'], 'failed')
+        self.assertEqual(flow['reason'], 'verification_failed')
+        self.assertTrue(flow['reverifyEligible'])
+
+    def test_task_records_dedupe_and_status_exposure(self):
+        ref = self.failed_attempt(write_verification=False)
+        record = {'recordType': 'reverify', 'sourceAttemptId': 'attempt-1',
+                  'headSha': 'a' * 40, 'verdict': 'failed',
+                  'reason': 'verification_missing', 'actor': 'test'}
+        first = lifecycle.record_task_record(self.root, ref['taskKey'],
+                                             record, at=10)
+        second = lifecycle.record_task_record(self.root, ref['taskKey'],
+                                              record, at=11)
+        self.assertFalse(first.get('duplicate'))
+        self.assertTrue(second.get('duplicate'))
+        records = self.status(ref)['records']
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['recordType'], 'reverify')
+        self.assertEqual(records[0]['headSha'], 'a' * 40)
+
+    def test_sync_pending_merges_pending_merge(self):
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.failed_attempt(head='d' * 40, verification_head=head)
+        taskflow.reverify_task(self.root, ref['taskKey'], at=1000)
+        taskflow.record_task_review(self.root, ref['taskKey'], {
+            'verdict': 'accepted', 'reviewer': 'op',
+            'reviewedHeadSha': head, 'targetBranch': 'main'}, at=1001)
+        # pending_merge with local ancestor proof -> background sweep merges.
+        result = taskflow.sync_pending(self.root, at=1002)
+        self.assertEqual(result['checked'], 1)
+        self.assertEqual(len(result['merged']), 1)
+        self.assertEqual(result['merged'][0]['taskKey'], ref['taskKey'])
+        flow = self.flow(ref, live=head)
+        self.assertEqual(flow['state'], 'merged')
+        # Second sweep is a no-op.
+        again = taskflow.sync_pending(self.root, at=1003)
+        self.assertEqual(again['checked'], 0)
+
+    def test_sync_pending_recovers_skipped_review_manual_merge(self):
+        # AC#2: a human merges the worktree HEAD straight into main with no
+        # in-system review at all; the background sweep must still prove it.
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.failed_attempt(head='d' * 40, write_verification=False)
+        result = taskflow.sync_pending(self.root, at=1000)
+        self.assertEqual(len(result['merged']), 1)
+        self.assertEqual(result['merged'][0]['taskKey'], ref['taskKey'])
+        flow = self.flow(ref, live=head)
+        self.assertEqual(flow['state'], 'merged')
+        self.assertEqual(flow['review'], 'unknown')
+        self.assertEqual(flow['verification'], 'unknown')
+        self.assertEqual(flow['commit'], head)
+
+    def test_sync_pending_leaves_unmerged_failed_pending(self):
+        # A Failed task whose head never reached main stays pending: the
+        # candidate lives on a side branch, not on the target branch.
+        wt = self.scratch / 'wt-side'
+        git(self.repo, 'worktree', 'add', str(wt), '-b', 'side')
+        commit_file(wt, 'app.py', 'side work\n', 'side')
+        commit_file(self.repo, 'other.py', 'main\n', 'main work')
+        ref = self.failed_attempt(head='d' * 40, write_verification=False,
+                                  worktree=str(wt))
+        result = taskflow.sync_pending(self.root, at=1000)
+        self.assertEqual(result['merged'], [])
+        self.assertIn(ref['taskKey'], result['pending'])
+
+    def test_delivery_record_feeds_dependency_observations(self):
+        # A merged task-level delivery must reach the scheduler's dependency
+        # scan so a manually merged issue is not re-dispatched; an older
+        # generation's record must not.
+        commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.failed_attempt(head='d' * 40, write_verification=False)
+        key = ref['taskKey']
+        lifecycle.record_task_record(self.root, key, {
+            'recordType': 'delivery', 'sourceAttemptId': 'attempt-0',
+            'merged': True, 'headSha': 'a' * 40, 'commit': 'a' * 40,
+            'targetBranch': 'main', 'review': 'unknown', 'actor': 't'},
+            at=5)
+        self.assertEqual(
+            scheduler.dependency_terminal_observations(self.root, 'id:repo-test'),
+            [])
+        head = taskflow.worktree_head(str(self.repo))
+        taskflow.sync_task_delivery(self.root, key, at=10,
+                                    target_branch='main', head_sha=head)
+        observations = scheduler.dependency_terminal_observations(
+            self.root, 'id:repo-test')
+        self.assertEqual(len(observations), 1)
+        self.assertEqual(observations[0]['state'], 'merged')
+        self.assertEqual(observations[0]['source'], 'ledger_task_delivery')
+
+
+class CenterFlowTests(TaskflowCase):
+    """Center snapshot exposure and the three task-flow actions (#623)."""
+
+    def snapshot(self):
+        return center.execute([self.root], {'action': 'snapshot'},
+                              now=lambda: 2000)
+
+    def item_for(self, ref):
+        return next(item for item in self.snapshot()['items']
+                    if item.get('taskKey') == ref['taskKey'])
+
+    def act(self, action, item, **extra):
+        return center.execute(
+            [self.root], {'action': action, 'id': item['id'], **extra},
+            now=lambda: 2000)
+
+    def test_center_taskflow_chain_reverify_review_sync(self):
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.failed_attempt(head='d' * 40, verification_head=head)
+
+        item = self.item_for(ref)
+        # The recorded change head drifted from the live worktree HEAD, so
+        # the Center already shows the task as awaiting re-acceptance.
+        self.assertEqual(item['taskFlow']['state'], 'pending_reverify')
+        self.assertEqual(item['taskFlow']['reason'], 'head_changed')
+        self.assertTrue(item['taskFlow']['reverifyEligible'])
+
+        self.act('task-reverify', item)
+        item = self.item_for(ref)
+        self.assertEqual(item['taskFlow']['state'], 'pending_review')
+        self.assertEqual(item['taskFlow']['headSha'], head)
+        self.assertEqual(item['taskFlow']['targetBranch'], 'main')
+
+        self.act('task-review', item, verdict='accepted')
+        item = self.item_for(ref)
+        self.assertEqual(item['taskFlow']['state'], 'pending_merge')
+
+        self.act('task-sync-delivery', item)
+        item = self.item_for(ref)
+        self.assertEqual(item['taskFlow']['state'], 'merged')
+        self.assertEqual(item['taskFlow']['commit'], head)
+        # The attempt itself stays Failed; recovery never rewrites it.
+        self.assertEqual(self.attempt(ref)['state'], 'Failed')
+
+    def test_center_actions_refuse_wrong_states(self):
+        live_ref = self.live_attempt(attempt='attempt-live')
+        with self.assertRaises(ops.OpsError) as caught:
+            self.act('task-reverify', {'id': 'x', 'taskKey': live_ref['taskKey']})
+        self.assertEqual(caught.exception.code, 'stale_item')
+
+        ref = self.failed_attempt(head='d' * 40, write_verification=False)
+        item = self.item_for(ref)
+        # Review requires a ready reverify first.
+        with self.assertRaises(ops.OpsError) as caught:
+            self.act('task-review', item, verdict='accepted')
+        self.assertEqual(caught.exception.code, 'task_review_not_allowed')
+        # Reverify on a task whose flow cannot act is refused by taskflow.
+        live_item = next(i for i in self.snapshot()['items']
+                         if i.get('taskKey') == live_ref['taskKey'])
+        self.assertNotIn('taskFlow', live_item)
+        with self.assertRaises(ops.OpsError) as caught:
+            self.act('task-reverify', live_item)
+        self.assertEqual(caught.exception.code, 'task_flow_unavailable')
+
+        # After merge, syncing again is refused rather than duplicated. The
+        # candidate must be real work — the baseline itself is refused.
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.sync_task_delivery(
+                self.root, ref['taskKey'], at=10, target_branch='main',
+                head_sha=self.base_sha)
+        self.assertEqual(caught.exception.code, 'candidate_is_baseline')
+        commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        head = taskflow.worktree_head(str(self.repo))
+        taskflow.sync_task_delivery(self.root, ref['taskKey'], at=10,
+                                    target_branch='main', head_sha=head)
+        item = self.item_for(ref)
+        with self.assertRaises(ops.OpsError) as caught:
+            self.act('task-sync-delivery', item)
+        self.assertEqual(caught.exception.code, 'task_sync_not_allowed')
+
+
+if __name__ == '__main__':
+    unittest.main()

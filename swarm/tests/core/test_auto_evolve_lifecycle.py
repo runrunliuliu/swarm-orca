@@ -755,5 +755,45 @@ class LegacyIntentStateTests(LifecycleCase):
         self.assertEqual(state['excludedReason'], 'manual_takeover')
 
 
+class TaskRecordTests(LifecycleCase):
+    """Issue #623: task-level recovery/delivery records are audit facts,
+    never attempt transitions."""
+
+    def test_record_contract_dedupe_and_status_exposure(self):
+        ref = self.running()
+        record = {'recordType': 'reverify', 'sourceAttemptId': 'attempt-1',
+                  'headSha': 'a' * 40, 'verdict': 'ready', 'actor': 'op'}
+        first = lifecycle.record_task_record(self.root, ref['taskKey'],
+                                             record, at=10)
+        again = lifecycle.record_task_record(self.root, ref['taskKey'],
+                                             dict(record), at=11)
+        self.assertFalse(first.get('duplicate'))
+        self.assertTrue(again.get('duplicate'))
+        # A different fact of the same type is a new record, not a conflict.
+        newer = lifecycle.record_task_record(self.root, ref['taskKey'], {
+            **record, 'headSha': 'b' * 40}, at=12)
+        self.assertFalse(newer.get('duplicate'))
+        status = lifecycle.status(self.root, ref['taskKey'])
+        self.assertEqual(len(status['records']), 2)
+        self.assertEqual(status['records'][0]['recordType'], 'reverify')
+        self.assertEqual(status['records'][0]['at'], 10)
+        # Records never move the attempt.
+        self.assertEqual(self.attempt(ref)['state'], 'Running')
+
+    def test_record_refusals(self):
+        ref = self.running()
+        for bad, code in (
+                ({'recordType': 'bogus', 'x': 1}, 'task_record_type_invalid'),
+                ({'recordType': 'reverify', 'at': 5}, 'task_record_at_reserved'),
+                ('not-a-dict', 'task_record_invalid')):
+            with self.assertRaises(lifecycle.LifecycleError) as caught:
+                lifecycle.record_task_record(self.root, ref['taskKey'], bad)
+            self.assertEqual(caught.exception.code, code)
+        with self.assertRaises(lifecycle.LifecycleError) as caught:
+            lifecycle.record_task_record(self.root, 'f' * 64,
+                                         {'recordType': 'reverify'})
+        self.assertEqual(caught.exception.code, 'task_not_found')
+
+
 if __name__ == '__main__':
     unittest.main()

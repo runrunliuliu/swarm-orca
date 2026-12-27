@@ -64,7 +64,15 @@ EDGES = {
 EVENT_KINDS = frozenset({
     'attempt-opened', 'transition', 'delivery', 'identity', 'worktree', 'snapshot',
     'evidence', 'intervention', 'intervention-summary', 'retry-authorized',
+    'task-record',
 })
+
+# Task-level recovery/delivery records (issue #623): auditable facts appended
+# beside the attempts they refer to. They never move an attempt state, so a
+# terminal attempt keeps its original verdict while the task's displayed
+# progress is derived from these records.
+TASK_RECORD_TYPES = frozenset({'reverify', 'task-review', 'delivery'})
+TASK_RECORD_LIMIT = 1024 * 1024
 
 LAUNCH_MODES = frozenset({'single', 'mentored'})
 LAUNCH_METADATA_KEYS = ('launchMode', 'workerPool', 'mentorPool',
@@ -1125,6 +1133,37 @@ def record_intervention_none(root, ref, *, at=None):
         })
 
 
+def record_task_record(root, task_key_value, record, *, at=None):
+    """Append one task-level recovery/delivery record (issue #623).
+
+    The record is task-scoped audit data, not an attempt transition: the
+    source attempt named inside it keeps its terminal state and occupancy.
+    ``record`` is a dict carrying ``recordType`` in ``TASK_RECORD_TYPES``;
+    ``at`` is stamped here, never taken from the caller. An identical record
+    of the same type is a duplicate — repeated clicks, reconcile rounds and
+    retries cannot append the same fact twice, while a genuinely new
+    observation (different head, verdict or evidence) is a new record.
+    """
+    require(isinstance(record, dict), 'task_record_invalid')
+    record_type = record.get('recordType')
+    require(record_type in TASK_RECORD_TYPES, 'task_record_type_invalid',
+            record_type)
+    require('at' not in record, 'task_record_at_reserved')
+    fields = {key: value for key, value in record.items() if key != 'recordType'}
+    raw = canonical(fields)
+    require(len(raw) <= TASK_RECORD_LIMIT, 'task_record_too_large')
+    task_dir = _existing_task_dir(root, task_key_value)
+    with _lock(task_dir):
+        events = _events(task_dir)
+        for event in events:
+            if (event.get('kind') == 'task-record'
+                    and event.get('recordType') == record_type
+                    and event.get('record') == fields):
+                return {'duplicate': True, 'event': event}
+        return _append_event(task_dir, 'task-record', {
+            'at': _at(at), 'recordType': record_type, 'record': fields})
+
+
 def release_claim(root, task_key_value, reason, *, at=None):
     task_dir = _existing_task_dir(root, task_key_value)
     with _lock(task_dir):
@@ -1342,8 +1381,14 @@ def status(root, task_key_value, policy=None):
             diagnostics.append({'code': 'claim_orphaned', 'attemptId': claim.get('attemptId')})
         elif (holder.get('occupancy') or {}).get('issueClaim') == 'released':
             diagnostics.append({'code': 'claim_stale', 'attemptId': claim.get('attemptId')})
+    records = [{'recordType': event.get('recordType'), 'at': event.get('at'),
+                **(event.get('record') or {})}
+               for event in _events(task_dir)
+               if event.get('kind') == 'task-record'
+               and isinstance(event.get('record'), dict)]
     return {'schemaVersion': SCHEMA_VERSION, 'task': task, 'claim': claim,
-            'manualHold': hold, 'attempts': attempts, 'diagnostics': diagnostics}
+            'manualHold': hold, 'attempts': attempts, 'records': records,
+            'diagnostics': diagnostics}
 
 
 # ------------------------------------------------- per-attempt evidence (v3)
