@@ -288,5 +288,43 @@ class PinnedInputTest(unittest.TestCase):
             self.assertEqual(raised.exception.details.get("reason"), "path_component_required")
 
 
+class SharedFixtureTest(unittest.TestCase):
+    """The one `peer-trial-v1` fixture both this file and orca's peer-plan.test.ts assert.
+
+    Pinned for #597/M0 so the optional config sections cannot drift between the TS bridge and the
+    Python Runner: the same valid documents must be accepted and resolve to the same counts, and the
+    same invalid documents must be refused by both sides.
+    """
+
+    FIXTURE = (Path(__file__).resolve().parents[3] / "orca" / "src" / "main" / "runtime"
+               / "rpc" / "methods" / "orchestration" / "peer" / "__fixtures__"
+               / "peer-trial-plan-cases.v1.json")
+
+    def document(self):
+        return json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+
+    def plan(self, document, case):
+        # Same reduction as the TS consumer: an override replaces that whole top-level section.
+        return {**document["base"], **case.get("overrides", {})}
+
+    def test_every_valid_case_resolves_the_pinned_counts(self):
+        document = self.document()
+        valid = [case for case in document["cases"] if case["kind"] == "valid"]
+        self.assertTrue(valid)
+        for case in valid:
+            with self.subTest(case=case["id"]):
+                plan = plan_module.validate(self.plan(document, case))
+                self.assertEqual(plan_module.resolved(plan), case["resolved"])
+
+    def test_every_invalid_case_is_refused(self):
+        document = self.document()
+        invalid = [case for case in document["cases"] if case["kind"] == "invalid"]
+        self.assertTrue(invalid)
+        for case in invalid:
+            with self.subTest(case=case["id"]):
+                with self.assertRaises(Refusal):
+                    plan_module.validate(self.plan(document, case))
+
+
 if __name__ == "__main__":
     unittest.main()
