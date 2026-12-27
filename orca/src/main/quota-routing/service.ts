@@ -3,6 +3,7 @@ import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type {
   AgentCandidateConfig,
   AgentQuotaRoutingConfig,
+  PoolManualActivityPolicy,
   PoolRuntimeSnapshot,
   QuotaRoutingCandidatesResult,
   QuotaRoutingRecommendOptions,
@@ -23,7 +24,8 @@ import { PoolStateAggregator, type PoolStateAggregatorDeps } from './pool-state-
 import {
   AGENT_QUOTA_ROUTING_CONFIG_FILENAME,
   loadAgentQuotaRoutingConfig,
-  resolveAgentQuotaRoutingConfigPath
+  resolveAgentQuotaRoutingConfigPath,
+  updatePoolManualActivityPolicy
 } from './routing-config'
 
 export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentModelResolver'> & {
@@ -479,6 +481,22 @@ export class AgentQuotaRoutingService {
 
   clearPoolCooldown(poolId: string): boolean {
     return this.aggregator.clearCooldown(poolId)
+  }
+
+  /** Persist `admission.manualActivityPolicy` for one pool (issue #596) and
+   *  reload so the next status/recommend/tick sees it immediately. Pools
+   *  without an admission config are refused — the toggle must not create a
+   *  half-configured state. */
+  setPoolManualActivityPolicy(poolId: string, policy: PoolManualActivityPolicy): boolean {
+    const pool = this.cachedConfig?.pools.find((entry) => entry.poolId === poolId)
+    if (!pool?.admission) {
+      return false
+    }
+    if (!updatePoolManualActivityPolicy(this.userDataDir, poolId, policy)) {
+      return false
+    }
+    this.reloadConfig()
+    return true
   }
 
   reserveLaunch(poolId: string, now = Date.now(), clientMutationId?: string): void {

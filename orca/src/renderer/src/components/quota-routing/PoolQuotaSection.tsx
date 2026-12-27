@@ -105,6 +105,32 @@ export function CooldownBanner({
   )
 }
 
+/** Auto-evolve admission verdict (issue #596): surfaces why the pool is held —
+ *  manual activity/cooldown under `hold`, or a quota gate — so the per-pool
+ *  parallel toggle has visible before/after state. */
+export function AdmissionBanner({
+  snapshot
+}: {
+  snapshot: PoolRuntimeSnapshot
+}): React.JSX.Element | null {
+  const admission = snapshot.admission
+  if (admission?.status !== 'held') {
+    return null
+  }
+  return (
+    <div
+      className="rounded-md border border-status-warning-border bg-status-warning-background px-2.5 py-1.5 text-[11px] text-status-warning"
+      data-testid="admission-hold"
+    >
+      {translate(
+        'auto.components.quota-routing.PoolCard.admissionHeldBanner',
+        'Auto admission held · {{value0}}',
+        { value0: admission.reason }
+      )}
+    </div>
+  )
+}
+
 export function PoolQuotaSection({
   pool,
   now
