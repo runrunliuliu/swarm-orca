@@ -228,11 +228,20 @@ Worker 侧通过 `board-usage-v2-collab` preamble 拿到的发帖/查帖命令�
 }
 ```
 
-### Fail-Closed 校验规则
+### 4.1 Fail-Closed 校验规则
 - `board.backend == "local_orca"` 时若出现 `board.remote` 字段，直接拒绝启动（防止误以为连了远端实际写到本地）。
 - `board.backend == "remote_http"` 时必须提供可读的 `tokenFile` 且启动前探活 `/healthz`，失败即退出，不静默降级回本地 SQLite。
 - `integration.mode == "external"` 时，节点侧 `scheduler.py` **严禁启动本地 `integrator.py`**；同时要求 `integration.remoteUrl` 为非本地路径 URL。
 - `cluster.enabled == true` 且配置了 `modelProxyUrl` 时，必须显式设置 `disableLocalQuotaRouting: true`，否则拒绝启动。
+
+### 4.2 执行器无关的中心协议边界（向路线 B 平滑演进约束）
+
+为保证未来若从路线 A（`orcad` 宿主机节点）演进到路线 B（Docker / K8s / Firecracker 无头容器沙箱）时**4 个中心服务 100% 复用、零重构成本**，从 C0 起必须钉死以下 4 条协议边界：
+
+1. **中心 API 零 `orcad` 概念泄漏**：Global Control Plane、Remote Board、Merge Train 与 Model Proxy 的请求/响应契约及持久化表结构**仅允许使用逻辑标识**（`trialId`、`nodeId`、`slotId`、`generation`、`branch`、`headSha`），**严禁**出现 `terminalHandle`、`worktreeId`、`orcad` RPC 字段或宿主机本地绝对路径。
+2. **标准 4 接口入网（支持 A+B 同集群混跑）**：任何执行节点只要实现「Control Plane 注册/领 Plan/心跳/收 `stop`」「Remote Board HTTP Client」「Git 特性分支推送」「Model Proxy 环境变量注入」即可加入集群；路线 A 的 `orcad` 节点与路线 B 的无头容器节点可在同一个 512 并发 Trial 中混跑并灰度替换。
+3. **Worker 侧 CLI 契约稳定**：多机模式下 Worker 仅依赖统一薄命令与标准环境变量（`swarm-board`、标准 `git`、Proxy Endpoint），不感知底层执行器是 `orcad` PTY 还是无头容器。
+4. **静态契约门禁**：在 C0/C1 的中心服务 Schema 与契约测试中显式禁止非逻辑标识字段进入中心 Wire Contract，防止实现期意外耦合。
 
 ---
 
@@ -269,8 +278,8 @@ Worker 侧通过 `board-usage-v2-collab` preamble 拿到的发帖/查帖命令�
 
 | 阶段 | 核心交付物 | 涉及代码层 | 验证门槛 |
 | :--- | :--- | :--- | :--- |
-| **C0：抽象与零回归地基** | 抽出 `board_client.py`（先只实现 `local_orca`）；`plan.py` 接入可选 `board.backend` / `integration.mode` / `cluster` 字段与 fail-closed 校验 | `swarm/peer_swarm/` | 单机全部 D 级离线测试 + `tests/run_blast.sh` 全绿，验证零单机行为变化 |
-| **C1：Remote Board 服务** | 实现独立 HTTP + Postgres Board 服务、`remote_http` 客户端、分区冷启动快照与短生命周期 Token 鉴权 | 新增独立服务目录 + `swarm/peer_swarm/board_client.py` | 与 `local_orca` 跑**同一套共享契约测试**，验证词表校验、TTL、锚点折叠与幂等重试完全一致 |
+| **C0：抽象与零回归地基** | 抽出 `board_client.py`（先只实现 `local_orca`）；`plan.py` 接入可选 `board.backend` / `integration.mode` / `cluster` 字段、fail-closed 校验与 §4.2 执行器无关中心契约定义 | `swarm/peer_swarm/` | 单机全部 D 级离线测试 + `tests/run_blast.sh` 全绿，验证零单机行为变化；静态检查中心契约不含 `orcad` 私有字段 |
+| **C1：Remote Board 服务** | 实现独立 HTTP + Postgres Board 服务、`remote_http` 客户端、分区冷启动快照与短生命周期 Token 鉴权 | 新增独立服务目录 + `swarm/peer_swarm/board_client.py` | 与 `local_orca` 跑**同一套共享契约测试**，验证词表校验、TTL、锚点折叠、幂等重试及 §4.2 零 `orcad` 字段泄漏 |
 | **C2：External Integrator + Merge Train** | 将 `integrator.py` 升级为可独立部署的 Merge Train（支持 Batch 预合并、并行 Verifier、失败二分与 `Peer-Source-Sha` 幂等）；节点支持 `integration.mode: "external"` | `swarm/peer_swarm/integrator.py` + 独立 Verifier Runner | 离线模拟 64 个并发分支（含冲突、单坏提交、中途崩溃）验证吞吐放大与零主干污染 |
 | **C3：Node Agent + Model Proxy** | 实现 `node_agent.py`、极薄 Global Control Plane 与中心 Model Proxy（全口径计量 + 限流 + 预算熔断） | `swarm/peer_swarm/node_agent.py` + 中心 Proxy/CP | 2 节点本地/局域网 stub 联调：验证节点注册、断网恢复、单节点宕机隔离与全局 `stop` 广播 |
 | **C4：阶梯实机压测与 Pareto 验收** | 按 **2 机 32 并发 → 4 机 128 并发 → 16 机 512 并发** 阶梯放大，沿用 [README.md §6](README.md) 的同栈对照与冻结 `main` 离线重放判分 | 部署与 Bench 验收脚本 | 产出各规模下的合入吞吐、冲突率、Board 噪音比、全口径 Token 成本与时间/成本双 Pareto 曲线 |
