@@ -8,6 +8,7 @@ pre-stop snapshot is labelled `provisional`.
 
 from coordinator_io import canonical, digest, replace_json
 
+from . import usage as usage_module
 from .errors import refuse
 
 SUMMARY_SCHEMA_VERSION = 1
@@ -36,9 +37,90 @@ def member_row(*, member, binding, run_id, controller_terminal, dispatch, usage,
     }
 
 
+def generations_summary(rows, merge_outcomes=None):
+    """Aggregate `generations.v1.json` rows into the `trial-summary.json` `generations` block.
+
+    The frozen `usage` contract applies across generations exactly as across members: `tokens`
+    sums only measured non-null values, every generation without one is named in
+    `unmeasuredGenerations`/gaps — never folded into a fabricated `0` — and `coverage` is the
+    weakest honest arm (`exact` only when every generation was captured exact, `partial` when
+    at least one was, `unknown` when none was).
+    """
+    rows = [row for row in (rows or []) if isinstance(row, dict)]
+    usages = [row.get("usage") or {} for row in rows]
+
+    def measured(usage):
+        tokens = usage.get("tokens")
+        return isinstance(tokens, int) and not isinstance(tokens, bool)
+
+    captured = [usage for usage in usages if usage.get("captured") is True]
+    coverages = [usage_module.coverage_or_unknown(usage.get("coverage"))
+                 for usage in captured]
+    token_rows = [usage for usage in usages if measured(usage)]
+    unmeasured = [{"slotId": row.get("slotId"), "memberId": row.get("memberId"),
+                   "generation": row.get("generation")}
+                  for row, usage in zip(rows, usages) if not measured(usage)]
+    if not rows or not captured:
+        coverage = "unknown"
+    elif len(captured) == len(rows) and all(item == "exact" for item in coverages):
+        coverage = "exact"
+    elif any(item in ("exact", "partial") for item in coverages):
+        coverage = "partial"
+    else:
+        coverage = "unknown"
+    # Merge counts come from the integrator journal's own record types, not from the
+    # per-generation `mergeStatus` projection: a skipped duplicate or an unmatched post
+    # must not read as a merge outcome, and one generation's last status must not hide
+    # another's verdict.
+    merge = {"merge_ok": 0, "merge_conflict": 0, "merge_fail": 0,
+             "enqueued": 0, "rejected": 0, "skipped": 0}
+    if merge_outcomes is None:
+        merge_outcomes = {}
+        for row in rows:
+            status = row.get("mergeStatus")
+            if status in ("merge_ok", "merge_conflict", "merge_fail"):
+                merge_outcomes[status] = merge_outcomes.get(status, 0) + 1
+            elif status == "pending":
+                merge_outcomes["patch_summary_enqueued"] = \
+                    merge_outcomes.get("patch_summary_enqueued", 0) + 1
+            elif status == "rejected":
+                merge_outcomes["rejected_x"] = merge_outcomes.get("rejected_x", 0) + 1
+            elif status == "skipped":
+                merge_outcomes["patch_summary_skipped"] = \
+                    merge_outcomes.get("patch_summary_skipped", 0) + 1
+    for kind, count in merge_outcomes.items():
+        if kind in ("merge_ok", "merge_conflict", "merge_fail"):
+            merge[kind] += count
+        elif kind == "patch_summary_enqueued":
+            merge["enqueued"] += count
+        elif kind == "patch_summary_skipped":
+            merge["skipped"] += count
+        elif isinstance(kind, str) and kind.startswith("rejected_"):
+            merge["rejected"] += count
+    gaps = []
+    if unmeasured:
+        gaps.append({"code": "generation_usage_unmeasured", "count": len(unmeasured),
+                     "generations": unmeasured[:32]})
+    if len(rows) > len(captured):
+        gaps.append({"code": "generation_usage_not_captured",
+                     "count": len(rows) - len(captured)})
+    return {
+        "totalGenerations": len(rows),
+        "endedGenerations": sum(1 for row in rows if row.get("endedAt")),
+        "inFlightGenerations": sum(1 for row in rows if not row.get("endedAt")),
+        "usage": {"final": False, "coverage": coverage,
+                  "tokens": (sum(usage["tokens"] for usage in token_rows)
+                             if token_rows else None),
+                  "generationsCaptured": len(captured),
+                  "generationsWithTokens": len(token_rows)},
+        "merge": merge,
+        "gaps": gaps,
+    }
+
+
 def build(*, plan, plan_sha256, launch_id, state, resolved, started_at, finished_at,
           working_dir, archive_dir, control_plane, members, reservations, usage, evaluator,
-          board, gaps, archive, selection, termination=None):
+          board, gaps, archive, selection, termination=None, generations=None):
     document = {
         "schemaVersion": SUMMARY_SCHEMA_VERSION,
         "kind": "peer_trial_summary",
@@ -60,6 +142,7 @@ def build(*, plan, plan_sha256, launch_id, state, resolved, started_at, finished
         "board": board,
         "selection": selection,
         "termination": termination or {"reason": "unknown", "slots": {}},
+        "generations": generations,
         "isolationTier": "tier1-cooperative",
         "gaps": list(gaps),
         "archive": archive,
@@ -114,6 +197,16 @@ def validate(document):
                reason="termination_reason_required")
     if not isinstance(termination.get("slots"), dict):
         refuse("peer_summary_invalid", field="termination.slots")
+    generations = document.get("generations")
+    if generations is not None:
+        if not isinstance(generations, dict) \
+                or not isinstance(generations.get("totalGenerations"), int):
+            refuse("peer_summary_invalid", field="generations",
+                   reason="totalGenerations_required")
+        gen_usage = generations.get("usage") or {}
+        if "tokens" not in gen_usage:
+            refuse("peer_summary_invalid", field="generations.usage",
+                   reason="unknown_must_be_null_not_absent")
     return document
 
 

@@ -241,7 +241,14 @@ class OriginProvisioner:
                 "root": str(self.work)}
 
 
-class RollingTrialTest(unittest.TestCase):
+class RollingFixture:
+    """Shared rolling-trial fixture, mixin-only so subclasses don't inherit its tests.
+
+    `test_peer_m1b_closeout` reuses this setup for its own scenario; keeping the fixture
+    off `unittest.TestCase` means a subclass gets the helpers without re-running this
+    module's test methods under a different plan.
+    """
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -326,6 +333,8 @@ class RollingTrialTest(unittest.TestCase):
         os.chmod(plan_path, 0o600)
         return plan_path
 
+
+class RollingTrialTest(RollingFixture, unittest.TestCase):
     def scheduler_for(self, plan_path, native, farm, provisioner, evaluator=None):
         return Scheduler(
             plan_path=plan_path, state_dir=self.state, launch_id="launch-1",
