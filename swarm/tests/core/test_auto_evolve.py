@@ -1287,6 +1287,10 @@ class AutoEvolveTransportTests(unittest.TestCase):
             path.write_text(json.dumps({'runtimeId': 'other', 'authToken': 'do-not-print'}))
             with self.assertRaisesRegex(RpcError, 'runtime_identity_mismatch') as caught:
                 call(path, 'runtime-test', 'status.get', {})
+            self.assertEqual(caught.exception.code, 'runtime_identity_mismatch')
+            self.assertEqual(caught.exception.details,
+                             'rediscover; do not switch runtime')
+            self.assertIn('rediscover; do not switch runtime', str(caught.exception))
             self.assertNotIn('do-not-print', str(caught.exception))
 
     def test_legacy_metadata_and_no_unix(self):

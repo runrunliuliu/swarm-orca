@@ -584,6 +584,10 @@ class Round:
             rpc.require(admission and admission['candidate'] == {
                 k: recommended[k] for k in rpc.CANDIDATE_FIELDS}, 'recommendation_changed')
         except RpcError as error:
+            code = getattr(error, 'code', None)
+            if code:
+                detail = error.details if error.details is not None else str(error)
+                raise scheduler.SchedulerError(code, detail) from error
             raise scheduler.SchedulerError(str(error)) from error
         at = self.clock()
         age = scheduler._max_snapshot_age(self.snapshot)

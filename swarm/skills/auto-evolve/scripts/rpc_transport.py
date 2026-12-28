@@ -31,15 +31,19 @@ class RpcError(ValueError):
     """
     code = None
 
-    def __init__(self, message='', details=None):
+    def __init__(self, message='', details=None, code=None):
         super().__init__(message)
         self.details = details
+        if code is not None:
+            self.code = code
 
 
 def read_metadata(path, runtime_id):
     metadata = json.loads(Path(path).read_text())
     if metadata.get('runtimeId') != runtime_id:
-        raise RpcError('runtime_identity_mismatch: rediscover; do not switch runtime')
+        raise RpcError('runtime_identity_mismatch: rediscover; do not switch runtime',
+                       details='rediscover; do not switch runtime',
+                       code='runtime_identity_mismatch')
     token = metadata.get('authToken')
     transports = metadata.get('transports', [metadata.get('transport')])
     unix = [t for t in transports if isinstance(t, dict) and t.get('kind') == 'unix']
