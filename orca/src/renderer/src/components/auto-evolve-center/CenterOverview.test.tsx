@@ -38,6 +38,9 @@ function makeModel(snapshot: AutoEvolveCenterSnapshot): AutoEvolveCenterModel {
     renewAuthorization: vi.fn(async () => true),
     takeover: vi.fn(async () => true),
     authorizeRetry: vi.fn(async () => true),
+    taskReverify: vi.fn(async () => true),
+    taskReview: vi.fn(async () => true),
+    taskSyncDelivery: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null)
   }
 }
@@ -198,6 +201,54 @@ describe('CenterOverview', () => {
     // The project label replaces the raw repo id in run rows.
     expect(screen.getAllByText('example/project').length).toBeGreaterThan(0)
     expect(screen.queryByText('id:repo-uuid')).not.toBeInTheDocument()
+  })
+
+  it('shows a task-flow merged Failed attempt as Merged without the old failure reason', () => {
+    const snapshot = makeSnapshot({
+      items: [
+        makeItem({
+          id: 'tf-merged',
+          issue: 605,
+          title: 'Recovered fix',
+          state: 'Failed',
+          kind: 'notification',
+          reason: 'attempt_failed',
+          taskFlow: {
+            state: 'merged',
+            commit: 'abcdef123456',
+            prUrl: 'https://github.com/acme/demo/pull/9'
+          }
+        })
+      ]
+    })
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />)
+    expect(screen.getAllByText('Merged').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Failed')).not.toBeInTheDocument()
+    expect(screen.queryByText('attempt_failed')).not.toBeInTheDocument()
+  })
+
+  it('shows a pending task-flow state without the old failure colour or reason', () => {
+    const snapshot = makeSnapshot({
+      items: [
+        makeItem({
+          id: 'tf-pending',
+          issue: 612,
+          title: 'Recovering fix',
+          state: 'Failed',
+          kind: 'notification',
+          reason: 'attempt_failed',
+          taskFlow: { state: 'pending_reverify', reason: 'head_changed', targetBranch: 'main' }
+        })
+      ]
+    })
+    const { container } = render(
+      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />
+    )
+    expect(screen.getByText('Pending re-verification')).toBeInTheDocument()
+    expect(screen.getByText('Head changed since review')).toBeInTheDocument()
+    expect(screen.queryByText('Failed')).not.toBeInTheDocument()
+    expect(screen.queryByText('attempt_failed')).not.toBeInTheDocument()
+    expect(container.querySelectorAll('.ae-pill--danger').length).toBe(0)
   })
 
   const review = makeItem()

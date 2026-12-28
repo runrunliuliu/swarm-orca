@@ -30,6 +30,9 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     renewAuthorization: vi.fn(async () => true),
     takeover: vi.fn(async () => true),
     authorizeRetry: vi.fn(async () => true),
+    taskReverify: vi.fn(async () => true),
+    taskReview: vi.fn(async () => true),
+    taskSyncDelivery: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null),
     ...overrides
   }
@@ -222,5 +225,107 @@ describe('NotificationStream', () => {
       screen.getByText('Retry authorized — applies to the next generation only.')
     ).toBeInTheDocument()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('renders a task-flow merged Failed attempt as merged, not failed', () => {
+    render(
+      <NotificationStream
+        model={makeModel()}
+        items={[
+          makeReviewItem({
+            id: 'n-merged',
+            kind: 'notification',
+            state: 'Failed',
+            title: 'Recovered fix',
+            reason: 'attempt_failed',
+            retry: { attemptId: 'attempt-1', eligible: true, authorized: false, reason: null },
+            taskFlow: {
+              state: 'merged',
+              commit: 'abcdef123456',
+              prUrl: 'https://github.com/acme/demo/pull/9'
+            }
+          })
+        ]}
+      />
+    )
+    expect(screen.getByText('Merged')).toBeInTheDocument()
+    // The historical attempt stays inspectable, but is not the active status.
+    expect(screen.getByText(/Historical attempt: Failed/)).toBeInTheDocument()
+    expect(screen.queryByText('Failed')).not.toBeInTheDocument()
+    expect(screen.getByText('abcdef12')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'PR' })).toHaveAttribute(
+      'href',
+      'https://github.com/acme/demo/pull/9'
+    )
+    // A delivered task is history: no retry approval and no recovery actions.
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('offers re-verify and sync for a failed task-flow item, passing the branch', () => {
+    const model = makeModel()
+    render(
+      <NotificationStream
+        model={model}
+        items={[
+          makeReviewItem({
+            id: 'flow-1',
+            kind: 'notification',
+            state: 'Failed',
+            taskFlow: {
+              state: 'failed',
+              reverifyEligible: true,
+              headSha: 'abc123',
+              targetBranch: 'main'
+            }
+          })
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Re-verify' }))
+    expect(model.taskReverify).toHaveBeenCalledWith('flow-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Sync delivery' }))
+    expect(model.taskSyncDelivery).toHaveBeenCalledWith('flow-1', 'main')
+  })
+
+  it('offers accept/send back for a pending_review task-flow item, passing the branch', () => {
+    const model = makeModel()
+    render(
+      <NotificationStream
+        model={model}
+        items={[
+          makeReviewItem({
+            id: 'flow-2',
+            kind: 'notification',
+            state: 'Failed',
+            taskFlow: { state: 'pending_review', headSha: 'abc123', targetBranch: 'main' }
+          })
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Accept task' }))
+    expect(model.taskReview).toHaveBeenCalledWith('flow-2', 'accepted', 'main')
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+    expect(model.taskReview).toHaveBeenCalledWith('flow-2', 'rejected', 'main')
+  })
+
+  it('hides review/sync and explains the missing branch instead of guessing', () => {
+    render(
+      <NotificationStream
+        model={makeModel()}
+        items={[
+          makeReviewItem({
+            id: 'flow-3',
+            kind: 'notification',
+            state: 'Failed',
+            taskFlow: { state: 'pending_review', headSha: 'abc123' }
+          })
+        ]}
+      />
+    )
+    expect(screen.queryByRole('button', { name: 'Accept task' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sync delivery' })).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/Target branch or head not recorded yet/)
+    ).toBeInTheDocument()
   })
 })

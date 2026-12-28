@@ -37,6 +37,39 @@ export type AutoEvolveDecision = {
 
 export type AutoEvolveItemKind = 'decision' | 'review' | 'delivery' | 'notification'
 
+/** Task-level recovery/delivery state derived by the Center backend (#623).
+ *  `merged` is the only delivered state; every other state stays visible with
+ *  an honest reason instead of a fabricated success. */
+export type AutoEvolveTaskFlowState =
+  | 'failed'
+  | 'pending_reverify'
+  | 'pending_review'
+  | 'pending_merge'
+  | 'merged'
+
+/** Optional `item.taskFlow` from `auto_evolve_center.py` (#623). Kept optional
+ *  and permissive so a backend without task flow (or a newer one with extra
+ *  fields) still parses; absent means today's attempt-level display. */
+export type AutoEvolveTaskFlow = {
+  state: AutoEvolveTaskFlowState
+  reason?: string | null
+  headSha?: string | null
+  review?: 'accepted' | 'rejected' | 'unknown'
+  verification?: 'passed' | 'failed' | 'unknown'
+  recordCount?: number
+  sourceAttemptId?: string | null
+  /** True when the backend would accept `task-reverify` right now. */
+  reverifyEligible?: boolean | null
+  liveHead?: string | null
+  targetBranch?: string | null
+  /** Present only for a proven merge; an unconfirmed sync stays null. */
+  commit?: string | null
+  prUrl?: string | null
+  repo?: string | null
+  basis?: Record<string, unknown> | null
+  mergedAt?: number | null
+}
+
 type AutoEvolveDeliveryFields = {
   restartScope?: string
   deliveryHint?: {
@@ -97,6 +130,9 @@ export type AutoEvolveItem = AutoEvolveDeliveryFields & {
   budgetOk: boolean
   decision?: AutoEvolveDecision
   delivery?: AutoEvolveDelivery
+  /** Task-level recovery/delivery state (#623); absent on older backends and
+   *  on tasks with no recovery records. */
+  taskFlow?: AutoEvolveTaskFlow
   /** Operator retry-approval state (#592); present only on items whose latest
    *  scheduler attempt is a Failed/Cancelled terminal. `reason` names the
    *  first blocking condition while `eligible` is false. */
@@ -645,6 +681,25 @@ export type AutoEvolveCenterRequest =
       attemptId: string
       reason: string
       confirmed: true
+    }
+  | {
+      action: 'task-reverify'
+      id: string
+    }
+  | {
+      action: 'task-review'
+      id: string
+      verdict: 'accepted' | 'rejected'
+      /** Server-derived branch from the item's task flow; sent back so a review
+       *  cannot succeed without one. Never a renderer-invented default. */
+      targetBranch?: string
+    }
+  | {
+      action: 'task-sync-delivery'
+      id: string
+      /** Server-derived branch from the item's task flow. The backend backfills
+       *  the head from the flow, so neither head nor merge SHA is accepted here. */
+      targetBranch?: string
     }
 
 export type AutoEvolveCenterResult =

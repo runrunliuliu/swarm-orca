@@ -1,6 +1,7 @@
 import { translate } from '@/i18n/i18n'
 import type {
   AutoEvolveCandidateReason,
+  AutoEvolveItem,
   AutoEvolveStop
 } from '../../../../shared/auto-evolve-center-types'
 
@@ -173,4 +174,48 @@ export function itemStateLabel(state: string): string {
     default:
       return state
   }
+}
+
+/** Human label for a derived task-flow state (#623). `merged` is the delivered
+ *  state; the pending states name the recovery step still owed. */
+export function taskFlowStateLabel(state: string): string {
+  switch (state) {
+    case 'failed':
+      return translate('auto.components.auto-evolve-center.taskFlow.failed', 'Failed')
+    case 'pending_reverify':
+      return translate(
+        'auto.components.auto-evolve-center.taskFlow.pendingReverify',
+        'Pending re-verification'
+      )
+    case 'pending_review':
+      return translate(
+        'auto.components.auto-evolve-center.taskFlow.pendingReview',
+        'Pending review'
+      )
+    case 'pending_merge':
+      return translate(
+        'auto.components.auto-evolve-center.taskFlow.pendingMerge',
+        'Pending merge'
+      )
+    case 'merged':
+      return translate('auto.components.auto-evolve-center.taskFlow.merged', 'Merged')
+    default:
+      return state
+  }
+}
+
+/** Effective status label: a task flow, when present, supersedes the raw
+ *  attempt state so a Failed-but-merged task no longer reads as failed. */
+export function itemStatusLabel(item: Pick<AutoEvolveItem, 'state' | 'taskFlow'>): string {
+  return item.taskFlow ? taskFlowStateLabel(item.taskFlow.state) : itemStateLabel(item.state)
+}
+
+const TASK_FLOW_REASON_LABELS: Record<string, string> = {
+  head_changed: 'Head changed since review',
+  task_review_rejected: 'Task review rejected'
+}
+
+/** Readable task-flow reason; unknown codes degrade to their underscored text. */
+export function taskFlowReasonLabel(reason: string): string {
+  return TASK_FLOW_REASON_LABELS[reason] ?? reason.replace(/_/g, ' ')
 }

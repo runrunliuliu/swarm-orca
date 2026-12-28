@@ -81,6 +81,18 @@ export type AutoEvolveCenterModel = {
     attemptId: string,
     reason: string
   ) => Promise<boolean>
+  /** Task-level recovery (#623/#629): re-assess a Failed task's bound worktree.
+   *  The backend re-derives eligibility from its flow before anything runs. */
+  taskReverify: (id: string) => Promise<boolean>
+  /** Task-level review bound to the flow's ready head; the backend re-checks
+   *  that the item is `pending_review` and reads the head from its own flow. */
+  taskReview: (
+    id: string,
+    verdict: 'accepted' | 'rejected',
+    targetBranch?: string
+  ) => Promise<boolean>
+  /** Confirm (or refuse) the task's delivery fact from verified evidence. */
+  taskSyncDelivery: (id: string, targetBranch?: string) => Promise<boolean>
   /** Read-only tail of host-configured tick log (#365); never accepts a path from UI. */
   loadTickLog: (lines?: number) => Promise<AutoEvolveTickLog | null>
 }
@@ -412,6 +424,70 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const taskReverify = useCallback(
+    async (id: string) => {
+      const ok = (await runAction(`task-reverify:${id}`, { action: 'task-reverify', id })) !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.taskFlow.reverified',
+            'Re-verification recorded; the refreshed task flow shows the new state.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
+  const taskReview = useCallback(
+    async (id: string, verdict: 'accepted' | 'rejected', targetBranch?: string) => {
+      const ok =
+        (await runAction(`task-review:${id}`, {
+          action: 'task-review',
+          id,
+          verdict,
+          ...(targetBranch ? { targetBranch } : {})
+        })) !== null
+      if (ok) {
+        toast.success(
+          verdict === 'accepted'
+            ? translate(
+                'auto.components.auto-evolve-center.taskFlow.reviewAccepted',
+                'Task review accepted — delivery still requires a proven merge.'
+              )
+            : translate(
+                'auto.components.auto-evolve-center.taskFlow.reviewRejected',
+                'Task review rejected; the task stays visible for recovery.'
+              )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
+  const taskSyncDelivery = useCallback(
+    async (id: string, targetBranch?: string) => {
+      const ok =
+        (await runAction(`task-sync-delivery:${id}`, {
+          action: 'task-sync-delivery',
+          id,
+          ...(targetBranch ? { targetBranch } : {})
+        })) !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.taskFlow.deliverySynced',
+            'Delivery state synced from verified evidence.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
   const loadTickLog = useCallback(async (lines?: number): Promise<AutoEvolveTickLog | null> => {
     const result = await callCenter(
       lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines }
@@ -450,6 +526,9 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       renewAuthorization,
       takeover,
       authorizeRetry,
+      taskReverify,
+      taskReview,
+      taskSyncDelivery,
       loadTickLog
     }),
     [
@@ -473,6 +552,9 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       renewAuthorization,
       takeover,
       authorizeRetry,
+      taskReverify,
+      taskReview,
+      taskSyncDelivery,
       loadTickLog
     ]
   )

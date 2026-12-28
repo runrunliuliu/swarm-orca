@@ -524,6 +524,36 @@ describe('reportKpis', () => {
     expect(kpis.avgDurationMs).toBeNull()
     expect(kpis.zeroTouchPercent).toBeNull()
   })
+
+  it('counts a task-flow merged Failed attempt as delivered', () => {
+    const kpis = reportKpis(
+      makeSnapshot({
+        items: [
+          makeItem({
+            id: 'm',
+            kind: 'notification',
+            state: 'Failed',
+            taskFlow: { state: 'merged' }
+          })
+        ]
+      })
+    )
+    expect(kpis.delivered).toBe(1)
+  })
+})
+
+describe('partitionCenterItems', () => {
+  it('keeps a task-flow merged delivery out of the delivery queue', () => {
+    const streams = partitionCenterItems(
+      makeSnapshot({
+        items: [
+          makeItem({ id: 'd', kind: 'delivery', taskFlow: { state: 'merged' } }),
+          makeItem({ id: 'p', kind: 'delivery', taskFlow: { state: 'pending_merge' } })
+        ]
+      })
+    )
+    expect(streams.deliveries.map((item) => item.id)).toEqual(['p'])
+  })
 })
 
 describe('formatCenterAge / formatCenterDuration', () => {
