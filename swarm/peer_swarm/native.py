@@ -178,8 +178,17 @@ class NativeClient:
             argv += ["--ack", ack]
         return self.call(argv)
 
-    def board_inspect(self, run):
-        return self.call(["orchestration", "board-inspect", "--run", run])
+    def board_inspect(self, run, *, cursor=None, limit=None, tag=None, post=None):
+        argv = ["orchestration", "board-inspect", "--run", run]
+        if cursor is not None:
+            argv += ["--cursor", str(cursor)]
+        if limit is not None:
+            argv += ["--limit", str(limit)]
+        if tag is not None:
+            argv += ["--tag", tag]
+        if post is not None:
+            argv += ["--post", post]
+        return self.call(argv)
 
     def board_export(self, run, *, kind, snapshot=None, cursor=None, limit=None):
         argv = ["orchestration", "board-export", "--run", run, "--kind", kind]
