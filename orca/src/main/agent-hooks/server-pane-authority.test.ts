@@ -53,6 +53,40 @@ describe('AgentHookServer pane authority', () => {
     ])
   })
 
+  it('emits a status drop for every fenced pane key that held a status row', () => {
+    const server = new AgentHookServer()
+    const dropped: string[] = []
+    server.subscribeStatusDrop((paneKey) => dropped.push(paneKey))
+    server.ingestTerminalStatus({
+      paneKey: SOURCE,
+      tabId: 'tab-source',
+      worktreeId: 'wt-1',
+      payload: { state: 'working', prompt: 'retired mid-turn' }
+    })
+
+    server.retirePaneAuthority(SOURCE)
+
+    expect(dropped).toEqual([SOURCE])
+    expect(server.getStatusSnapshot()).toEqual([])
+  })
+
+  it('emits pane authority transfers for each distinct fenced source key', () => {
+    const server = new AgentHookServer()
+    const transfers: { fromPaneKey: string; toPaneKey: string }[] = []
+    server.subscribePaneAuthorityTransfer((transfer) => transfers.push(transfer))
+
+    server.transferPaneAuthority(SOURCE, TARGET, 'pty-1')
+    expect(transfers).toEqual([{ fromPaneKey: SOURCE, toPaneKey: TARGET }])
+
+    transfers.length = 0
+    server.transferPaneAuthority(TARGET, FINAL, 'pty-1', 20)
+    // The physical spawn key still owns hook posts, so both keys must reach subscribers.
+    expect(transfers).toEqual([
+      { fromPaneKey: TARGET, toPaneKey: FINAL },
+      { fromPaneKey: SOURCE, toPaneKey: FINAL }
+    ])
+  })
+
   it('persists one physical alias while chained transfers advance its owner', () => {
     const server = new AgentHookServer()
     const listener = vi.fn()

@@ -88,6 +88,13 @@ export abstract class AgentHookServerAuthorityFences extends AgentHookServerAuth
     for (const row of retiredRows) {
       this.commitStatusRowMutation(row, undefined)
     }
+    // Why: retirement fences the pane so its Stop hook is dropped, but pane-keyed side
+    // state must still retire with it — a synthetic title spinner standing in for a row
+    // (or keyed by a fenced alias that never held one) would otherwise rotate forever on
+    // a live PTY (#632). Row mutations above stay row-scoped; this is internal cleanup.
+    for (const key of paneKeys) {
+      this.emitStatusDropped(key)
+    }
     if (hadStatus || authorityChanged) {
       this.scheduleStatusPersist()
       this.notifyStatusChangeListeners()

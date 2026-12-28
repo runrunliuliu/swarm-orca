@@ -8,6 +8,12 @@ import { detectAgentStatusFromTitle } from '../../shared/agent-detection'
 import type { TerminalGitHubPRLink } from '../../shared/terminal-github-pr-link-detector'
 
 export class OrcaRuntimeWithGetUnpersistedTrackedTitleForPty extends OrcaRuntimeWithEmitDaemonPtyTransientFact {
+  /** Last title main's tracker/records hold for this PTY (raw record title preferred,
+   *  normalized tracker title as fallback) — the value agent-status title fallback reads. */
+  getLastTrackedTitleForPty(ptyId: string): string | null {
+    return this.getTrackedDisplayTitleForPty(ptyId)
+  }
+
   protected getUnpersistedTrackedTitleForPty(ptyId: string | null): string | null {
     if (!ptyId || this.getTrackedRawTitleForPty(ptyId) !== null) {
       return null
