@@ -25,8 +25,13 @@ MENTOR_CHECKPOINT_LINE = re.compile(
     r'checkpoint:\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$', re.IGNORECASE)
 # Terminal scheduler states whose mentored pair still owes a Mentor recycle.
 # ReadyForReview and ManualTakeover stay live for review/delivery (#617).
-MENTOR_RECYCLE_STATES = frozenset({
-    'Failed', 'Accepted', 'Rejected', 'Cancelled'})
+# Accepted stays live until delivery, worktree teardown, or UI pair release
+# is proven (#628); Failed, Rejected and Cancelled recycle immediately.
+MENTOR_IMMEDIATE_RECYCLE_STATES = frozenset({
+    'Failed', 'Rejected', 'Cancelled'})
+MENTOR_RECYCLE_STATES = MENTOR_IMMEDIATE_RECYCLE_STATES | {'Accepted'}
+WORKTREE_GONE_CODES = frozenset({
+    'selector_not_found', 'worktree_not_found', 'not_found'})
 
 
 def _refusal_reason(response, fallback):
@@ -767,7 +772,83 @@ def mentor_escalate_handled(attempt, message_key):
 # ------------------------------------------------- mentor recycle (issue #526)
 
 
-def mentor_recycle_pending(row):
+def _worktree_teardown_reason(ctx, known):
+    """Proof that the bound worktree is archived or gone, or None (#628).
+
+    Any transient or unrecognized RPC failure fails closed (None) so an
+    unreachable host never closes a live Mentor TUI before delivery.
+    """
+    wid = known.get('id')
+    if not (isinstance(wid, str) and wid):
+        return None
+    try:
+        response = _invoke(ctx, ctx.transport, 'worktree.show',
+                           {'worktree': 'id:' + wid}, ctx.args.status_timeout)
+    except (RpcError, ValueError, OSError, KeyError, TypeError):
+        return None
+    if not isinstance(response, dict):
+        return None
+    if response.get('ok') is False:
+        return ('worktree_absent'
+                if _response_error_code(response) in WORKTREE_GONE_CODES
+                else None)
+    tree = (response.get('result') or {}).get('worktree')
+    if isinstance(tree, dict) and tree.get('isArchived') is True:
+        return 'worktree_archived'
+    return None
+
+
+def _runtime_pair_released(ctx, known, mentor):
+    """Positive evidence that UI delivery already released this pair (#628)."""
+    wid = known.get('id')
+    run_id = mentor.get('runId')
+    if not (isinstance(wid, str) and wid and isinstance(run_id, str) and run_id):
+        return False
+    try:
+        listing = _invoke(ctx, ctx.transport, 'orchestration.mentoredPairList',
+                          {'worktreeId': wid}, ctx.args.status_timeout)
+    except (RpcError, ValueError, OSError, KeyError, TypeError):
+        return False
+    if not (isinstance(listing, dict) and listing.get('ok') is not False):
+        return False
+    pairs = ((listing.get('result') or {}).get('pairs') or [])
+    row = next((pair for pair in pairs
+                if isinstance(pair, dict) and pair.get('worktreeId') == wid), None)
+    return (isinstance(row, dict)
+            and row.get('runId') == run_id
+            and row.get('status') == 'released')
+
+
+def _accepted_recycle_reason(row, *, attempt=None, task_flow=None, ctx=None):
+    """Proof that an Accepted mentored attempt is ready to recycle (#628).
+
+    Accepted means human review passed, not that delivery/merge finished.
+    Keep the Mentor TUI live until delivery is proven in taskflow/ledger,
+    the bound worktree is archived/gone, or UI delivery already released
+    the runtime pair.
+    """
+    if isinstance(task_flow, dict) and task_flow.get('state') == 'merged':
+        return 'taskflow_merged'
+    merge = (((attempt or {}).get('evidence') or {}).get('merge') or {})
+    if isinstance(merge, dict):
+        summary = merge.get('summary')
+        if isinstance(summary, dict) and summary.get('merged') is True:
+            return 'ledger_merged'
+    if ctx is None:
+        return None
+    known = row.get('worktree') if isinstance(row, dict) else None
+    if not isinstance(known, dict):
+        return None
+    worktree_reason = _worktree_teardown_reason(ctx, known)
+    if worktree_reason is not None:
+        return worktree_reason
+    mentor = known.get('mentor')
+    if isinstance(mentor, dict) and _runtime_pair_released(ctx, known, mentor):
+        return 'runtime_pair_released'
+    return None
+
+
+def mentor_recycle_pending(row, *, attempt=None, task_flow=None, ctx=None):
     """A settled mentored attempt still owes close/unbind verification."""
     if not isinstance(row, dict) or row.get('state') not in MENTOR_RECYCLE_STATES:
         return False
@@ -792,10 +873,14 @@ def mentor_recycle_pending(row):
                 and (unbound is True
                      or not (mentor.get('runId') and mentor.get('workerHandle')))):
             return False
+    if row.get('state') == 'Accepted':
+        return _accepted_recycle_reason(
+            row, attempt=attempt, task_flow=task_flow, ctx=ctx) is not None
     return True
 
 
-def recycle_mentored(ctx, row, facts):
+def recycle_mentored(ctx, row, facts, *, attempt=None, task_flow=None,
+                     accepted_ready=False):
     """Release the Mentor terminal and the pair Run after settlement.
 
     Same order as the renderer's `mentor-pair-lifecycle.ts`: the surface
@@ -809,6 +894,10 @@ def recycle_mentored(ctx, row, facts):
     current = ctx.store.attempt(row['attemptId'])
     if current is None or current['state'] not in MENTOR_RECYCLE_STATES:
         return
+    if current['state'] == 'Accepted' and not accepted_ready:
+        if _accepted_recycle_reason(
+                current, attempt=attempt, task_flow=task_flow, ctx=ctx) is None:
+            return
     known = current.get('worktree') or {}
     mentor = known.get('mentor')
     if not isinstance(mentor, dict):
