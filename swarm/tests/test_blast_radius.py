@@ -159,5 +159,36 @@ class PathPolicyTests(unittest.TestCase):
         self.assertIn("path", err.getvalue())
 
 
+class MentorSplitRadiusTests(unittest.TestCase):
+    """The reviewed mentor narrowing: only the known orchestrator hops are dropped."""
+
+    def setUp(self):
+        self.blast = blast_radius
+        self.radius = blast_radius.Radius()
+
+    def test_mentor_source_selects_only_the_dedicated_suites(self):
+        change = "swarm/auto_evolve_mentor.py"
+        with patch.object(self.blast, "changed_paths", return_value=[change]):
+            selection, skipped, removed, unmapped = self.blast.select("HEAD")
+        self.assertEqual(unmapped, [])
+        self.assertEqual(skipped, [])
+        self.assertEqual(removed, [])
+        self.assertEqual(set(selection[change]),
+                         {"core.test_auto_evolve_mentor",
+                          "core.test_auto_evolve_mentor_runtime"})
+
+    def test_the_exclusion_covers_exactly_the_current_orchestrator_importers(self):
+        # Why equality, not subset: a new importer of auto_evolve_mentor must widen the radius
+        # again, and a removed one must not leave a stale exclusion behind.
+        self.assertEqual(self.blast.IMPORTER_HOP_EXCLUDE["auto_evolve_mentor"],
+                         self.radius.importers["auto_evolve_mentor"])
+
+    def test_every_pinned_module_is_a_listed_module(self):
+        for module, pins in self.blast.PINNED_TESTS.items():
+            for pin in pins:
+                self.assertIn(pin, self.radius.available,
+                              f"{module} -> {pin} is not a module --list prints")
+
+
 if __name__ == "__main__":
     unittest.main()
