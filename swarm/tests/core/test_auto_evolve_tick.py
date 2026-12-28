@@ -4480,3 +4480,38 @@ class MentoredTickTests(TickTests):
         self.run_tick('--execute')
         self.assertFalse(self.pair_calls)
         self.assertFalse(self.runtime_pair_calls)
+
+    def test_explicit_candidate_verified_settles_when_worker_terminal_gone(self):
+        # Regression: an explicit autoEvolveCandidate attempt whose launch
+        # identity was already verified must still settle to ReadyForReview
+        # when the Worker terminal exits before the next tick, rather than
+        # deadlocking in Running forever.
+        aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
+        self.terminal_missing = True
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        self.assertEqual(self.store.attempt(aid)['state'], 'ReadyForReview')
+
+    def test_explicit_candidate_unverified_still_blocks_when_terminal_gone(self):
+        # Fail-closed invariant: if the launch identity was never verified
+        # against the explicit candidate, a missing terminal must not settle.
+        import auto_evolve_settlement as settlement
+        row = {
+            'attemptId': 'att-1',
+            'poolId': 'pool1',
+            'identityStatus': 'pending',
+            'request': {'agent': 'codex', 'autoEvolveCandidate': {
+                'agent': 'codex', 'poolId': 'pool1', 'modelId': 'm1',
+            }},
+        }
+        attempt = {
+            'attemptId': 'att-1',
+            'worktree': {'terminalHandle': 'term'},
+            'identity': {'status': 'pending'},
+        }
+        facts = {
+            'terminal': {'handle': 'term', 'gone': True},
+            'completion': {'verdict': 'ready'},
+        }
+        self.assertFalse(settlement._terminal_gone_settle(row, facts, attempt=attempt))

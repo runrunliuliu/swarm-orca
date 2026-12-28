@@ -25,7 +25,7 @@ def settle(ctx, row, attempt, facts):
         facts['identitySource'] = 'ledger'
     _record_turn_hold(ctx, row, facts)
     if row['state'] == 'Running':
-        if _terminal_gone_settle(row, facts):
+        if _terminal_gone_settle(row, facts, attempt=attempt):
             # The recorded terminal no longer exists on a complete
             # binding-scoped listing. The workspace/terminal binding was
             # verified and deterministic completion evidence is decisive,
@@ -37,11 +37,7 @@ def settle(ctx, row, attempt, facts):
             # A failed read or not-yet-landed evidence is an unknown
             # observation, not a negative verdict.
             return
-        explicit = row['request'].get('autoEvolveCandidate') or {}
-        if (identity.get('status') == 'verified' and identity.get('poolId') == row['poolId']
-                and all(identity.get(k) == v for k, v in explicit.items())
-                and all(identity[k] == row['request'].get(k)
-                        for k in ('agent', 'profile', 'modelId') if k in identity)):
+        if _identity_matches_request(row, identity):
             if paired:
                 settle_completion(ctx, row, attempt, facts)
             return
@@ -156,7 +152,18 @@ def is_terminal_gone(facts):
     return isinstance(terminal, dict) and terminal.get('gone') is True
 
 
-def _terminal_gone_settle(row, facts):
+def _identity_matches_request(row, identity):
+    if not isinstance(identity, dict) or identity.get('status') != 'verified':
+        return False
+    request = row.get('request') or {}
+    explicit = request.get('autoEvolveCandidate') or {}
+    return (identity.get('poolId') == row.get('poolId')
+            and all(identity.get(k) == v for k, v in explicit.items())
+            and all(identity[k] == request.get(k)
+                    for k in ('agent', 'profile', 'modelId') if k in identity))
+
+
+def _terminal_gone_settle(row, facts, attempt=None):
     """Confirmed missing terminal or exited process plus decisive evidence."""
     terminal = facts.get('terminal')
     lost = isinstance(terminal, dict) and (
@@ -175,7 +182,17 @@ def _terminal_gone_settle(row, facts):
                       and completion.get('verdict') == 'failed'
                       and str(completion.get('reason') or '').startswith('mentor_'))
     if request.get('autoEvolveCandidate') and not mentor_failure:
-        return False
+        paired = (isinstance(attempt, dict)
+                  and attempt.get('attemptId') == row.get('attemptId'))
+        same_terminal = (
+            paired
+            and (attempt.get('worktree') or {}).get('terminalHandle')
+            == terminal.get('handle')
+        )
+        if not (row.get('identityStatus') == 'verified'
+                and same_terminal
+                and _identity_matches_request(row, attempt.get('identity'))):
+            return False
     identity = facts.get('identity')
     if isinstance(identity, dict):
         if identity.get('status') == 'mismatch' or any(

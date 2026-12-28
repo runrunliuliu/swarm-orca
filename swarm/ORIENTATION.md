@@ -100,7 +100,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `launch_mentor_pair` | `auto_evolve_mentor.py:265-346` | Mentor 启动失败与降级 |
 | `mint` | `start_grant.py:152-168` | `def mint` / `class mint` |
 | `native_plan` | `coordinator_strict.py:322-388` | `def native_plan` / `class native_plan` |
-| `observe_completion` | `auto_evolve_settlement.py:290-357` | 完成证据采集 |
+| `observe_completion` | `auto_evolve_settlement.py:307-374` | 完成证据采集 |
 | `parse_comment` | `delivery_archive.py:274-290` | `def parse_comment` / `class parse_comment` |
 | `prefix_sha256` | `session_records.py:37-44` | `def prefix_sha256` / `class prefix_sha256` |
 | `publish_new` | `coordinator_io.py:267-279` | `def publish_new` / `class publish_new` |
@@ -108,7 +108,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `run_preflight` | `native_preflight.py:566-766` | `def run_preflight` / `class run_preflight` |
 | `send_degraded_worker` | `auto_evolve_mentor.py:525-537` | 降级后向 Worker 补发任务 |
 | `session_id` | `pi_transcript.py:31-34` | `def session_id` / `class session_id` |
-| `settle_completion` | `auto_evolve_settlement.py:405-523` | 完成结算条件 |
+| `settle_completion` | `auto_evolve_settlement.py:422-540` | 完成结算条件 |
 | `startup_gate` | `startup_execution.py:172-178` | `def startup_gate` / `class startup_gate` |
 | `state` | `start_grant.py:188-217` | `def state` / `class state` |
 | `strict_plan` | `coordinator_strict.py:195-295` | `def strict_plan` / `class strict_plan` |
