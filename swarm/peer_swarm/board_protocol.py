@@ -453,7 +453,7 @@ def _merge_line(record):
     return "- " + " ".join(parts)
 
 
-def _snapshot_entries(records, *, main_head, merge_records, generation, now):
+def _snapshot_entries(records, *, main_head, merge_records, generation, now, budget=None):
     """Ordered (section, line) candidates; the packer decides what fits the byte budget."""
     entries = []
     merges = [record for record in (merge_records or ())
@@ -470,6 +470,24 @@ def _snapshot_entries(records, *, main_head, merge_records, generation, now):
     meta.append("main=%s" % (_clip(main_head, 12) if main_head else "unknown"))
     meta.append("at=%s" % now.isoformat())
     entries.append(("header", header + [" ".join(meta)]))
+
+    if isinstance(budget, dict):
+        # budget_guard's warning surface (M4b): used/max tokens, coverage honesty and the
+        # thresholds already fired — a respawned generation sees the budget it inherits.
+        used = budget.get("usedTokens")
+        maximum = budget.get("maxTokens")
+        lines = ["## budget guard",
+                 "- tokens=%s/%s coverage=%s" % (
+                     used if isinstance(used, int) and not isinstance(used, bool)
+                     else "unknown",
+                     maximum if isinstance(maximum, int) and not isinstance(maximum, bool)
+                     else "unknown",
+                     _text(budget.get("coverage")) or "unknown")]
+        for warning in budget.get("warnings") or ():
+            if isinstance(warning, dict) and isinstance(warning.get("threshold"), int):
+                lines.append("- warning=budget_%d used=%s/%s" % (
+                    warning["threshold"], used, maximum))
+        entries.append(("budget", lines))
 
     if recent:
         lines = ["## merges (last %d)" % len(recent)]
@@ -568,7 +586,7 @@ def _pack(entries, max_bytes):
 
 
 def compile_onboarding_snapshot(*, posts, main_head=None, merge_records=None,
-                                generation=None, max_bytes, now=None):
+                                generation=None, max_bytes, now=None, budget=None):
     """The cold-start Markdown snapshot, hard-capped at `max_bytes` UTF-8 bytes.
 
     Sections are emitted in the fixed design order — recent merge verdicts, active claims,
@@ -586,7 +604,8 @@ def compile_onboarding_snapshot(*, posts, main_head=None, merge_records=None,
         now = now.replace(tzinfo=timezone.utc)
     records, _counts = classify_all(posts or ())
     entries = _snapshot_entries(records, main_head=main_head,
-                                merge_records=merge_records, generation=generation, now=now)
+                                merge_records=merge_records, generation=generation, now=now,
+                                budget=budget)
     text = _pack(entries, max_bytes)
     encoded = text.encode("utf-8")
     if len(encoded) > max_bytes:  # defensive: the packer is exact, this is a hard guarantee

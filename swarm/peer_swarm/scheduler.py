@@ -23,13 +23,14 @@ released → archived. A failure records its reason and stays in the current sta
 """
 
 import json
+import subprocess
 import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from coordinator_io import digest, write_new
+from coordinator_io import canonical, digest, publish_new, replace_json, write_new
 
 from . import candidate
 from . import capture as capture_module
@@ -60,6 +61,14 @@ GAP_EVENTS = {
 }
 
 DEFAULT_POLL_SECONDS = 5.0
+# silence_guard probe bounds (peer-long-horizon §4.4, M4b): one board page-set and one
+# `git log` per candidate member, both behind `call_bounded`. A probe that cannot finish
+# is "unverifiable", never "silent" — the guard only fires on positive evidence.
+_SILENCE_PROBE_PAGES = 4
+_SILENCE_PROBE_LIMIT = 200
+_SILENCE_PROBE_TIMEOUT = 10.0
+BUDGET_WARN_THRESHOLDS = (70, 90)
+BUDGET_STATUS_FILE = "budget-status.json"
 # The sentinel `--native-control-plane` resolves to: the Runner talks to this execution host's own
 # version-matched `orca` CLI, so there is no control-plane URL or bearer file to record. It is a
 # private sentinel, not an address, and the journal/summary keep the transport name instead.
@@ -146,6 +155,10 @@ class Scheduler:
         self._integrator_failure_reported = False
         # Seconds added to `verifyTimeoutMs` when bounding one tick's join; tests shrink it.
         self._integrator_slack = 30.0 if integrator_slack is None else integrator_slack
+        self._silence_probe_gaps = set()
+        self._budget_status_key = None
+        self._budget_gap_reported = False
+        self._budget_stop_gap_reported = False
 
     # -- entry -----------------------------------------------------------------------------
 
@@ -478,6 +491,12 @@ class Scheduler:
             if key not in captured and not self._capture_generation(
                     journal, slot, member, info, generation, run_id):
                 continue  # the capture failure froze this member inside the helper
+            # The budget guard runs on the freshest capture, *before* the reset and the
+            # respawn intent: a 70/90 warning must already be in `budget-status.json` for the
+            # snapshot the next generation compiles, and a 100% stop must land before this
+            # member is offered another generation.
+            if self._service_budget_guard(journal):
+                continue
             # The reset target is the integration branch's remote head — `origin/<mainBranch>`
             # when integration is enabled, `origin/main` otherwise — resolved here because the
             # plan, not the capture helper, owns that policy.
@@ -554,6 +573,345 @@ class Scheduler:
                                        generation=generation, reason=reason)
         journal.append(state="running", event="generation_freeze_intent",
                        details=details)
+
+    # -- built-in governance (peer-long-horizon §4.4, M4b) ---------------------------------
+    #
+    # `silence_guard` and `budget_guard` are deterministic scheduler duties, not plugins: both
+    # read only journaled/provable state, both degrade to a recorded gap on unverifiable input,
+    # and both act through the same intents/marker the rest of the trial already honours.
+
+    @staticmethod
+    def _instant(value):
+        if not isinstance(value, str):
+            return None
+        text = value.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+
+    def _silence_rotated(self, journal):
+        """(slotId, memberId, generation) triples this journal already rotated for silence."""
+        rotated = set()
+        for record in journal.records():
+            if record.get("event") != "silence_rotate_intent":
+                continue
+            details = record.get("details") or {}
+            rotated.add((details.get("slotId"), details.get("memberId"),
+                         details.get("generation")))
+        return rotated
+
+    def _note_silence_gap(self, code, slot_id):
+        key = (code, slot_id)
+        if key in self._silence_probe_gaps:
+            return
+        self._silence_probe_gaps.add(key)
+        self.gaps.append({"code": code, "slotId": slot_id})
+
+    def _service_silence_guard(self, journal, slot, observation):
+        """Rotate one silent member's generation; healthy peers in the Run are untouched.
+
+        A member is silent when its live generation is older than
+        `lifecycle.silenceTimeoutMs` and the freshest provable activity — its generation
+        start, the worktree's last commit, or its own latest Board post — is older than the
+        same bound. Activity is measured, not inferred: a git or Board probe that fails or
+        pages out leaves the member unjudged (a gap, never a rotation).
+        """
+        if not self._rolling():
+            return
+        timeout = timedelta(milliseconds=self.plan["lifecycle"]["silenceTimeoutMs"])
+        now = self._clock()
+        members_state = (observation or {}).get("members") or {}
+        generations = (observation or {}).get("generations") or {}
+        candidates = []
+        for member in self._assignment(slot)["members"]:
+            member_id = member["memberId"]
+            state = members_state.get(member_id) or {}
+            if state.get("state") != "started" or not state.get("dispatchId"):
+                continue
+            started = self._instant(state.get("startedAt"))
+            if started is None or now - started <= timeout:
+                continue
+            candidates.append({"memberId": member_id, "state": state,
+                               "generation": generations.get(member_id, 1)})
+        if not candidates:
+            return
+        posts = self._silence_board_posts(journal, slot, observation, candidates)
+        if posts is None:
+            return  # the Board half of the probe is unverifiable: judge nothing this pass
+        rotated = self._silence_rotated(journal)
+        for candidate in candidates:
+            member_id = candidate["memberId"]
+            state = candidate["state"]
+            generation = candidate["generation"]
+            if (slot["slotId"], member_id, generation) in rotated:
+                continue
+            last = self._instant(state.get("startedAt"))
+            commit_at = self._member_last_commit(member_id)
+            if commit_at == "gap":
+                self._note_silence_gap("silence_git_probe_failed", slot["slotId"])
+                continue
+            if commit_at is not None and (last is None or commit_at > last):
+                last = commit_at
+            post_at = posts.get(state.get("dispatchId"))
+            if post_at is not None and (last is None or post_at > last):
+                last = post_at
+            if last is None or now - last <= timeout:
+                continue
+            self.supervisor.request_rotate(slot["slotId"], member_id=member_id,
+                                           generation=generation,
+                                           reason="silence_timeout")
+            journal.append(state="running", event="silence_rotate_intent",
+                           details={"slotId": slot["slotId"], "memberId": member_id,
+                                    "generation": generation, "reason": "silence_timeout",
+                                    "lastActivityAt": last.isoformat(),
+                                    "silentMs": int((now - last).total_seconds() * 1000)})
+
+    def _member_last_commit(self, member_id):
+        """Latest commit instant in the member's worktree, `"gap"` when unprovable."""
+        worktree = (self.bindings.get(member_id) or {}).get("path")
+        if not worktree:
+            return "gap"
+
+        def probe():
+            completed = subprocess.run(
+                ["git", "-C", str(worktree), "log", "-1", "--format=%cI"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, timeout=_SILENCE_PROBE_TIMEOUT, check=False)
+            if completed.returncode != 0:
+                return "error"
+            return completed.stdout.decode("utf-8", "replace").strip()
+
+        value, gap = capture_module.call_bounded(probe, _SILENCE_PROBE_TIMEOUT + 1.0)
+        if gap is not None or value in (None, "error"):
+            return "gap"
+        parsed = self._instant(value)
+        if parsed is None:
+            # git answered but its timestamp cannot be read: that is not "no activity",
+            # it is an unverifiable probe — a gap, never evidence of silence.
+            return "gap"
+        return parsed
+
+    def _silence_board_posts(self, journal, slot, observation, candidates):
+        """{dispatchId: latest post instant} for the candidates, or None when unprovable.
+
+        Metadata pages carry `authorDispatchId`/`createdAt`, so no per-post detail read is
+        needed. Pagination is bounded; running out of pages or hitting a read error returns
+        None — an incomplete Board view cannot prove "no new post".
+        """
+        inspect = getattr(self.native, "board_inspect", None)
+        run_id = (observation or {}).get("runId")
+        if inspect is None or not run_id:
+            self._note_silence_gap("silence_board_probe_unavailable", slot["slotId"])
+            return None
+        wanted = {candidate["state"].get("dispatchId")
+                  for candidate in candidates} - {None}
+        if not wanted:
+            return {}
+
+        def probe():
+            latest = {}
+            cursor = None
+            for _page in range(_SILENCE_PROBE_PAGES):
+                result = inspect(run_id, cursor=cursor, limit=_SILENCE_PROBE_LIMIT)
+                if not isinstance(result, dict):
+                    return latest, False
+                page = result.get("page")
+                if not isinstance(page, dict):
+                    return latest, False
+                posts = page.get("posts")
+                if not isinstance(posts, list):
+                    return latest, False
+                has_more = page.get("hasMore")
+                if not isinstance(has_more, bool):
+                    return latest, False
+                for row in posts:
+                    if not isinstance(row, dict):
+                        return latest, False
+                    author = row.get("authorDispatchId")
+                    if author is None:
+                        # An unattributable post could belong to a candidate: the Board
+                        # cannot prove "no new post", so nothing is judged this pass.
+                        return latest, False
+                    if author not in wanted:
+                        continue
+                    at = self._instant(row.get("createdAt"))
+                    if at is None:
+                        return latest, False
+                    if author not in latest or at > latest[author]:
+                        latest[author] = at
+                if not has_more:
+                    return latest, True
+                cursor = page.get("nextSince")
+                if cursor is None:
+                    return latest, False
+            return latest, False
+
+        value, gap = capture_module.call_bounded(probe, _SILENCE_PROBE_TIMEOUT + 1.0)
+        if gap is not None or not isinstance(value, tuple) or not value[1]:
+            self._note_silence_gap("silence_board_probe_failed", slot["slotId"])
+            return None
+        return value[0]
+
+    # -- budget_guard (peer-long-horizon §4.4, M4b) ----------------------------------------
+
+    def _usage_aggregate(self):
+        """Known-token sum over captured generation bundles; unknown stays out, never 0.
+
+        A generation's `usage.json` contributes its `tokens` only when coverage is `exact`
+        or `partial` AND the counter is a validated non-negative integer — the M4a
+        `accumulate` rule. `unknown` coverage, a missing/invalid counter, an unreadable
+        file and a non-object row all land in `gaps`: a measured zero (`exact`,
+        `tokens: 0`) stays a measured row and is never confused with an unmeasured one.
+        The headline coverage mirrors `_integrator_usage_snapshot`: `exact` only when
+        every captured row is exact, `partial` when anything measured sits beside a gap,
+        `unknown` when nothing was measured at all.
+        """
+        tokens = 0
+        captured = 0
+        exact = 0
+        partial = 0
+        gaps = []
+        for path in sorted(self.state_dir.glob("generations/*/*/gen-*/usage.json")):
+            label = "/".join(path.parts[-4:-1])
+            captured += 1
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                gaps.append(label)
+                continue
+            if not isinstance(record, dict):
+                gaps.append(label)
+                continue
+            coverage = usage_module.coverage_or_unknown(record.get("coverage"))
+            value = record.get("tokens")
+            valid = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            if coverage == "unknown" or not valid:
+                gaps.append(label)
+                continue
+            tokens += value
+            if coverage == "exact":
+                exact += 1
+            else:
+                partial += 1
+        if captured == 0 or (exact == 0 and partial == 0):
+            coverage = "unknown"
+        elif partial == 0 and captured == exact:
+            coverage = "exact"
+        else:
+            coverage = "partial"
+        # `tokens` is null — never 0 — when no generation was measured: an unmeasured
+        # total is unknown, and 0 would read as a real zero-spend measurement.
+        return {"tokens": tokens if exact + partial else None,
+                "captured": captured, "gaps": gaps, "coverage": coverage}
+
+    def _budget_fired(self, journal):
+        """Thresholds already journaled and whether the stop marker was already requested."""
+        fired = set()
+        stopped = False
+        for record in journal.records():
+            event = record.get("event")
+            if event == "budget_guard_warning":
+                fired.add((record.get("details") or {}).get("threshold"))
+            elif event == "budget_guard_stop":
+                stopped = True
+        return fired, stopped
+
+    def _budget_stop(self, journal, used, max_tokens, coverage):
+        """Write `stop.v1.json` at the cap; True only when the stop is proven.
+
+        A marker that already stands — ours from before a restart, or an operator's or
+        deadline's — is never overwritten and latches `budget_guard_stop` with
+        `competingMarker`. A failed write latches nothing: the gap is recorded once and
+        the next pass retries, so a transient I/O error cannot permanently disarm the
+        cutoff while the journal claims the stop happened.
+        """
+        if self._stop_marker() is not None:
+            journal.append(state="running", event="budget_guard_stop",
+                           details={"usedTokens": used, "maxTokens": max_tokens,
+                                    "coverage": coverage, "stopMarkerWritten": False,
+                                    "competingMarker": True})
+            return True
+        marker = self.state_dir / "stop.v1.json"
+        try:
+            publish_new(marker, {"schemaVersion": 1, "reason": "budget_exhausted",
+                                 "source": "budget_guard", "usedTokens": used,
+                                 "maxTokens": max_tokens, "coverage": coverage,
+                                 "observedAt": self._clock().isoformat()})
+        except OSError as error:
+            if not self._budget_stop_gap_reported:
+                self._budget_stop_gap_reported = True
+                detail = str(error)[:200]
+                self.gaps.append({"code": "budget_stop_write_failed",
+                                  "detail": detail})
+                journal.append(state="running", event="budget_stop_write_failed",
+                               details={"detail": detail})
+            return False
+        journal.append(state="running", event="budget_guard_stop",
+                       details={"usedTokens": used, "maxTokens": max_tokens,
+                                "coverage": coverage, "stopMarkerWritten": True})
+        return True
+
+    def _service_budget_guard(self, journal):
+        """70/90 warnings into the cold-start snapshot; 100% writes `stop.v1.json`.
+
+        Returns True whenever the cap is exhausted — the caller uses that to skip a respawn
+        offer for a generation the budget already ended, on this pass and every later one.
+        An operator's or deadline's existing marker is never overwritten, and a trial with
+        no `budget.maxTokens` (every schemaVersion-1 plan) returns immediately. The stop
+        latches (`budget_guard_stop`) only once a marker is proven on disk; until then the
+        write is retried each pass and the failure stays a named gap. When no generation
+        was measured `usedTokens` is null and no threshold or stop can fire — unknown is
+        not zero and not exhaustion.
+        """
+        budget = self.plan.get("budget") or {}
+        max_tokens = budget.get("maxTokens")
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) \
+                or max_tokens <= 0:
+            return False
+        aggregate = self._usage_aggregate()
+        used = aggregate["tokens"]  # None when no generation was measured
+        captured = aggregate["captured"]
+        gaps = aggregate["gaps"]
+        coverage = aggregate["coverage"]
+        fired, stopped = self._budget_fired(journal)
+        # An unmeasured total can fire no threshold and no stop: unknown is not 100%.
+        exhausted = used is not None and used >= max_tokens
+        if exhausted and not stopped:
+            stopped = self._budget_stop(journal, used, max_tokens, coverage)
+        warnings = ([] if used is None else
+                    sorted(t for t in BUDGET_WARN_THRESHOLDS
+                           if used * 100 >= t * max_tokens and t not in fired))
+        all_warnings = sorted(fired | set(warnings))
+        status = {"schemaVersion": 1, "kind": "peer_budget_status",
+                  "maxTokens": max_tokens, "usedTokens": used, "coverage": coverage,
+                  "generationsCaptured": captured, "generationsUnknown": len(gaps),
+                  "unknownGenerations": gaps[:16],
+                  "warnings": [{"threshold": t, "usedTokens": used,
+                                "maxTokens": max_tokens} for t in all_warnings],
+                  "stopped": stopped,
+                  "observedAt": self._clock().isoformat()}
+        key = canonical(status)
+        if key != self._budget_status_key:
+            self._budget_status_key = key
+            replace_json(self.state_dir / BUDGET_STATUS_FILE, status)
+        for threshold in warnings:
+            journal.append(state="running", event="budget_guard_warning",
+                           details={"threshold": threshold, "usedTokens": used,
+                                    "maxTokens": max_tokens, "coverage": coverage})
+        if gaps and not self._budget_gap_reported:
+            self._budget_gap_reported = True
+            self.gaps.append({"code": "budget_usage_unknown",
+                              "generationsUnknown": len(gaps)})
+            journal.append(state="running", event="budget_usage_unknown",
+                           details={"generationsUnknown": len(gaps),
+                                    "generationsCaptured": captured})
+        return exhausted
 
     def _record_evaluator_cutoff(self, journal, reason, *, members=None):
         """Fence the store at the same cutoff the controllers were given.
@@ -744,8 +1102,10 @@ class Scheduler:
                     self._integrator_run_ids.add(run_id)
                 if self._rolling():
                     self._service_generations(journal, slot, observation)
+                    self._service_silence_guard(journal, slot, observation)
                 if observation.get("phase") in TERMINAL_PHASES:
                     teardown_module.teardown_slot(self, journal, slot, observation)
+            self._service_budget_guard(journal)
             self._service_integrator(journal)
             started = self._started_slots(journal)
             torn = self._torn_down(journal)

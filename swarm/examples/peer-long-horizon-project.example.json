@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 2,
+  "trialId": "peer-long-horizon-example",
+  "task": {
+    "prompt": "Converge the widgets service on the frozen interface contract: keep origin/main green, claim one scope at a time on the Board, deliver each verified slice as a patch_summary branch, and retire each generation when the slice lands. Tester slots write boundary and regression tests against the latest main and report reproductions as fail posts.",
+    "promptSha256": "09f57529a04c1c1ea2602e7a00aa558449888733c381b7726fbb85a8659f9221"
+  },
+  "runtime": {
+    "cli": "orca",
+    "agent": "claude-code",
+    "model": "claude-opus-4-5"
+  },
+  "baseline": {
+    "repo": "/srv/synthetic/widgets.git",
+    "baseSha": "1111111111111111111111111111111111111111",
+    "scaffoldSha": "2222222222222222222222222222222222222222"
+  },
+  "members": [
+    {
+      "memberId": "builder-1",
+      "group": "team-a",
+      "order": 0,
+      "role": "builder",
+      "grantRef": {
+        "path": "/srv/synthetic/grants/team-a.json",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "memberId": "builder-2",
+      "group": "team-a",
+      "order": 1,
+      "role": "builder",
+      "grantRef": {
+        "path": "/srv/synthetic/grants/team-a.json",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "memberId": "builder-3",
+      "group": "team-a",
+      "order": 2,
+      "role": "builder",
+      "grantRef": {
+        "path": "/srv/synthetic/grants/team-a.json",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "memberId": "tester-1",
+      "group": "team-a",
+      "order": 3,
+      "role": "tester",
+      "grantRef": {
+        "path": "/srv/synthetic/grants/team-a.json",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  ],
+  "limits": {
+    "maxWorkers": 4,
+    "controllerLimit": 1,
+    "launchSkewMs": 30000,
+    "startupTimeoutMs": 600000,
+    "perWorkerDurationMs": 3600000,
+    "trialDeadlineAt": "2999-12-31T00:00:00+00:00",
+    "stopGraceMs": 300000,
+    "evaluatorDrainMs": 120000
+  },
+  "budget": {
+    "maxSubmissions": 256,
+    "maxTokens": 8000000
+  },
+  "board": {
+    "enabled": true
+  },
+  "lifecycle": {
+    "mode": "rolling_generation",
+    "perGenerationDurationMs": 2700000,
+    "maxGenerationsPerSlot": 20,
+    "retireGraceMs": 120000,
+    "respawnCooldownMs": 5000,
+    "silenceTimeoutMs": 1200000,
+    "coldStartContextMaxBytes": 16384
+  },
+  "integration": {
+    "enabled": true,
+    "remoteUrl": "https://git.example.invalid/acme/widgets.git",
+    "mainBranch": "main",
+    "branchPrefix": "peer/",
+    "verifyCommand": [
+      "python3",
+      "-m",
+      "pytest",
+      "-q"
+    ],
+    "verifyTimeoutMs": 300000,
+    "verifyLimits": {
+      "cpuSeconds": 240,
+      "memoryBytes": 4294967296
+    },
+    "mergeStrategy": "rebase_ff_only",
+    "maxQueueDepth": 64
+  },
+  "evaluator": {
+    "adapter": "mls-bench",
+    "version": 1,
+    "configSha256": "43d67a2c06aca707adf569274d2eff77666b0cedc044d8de49db2c71b744f363"
+  },
+  "selection": {
+    "direction": "maximize",
+    "tieBreak": [
+      "earliestAccepted",
+      "candidateSha256"
+    ]
+  }
+}

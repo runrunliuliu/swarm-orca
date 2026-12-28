@@ -193,6 +193,11 @@ class RollingFarm:
             {"intent": "generation_freeze", "memberId": member_id,
              "generation": generation, "reason": reason, "schemaVersion": 1})
 
+    def request_rotate(self, slot, *, member_id, generation, reason):
+        return self._intents(slot).append(
+            {"intent": "generation_rotate", "memberId": member_id,
+             "generation": generation, "reason": reason, "schemaVersion": 1})
+
     def reclaim(self, slot, *, terminal=None):
         self.reclaims.append((slot, terminal))
         return {"terminal": terminal, "ptyKilled": True,
