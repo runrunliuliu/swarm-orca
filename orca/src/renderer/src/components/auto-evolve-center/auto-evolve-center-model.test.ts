@@ -543,6 +543,19 @@ describe('reportKpis', () => {
 })
 
 describe('partitionCenterItems', () => {
+  it('sorts notifications by latest activity, newest first', () => {
+    const streams = partitionCenterItems(
+      makeSnapshot({
+        items: [
+          makeItem({ id: 'old', kind: 'notification', activityAt: NOW - 10_000 }),
+          makeItem({ id: 'new', kind: 'notification', startedAt: NOW }),
+          makeItem({ id: 'mid', kind: 'notification', activityAt: NOW - 5_000 })
+        ]
+      })
+    )
+    expect(streams.notifications.map((item) => item.id)).toEqual(['new', 'mid', 'old'])
+  })
+
   it('keeps a task-flow merged delivery out of the delivery queue', () => {
     const streams = partitionCenterItems(
       makeSnapshot({

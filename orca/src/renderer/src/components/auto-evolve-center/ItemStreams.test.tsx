@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AutoEvolveItem } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
-import { NotificationStream, ReviewStream } from './ItemStreams'
+import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
 
 function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCenterModel {
   return {
@@ -111,9 +111,95 @@ describe('ReviewStream', () => {
     expect(screen.getByRole('button', { name: 'Send back' })).toBeDisabled()
   })
 
+  it('routes a pending_review task flow through task actions, not attempt review', () => {
+    const model = makeModel()
+    render(
+      <ReviewStream
+        model={model}
+        items={[
+          makeReviewItem({
+            id: 'flow-review',
+            kind: 'review',
+            state: 'Failed',
+            reason: 'verification_failed',
+            head: 'flowhead123',
+            taskFlow: {
+              state: 'pending_review',
+              headSha: 'flowhead123',
+              targetBranch: 'main'
+            }
+          })
+        ]}
+      />
+    )
+    expect(screen.getByText('Pending review')).toBeInTheDocument()
+    expect(screen.queryByText('verification_failed')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Accept task' }))
+    expect(model.taskReview).toHaveBeenCalledWith('flow-review', 'accepted', 'main')
+    expect(model.review).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+    expect(model.taskReview).toHaveBeenCalledWith('flow-review', 'rejected', 'main')
+    expect(model.review).not.toHaveBeenCalled()
+  })
+
+  it('withholds task review until the flow records a target branch', () => {
+    render(
+      <ReviewStream
+        model={makeModel()}
+        items={[
+          makeReviewItem({
+            id: 'flow-review-missing',
+            kind: 'review',
+            state: 'Failed',
+            head: 'flowhead123',
+            taskFlow: { state: 'pending_review', headSha: 'flowhead123' }
+          })
+        ]}
+      />
+    )
+    expect(screen.queryByRole('button', { name: 'Accept task' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sync delivery' })).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/Target branch or head not recorded yet/)
+    ).toBeInTheDocument()
+  })
+
   it('shows the empty state with no items', () => {
     render(<ReviewStream model={makeModel()} items={[]} />)
     expect(screen.getByText('No deliveries awaiting review.')).toBeInTheDocument()
+  })
+})
+
+describe('DeliveryStream', () => {
+  it('offers sync delivery for a pending_merge task flow', () => {
+    const model = makeModel()
+    render(
+      <DeliveryStream
+        model={model}
+        items={[
+          makeReviewItem({
+            id: 'flow-merge',
+            kind: 'delivery',
+            state: 'Failed',
+            head: 'flowhead123',
+            taskFlow: {
+              state: 'pending_merge',
+              headSha: 'flowhead123',
+              targetBranch: 'main'
+            },
+            delivery: {
+              taskKey: 'task-1',
+              attemptId: 'attempt-1',
+              worktreeId: '',
+              reviewedHead: 'flowhead123'
+            }
+          })
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Sync delivery' }))
+    expect(model.taskSyncDelivery).toHaveBeenCalledWith('flow-merge', 'main')
   })
 })
 
@@ -287,45 +373,4 @@ describe('NotificationStream', () => {
     expect(model.taskSyncDelivery).toHaveBeenCalledWith('flow-1', 'main')
   })
 
-  it('offers accept/send back for a pending_review task-flow item, passing the branch', () => {
-    const model = makeModel()
-    render(
-      <NotificationStream
-        model={model}
-        items={[
-          makeReviewItem({
-            id: 'flow-2',
-            kind: 'notification',
-            state: 'Failed',
-            taskFlow: { state: 'pending_review', headSha: 'abc123', targetBranch: 'main' }
-          })
-        ]}
-      />
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Accept task' }))
-    expect(model.taskReview).toHaveBeenCalledWith('flow-2', 'accepted', 'main')
-    fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
-    expect(model.taskReview).toHaveBeenCalledWith('flow-2', 'rejected', 'main')
-  })
-
-  it('hides review/sync and explains the missing branch instead of guessing', () => {
-    render(
-      <NotificationStream
-        model={makeModel()}
-        items={[
-          makeReviewItem({
-            id: 'flow-3',
-            kind: 'notification',
-            state: 'Failed',
-            taskFlow: { state: 'pending_review', headSha: 'abc123' }
-          })
-        ]}
-      />
-    )
-    expect(screen.queryByRole('button', { name: 'Accept task' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Sync delivery' })).not.toBeInTheDocument()
-    expect(
-      screen.getByText(/Target branch or head not recorded yet/)
-    ).toBeInTheDocument()
-  })
 })

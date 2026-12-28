@@ -940,7 +940,30 @@ def _item(root, entry, status, revision, at, *, policy=None, retry=None):
         item['retry']['reason'] = reason
     if not ledger_aligned:
         return item
-    if entry['state'] == 'ReadyForReview':
+    flow_state = flow.get('state') if isinstance(flow, dict) else None
+    if flow_state == 'pending_review':
+        # A recovered task awaiting task-level review is a Reviews item even
+        # though its source attempt remains Failed (#643).
+        item['kind'] = 'review'
+        item['head'] = flow.get('headSha') or head
+        hint = (entry.get('deliveryHint')
+                if isinstance(entry.get('deliveryHint'), dict)
+                else ops.summary_delivery_hint(change))
+        item['restartScope'] = hint['restartScope']
+        item['deliveryHint'] = hint
+    elif flow_state == 'pending_merge':
+        # Accepted task-level review waits for the same Deliver entry as an
+        # Accepted attempt; the flow head is the reviewed head, not the stale
+        # Failed attempt's change head.
+        item['kind'] = 'delivery'
+        item['head'] = flow.get('headSha') or head
+        delivery = _delivery(entry, attempt, item['head'])
+        if flow.get('sourceAttemptId'):
+            delivery['attemptId'] = flow['sourceAttemptId']
+        if flow.get('headSha'):
+            delivery['reviewedHead'] = flow['headSha']
+        item['delivery'] = delivery
+    elif entry['state'] == 'ReadyForReview':
         if head and change.get('risk') == 'low':
             try:
                 ready = evidence.status(
@@ -1583,7 +1606,8 @@ def _apply(roots, request, history, now, *, runtime_id=None,
     items = {item['id']: item for item in view['items']}
     if action == 'review':
         item = items.get(request['id'])
-        require(item and item['kind'] == 'review', 'stale_review')
+        require(item and item['kind'] == 'review'
+                and item['state'] == 'ReadyForReview', 'stale_review')
         root, attempt, _ = targets[item['id']]
         policy = _policy_for_root(
             root, launch_file_path=launch_file_path,

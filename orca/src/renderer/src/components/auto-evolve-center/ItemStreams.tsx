@@ -112,6 +112,13 @@ export function ReviewStream({
       </p>
       {items.map((item) => {
         const busy = pending.has(`review:${item.id}`)
+        const taskFlowReview = item.taskFlow?.state === 'pending_review'
+        const flowReason = item.taskFlow?.reason
+          ? taskFlowReasonLabel(item.taskFlow.reason)
+          : null
+        const detail = taskFlowReview
+          ? [itemStatusLabel(item), flowReason].filter(Boolean).join(' · ')
+          : item.verificationCommand || item.reason
         // Review is bound to a verified head, not permission to resume execution.
         const ready = Boolean(item.head)
         return (
@@ -122,36 +129,40 @@ export function ReviewStream({
           >
             <ItemTitle item={item} />
             <div className="flex flex-wrap items-center gap-2">
-              <code className="break-all text-xs text-muted-foreground">
-                {item.verificationCommand || item.reason}
-              </code>
+              <code className="break-all text-xs text-muted-foreground">{detail}</code>
             </div>
             <DeliveryHint item={item} />
             <div className="flex items-center gap-2 border-t border-border/50 pt-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy || !ready}
-                onClick={() => void review(item.id, 'accepted')}
-              >
-                {translate('auto.components.auto-evolve-center.review.accept', 'Accept')}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => void review(item.id, 'rejected')}
-              >
-                {translate('auto.components.auto-evolve-center.review.reject', 'Send back')}
-              </Button>
-              {!ready ? (
-                <span className="text-[11px] text-muted-foreground">
-                  {translate(
-                    'auto.components.auto-evolve-center.review.notReady',
-                    'Recheck pending — verdicts stay available once facts are fresh.'
-                  )}
-                </span>
-              ) : null}
+              {taskFlowReview ? (
+                <TaskFlowActions model={model} item={item} />
+              ) : (
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy || !ready}
+                    onClick={() => void review(item.id, 'accepted')}
+                  >
+                    {translate('auto.components.auto-evolve-center.review.accept', 'Accept')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void review(item.id, 'rejected')}
+                  >
+                    {translate('auto.components.auto-evolve-center.review.reject', 'Send back')}
+                  </Button>
+                  {!ready ? (
+                    <span className="text-[11px] text-muted-foreground">
+                      {translate(
+                        'auto.components.auto-evolve-center.review.notReady',
+                        'Recheck pending — verdicts stay available once facts are fresh.'
+                      )}
+                    </span>
+                  ) : null}
+                </>
+              )}
             </div>
           </article>
         )
@@ -163,7 +174,13 @@ export function ReviewStream({
 /** Accepted-pending-delivery column (issue #332): items whose review passed
  *  and now wait for the operator's Deliver entry. They are never counted in
  *  the pending-review pill — acceptance already happened. */
-export function DeliveryStream({ items }: { items: AutoEvolveItem[] }): React.JSX.Element | null {
+export function DeliveryStream({
+  model,
+  items
+}: {
+  model: AutoEvolveCenterModel
+  items: AutoEvolveItem[]
+}): React.JSX.Element | null {
   if (items.length === 0) {
     return null
   }
@@ -187,6 +204,7 @@ export function DeliveryStream({ items }: { items: AutoEvolveItem[] }): React.JS
             <ItemChecks item={item} />
             <span className="min-w-0 flex-1" />
             <AutoEvolveDeliverEntry item={item} />
+            <TaskFlowActions model={model} item={item} />
           </div>
         </article>
       ))}

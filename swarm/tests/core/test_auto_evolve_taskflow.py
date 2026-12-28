@@ -573,15 +573,30 @@ class CenterFlowTests(TaskflowCase):
         self.assertEqual(item['taskFlow']['state'], 'pending_review')
         self.assertEqual(item['taskFlow']['headSha'], head)
         self.assertEqual(item['taskFlow']['targetBranch'], 'main')
+        # #643: the recovered task now routes to Reviews with the flow head,
+        # while the source attempt stays Failed.
+        self.assertEqual(item['kind'], 'review')
+        self.assertEqual(item['head'], head)
+        self.assertNotIn('delivery', item)
+        with self.assertRaises(ops.OpsError) as caught:
+            self.act('review', item, verdict='accepted')
+        self.assertEqual(caught.exception.code, 'stale_review')
 
         self.act('task-review', item, verdict='accepted')
         item = self.item_for(ref)
         self.assertEqual(item['taskFlow']['state'], 'pending_merge')
+        # #643: accepted task review routes to Delivery with the flow's
+        # reviewed head, not the stale Failed attempt's change head.
+        self.assertEqual(item['kind'], 'delivery')
+        self.assertEqual(item['head'], head)
+        self.assertEqual(item['delivery']['reviewedHead'], head)
+        self.assertEqual(item['delivery']['attemptId'], 'attempt-1')
 
         self.act('task-sync-delivery', item)
         item = self.item_for(ref)
         self.assertEqual(item['taskFlow']['state'], 'merged')
         self.assertEqual(item['taskFlow']['commit'], head)
+        self.assertEqual(item['kind'], 'notification')
         # The attempt itself stays Failed; recovery never rewrites it.
         self.assertEqual(self.attempt(ref)['state'], 'Failed')
 
