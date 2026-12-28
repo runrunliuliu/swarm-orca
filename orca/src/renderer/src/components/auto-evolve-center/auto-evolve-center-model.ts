@@ -86,7 +86,11 @@ export function partitionCenterItems(snapshot: AutoEvolveCenterSnapshot): Center
     deliveries: snapshot.items.filter(
       (item) => item.kind === 'delivery' && !itemTaskFlowMerged(item)
     ),
-    notifications: snapshot.items.filter((item) => item.kind === 'notification')
+    notifications: snapshot.items
+      .filter((item) => item.kind === 'notification')
+      .sort(
+        (a, b) => (b.activityAt ?? b.startedAt ?? 0) - (a.activityAt ?? a.startedAt ?? 0)
+      )
   }
 }
 

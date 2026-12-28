@@ -234,7 +234,7 @@ function CenterBody({
           ) : view === 'reviews' ? (
             <div className="flex flex-col gap-4">
               <ReviewStream model={model} items={streams.reviews} />
-              <DeliveryStream items={streams.deliveries} />
+              <DeliveryStream model={model} items={streams.deliveries} />
             </div>
           ) : view === 'activity' ? (
             <TickActivityView
