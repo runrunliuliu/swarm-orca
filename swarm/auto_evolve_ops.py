@@ -550,12 +550,20 @@ def _review_evidence(attempt, verdict, reviewed_head, hint=None, policy=None):
     change = attempt['evidence']['change']
     summary = (change or {}).get('summary') or {}
     change_sha = summary.get('headSha')
-    latest = _latest_verification_summary(attempt, change_sha) \
-        if change_sha else None
+    entries = [entry for entry in ((attempt.get('evidence') or {})
+                                   .get('verification') or [])
+               if ((entry.get('summary') or {}).get('headSha') == change_sha)] \
+        if change_sha else []
+    positions = lifecycle.latest_verification_positions(
+        [entry.get('summary') or {} for entry in entries])
+    effective = [entries[position].get('summary') or {} for position in positions]
+    verification_passed = bool(effective) and all(
+        lifecycle.verification_satisfied(
+            bool(summary.get('docsOnly')), run, policy=policy)
+        for run in effective)
     evidence_doc = {'verdict': verdict, 'reviewedHeadSha': reviewed_head,
                     'changeSha': change_sha,
-                    'verificationPassed': lifecycle.verification_satisfied(
-                        bool(summary.get('docsOnly')), latest, policy=policy)}
+                    'verificationPassed': verification_passed}
     if hint is not None:
         evidence_doc['restartScope'] = hint['restartScope']
         evidence_doc['deliveryHint'] = hint
