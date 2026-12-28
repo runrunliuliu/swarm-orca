@@ -27,7 +27,9 @@ If a question can only be settled by executing something that writes, do not run
 ## 2. What you review at each checkpoint
 
 - **Plan Gate**: is the plan minimal and correct for the stated task? Files touched match the
-  stated scope? Test plan actually exercises the change? Anything the Worker plans that is out
+  stated scope? Test plan actually exercises the change? Is it layered — milestone limited to
+  the module's own fast tests, pre-delivery a single `run_blast.sh --range` on the final
+  commit — and does it name where each archived log lands? Anything the Worker plans that is out
   of scope or unauthorized (new dependencies, drive-by refactors, config edits)?
 - **Milestone**: does the diff match the approved plan? Are the Worker's claims (tests pass,
   invariant holds) supported by the evidence pointer, or only asserted? Spot-check the riskiest
@@ -43,7 +45,10 @@ If a question can only be settled by executing something that writes, do not run
   artifact (cache, lockfile, build output) the Worker did not claim is a red flag. Because
   porcelain omits gitignored paths (`__pycache__`, caches, build output), it cannot prove no
   ignored artifact was written; if you suspect one, ask the Worker to run
-  `git status --porcelain --ignored` and report it. Your `go` clears the review gate only.
+  `git status --porcelain --ignored` and report it. Check the test evidence itself: each
+  archived log is a real file mirrored at run time (`--log`/`tee`) with a SHA256 read-back,
+  the blast range covers the final HEAD, and no test was re-run on an unchanged commit only
+  to produce a log. Your `go` clears the review gate only.
 
 ## 3. Reply format
 

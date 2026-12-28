@@ -5,7 +5,8 @@
 # private RSI checkout (RSI_CHECKER_TEST_ROOT). Both change what "offline PASS" means,
 # so this runner clears them instead of inheriting them. It reads no other config.
 #
-# Usage: tests/run_offline.sh [--fast | --list] [--jobs N] [--modules a.b c.d] [extra unittest options]
+# Usage: tests/run_offline.sh [--fast | --list] [--jobs N] [--modules a.b c.d] [--log <path>]
+#           [extra unittest options]
 #
 #   (default)  every discovered module. Optional: a change is verified by the modules its
 #           blast radius names, and only a run that actually executed every module may be
@@ -22,6 +23,11 @@
 #   --jobs N  run the selected modules N at a time, one process each (see below). The
 #           default is 4, measured on both a local ext4 tree and the NAS workspace mount;
 #           `--jobs 1` is the reproducible single-process form; `--list` ignores it.
+#   --log <path>  mirror the run's combined stdout+stderr to <path> while still streaming
+#           it to the terminal, so archive evidence exists without a re-run. `--list`
+#           honours it too. A log that cannot be written fails the run: missing evidence
+#           must not pass silently. Like the other runner flags it belongs before any
+#           unittest option.
 #
 # Tests live under `tests/<area>/test_*.py` (bootstrap, coordinator, operators, trae,
 # worker, core). A module's name is its dotted path relative to `tests/`, which is also
@@ -86,6 +92,7 @@ list_only=0
 # because it selects tests, not modules.
 jobs=4
 jobs_given=0
+log_path=
 while [ $# -gt 0 ]; do
     case $1 in
         --full)
@@ -99,6 +106,10 @@ while [ $# -gt 0 ]; do
             [ $# -ge 2 ] || { echo "run_offline.sh: --jobs needs a positive integer" >&2; exit 2; }
             jobs=$2
             jobs_given=1
+            shift 2 ;;
+        --log)
+            [ $# -ge 2 ] || { echo "run_offline.sh: --log needs a path" >&2; exit 2; }
+            log_path=$2
             shift 2 ;;
         --modules)
             shift
@@ -236,8 +247,34 @@ if [ -n "${explicit_modules:-}" ]; then
     fi
 fi
 
+# --log mirrors a run's combined output to a file while still streaming it to the terminal.
+# The command's own exit status travels through a file because a POSIX pipeline reports only
+# its last command's status (tee's), and `set -e` would kill the group before the status
+# could be recorded; the `&&`/`||` pair keeps a failing command from tripping `set -e` inside
+# the group. A tee failure is returned instead of the command's status: evidence that cannot
+# be written must fail the run, not pass silently.
+run_logged() {
+    _rl_log=$1
+    shift
+    _rl_status=$(mktemp "${TMPDIR:-/tmp}/run_offline-log.XXXXXX") || return 1
+    { "$@" 2>&1 && _rl_s=0 || _rl_s=$?; printf '%s\n' "$_rl_s" >"$_rl_status"; } \
+        | tee "$_rl_log" || _rl_tee=$?
+    _rl_tee=${_rl_tee:-0}
+    _rl_cmd=$(cat "$_rl_status" 2>/dev/null || printf '1')
+    rm -f "$_rl_status"
+    if [ "$_rl_tee" -ne 0 ]; then
+        echo "run_offline.sh: --log could not be written: $_rl_log" >&2
+        return "$_rl_tee"
+    fi
+    return "${_rl_cmd:-1}"
+}
+
 if [ "$list_only" = 1 ]; then
-    selected
+    if [ -n "$log_path" ]; then
+        selected | tee "$log_path"
+    else
+        selected
+    fi
     exit 0
 fi
 
@@ -254,6 +291,15 @@ if [ -n "${explicit_modules:-}" ] || [ "$jobs" -gt 1 ]; then
     # drift from what `--list` prints. tests/run_modules.py only executes and aggregates.
     # The two variables below let the helper report a targeted run as targeted; without them the
     # runner's own summary would have to duplicate the selection and could drift.
+    if [ -n "$log_path" ]; then
+        run_logged "$log_path" env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
+            RUN_OFFLINE_SELECTION="${explicit_modules:+explicit}" \
+            RUN_OFFLINE_TOTAL="$(modules | wc -l | tr -d ' ')" \
+            PYTHONPATH=.:tests python3 -B tests/run_modules.py --jobs "$jobs" -- "$@" <<EOF
+$(selected)
+EOF
+        exit $?
+    fi
     exec env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
         RUN_OFFLINE_SELECTION="${explicit_modules:+explicit}" \
         RUN_OFFLINE_TOTAL="$(modules | wc -l | tr -d ' ')" \
@@ -262,8 +308,18 @@ $(selected)
 EOF
 fi
 if [ "$mode" = fast ]; then
+    if [ -n "$log_path" ]; then
+        run_logged "$log_path" env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
+            PYTHONPATH=.:tests python3 -B -m unittest $(modules) "$@"
+        exit $?
+    fi
     exec env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
         PYTHONPATH=.:tests python3 -B -m unittest $(modules) "$@"
+fi
+if [ -n "$log_path" ]; then
+    run_logged "$log_path" env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
+        PYTHONPATH=.:tests python3 -B -m unittest discover -s tests "$@"
+    exit $?
 fi
 exec env -u SWARM_WORKER_PROFILES -u RSI_CHECKER_TEST_ROOT \
     PYTHONPATH=.:tests python3 -B -m unittest discover -s tests "$@"
