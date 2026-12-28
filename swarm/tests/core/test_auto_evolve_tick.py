@@ -3321,6 +3321,9 @@ class MentoredTickTests(TickTests):
                              scope=scope, launch_mode=launch_mode)
 
     def transport(self, metadata, runtime, method, params, timeout):
+        if method == 'worktree.show' and getattr(self, 'worktree_show_response', None) is not None:
+            self.calls.append(method)
+            return self.worktree_show_response
         if method == 'orchestration.runCreate':
             self.calls.append(method)
             self.pair_calls.append(('runCreate', params))
@@ -3810,7 +3813,7 @@ class MentoredTickTests(TickTests):
         self.status = 'idle'
         return result['attemptId'], wt, head
 
-    def test_ready_for_review_preserves_live_mentor_until_terminal_state(self):
+    def test_ready_for_review_preserves_live_mentor_until_delivery_or_terminal_state(self):
         aid, _, head = self.mentored_settle()
         self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2,
                                                   summary='ship it'))
@@ -3823,10 +3826,17 @@ class MentoredTickTests(TickTests):
         self.run_tick('--execute')
         self.assertFalse(self.pair_calls)
         self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
-        # Transitioning to a terminal state recycles the Mentor cleanly.
+        # Accepting the review still keeps the Mentor live until delivery is proven (#628).
         tick.ops.record_review(self.state, aid, verdict='accepted',
                                reviewer='reviewer', reviewed_head=head, at=self.at)
         self.assertEqual(self.entry()['schedulerState'], 'Accepted')
+        self.run_tick('--execute')
+        self.assertFalse(self.pair_calls)
+        self.assertNotIn('mentorRecycle', self.store.attempt(aid)['worktree'])
+        # Once delivery is proven in the ledger, the Mentor recycles cleanly.
+        ref = {'taskKey': self.entry()['taskKey'], 'attemptId': aid}
+        evidence.record_merge(self.state, ref, {'merged': True, 'commit': head},
+                              at=self.at)
         self.run_tick('--execute')
         self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
         self.assertEqual(self.pair_calls[-2][1], {'terminal': self.MENTOR})
@@ -3845,9 +3855,9 @@ class MentoredTickTests(TickTests):
         self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
         self.run_tick('--execute')
         self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
-        tick.ops.record_review(self.state, aid, verdict='accepted',
+        tick.ops.record_review(self.state, aid, verdict='rejected',
                                reviewer='reviewer', reviewed_head=head, at=self.at)
-        self.assertEqual(self.entry()['schedulerState'], 'Accepted')
+        self.assertEqual(self.entry()['schedulerState'], 'Rejected')
         self.close_ok = False
         self.pair_calls.clear()
         self.run_tick('--execute')
@@ -4181,7 +4191,7 @@ class MentoredTickTests(TickTests):
         self.assertTrue(recycle['closed'])
         self.assertTrue(recycle['unbound'])
 
-    def test_mentor_recycle_after_accepted_review(self):
+    def test_mentor_recycle_after_accepted_review_waits_for_delivery_proof(self):
         aid, _, head = self.mentored_settle()
         self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
         self.pair_calls.clear()
@@ -4192,6 +4202,55 @@ class MentoredTickTests(TickTests):
         tick.ops.record_review(self.state, aid, verdict='accepted',
                                reviewer='reviewer', reviewed_head=head, at=self.at)
         self.assertEqual(self.entry()['schedulerState'], 'Accepted')
+        # Unproven delivery + active worktree: keep the Mentor TUI live (#628).
+        self.run_tick('--execute')
+        self.assertFalse(self.pair_calls)
+        self.assertNotIn('mentorRecycle', self.store.attempt(aid)['worktree'])
+        # Once taskflow records a proven delivery, recycle runs cleanly.
+        tick.ledger.record_task_record(
+            self.state, self.entry()['taskKey'],
+            {'recordType': 'delivery', 'sourceAttemptId': aid,
+             'merged': True, 'commit': head, 'headSha': head,
+             'targetBranch': 'main', 'actor': 'operator'},
+            at=self.at)
+        self.run_tick('--execute')
+        self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+
+    def test_mentor_recycle_after_accepted_worktree_archived(self):
+        aid, _, head = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
+        self.run_tick('--execute')
+        tick.ops.record_review(self.state, aid, verdict='accepted',
+                               reviewer='reviewer', reviewed_head=head, at=self.at)
+        self.pair_calls.clear()
+        self.run_tick('--execute')
+        self.assertFalse(self.pair_calls)
+        self.tree['isArchived'] = True
+        self.run_tick('--execute')
+        self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
+        recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue(recycle['unbound'])
+
+    def test_mentor_recycle_after_accepted_worktree_gone_and_transient_fails_closed(self):
+        aid, _, head = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
+        self.run_tick('--execute')
+        tick.ops.record_review(self.state, aid, verdict='accepted',
+                               reviewer='reviewer', reviewed_head=head, at=self.at)
+        self.pair_calls.clear()
+        # Transient worktree.show failure must fail closed and keep Mentor live.
+        self.worktree_show_response = {
+            'ok': False, 'error': {'code': 'runtime_timeout'}}
+        self.run_tick('--execute')
+        self.assertFalse(self.pair_calls)
+        self.assertNotIn('mentorRecycle', self.store.attempt(aid)['worktree'])
+        # Confirmed absence (selector_not_found) triggers backstop recycle.
+        self.worktree_show_response = {
+            'ok': False, 'error': {'code': 'selector_not_found'}}
         self.run_tick('--execute')
         self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
         recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
@@ -4384,6 +4443,10 @@ class MentoredTickTests(TickTests):
                                reviewer='reviewer', reviewed_head=head, at=self.at)
         self.run_tick('--execute')
         self.assertEqual(self.entry()['schedulerState'], 'Accepted')
+        # Delivery still unproven: runtime pair stays active (#628).
+        self.assertEqual([p for k, p in self.runtime_pair_calls if k == 'patch'], [])
+        self.tree['isArchived'] = True
+        self.run_tick('--execute')
         patches = [params for kind, params in self.runtime_pair_calls
                    if kind == 'patch']
         self.assertEqual(len(patches), 1)
@@ -4410,6 +4473,7 @@ class MentoredTickTests(TickTests):
         self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
         tick.ops.record_review(self.state, aid, verdict='accepted',
                                reviewer='reviewer', reviewed_head=head, at=self.at)
+        self.tree['isArchived'] = True
         self.run_tick('--execute')
         self.assertEqual(self.entry()['schedulerState'], 'Accepted')
         recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
@@ -4429,6 +4493,7 @@ class MentoredTickTests(TickTests):
         self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
         tick.ops.record_review(self.state, aid, verdict='accepted',
                                reviewer='reviewer', reviewed_head=head, at=self.at)
+        self.tree['isArchived'] = True
         self.run_tick('--execute')
         self.assertEqual(self.entry()['schedulerState'], 'Accepted')
         recycle = self.store.attempt(aid)['worktree']['mentorRecycle']
