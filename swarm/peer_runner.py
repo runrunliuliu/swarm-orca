@@ -48,6 +48,12 @@ USAGE_ENV = {
     "bindingSha256": "PEER_TRIAL_USAGE_BINDING_SHA256",
     "runtimeId": "PEER_TRIAL_RUNTIME_ID",
     "provider": "PEER_TRIAL_USAGE_PROVIDER",
+    # M4a: an operator-pinned session usage record for providers the preserve helper does not
+    # cover (Claude Code / Codex / a normalized bench record). Absent means `unknown`, never 0.
+    "usageRecord": "PEER_TRIAL_USAGE_RECORD",
+    "sessionId": "PEER_TRIAL_USAGE_SESSION_ID",
+    "usageSince": "PEER_TRIAL_USAGE_SINCE",
+    "usageUntil": "PEER_TRIAL_USAGE_UNTIL",
 }
 
 # The optional evaluator handle. Both names are needed; without them a trial that declares an
