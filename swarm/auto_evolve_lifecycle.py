@@ -1281,6 +1281,30 @@ def _fold(task_dir, events, attempt_id):
     return record
 
 
+def latest_verification_positions(records):
+    """Positions of the newest verification record per ``(headSha, cwd, command)``.
+
+    ``finishedAt`` decides recency and record order breaks ties, so appending an
+    older record cannot hide a newer result and a rerun of the same command
+    supersedes only its own earlier records.
+    """
+    best = {}
+    order = []
+    for index, record in enumerate(records):
+        run = record if isinstance(record, dict) else {}
+        key = (run.get('headSha'), run.get('cwd'), run.get('command'))
+        finished = run.get('finishedAt')
+        stamp = finished if _number(finished) else float('-inf')
+        candidate = (stamp, index)
+        current = best.get(key)
+        if current is None:
+            order.append(key)
+            best[key] = (candidate, index)
+        elif candidate >= current[0]:
+            best[key] = (candidate, index)
+    return [best[key][1] for key in order]
+
+
 def verification_satisfied(docs_only, run, policy=None):
     """A passed run, or a docs-only change's not-applicable/empty-selection run."""
     if not isinstance(run, dict):
@@ -1308,8 +1332,12 @@ def _completion(record, policy=None):
     if change_sha is None:
         verification = 'missing'
     elif for_change:
-        verification = ('passed' if verification_satisfied(
-            docs_only, for_change[-1]['summary'], policy) else 'failed')
+        positions = latest_verification_positions(
+            [entry.get('summary') or {} for entry in for_change])
+        effective = [for_change[position] for position in positions]
+        verification = ('passed' if all(
+            verification_satisfied(docs_only, entry['summary'], policy)
+            for entry in effective) else 'failed')
     else:
         verification = 'stale' if verifications else 'missing'
     review = record['evidence']['review']

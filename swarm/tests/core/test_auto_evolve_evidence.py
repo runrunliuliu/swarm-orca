@@ -55,6 +55,57 @@ class VerificationGateTests(EvidenceCase):
                             lambda: evidence.submit_for_review(self.root, ref))
         self.assertEqual(self.attempt(ref)['state'], 'Validating')
 
+    def test_same_command_rerun_pass_supersedes_earlier_failure(self):
+        ref = self.validated()
+        evidence.record_verification(self.root, ref, verification(
+            exit_code=1, startedAt=30, finishedAt=40))
+        evidence.record_verification(self.root, ref, verification(
+            startedAt=50, finishedAt=60))
+        evidence.submit_for_review(self.root, ref)
+        attempt = self.attempt(ref)
+        self.assertEqual(attempt['state'], 'ReadyForReview')
+        self.assertEqual(attempt['completion']['verification'], 'passed')
+
+    def test_same_command_later_failure_still_blocks(self):
+        ref = self.validated()
+        evidence.record_verification(self.root, ref, verification(
+            startedAt=30, finishedAt=40))
+        evidence.record_verification(self.root, ref, verification(
+            exit_code=1, startedAt=50, finishedAt=60))
+        self.assert_refused('verification_failed',
+                            lambda: evidence.submit_for_review(self.root, ref))
+        self.assertEqual(self.attempt(ref)['state'], 'Validating')
+
+    def test_different_command_failure_is_not_covered_by_a_pass(self):
+        ref = self.validated()
+        evidence.record_verification(self.root, ref, verification(
+            command='tests/run_blast.sh', exit_code=1,
+            startedAt=30, finishedAt=40))
+        evidence.record_verification(self.root, ref, verification(
+            startedAt=50, finishedAt=60))
+        self.assert_refused('verification_failed',
+                            lambda: evidence.submit_for_review(self.root, ref))
+
+    def test_different_cwd_failure_is_not_covered_by_a_pass(self):
+        ref = self.validated()
+        evidence.record_verification(self.root, ref, verification(
+            cwd='/tmp/other-worktree', exit_code=1,
+            startedAt=30, finishedAt=40))
+        evidence.record_verification(self.root, ref, verification(
+            startedAt=50, finishedAt=60))
+        self.assert_refused('verification_failed',
+                            lambda: evidence.submit_for_review(self.root, ref))
+
+    def test_pass_for_another_head_does_not_cover_current_failure(self):
+        ref = self.running()
+        evidence.record_change(self.root, ref, change(head='d' * 40))
+        evidence.record_verification(self.root, ref, verification(
+            head='d' * 40, exit_code=1, startedAt=30, finishedAt=40))
+        evidence.record_verification(self.root, ref, verification(
+            head='c' * 40, startedAt=50, finishedAt=60))
+        self.assert_refused('verification_failed',
+                            lambda: evidence.submit_for_review(self.root, ref))
+
     def test_passed_verification_promotes_and_releases_the_slot(self):
         ref = self.ready()
         attempt = self.attempt(ref)

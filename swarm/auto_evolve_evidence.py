@@ -122,6 +122,39 @@ def validate_verification(value):
             'headSha': value['headSha'], 'log': normalized_log, 'scope': scope}
 
 
+def latest_verification_records(records):
+    """The newest record per ``(headSha, cwd, command)``, in first-key order."""
+    positions = lifecycle.latest_verification_positions(records)
+    return [records[index] for index in positions]
+
+
+def superseded_verification_failures(records):
+    """Failed records replaced by a later pass for the same verification key."""
+    positions = lifecycle.latest_verification_positions(records)
+    latest = {_verification_key(records[index]): records[index]
+              for index in positions}
+    current = set(positions)
+    superseded = []
+    for index, record in enumerate(records):
+        if index in current or record.get('passed') is not False:
+            continue
+        winner = latest.get(_verification_key(record))
+        if winner is not None and winner.get('passed') is True:
+            superseded.append({
+                'headSha': record.get('headSha'), 'cwd': record.get('cwd'),
+                'command': record.get('command'), 'scope': record.get('scope'),
+                'finishedAt': record.get('finishedAt'),
+                'exitCode': record.get('exitCode'),
+                'supersededBy': {'finishedAt': winner.get('finishedAt'),
+                                 'exitCode': winner.get('exitCode')}})
+    return superseded
+
+
+def _verification_key(record):
+    run = record if isinstance(record, dict) else {}
+    return (run.get('headSha'), run.get('cwd'), run.get('command'))
+
+
 def validate_review(value):
     require(isinstance(value, dict), 'review_evidence_invalid')
     require(value.get('verdict') in VERDICTS, 'review_verdict_required')
@@ -184,19 +217,28 @@ def _verified_attempt(root, ref):
     return task_dir, attempt, change_value, change_summary, verified_runs
 
 
-def _latest_for_head(runs, head_sha):
-    matching = [value for value, summary in runs if summary.get('headSha') == head_sha]
-    return matching[-1] if matching else None
+def _effective_for_head(runs, head_sha):
+    """Latest ``(value, summary)`` per verification key for ``head_sha``."""
+    matching = [(index, (value, summary))
+                for index, (value, summary) in enumerate(runs)
+                if value.get('headSha') == head_sha]
+    if not matching:
+        return []
+    positions = lifecycle.latest_verification_positions(
+        [value for _, (value, _) in matching])
+    return [matching[position][1] for position in positions]
 
 
 def ready_for_review(change_value, runs, policy=None):
     if change_value is None:
         return False, 'change_evidence_required'
-    latest = _latest_for_head(runs, change_value['headSha'])
-    if latest is None:
+    effective = _effective_for_head(runs, change_value['headSha'])
+    if not effective:
         return False, ('verification_stale' if runs else 'verification_missing')
-    satisfied = lifecycle.verification_satisfied(
-        docs_only(change_value['changedPaths'], policy), latest, policy=policy)
+    satisfied = all(
+        lifecycle.verification_satisfied(
+            docs_only(change_value['changedPaths'], policy), value, policy=policy)
+        for value, _summary in effective)
     return (True, None) if satisfied else (False, 'verification_failed')
 
 
@@ -231,7 +273,9 @@ def record_verification(root, ref, value, *, at=None, policy=None):
                               'passed': normalized['passed'],
                               'exitCode': normalized['exitCode'],
                               'scope': normalized['scope'],
-                              'command': normalized['command']}, at=at)
+                              'command': normalized['command'],
+                              'cwd': normalized['cwd'],
+                              'finishedAt': normalized['finishedAt']}, at=at)
     return status(root, ref['taskKey'], policy=policy)
 
 
@@ -240,10 +284,10 @@ def submit_for_review(root, ref, *, at=None, policy=None):
     require(attempt['state'] == 'Validating', 'review_state_not_allowed', attempt['state'])
     ok, code = ready_for_review(change_value, runs, policy)
     require(ok, code or 'verification_not_passed')
-    latest = _latest_for_head(runs, change_summary['headSha'])
+    effective = _effective_for_head(runs, change_summary['headSha'])
     lifecycle.transition(root, ref, 'ReadyForReview', reason='verification_passed',
                          evidence={'changeSha': change_summary['headSha'],
-                                   'verificationSha': latest['headSha'],
+                                   'verificationSha': effective[0][0]['headSha'],
                                    'verificationPassed': True}, at=at)
     return status(root, ref['taskKey'], policy=policy)
 
@@ -254,9 +298,11 @@ def record_review(root, ref, value, *, at=None, policy=None):
     normalized = validate_review(value)
     require(change_summary is not None, 'change_evidence_required')
     require(normalized['reviewedHeadSha'] == change_summary['headSha'], 'review_stale')
-    latest = _latest_for_head(runs, change_summary['headSha'])
-    passed = lifecycle.verification_satisfied(
-        docs_only(change_value['changedPaths'], policy), latest, policy=policy)
+    effective = _effective_for_head(runs, change_summary['headSha'])
+    passed = bool(effective) and all(
+        lifecycle.verification_satisfied(
+            docs_only(change_value['changedPaths'], policy), value, policy=policy)
+        for value, _summary in effective)
     if normalized['verdict'] == 'accepted':
         require(passed, 'verification_not_passed')
     lifecycle.store_evidence(root, ref, 'review', normalized,

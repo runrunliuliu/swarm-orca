@@ -26,11 +26,14 @@ worktree-delivery §1 and §5):
     `archived`. `--dry-run` runs every read-only check and reports the plan
     without creating anything.
   * `check` — the read-only reuse judgement worktree-delivery §2 makes before
-    re-running pre-merge tests: every record must be bound to the worktree's
-    current HEAD, the tree must be clean, every run must have passed and every
-    cited log must still hash to its recorded digest. `data.reusable` is the
-    answer; `data.reasons` lists every failed check, so any drift, dirty tree,
-    failed record or tampered log fails closed instead of being argued away.
+    re-running pre-merge tests: records are grouped by
+    `(headSha, cwd, command)` and only each group's newest record by
+    `finishedAt`/record order decides pass/fail, the tree must be clean, every
+    current-head group must have passed and every cited log must still hash to
+    its recorded digest. `data.reusable` is the answer; `data.reasons` lists
+    every failed check and `data.superseded` names failed records a later
+    same-key pass replaced, so any drift, dirty tree, latest failure or
+    tampered log fails closed instead of being argued away.
   * `preflight` — the delivery pre-checks of worktree-delivery §1: worktree
     identity (HEAD, branch/detached, optional `--worktree` selector
     cross-check), clean status of the delivery worktree *and* the primary
@@ -214,16 +217,19 @@ def _latest_for_head(records, head):
 
 
 def _passed_for_head(records, head):
-    """The newest record for `head` must exist and have passed; anything else blocks."""
+    """Every latest record for `head` must have passed; anything else blocks."""
     latest = _latest_for_head(records, head)
     if latest is None:
         others = sorted({record["headSha"] for record in records})
         _blocked("verification_stale" if others else "verification_missing",
                  {"head": head, "recordedHeads": others})
-    if not latest["passed"]:
+    failed = [record for record in evidence.latest_verification_records(records)
+              if record["headSha"] == head and not record["passed"]]
+    if failed:
+        record = failed[0]
         _blocked("verification_failed",
-                 {"head": head, "exitCode": latest["exitCode"],
-                  "command": latest["command"]})
+                 {"head": head, "exitCode": record["exitCode"],
+                  "command": record["command"]})
     return latest
 
 
@@ -276,12 +282,13 @@ def _archived_entry_intact(entry):
     if not records:
         return False, passed_heads
     resolved_base = base.resolve()
+    normalized = []
     for record in records:
         try:
-            normalized = evidence.validate_verification(record)
+            record = evidence.validate_verification(record)
         except LifecycleError:
             return False, passed_heads
-        log = normalized.get("log")
+        log = record.get("log")
         if not isinstance(log, dict):
             return False, passed_heads
         log_path = Path(log["path"])
@@ -292,8 +299,10 @@ def _archived_entry_intact(entry):
                 return False, passed_heads
         except OSError:
             return False, passed_heads
-        if normalized["passed"] is True:
-            passed_heads.add(normalized["headSha"])
+        normalized.append(record)
+    for record in evidence.latest_verification_records(normalized):
+        if record["passed"] is True:
+            passed_heads.add(record["headSha"])
     return True, passed_heads
 
 
@@ -630,7 +639,7 @@ def check(args):
     record-level invariants (`passed == (exitCode == 0)`, log digests) are
     already enforced by `validate_verification` inside `_verification_files`;
     what is added here is the binding to *this* worktree's current HEAD, a clean
-    tree, and an all-passed file.
+    tree, and the newest record of every `(headSha, cwd, command)` group passing.
     """
     repo = Path(args.repo)
     reasons = []
@@ -649,6 +658,8 @@ def check(args):
         reasons.append(_reason(blocked.code, blocked.detail))
 
     records = []
+    covered = []
+    superseded = []
     try:
         records = _verification_files(args.verification)
     except Blocked as blocked:
@@ -656,13 +667,21 @@ def check(args):
     except ValueError as error:
         reasons.append(_reason("verification_file_unreadable", str(error)))
     else:
+        effective = evidence.latest_verification_records(records)
+        superseded = evidence.superseded_verification_failures(records)
+        covered = [record for record in effective
+                   if head is None or record["headSha"] == head]
         if head is not None:
             recorded = sorted({record["headSha"] for record in records
                                if record["headSha"] != head})
             if recorded:
                 reasons.append(_reason("verification_stale",
                                        {"head": head, "recordedHeads": recorded}))
-        for record in records:
+        for record in covered:
+            if record.get("log") is None:
+                reasons.append(_reason(
+                    "verification_log_missing",
+                    {"headSha": record["headSha"], "command": record["command"]}))
             if not record["passed"]:
                 reasons.append(_reason(
                     "verification_failed",
@@ -670,7 +689,7 @@ def check(args):
                      "command": record["command"]}))
 
     commands = sorted({(record["command"], record["cwd"], record["scope"])
-                       for record in records})
+                       for record in covered})
     reusable = not reasons
     return _emit(_envelope(
         True, "checked",
@@ -680,6 +699,7 @@ def check(args):
         {"reusable": reusable, "head": head, "records": len(records),
          "commands": [{"command": command, "cwd": cwd, "scope": scope}
                       for command, cwd, scope in commands],
+         "superseded": superseded,
          "reasons": reasons},
         next_actions=([] if reusable else
                       ["re-run the covered commands and rewrite verification.json",

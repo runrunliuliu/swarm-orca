@@ -220,6 +220,53 @@ class CheckTests(Fixture):
         self.assertFalse(result["data"]["reusable"])
         self.assertIn("verification_failed", self.reason_codes(result))
 
+    def test_check_same_command_rerun_pass_supersedes_failure(self):
+        self.record(exit_code="1", started_at="3000", finished_at="4000")
+        self.record(started_at="5000", finished_at="6000")
+        result = self.check()
+        self.assertTrue(result["data"]["reusable"])
+        self.assertEqual(result["data"]["reasons"], [])
+        self.assertEqual(len(result["data"]["superseded"]), 1)
+        superseded = result["data"]["superseded"][0]
+        self.assertEqual(superseded["headSha"], self.head)
+        self.assertEqual(superseded["command"], "tests/run_offline.sh")
+        self.assertEqual(superseded["cwd"], str(self.repo))
+        self.assertEqual(superseded["finishedAt"], 4000)
+        self.assertEqual(superseded["exitCode"], 1)
+        self.assertEqual(superseded["supersededBy"],
+                         {"finishedAt": 6000, "exitCode": 0})
+
+    def test_check_different_command_failure_is_not_superseded(self):
+        self.record(command="tests/run_blast.sh", exit_code="1",
+                    started_at="3000", finished_at="4000")
+        self.record(started_at="5000", finished_at="6000")
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_failed", self.reason_codes(result))
+        failed = [reason for reason in result["data"]["reasons"]
+                  if reason["code"] == "verification_failed"]
+        self.assertEqual(failed[0]["detail"]["command"], "tests/run_blast.sh")
+
+    def test_check_different_cwd_failure_is_not_superseded(self):
+        self.record(cwd=self.base, exit_code="1",
+                    started_at="3000", finished_at="4000")
+        self.record(started_at="5000", finished_at="6000")
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_failed", self.reason_codes(result))
+
+    def test_check_failed_record_for_another_head_is_not_reusable(self):
+        records = json.loads(self.verification.read_text())
+        foreign = dict(records[0])
+        foreign.update({"headSha": "0" * 40, "startedAt": 3000,
+                        "finishedAt": 4000, "exitCode": 1, "passed": False})
+        records.append(foreign)
+        self.write_verification(records)
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_stale", self.reason_codes(result))
+        self.assertEqual(result["data"]["superseded"], [])
+
     def test_check_tampered_log_is_not_reusable(self):
         self.log.write_text("tampered\n")
         result = self.check()
@@ -228,6 +275,14 @@ class CheckTests(Fixture):
 
     def test_check_missing_log_is_not_reusable(self):
         self.log.unlink()
+        result = self.check()
+        self.assertFalse(result["data"]["reusable"])
+        self.assertIn("verification_log_missing", self.reason_codes(result))
+
+    def test_check_latest_record_without_log_field_is_not_reusable(self):
+        records = json.loads(self.verification.read_text())
+        del records[0]["log"]
+        self.write_verification(records)
         result = self.check()
         self.assertFalse(result["data"]["reusable"])
         self.assertIn("verification_log_missing", self.reason_codes(result))
@@ -446,6 +501,16 @@ class CloseoutTests(Fixture):
         code, result = self.run_cli(self.closeout_args())
         self.assertEqual(code, 1)
         self.assertEqual(result["errors"][0]["code"], "verification_failed")
+
+    def test_closeout_newer_passing_rerun_supersedes_failure(self):
+        self.record(exit_code="1", started_at="3000", finished_at="4000")
+        self.record(started_at="5000", finished_at="6000")
+        code, result = self.run_cli(self.closeout_args())
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "archived")
+        stored = json.loads((Path(result["data"]["archive"]["path"])
+                             / "verification.json").read_text())
+        self.assertEqual(len(stored), 3)
 
     def test_closeout_selector_for_another_checkout_blocks(self):
         other = f"{REPO_ID}::{self.base / 'elsewhere'}"

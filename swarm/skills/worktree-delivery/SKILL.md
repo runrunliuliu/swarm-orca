@@ -59,12 +59,14 @@ stand in for re-running identical pre-merge commands. Check it read-only before 
 python3 -B <swarm>/delivery_closeout.py check --repo <worktree> --verification <path>
 ```
 
-`data.reusable == true` means every record is bound to the current HEAD, the tree is clean, every
-run passed and every cited log still hashes to its recorded digest; cite the covered commands
-(`data.commands`) instead of repeating them. `reusable == false` is fail-closed — read
-`data.reasons` and re-run the commands for real. Reuse is never allowed when the check refuses
-(HEAD drift, dirty tree, failed or stale record, missing or tampered log), when review fixes
-changed the code, or when the merged result needs post-integration verification.
+`data.reusable == true` means records are grouped by `(headSha, cwd, command)`, every group's
+newest record by `finishedAt`/record order is bound to the current HEAD and passed, the tree is
+clean and every cited log still hashes to its recorded digest; cite the covered commands
+(`data.commands`) instead of repeating them, and `data.superseded` names failed records a later
+same-key pass replaced. `reusable == false` is fail-closed — read `data.reasons` and re-run the
+commands for real. Reuse is never allowed when the check refuses (HEAD drift, dirty tree, a
+latest failed record, missing or tampered log), when review fixes changed the code, or when the
+merged result needs post-integration verification.
 
 Inspect actual dependencies and documented test environments before assuming packages are missing.
 Do not download, install or replace dependency links silently. Reuse only verified compatible inputs.

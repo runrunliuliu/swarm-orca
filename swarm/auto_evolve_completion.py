@@ -7,8 +7,10 @@ drives the AE-09 gates in :mod:`auto_evolve_evidence`. Only a
 ``passed == (exitCode == 0)``, log read-back SHA256) can reach
 ``ReadyForReview``; a change whose paths are all documentation may instead
 rely on a ``not-applicable`` record or an empty ``run_blast.sh`` selection.
-Anything missing, stale or contradictory settles ``Failed`` and releases the
-execution slot and quota reservation.
+Pass/fail is judged per latest record for each ``(headSha, cwd, command)``,
+so a rerun supersedes only its own earlier records. Anything missing, stale
+or contradictory settles ``Failed`` and releases the execution slot and
+quota reservation.
 
 The archive contract the receiving agent must satisfy is stated in the launch
 prompt: ``<archiveDir>/<name>/verification.json`` holds a JSON array (or a
