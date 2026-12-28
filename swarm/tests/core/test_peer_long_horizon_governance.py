@@ -38,7 +38,7 @@ from peer_swarm.scheduler import Scheduler
 from core.test_peer_integrator import FakeBoard
 from core.test_peer_rolling_generation import (
     GIT_ENV, OriginProvisioner, RollingFarm, RollingFixture, RollingNative)
-from core.test_peer_runner_scheduler import FakeEvaluator
+from peer_fixture import FakeEvaluator
 
 EXAMPLE_PLAN = (Path(__file__).resolve().parents[2]
                 / "examples" / "peer-long-horizon-project.example.json")

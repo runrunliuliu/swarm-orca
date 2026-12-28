@@ -33,7 +33,7 @@ from peer_swarm.native import NativeOutcomeUnknown
 from peer_swarm.scheduler import Scheduler
 
 from core.test_peer_runner_controller import Clock, FakeNative as ControllerNative
-from core.test_peer_runner_scheduler import FakeEvaluator, git_head, init_repo, sha
+from peer_fixture import FakeEvaluator, git_head, init_repo, sha
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e",
