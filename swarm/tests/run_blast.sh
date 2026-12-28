@@ -1,10 +1,12 @@
 #!/bin/sh
 # Run the offline modules a diff can affect, instead of the whole suite.
 #
-# Usage: tests/run_blast.sh --range <rev|range> [--dry-run] [--jobs N]
+# Usage: tests/run_blast.sh --range <rev|range> [--dry-run] [--jobs N] [--log <path>]
 #
 #   --range <rev>   anything `git diff --name-only` accepts: HEAD~1, a..b, a commit.
 #   --dry-run       print the selection and stop (no module starts).
+#   --log <path>    mirror the test run's combined output to <path>; passed through to
+#           run_offline.sh. --dry-run selects but runs nothing, so it writes no log.
 #
 # Selection rules live in tests/blast_radius.py and are fixed there on purpose: same basename,
 # tests that import the module, one hop of source importers, a changed helper under `tests/` ->
@@ -25,15 +27,18 @@ cd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 range_spec=
 dry_run=0
 jobs=
+log_path=
 while [ $# -gt 0 ]; do
     case $1 in
         --range)
             [ $# -ge 2 ] || { echo "run_blast.sh: --range needs a revision or range" >&2; exit 2; }
             range_spec=$2; shift 2 ;;
         --dry-run) dry_run=1; shift ;;
-        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
         --jobs) [ $# -ge 2 ] || { echo "run_blast.sh: --jobs needs a positive integer" >&2; exit 2; }
                 jobs=$2; shift 2 ;;
+        --log) [ $# -ge 2 ] || { echo "run_blast.sh: --log needs a path" >&2; exit 2; }
+               log_path=$2; shift 2 ;;
         *) echo "run_blast.sh: unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -48,8 +53,14 @@ if [ "$dry_run" = 1 ]; then
     echo "run_blast.sh: dry run, $# module(s) would run"
     exit 0
 fi
-# The job count is passed through, never executed early: doing that would run the full suite and
-# drop the selection this script just computed.
+# The job count and log path are passed through, never executed early: doing that would run
+# the full suite and drop the selection this script just computed.
+if [ -n "$log_path" ]; then
+    if [ -n "$jobs" ]; then
+        exec sh tests/run_offline.sh --jobs "$jobs" --log "$log_path" --modules "$@"
+    fi
+    exec sh tests/run_offline.sh --log "$log_path" --modules "$@"
+fi
 if [ -n "$jobs" ]; then
     exec sh tests/run_offline.sh --jobs "$jobs" --modules "$@"
 fi

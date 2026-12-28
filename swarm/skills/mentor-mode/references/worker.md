@@ -77,6 +77,22 @@ Rules per checkpoint:
   deploy, or issue-closure authorization — those stay with
   [worktree-delivery](../../worktree-delivery/SKILL.md) and their own gates.
 
+### Test runs and archived logs
+
+- Layer the test runs: the Plan Gate test plan says which commands produce archive
+  evidence. `milestone` runs only this module's own new or fast unit tests — never the
+  heavy regression modules. `pre-delivery` runs exactly one
+  `tests/run_blast.sh --range <base>` on the final commit; do not additionally run
+  `tests/run_offline.sh --modules` for modules the blast selection already covers.
+- Mirror every archived test run to a log at run time: prefer
+  `tests/run_offline.sh --log <work-dir>/log-*.txt` or
+  `tests/run_blast.sh --log <work-dir>/log-*.txt` (forwarded to the runner), or
+  `2>&1 | tee <work-dir>/log-*.txt`. The log path lives in the task's working directory,
+  outside the tracked diff.
+- Never re-run an unchanged commit only to produce a log. Archive copies the existing
+  log and verifies the copy by SHA256 read-back; a new run is required only when the
+  commit actually changed, which makes the earlier result stale rather than missing.
+
 ## 3. Payload discipline
 
 Checkpoint messages are signals, not logs. Limits:

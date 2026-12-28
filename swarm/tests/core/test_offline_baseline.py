@@ -471,5 +471,90 @@ class TargetedSelectionTests(unittest.TestCase):
         self.assertIn("belong on stdin", proc.stderr)
 
 
+class LogMirrorTests(unittest.TestCase):
+    """`--log` mirrors a run's combined output so archive evidence exists without a re-run.
+
+    Why each case: the mirror must not change what the terminal sees or the exit status the
+    gate reports, a log that cannot be written must fail closed (missing evidence is not a
+    pass), and `run_blast.sh` must forward the flag rather than grow a second notion of it.
+    """
+
+    root = Path(__file__).resolve().parents[2]
+    script = root / "tests" / "run_offline.sh"
+    blast = root / "tests" / "run_blast.sh"
+
+    def run_runner(self, *args, timeout=300):
+        return subprocess.run(["sh", str(self.script), *args], cwd=self.root,
+                              capture_output=True, text=True, timeout=timeout)
+
+    def test_log_mirrors_a_targeted_run_while_still_streaming(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "run.log"
+            proc = self.run_runner("--modules", "core.test_log_io", "--log", str(log))
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            text = log.read_text()
+            self.assertIn("TARGETED OK", text)
+            self.assertIn("modules: 1/1", text)
+            # The terminal still gets the same stream; the log is a mirror, not a redirect.
+            self.assertIn("TARGETED OK", proc.stdout)
+
+    def test_log_captures_stderr_from_a_discovery_run(self):
+        # unittest writes its result to stderr; the mirror merges it into the streamed
+        # output (`2>&1 | tee`), so the log must carry what a stdout-only mirror would lose.
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "run.log"
+            proc = self.run_runner("--log", str(log), "-p", "test_capacity_io.py")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            text = log.read_text()
+            self.assertRegex(text, r"Ran [1-9]\d* tests?")
+            self.assertIn("OK", text)
+            self.assertIn("Ran ", proc.stdout)
+
+    def test_an_unwritable_log_fails_the_run_instead_of_passing_silently(self):
+        missing_dir = self.root / "tests" / "no-such-dir-for-log"
+        proc = self.run_runner("--modules", "core.test_log_io",
+                               "--log", str(missing_dir / "run.log"))
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("--log could not be written", proc.stderr)
+
+    def test_log_needs_a_path(self):
+        proc = self.run_runner("--log")
+        self.assertEqual(proc.returncode, 2, proc.stdout)
+        self.assertIn("--log needs a path", proc.stderr)
+
+    def test_list_honours_log_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "list.log"
+            proc = self.run_runner("--list", "--log", str(log))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("core.test_log_io", log.read_text())
+            self.assertIn("core.test_log_io", proc.stdout)
+
+    def test_blast_forwards_log_to_the_test_run(self):
+        # 186924fd touches one test module, so the blast selection is exactly that module —
+        # a real end-to-end run cheap enough to keep in the suite.
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "blast.log"
+            proc = subprocess.run(
+                ["sh", str(self.blast), "--range", "186924fd~1..186924fd",
+                 "--log", str(log)], cwd=self.root,
+                capture_output=True, text=True, timeout=300)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            text = log.read_text()
+            self.assertIn("core.test_peer_evaluator", text)
+            self.assertIn("TARGETED OK", text)
+
+    def test_blast_dry_run_writes_no_log(self):
+        # --dry-run selects but runs nothing; there is no run output to mirror.
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "blast.log"
+            proc = subprocess.run(
+                ["sh", str(self.blast), "--range", "186924fd~1..186924fd",
+                 "--dry-run", "--log", str(log)], cwd=self.root,
+                capture_output=True, text=True, timeout=120)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertFalse(log.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
