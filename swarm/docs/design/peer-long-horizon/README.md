@@ -88,7 +88,7 @@
 - 不引入 Docker Compose / Gitea / Mattermost / MySQL 服务栈；
 - 不引入中心 Coordinator LLM 做任务拆解或主观代码审查；
 - 不在 `orca/` 中重写新的持久化数据库或绕过现有 `start-grant` 准入链；
-- 不在本阶段做跨多台执行主机的联邦协同（先收敛单执行主机 + 可选本地 Forgejo）。
+- 不在本阶段做跨多台执行主机的联邦协同（先收敛单执行主机 + 可选本地 Forgejo；后续 256–512 并发多机水平扩展架构见 [multi-host-scaling.md](multi-host-scaling.md)）。
 
 ---
 
