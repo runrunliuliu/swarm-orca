@@ -19,6 +19,8 @@ unfalsifiable, so only these count:
   (e)  path policy:     a skill bundle path pinned by name (including scripts) -> PATH_MAP
   (f)  nested package:  `swarm/<pkg>/sub/mod.py` -> the radius of the top-level package `<pkg>`,
                         because `imported_modules` records only the top-level import name
+  (g)  pinned suite:    PINNED_TESTS names an extra reviewed test module for a source, and
+                        IMPORTER_HOP_EXCLUDE drops only the listed (b2) importer hops
 
 (d) exists because a shared fixture is neither a source nor a test module: editing one selected
 nothing at all, and the command's only escape was a hand-widened run — the unrepeatable
@@ -59,6 +61,25 @@ ROOT = Path(__file__).resolve().parent.parent
 SHARED_MAP: dict[str, tuple[str, ...]] = {
     "coordinator_io": ("*",),
     "blocking_io": ("core.*", "bootstrap.*", "operators.*"),
+}
+
+# Reviewed policy for the auto-evolve mentor split. `auto_evolve_mentor` is imported by the
+# launch/reconcile/settlement/tick orchestrators, but its contract is owned by the mentored-pair
+# suites, which drive it end-to-end through the real tick path. The importer hops below are the
+# only (b2) edges this split narrows; direct imports (b), same-basename (a), SHARED_MAP (c) and
+# (b2) through any other importer still count, so a future importer is not silently dropped.
+IMPORTER_HOP_EXCLUDE: dict[str, frozenset[str]] = {
+    "auto_evolve_mentor": frozenset({
+        "auto_evolve_launch", "auto_evolve_reconcile",
+        "auto_evolve_settlement", "auto_evolve_tick",
+    }),
+}
+
+# Exact test modules a source owns beyond what the import scan can see (same role as a PATH_MAP
+# row, for a module whose coverage is a reviewed suite rather than a basename). Stale entries are
+# ignored here and caught by `test_blast_radius`, which asserts every pin is a listed module.
+PINNED_TESTS: dict[str, tuple[str, ...]] = {
+    "auto_evolve_mentor": ("core.test_auto_evolve_mentor_runtime",),
 }
 
 # Source modules that no test module reaches. An entry is a reviewed statement that a module is
@@ -323,7 +344,8 @@ class Radius:
         for test_name, imports in self.test_imports.items():
             if module in imports:
                 reasons.setdefault(test_name, "b")
-        for importer in self.importers.get(module, set()):
+        excluded_importers = IMPORTER_HOP_EXCLUDE.get(module, frozenset())
+        for importer in self.importers.get(module, set()) - excluded_importers:
             pair = self.same_basename.get(importer)
             if pair:
                 reasons.setdefault(pair, "b2")
@@ -335,6 +357,9 @@ class Radius:
                 for name in self.available:
                     if policy_matches(name, patterns):
                         reasons.setdefault(name, "c")
+        for test_name in PINNED_TESTS.get(module, ()):
+            if test_name in self.available:
+                reasons.setdefault(test_name, "p")
         return reasons
 
     def tests_for_helper(self, path: Path) -> dict[str, str]:
