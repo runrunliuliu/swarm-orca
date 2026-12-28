@@ -841,6 +841,101 @@ class TickTests(TickCase):
         self.assertEqual(self.store.authorization()['startsUsed'], 0)
         self.assertFalse(self.creates or self.store.attempts())
 
+    def test_metadata_runtime_refusal_is_global_and_rebind_recovers(self):
+        # Issue #649: a pre-connect metadata identity refusal is a global
+        # runtime mismatch, not an unknown candidate outcome.
+        self.authorize()
+        metadata = self.root / 'runtime-metadata.json'
+        metadata.write_text(json.dumps({'runtimeId': 'other',
+                                        'authToken': 'do-not-print'}))
+        original = self.transport
+
+        def transport(metadata_arg, runtime, method, params, timeout):
+            if method == 'repo.show':
+                return tick.call(str(metadata), runtime, method, params, timeout)
+            return original(metadata_arg, runtime, method, params, timeout)
+
+        with patch.object(self, 'transport', transport):
+            report = self.run_tick('--execute')
+        result = report['result']
+        self.assertEqual((result['action'], result['reason']),
+                         ('no_launch', 'runtime_identity_mismatch'))
+        self.assertEqual(result['detail'], 'rediscover; do not switch runtime')
+        self.assertFalse(self.creates)
+        self.assertFalse(self.store.attempts())
+        self.assertEqual(self.store.authorization()['startsUsed'], 0)
+        self.assertEqual(report['occupancy'],
+                         {'activeClaims': 0, 'heldSlots': 0,
+                          'heldReservations': 0})
+        self.assertEqual(report['stops'], [])
+        for number in (1, 2):
+            key = tick.scheduler.task_key_for(self.auth['repo'],
+                                              self.auth['providerIdentity'], number)
+            self.assertIsNone(self.store.issue_generation(key))
+
+        paused = self.run_tick('--execute', runtime='rt2')
+        self.assertEqual((paused['result']['action'], paused['result']['reason']),
+                         ('paused', 'runtime_identity_mismatch'))
+        self.assertEqual(paused['result']['stop']['code'], 'config_mismatch')
+        self.store.pause(scope='pool', target='pool-other', code='pool_cooldown',
+                         reason='other pool cooling', at=self.at)
+        rebound = self.rebind(runtime='rt2')
+        self.assertTrue(rebound['rebound'])
+        self.assertTrue(rebound['stopCleared'])
+        self.assertEqual([(stop['scope'], stop['target'], stop['code'])
+                          for stop in self.store.active_stops()],
+                         [('pool', 'pool-other', 'pool_cooldown')])
+        recovered = self.run_tick('--execute', runtime='rt2')
+        self.assertEqual(recovered['result']['action'], 'launched')
+        self.assertEqual(len(self.creates), 1)
+        self.check_state('Running')
+
+    def test_unknown_candidate_rpc_error_still_freezes_repo(self):
+        self.authorize()
+        original = self.transport
+
+        def transport(metadata_arg, runtime, method, params, timeout):
+            if method == 'repo.show':
+                raise tick.RpcError('mystery_injected')
+            return original(metadata_arg, runtime, method, params, timeout)
+
+        with patch.object(self, 'transport', transport):
+            report = self.run_tick('--execute')
+        result = report['result']
+        self.assertEqual((result['action'], result['reason']),
+                         ('paused', 'outcome_unknown'))
+        self.assertEqual(result['stop']['scope'], 'repo')
+        self.assertEqual(result['stop']['code'], 'outcome_unknown')
+        self.assertEqual(result['stop']['reason'], 'mystery_injected')
+        self.assertEqual([(stop['scope'], stop['target'], stop['code'])
+                          for stop in self.store.active_stops()],
+                         [('repo', self.auth['repo'], 'outcome_unknown')])
+        self.assertFalse(self.creates)
+        self.assertFalse(self.store.attempts())
+
+    def test_post_send_response_mismatch_retains_attempt_without_resend(self):
+        self.authorize()
+        original = self.transport
+
+        def transport(metadata_arg, runtime, method, params, timeout):
+            if method == 'worktree.create':
+                original(metadata_arg, runtime, method, params, timeout)
+                raise tick.RpcError(
+                    'response_runtime_mismatch: outcome unknown; reconcile')
+            return original(metadata_arg, runtime, method, params, timeout)
+
+        with patch.object(self, 'transport', transport):
+            first = self.run_tick('--execute')
+        attempt_id = first['result']['attemptId']
+        row = self.store.attempt(attempt_id)
+        self.assertEqual((row['slot'], row['reservation']), ('held', 'held'))
+        self.assertEqual(len(self.creates), 1)
+
+        second = self.run_tick('--execute')
+        self.assertEqual(len(self.creates), 1)
+        self.assertEqual(len(self.store.attempts()), 1)
+        self.assertNotEqual(second['result'].get('action'), 'launched')
+
     def test_no_grant(self):
         self.assertEqual(self.run_tick('--execute')['result']['reason'], 'authorization_missing')
         self.assertFalse(self.creates)
