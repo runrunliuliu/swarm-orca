@@ -34,6 +34,7 @@ from coordinator_io import directory_lock, LockBusy
 
 from . import board_protocol
 from . import plan as plan_module
+from . import roles as roles_module
 from . import worker as worker_module
 from .controller_state import (ASSIGNMENT_SCHEMA_VERSION, INTENTS, LAUNCH_CONFIRMED,
                                LAUNCH_UNPROVEN, SLOT_LOG, ControllerOwnerLost, assignment_digest,
@@ -247,7 +248,7 @@ class Controller:
 
     def _dispatch(self, grant, run):
         facts = self.facts()
-        prompt = self.plan["task"]["prompt"]
+        base_prompt = self.plan["task"]["prompt"]
         launch = plan_module.launch_config(self.plan)
         started = []
         for member in self.assignment["members"]:
@@ -256,7 +257,8 @@ class Controller:
                 continue
             self._write_evaluator_binding(member, run)
             outcome = self.lifecycle.start(
-                member=member, run_id=run["runId"], prompt=prompt,
+                member=member, run_id=run["runId"],
+                prompt=self._member_prompt(member_id, base_prompt),
                 launch=launch, trial_id=self.plan["trialId"],
                 generation=1 if self._rolling() else None)
             if outcome.status != STARTED:
@@ -277,6 +279,17 @@ class Controller:
                 self._record("launch_skew_exceeded", skewMs=round(skew, 3), limitMs=limit)
                 # The predeclared rule aborts the group; it does not silently shrink the team.
                 self._record("start_aborted", reason="launch_skew", skewMs=round(skew, 3))
+
+    def _plan_member(self, member_id):
+        """The plan row for one assignment member; `{}` when the id is not in the plan."""
+        for member in self.plan["members"]:
+            if member["memberId"] == member_id:
+                return member
+        return {}
+
+    def _member_prompt(self, member_id, base_prompt):
+        """Role-aware dispatch prompt: the plan's `members[].role` addendum, if any."""
+        return roles_module.member_prompt(self._plan_member(member_id), base_prompt)
 
     def _write_evaluator_binding(self, member, run):
         """Hand this member its submit identity, in its own worktree, before it starts.
@@ -460,17 +473,30 @@ class Controller:
                                       and (done.get("generation") or 1) == generation) \
                     else None
                 reason = None
+                rotation = None
                 if completion is not None:
                     reason = "completed"
                 else:
                     scoped = next((record for record in intents
                                    if record.get("intent") == "cutoff"
                                    and record.get("memberId") == member_id), None)
+                    # A scheduler `generation_rotate` names one (member, generation): it is a
+                    # rotation stop like `generation_duration`, never a member-scoped cutoff
+                    # (which retires). Matching the live generation keeps a stale intent from
+                    # killing the next one — the same discipline the dispatchId index gives
+                    # `worker_done`.
+                    rotate = next((record for record in intents
+                                   if record.get("intent") == "generation_rotate"
+                                   and record.get("memberId") == member_id
+                                   and record.get("generation") == generation), None)
                     if trial_ending:
                         reason = ((stop or {}).get("reason")
                                   or (scoped or {}).get("reason") or "trial_deadline")
                     elif scoped is not None:
                         reason = scoped.get("reason") or "cutoff"
+                    elif rotate is not None:
+                        rotation = rotate.get("reason") or "silence_timeout"
+                        reason = rotation
                     else:
                         cutoff_at = self._generation_cutoff(state, lifecycle_cfg,
                                                             trial_deadline)
@@ -487,7 +513,7 @@ class Controller:
                                  outcome=completion.get("outcome"),
                                  dispatchId=completion.get("dispatchId"),
                                  generation=generation, fence=fence)
-                elif reason == "generation_duration":
+                elif rotation is not None or reason == "generation_duration":
                     # A rotation stop, not a Run cutoff: journaled per generation so the
                     # scheduler's capture step and a restart can tell the two apart.
                     self._record("generation_ended", memberId=member_id,
@@ -682,7 +708,8 @@ class Controller:
     _SNAPSHOT_MAX_POSTS = 256
 
     def _generation_prompt(self, member, run, generation, prompt):
-        """The prompt one respawned generation starts with: base text plus the snapshot."""
+        """The prompt one respawned generation starts with: role block, base text, snapshot."""
+        prompt = self._member_prompt(member["memberId"], prompt)
         if generation < 2 or not self.plan["board"]["enabled"]:
             return prompt
         try:
@@ -704,7 +731,17 @@ class Controller:
             merge_records=self._merge_records(),
             generation=generation,
             max_bytes=self.plan["lifecycle"]["coldStartContextMaxBytes"],
-            now=self._clock())
+            now=self._clock(), budget=self._budget_status())
+
+    def _budget_status(self):
+        """The scheduler's `budget-status.json`, or None — budget warnings ride the snapshot."""
+        try:
+            value = json.loads(
+                (Path(self.assignment["stateDir"]) / "budget-status.json")
+                .read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
 
     def _snapshot_posts(self, run_id):
         """Every post that can classify into a snapshot section, as full `board-inspect` detail.

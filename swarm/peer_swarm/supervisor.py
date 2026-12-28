@@ -104,6 +104,20 @@ class TerminalSupervisor:
                            "memberId": member_id, "generation": generation,
                            "schemaVersion": 1})
 
+    def request_rotate(self, slot_id, *, member_id, generation, reason):
+        """Rotate one member's live generation early (e.g. `silence_timeout`).
+
+        Unlike `request_cutoff` this is a rotation stop, not a retirement: the controller
+        settles the Dispatch, the scheduler captures it, and the member respawns as
+        `generation + 1` in the same worktree. The intent names its generation so a stale
+        copy can never stop a newer one.
+        """
+        slot_dir = self.state_dir / "slots" / slot_id
+        log = AppendLog(slot_dir / controller_module.INTENTS)
+        return log.append({"intent": "generation_rotate", "memberId": member_id,
+                           "generation": generation, "reason": reason,
+                           "schemaVersion": 1})
+
     def request_freeze(self, slot_id, *, member_id, generation, reason):
         """Freeze one member's rotation: its settled Dispatch is never respawned."""
         slot_dir = self.state_dir / "slots" / slot_id
