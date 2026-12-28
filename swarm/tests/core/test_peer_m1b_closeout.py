@@ -28,7 +28,7 @@ from peer_swarm.scheduler import Scheduler
 from core.test_peer_integrator import FakeBoard
 from core.test_peer_rolling_generation import (
     OriginProvisioner, RollingFarm, RollingFixture, RollingNative, git)
-from core.test_peer_runner_scheduler import FakeEvaluator, sha
+from peer_fixture import FakeEvaluator, sha
 
 
 def patch_body(branch, sha):

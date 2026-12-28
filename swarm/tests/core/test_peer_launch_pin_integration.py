@@ -38,7 +38,7 @@ from peer_swarm.journal import AppendLog
 from peer_swarm.native import NativeClient
 from peer_swarm.scheduler import Scheduler
 
-from core.test_peer_runner_scheduler import FakeProvisioner, plan_document
+from peer_fixture import FakeProvisioner, plan_document
 
 SWARM = Path(__file__).resolve().parents[2]
 ORCA = SWARM.parent / "orca"
@@ -85,31 +85,57 @@ def resolve_receipt(agent, model, effort=None, backend_variant=None):
 class Clock:
     """One fake clock advanced only by the scheduler, the outer driver of a trial.
 
-    The controller must not advance it from its own polling sleeps. It polls in a tight loop while
-    the scheduler does real work (capture runs `git` and usage subprocesses); if the controller
-    burned fake seconds at that rate it could exhaust its own release window before the scheduler
-    wrote the release intent, then exit `awaiting_release` while the scheduler waited for a
-    `released` that nobody would ever write. One driver, one clock is what makes that impossible
-    instead of merely unlikely.
+    The controller must not advance it from its own polling sleeps: it polls in a tight loop while
+    the scheduler does real work (capture runs `git` and usage subprocesses), and if it burned fake
+    seconds at that rate it could exhaust its own release window before the scheduler wrote the
+    release intent, then exit `awaiting_release` while the scheduler waited for a `released` that
+    nobody would ever write. One driver, one clock keeps that impossible.
+
+    The reverse hazard is the one that used to flake (#645). `advance` steps a whole second per poll
+    and spins far faster than a real thread can finish its `fsync`-heavy journal writes, so the 30 s
+    release grace could expire while the controller was provably mid-step (measured 5–90 ticks of
+    reaction latency). A registered controller therefore paces the clock: every `advance` waits for
+    one further controller poll (`yield_thread`) before stepping again, bounded so a stuck controller
+    surfaces as a named failure instead of hanging. With no controller running the clock steps freely.
     """
 
     def __init__(self):
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._now = datetime.now(timezone.utc)
+        self._polls = 0
+        self._workers = 0
 
     def __call__(self):
         with self._lock:
             return self._now
 
+    def join_worker(self):
+        """Register a controller thread that must pace the clock before it starts."""
+        with self._cond:
+            self._workers += 1
+
+    def leave_worker(self):
+        with self._cond:
+            self._workers -= 1
+            self._cond.notify_all()
+
     def advance(self, seconds):
         """The scheduler's sleep: a real deadline step even when it asked for zero."""
-        with self._lock:
+        with self._cond:
             self._now = self._now + timedelta(seconds=max(float(seconds or 0), 1.0))
-        # Yield the GIL so the controller thread is not starved by a zero-second poll loop.
-        time.sleep(0)
+            target = self._polls + 1
+            if not self._cond.wait_for(
+                    lambda: self._workers == 0 or self._polls >= target, timeout=10.0):
+                raise AssertionError(
+                    "the fake clock outran a live controller: no poll within 10 s "
+                    "(workers=%d polls=%d target=%d)" % (self._workers, self._polls, target))
 
     def yield_thread(self, _seconds):
-        """The controller's sleep: yield so the scheduler keeps making progress."""
+        """The controller's sleep: count the poll, wake a waiting clock, then yield the GIL."""
+        with self._cond:
+            self._polls += 1
+            self._cond.notify_all()
         time.sleep(0.001)
 
 
@@ -196,9 +222,14 @@ class ControllerTerminal:
                     max_release_wait=self.release_wait).load().run()
             except BaseException as error:  # noqa: BLE001 - re-raised by observe/reclaim
                 self.errors[slot] = error
+            finally:
+                # The clock paces the scheduler against a live controller; once this one is gone it
+                # must stop waiting for a poll that will never come.
+                self.clock.leave_worker()
 
         thread = threading.Thread(target=run, daemon=True, name="peer-controller-" + slot)
         self.threads[slot] = thread
+        self.clock.join_worker()
         thread.start()
         return {"terminal": "terminal-" + slot, "wrapper": "/fake/wrapper",
                 "wrapperSha256": "0" * 64, "startedAt": self.clock().isoformat()}

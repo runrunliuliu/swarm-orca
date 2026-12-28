@@ -25,8 +25,8 @@ from peer_swarm.adapters.mls_bench import MlsBenchAdapter
 from peer_swarm.evaluator import Evaluator
 from peer_swarm.scheduler import Scheduler
 
-from core.test_peer_runner_scheduler import (FakeNative, FakeProvisioner, Farm, SCAFFOLD_FILE,
-                                             SCAFFOLD_KERNEL, plan_document)
+from peer_fixture import (FakeNative, FakeProvisioner, Farm, SCAFFOLD_FILE,
+                          SCAFFOLD_KERNEL, plan_document)
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "peer-evaluator"
 HARNESS = FIXTURES / "harness.py"
