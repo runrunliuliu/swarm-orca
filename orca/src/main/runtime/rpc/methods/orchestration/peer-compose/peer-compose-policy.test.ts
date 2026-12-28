@@ -377,4 +377,54 @@ describe('local Peer policy', () => {
     expect(loaded.scheduler.inputSchema).toBe(2)
     expect(loaded.scheduler.policy.controlPlane).toEqual({ transport: 'orca-cli' })
   })
+
+  it('carries the integrator Forgejo bearer file path through to the scheduler policy', () => {
+    // M3-ext (#612): the write token travels as a pinned file path, never an env value.
+    const document = JSON.stringify({
+      schemaVersion: 1,
+      peerTrialScheduler: {
+        command: '/usr/bin/env',
+        args: ['python3', '-B', '/opt/swarm/current/code/peer_runner.py'],
+        inputSchema: 2
+      },
+      controlPlane: { transport: 'orca-cli' },
+      integrator: { forgejo: { bearerFile: '/run/peer/forgejo-bearer' } }
+    })
+    const schedulerRef = { path: schedulerPath, sha256: sha256Text(document) }
+    const policyText = JSON.stringify(
+      policy({ schedulerPolicies: [schedulerRef] })
+    )
+    const loaded = loadWith((path) =>
+      path === POLICY_PATH ? policyText : path === schedulerPath ? document : ''
+    )
+    expect(loaded.ok).toBe(true)
+    if (!loaded.ok) {
+      return
+    }
+    expect(loaded.scheduler.policy.integrator).toEqual({
+      forgejo: { bearerFile: '/run/peer/forgejo-bearer' }
+    })
+  })
+
+  it('refuses an integrator bearer file that is not an absolute path', () => {
+    const document = JSON.stringify({
+      schemaVersion: 1,
+      peerTrialScheduler: {
+        command: '/usr/bin/env',
+        args: ['python3', '-B', '/opt/swarm/current/code/peer_runner.py']
+      },
+      controlPlane: { transport: 'orca-cli' },
+      integrator: { forgejo: { bearerFile: 'relative/bearer' } }
+    })
+    const schedulerRef = { path: schedulerPath, sha256: sha256Text(document) }
+    const policyText = JSON.stringify(policy({ schedulerPolicies: [schedulerRef] }))
+    const loaded = loadWith((path) =>
+      path === POLICY_PATH ? policyText : path === schedulerPath ? document : ''
+    )
+    expect(loaded.ok).toBe(false)
+    if (loaded.ok) {
+      return
+    }
+    expect(loaded.gaps.every((gap) => gap.code === 'policy_invalid')).toBe(true)
+  })
 })

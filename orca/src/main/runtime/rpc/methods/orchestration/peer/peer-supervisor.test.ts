@@ -220,6 +220,50 @@ describe('supervised scheduler launch', () => {
     expect(readPeerTrialJournalPath(stateDir)).toContain('journal.v1.jsonl')
   })
 
+  it('passes the Forgejo write token to the scheduler as a bearer file path only', () => {
+    const root = tempDir()
+    const stateDir = ensurePeerTrialStateDir(root)
+    const planPath = writePeerTrialPlanFile(stateDir, peerPlanFixture())
+    const fake = fakeSupervisor()
+    const start = launchPeerScheduler({
+      launchId: 'peertrial_abc123',
+      workingDir: root,
+      planPath,
+      planSha256: 'f'.repeat(64),
+      archiveRoot: join(root, 'archive'),
+      policy: {
+        ...POLICY,
+        integrator: { forgejo: { bearerFile: '/run/peer/forgejo-bearer' } }
+      },
+      seams: fake.seams
+    })
+    // M3-ext (#612): the path travels in argv; the token itself stays inside the file and
+    // out of the environment, exactly like the control-plane bearer.
+    expect(start.schedulerArgv).toEqual(
+      expect.arrayContaining(['--forgejo-bearer-file', '/run/peer/forgejo-bearer'])
+    )
+    const argvText = start.schedulerArgv.join(' ')
+    expect(argvText).not.toContain('forgejo-write-token')
+    expect(JSON.stringify(fake.spawned[0]!.env ?? {})).not.toContain('forgejo')
+  })
+
+  it('omits the Forgejo bearer flag when the policy does not declare one', () => {
+    const root = tempDir()
+    const stateDir = ensurePeerTrialStateDir(root)
+    const planPath = writePeerTrialPlanFile(stateDir, peerPlanFixture())
+    const fake = fakeSupervisor()
+    const start = launchPeerScheduler({
+      launchId: 'peertrial_abc123',
+      workingDir: root,
+      planPath,
+      planSha256: 'f'.repeat(64),
+      archiveRoot: join(root, 'archive'),
+      policy: POLICY,
+      seams: fake.seams
+    })
+    expect(start.schedulerArgv).not.toContain('--forgejo-bearer-file')
+  })
+
   it('spawns the native transport when the policy names it instead of a URL', () => {
     const root = tempDir()
     const stateDir = ensurePeerTrialStateDir(root)

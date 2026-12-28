@@ -135,6 +135,9 @@ def parse(argv=None):
     transport.add_argument("--control-plane-url")
     transport.add_argument("--native-control-plane", action="store_true")
     parser.add_argument("--bearer-file")
+    # M3-ext (#612): the integrator's Forgejo write token, as a file path only — the token
+    # itself never travels through argv, env or a response.
+    parser.add_argument("--forgejo-bearer-file")
     # `--archive-root` is the versioned handoff (#168); `--archive-dir` is the older spelling the
     # frozen argv never carried. Both are read, and a disagreement is a refusal.
     parser.add_argument("--archive-root", default=None)
@@ -329,6 +332,7 @@ def main(argv=None):
             control_plane_url=(NATIVE_CONTROL_PLANE if args.native_control_plane
                                else args.control_plane_url),
             bearer_file=args.bearer_file,
+            forgejo_bearer_file=args.forgejo_bearer_file,
             archive_dir=root, archive_handoff=handoff, native=native,
             supervisor=TerminalSupervisor(native, state_dir=state_dir),
             provisioner=provisioner,

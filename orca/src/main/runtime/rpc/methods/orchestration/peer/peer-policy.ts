@@ -41,7 +41,16 @@ export const PeerSchedulerPolicyFileSchema = z
     controlPlane: z.union([
       z.object({ url: z.url(), bearerFile: AbsolutePath }).strict(),
       z.object({ transport: z.literal('orca-cli') }).strict()
-    ])
+    ]),
+    /**
+     * M3-ext (#612): the integrator's Forgejo write token is a bearer *file* the scheduler
+     * reads itself — the path is not a secret and the token never enters `env`, argv values
+     * other than the path, or a response. Only the path travels.
+     */
+    integrator: z
+      .object({ forgejo: z.object({ bearerFile: AbsolutePath }).strict() })
+      .strict()
+      .optional()
   })
   .strict()
 
