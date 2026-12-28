@@ -146,7 +146,11 @@ export function launchPeerScheduler(options: {
     stateDir,
     ...('transport' in controlPlane
       ? ['--native-control-plane']
-      : ['--control-plane-url', controlPlane.url, '--bearer-file', controlPlane.bearerFile])
+      : ['--control-plane-url', controlPlane.url, '--bearer-file', controlPlane.bearerFile]),
+    // M3-ext (#612): the Forgejo write token reaches the integrator as a file path only.
+    ...(options.policy.integrator?.forgejo
+      ? ['--forgejo-bearer-file', options.policy.integrator.forgejo.bearerFile]
+      : [])
   ]
   // Why the handoff is additive rather than a rewrite of the frozen argv: a scheduler that speaks
   // inputSchema 1 keeps exactly the argv it always had, while inputSchema 2 adds the approved

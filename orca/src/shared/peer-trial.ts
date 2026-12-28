@@ -117,6 +117,12 @@ export type PeerTrialLifecycle = {
   coldStartContextMaxBytes: number
 }
 
+/** Plan v2 `integration.forgejo` (M3-ext, #612): the Forgejo remote the integrator polls and merges through. */
+export type PeerTrialIntegrationForgejo = {
+  apiUrl: string
+  repository: string
+}
+
 /** Plan v2 integration section (§4.2.1): `enabled: false` carries no other field. */
 export type PeerTrialIntegration =
   | { enabled: false }
@@ -130,6 +136,7 @@ export type PeerTrialIntegration =
       verifyLimits: { cpuSeconds: number; memoryBytes: number }
       mergeStrategy: 'rebase_ff_only'
       maxQueueDepth: number
+      forgejo?: PeerTrialIntegrationForgejo
     }
 
 /**
@@ -455,4 +462,10 @@ export type PeerTrialSchedulerPolicy = {
     inputSchema?: 1 | 2
   }
   controlPlane: { url: string; bearerFile: string } | { transport: 'orca-cli' }
+  /**
+   * M3-ext (#612): the integrator's Forgejo write token travels as a file path, never an env
+   * value — the same rule `controlPlane.bearerFile` follows. The scheduler argv carries the
+   * path; the token itself stays inside the file.
+   */
+  integrator?: { forgejo: { bearerFile: string } }
 }

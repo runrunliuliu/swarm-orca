@@ -99,7 +99,7 @@ class Scheduler:
                  usage_config=None, clock=None, sleep=None, poll_seconds=None,
                  capture_timeout=capture_module.DEFAULT_TIMEOUT, provision_timeout=None,
                  diff_stat=None, on_tick=None, on_slot_event=None,
-                 integrator_slack=None):
+                 integrator_slack=None, forgejo_bearer_file=None):
         self.plan_path = Path(plan_path)
         self.state_dir = Path(state_dir).resolve()
         self.launch_id = launch_id
@@ -153,6 +153,9 @@ class Scheduler:
         self._integrator_halt = threading.Event()
         self._integrator_run_ids = set()
         self._integrator_failure_reported = False
+        # M3-ext (#612): the Forgejo write token's file path from the pinned scheduler
+        # policy; forwarded to the Integrator verbatim, never read into the environment.
+        self._forgejo_bearer_file = forgejo_bearer_file
         # Seconds added to `verifyTimeoutMs` when bounding one tick's join; tests shrink it.
         self._integrator_slack = 30.0 if integrator_slack is None else integrator_slack
         self._silence_probe_gaps = set()
@@ -1401,6 +1404,10 @@ class Scheduler:
     def _integration_enabled(self):
         return (self.plan.get("integration") or {}).get("enabled") is True
 
+    def _forgejo_integration(self):
+        integration = self.plan.get("integration") or {}
+        return integration.get("forgejo") if integration.get("enabled") is True else None
+
     @staticmethod
     def _integrator_module():
         try:
@@ -1432,7 +1439,9 @@ class Scheduler:
                 return
             self._record_integrator_outcome(journal, self._take_integrator_outcome())
         run_ids = self._integration_run_ids(journal)
-        if not run_ids:
+        if not run_ids and self._forgejo_integration() is None:
+            # No Run was ever proven and no Forgejo PR channel exists, so no candidate
+            # could ever have been posted; Forgejo mode discovers without run ids.
             return
         self._integrator_outcome = None
         self._integrator_thread = threading.Thread(
@@ -1448,7 +1457,8 @@ class Scheduler:
             else:
                 integrator = module.Integrator(
                     self.state_dir, self.plan, self.native, run_ids,
-                    usage_snapshot=self._integrator_usage_snapshot)
+                    usage_snapshot=self._integrator_usage_snapshot,
+                    forgejo_bearer_file=self._forgejo_bearer_file)
                 result = integrator.tick()
                 for key in ("reconciled", "enqueued", "merged", "conflicts", "failed"):
                     outcome[key] = result.get(key, 0)
@@ -1577,8 +1587,9 @@ class Scheduler:
             if outcome is not None:
                 self._record_integrator_outcome(journal, outcome)
         run_ids = self._integration_run_ids(journal)
-        if not run_ids:
-            # No Run was ever proven, so no Worker could have posted a patch_summary.
+        if not run_ids and self._forgejo_integration() is None:
+            # No Run was ever proven and no Forgejo PR channel exists, so no Worker
+            # could have posted a patch_summary; Forgejo mode drains without run ids.
             journal.append(state="stopping", event="integrator_drained",
                            details={"reason": "no_run_ids"})
             return True

@@ -86,6 +86,13 @@ const PeerTrialLifecycleSchema = z
 
 const PeerTrialIntegrationDisabledSchema = z.object({ enabled: z.literal(false) }).strict()
 
+const PeerTrialIntegrationForgejoSchema = z
+  .object({
+    apiUrl: z.url(),
+    repository: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/)
+  })
+  .strict()
+
 const PeerTrialIntegrationEnabledSchema = z
   .object({
     enabled: z.literal(true),
@@ -101,7 +108,8 @@ const PeerTrialIntegrationEnabledSchema = z
       })
       .strict(),
     mergeStrategy: z.literal('rebase_ff_only'),
-    maxQueueDepth: z.number().int().min(1).max(1024)
+    maxQueueDepth: z.number().int().min(1).max(1024),
+    forgejo: PeerTrialIntegrationForgejoSchema.optional()
   })
   .strict()
 

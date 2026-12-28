@@ -77,7 +77,10 @@ _LIFECYCLE_FIELDS = ("mode", "perGenerationDurationMs", "maxGenerationsPerSlot",
 _INTEGRATION_DISABLED_FIELDS = ("enabled",)
 _INTEGRATION_ENABLED_FIELDS = ("enabled", "remoteUrl", "mainBranch", "branchPrefix",
                                "verifyCommand", "verifyTimeoutMs", "verifyLimits",
-                               "mergeStrategy", "maxQueueDepth")
+                               "mergeStrategy", "maxQueueDepth", "forgejo")
+_INTEGRATION_FORGEJO_FIELDS = ("apiUrl", "repository")
+_FORGEJO_API_URL = re.compile(r"^https?://\S+$")
+_FORGEJO_REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _VERIFY_LIMIT_FIELDS = ("cpuSeconds", "memoryBytes")
 
 
@@ -343,7 +346,9 @@ def _validate_integration(integration, *, code):
     if enabled is not True:
         refuse(code, field="integration.enabled", reason="boolean_required")
     section = _object(integration, code=code, field="integration",
-                      keys=_INTEGRATION_ENABLED_FIELDS, required=_INTEGRATION_ENABLED_FIELDS)
+                      keys=_INTEGRATION_ENABLED_FIELDS,
+                      required=[field for field in _INTEGRATION_ENABLED_FIELDS
+                                if field != "forgejo"])
     _string(section["remoteUrl"], code=code, field="integration.remoteUrl", high=4096)
     _string(section["mainBranch"], code=code, field="integration.mainBranch", high=256)
     _string(section["branchPrefix"], code=code, field="integration.branchPrefix", high=256)
@@ -365,6 +370,26 @@ def _validate_integration(integration, *, code):
                supported=["rebase_ff_only"])
     _integer(section["maxQueueDepth"], code=code, field="integration.maxQueueDepth",
              low=1, high=1024)
+    if "forgejo" in section:
+        _validate_integration_forgejo(section["forgejo"], code=code)
+
+
+def _validate_integration_forgejo(forgejo, *, code):
+    """`integration.forgejo` (M3-ext, #612): the Forgejo API the integrator polls and merges.
+
+    Carries no credential: the write token's file path lives in the pinned scheduler policy
+    (`integrator.forgejo.bearerFile`), never in the hashed plan.
+    """
+    section = _object(forgejo, code=code, field="integration.forgejo",
+                      keys=_INTEGRATION_FORGEJO_FIELDS,
+                      required=_INTEGRATION_FORGEJO_FIELDS)
+    _string(section["apiUrl"], code=code, field="integration.forgejo.apiUrl", high=512)
+    if not _FORGEJO_API_URL.match(section["apiUrl"]):
+        refuse(code, field="integration.forgejo.apiUrl", reason="http_url_required")
+    _string(section["repository"], code=code, field="integration.forgejo.repository",
+            high=256)
+    if not _FORGEJO_REPOSITORY.match(section["repository"]):
+        refuse(code, field="integration.forgejo.repository", reason="owner_repo_required")
 
 
 def launch_config(plan):

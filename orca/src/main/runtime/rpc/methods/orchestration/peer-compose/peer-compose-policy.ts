@@ -201,7 +201,8 @@ function resolveSchedulerPolicy(
       policy: {
         schemaVersion: PEER_TRIAL_SCHEMA_VERSION,
         peerTrialScheduler: document.data.peerTrialScheduler,
-        controlPlane: document.data.controlPlane
+        controlPlane: document.data.controlPlane,
+        ...(document.data.integrator ? { integrator: document.data.integrator } : {})
       },
       ref
     })

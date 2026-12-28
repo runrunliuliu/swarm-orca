@@ -15,10 +15,13 @@ journal write is reconciled on restart: rebased commits carry a deterministic
 crash cannot duplicate a merge because the trailer scan runs before any candidate is touched.
 
 What this module deliberately does not do (Wave 3 M1b wires it into the Scheduler): it does
-not host itself, does not drain generations, does not poll Forgejo PRs and does not read a
-`bearerFile`. The local bare-repo `pre-receive` fixture below is the only remote protection
-this layer ships, and it is an anti-footgun guard for same-UID accidents — not a kernel
-isolation boundary.
+not host itself and does not drain generations. With `integration.forgejo` configured (M3-ext,
+issue #612) candidates also arrive as open pull requests polled through the Forgejo API and are
+merged server-side under branch protection; the write token reaches this process only as a
+bearer *file* path (`forgejo_bearer_file`), never an environment variable. The local bare-repo
+`pre-receive` fixture below is the only remote protection this layer ships for non-Forgejo
+remotes, and it is an anti-footgun guard for same-UID accidents — not a kernel isolation
+boundary.
 """
 
 import os
@@ -31,6 +34,7 @@ from coordinator_io import LockBusy, directory_lock, fsync_dir, now, replace_jso
 
 from . import runner
 from .errors import refuse
+from .forgejo import ForgejoClient, ForgejoError, read_token_file
 from .journal import AppendLog
 
 INTEGRATOR_JOURNAL = "integrator.jsonl"
@@ -264,14 +268,20 @@ def _rewrite_with_trailer(worktree, *, base, sha):
     return tip
 
 
-def _scan_main_trailers(worktree, ref):
+def _scan_main_trailers(worktree, ref, *, merges_only=False):
     """`{source_sha: newest_commit_sha}` over recent `ref` history.
 
     `git log` walks newest-first, so the first commit carrying a given trailer is the newest
-    merge of that source — the `newMainSha` a recovered `merge_ok` reports.
+    merge of that source — the `newMainSha` a recovered `merge_ok` reports. `merges_only`
+    restricts the scan to merge commits: on a Forgejo remote the PR's own commits keep their
+    (candidate-controlled) messages, so only the integrator-authored merge commit is trusted
+    to carry the trailer.
     """
-    text = _git_out(worktree, "log", "-n", str(TRAILER_SCAN_COMMITS),
-                    "--format=%H%x1f%B%x1e", ref)
+    args = ["log"]
+    if merges_only:
+        args.append("--min-parents=2")
+    args += ["-n", str(TRAILER_SCAN_COMMITS), "--format=%H%x1f%B%x1e", ref]
+    text = _git_out(worktree, *args)
     found = {}
     for record in text.split("\x1e"):
         record = record.strip("\n")
@@ -301,6 +311,29 @@ def _commit_source_sha(worktree, commit):
     return value if value and _GIT_SHA.match(value) else None
 
 
+def _find_merge_commit(worktree, ref, source_sha):
+    """Newest merge commit on `ref` that has `source_sha` as a parent, or None.
+
+    A Forgejo merge-style merge makes the PR head a direct second parent of the merge
+    commit, so this resolves `newMainSha` even when the merge-commit message did not carry
+    the `Peer-Source-Sha` trailer verbatim.
+    """
+    text = _git_out(worktree, "log", "--min-parents=2", "-n", str(TRAILER_SCAN_COMMITS),
+                    "--format=%H%x1f%P", ref)
+    for line in text.splitlines():
+        head, _, parents = line.partition("\x1f")
+        if source_sha in parents.split():
+            commit = head.strip()
+            if _GIT_SHA.match(commit):
+                return commit
+    return None
+
+
+def _pull_request_merged(pull):
+    """True only when the API says the PR merged; a plain close is not merge evidence."""
+    return isinstance(pull, dict) and pull.get("merged") is True
+
+
 # ---------------------------------------------------------------------------
 # the integrator
 
@@ -317,7 +350,8 @@ class Integrator:
 
     def __init__(self, state_dir, plan, native, run_ids, *, git="git",
                  usage_snapshot=None, clock=None, verify_threads=VERIFY_THREADS,
-                 verify_output_bytes=VERIFY_OUTPUT_BYTES):
+                 verify_output_bytes=VERIFY_OUTPUT_BYTES,
+                 forgejo_client=None, forgejo_bearer_file=None):
         integration = (plan or {}).get("integration") or {}
         if integration.get("enabled") is not True:
             refuse("peer_integration_disabled", reason="plan_integration_not_enabled")
@@ -348,7 +382,22 @@ class Integrator:
         self.integration = dict(integration)
         self.native = native
         self.run_ids = [run_ids] if isinstance(run_ids, str) else list(run_ids or [])
-        if not self.run_ids:
+        self.forgejo = integration.get("forgejo")
+        self._forgejo_api = None
+        if self.forgejo is not None:
+            # The write token arrives as a file path from the pinned scheduler policy
+            # (`integrator.forgejo.bearerFile` -> `--forgejo-bearer-file`); the file itself
+            # is validated here and its content only ever reaches the Authorization header.
+            if forgejo_bearer_file is None:
+                refuse("peer_integration_invalid", field="forgejo.bearerFile",
+                       reason="missing_field")
+            token = read_token_file(forgejo_bearer_file)
+            self._forgejo_api = forgejo_client or ForgejoClient(
+                self.forgejo["apiUrl"], self.forgejo["repository"], token)
+        elif forgejo_bearer_file is not None or forgejo_client is not None:
+            refuse("peer_integration_invalid", field="forgejo",
+                   reason="bearer_file_without_forgejo")
+        if not self.run_ids and self.forgejo is None:
             refuse("peer_integration_invalid", field="run_ids", reason="empty")
         self.git = git
         self._usage_snapshot = usage_snapshot
@@ -411,7 +460,14 @@ class Integrator:
     # -- discovery -------------------------------------------------------------------
 
     def _discover(self, outcomes):
-        """Page `board-inspect` for `patch_summary` posts; journal exactly one record each."""
+        """Page the candidate channel; journal exactly one record per candidate.
+
+        Forgejo remotes (M3-ext) discover through open-PR polling instead of `board-inspect`:
+        the PR *is* the delivery, its head sha the candidate, and the merge itself is the
+        server-side branch-protection merge — there is no second discovery track.
+        """
+        if self.forgejo is not None:
+            return self._discover_forgejo(outcomes)
         journaled = self._journaled_post_ids()
         for run_id in self.run_ids:
             cursor = self._cursor_for(run_id)
@@ -509,6 +565,93 @@ class Integrator:
         outcomes["enqueued"] += 1
         return "enqueued"
 
+    # -- Forgejo PR discovery (integration.forgejo, M3-ext) -------------------------
+
+    def _discover_forgejo(self, outcomes):
+        """Page open PRs whose head branch sits under `branchPrefix`; journal each once.
+
+        A PR's `postId` carries its head sha (`forgejo:pr:<index>:<sha>`), so a force-pushed
+        head is a new candidate while a re-poll of the same head is a journaled no-op. PRs
+        targeting another base branch or another repository are not ours and are never
+        journaled — only prefix-matching, main-targeting, same-repo heads produce records.
+        """
+        journaled = self._journaled_post_ids()
+        pending, _, merged = self._queue()
+        pending_shas = {rec.get("sourceSha") for rec in pending}
+        queue_depth = len(pending)
+        max_depth = int(self.integration.get("maxQueueDepth") or 0)
+        for page in range(1, DEFAULT_MAX_PAGES + 1):
+            try:
+                pulls = self._forgejo_api.list_open_pulls(
+                    page=page, limit=DEFAULT_PAGE_LIMIT)
+            except ForgejoError as error:
+                # Same contract as board_inspect_failed: a poll gap stalls discovery,
+                # it never kills the tick or drains on stale state.
+                outcomes["gaps"].append({"code": "forgejo_poll_failed",
+                                         "detail": str(error)[:300]})
+                return
+            if not pulls:
+                return
+            for pull in pulls:
+                queue_depth = self._handle_forgejo_pull(
+                    pull, journaled=journaled, pending_shas=pending_shas,
+                    merged=merged, queue_depth=queue_depth,
+                    max_depth=max_depth, outcomes=outcomes)
+            if len(pulls) < DEFAULT_PAGE_LIMIT:
+                return
+
+    def _handle_forgejo_pull(self, pull, *, journaled, pending_shas, merged,
+                             queue_depth, max_depth, outcomes):
+        index = pull.get("index") if isinstance(pull, dict) else None
+        if not isinstance(index, int) or isinstance(index, bool):
+            self._append("rejected_invalid_patch_summary", reason="malformed_pull",
+                         runId="forgejo", seq=None, postId=None)
+            return queue_depth
+        base = {"runId": "forgejo", "seq": index, "via": "forgejo_pr",
+                "prIndex": index, "title": pull.get("title")}
+        head = pull.get("head") or {}
+        base_ref = (pull.get("base") or {}).get("ref")
+        if base_ref != self.integration.get("mainBranch"):
+            return queue_depth  # not a merge candidate for our main; not journaled
+        ref = head.get("ref")
+        prefix = self.integration.get("branchPrefix") or ""
+        if not isinstance(ref, str) or not ref.startswith(prefix):
+            return queue_depth
+        repo = (head.get("repo") or {}).get("full_name")
+        if repo is not None and repo != self.forgejo.get("repository"):
+            # A fork head cannot be fetched through this remote; skip, never enqueue.
+            self._append(SKIPPED_TYPE, reason="cross_repository_head",
+                         sourceBranch=ref if isinstance(ref, str) else None,
+                         sourceSha=head.get("sha"), postId="forgejo:pr:%d" % index, **base)
+            return queue_depth
+        sha = head.get("sha")
+        post_id = "forgejo:pr:%d:%s" % (index, sha if isinstance(sha, str) else "invalid")
+        base["postId"] = post_id
+        if not isinstance(sha, str) or not _GIT_SHA.match(sha):
+            self._append("rejected_invalid_patch_summary", reason="invalid_head_sha",
+                         problems=["malformed_pull"], **base)
+            return queue_depth
+        if post_id in journaled:
+            return queue_depth
+        journaled.add(post_id)
+        if sha in merged:
+            self._append(SKIPPED_TYPE, reason="source_sha_already_merged",
+                         sourceBranch=ref, sourceSha=sha, **base)
+            return queue_depth
+        if sha in pending_shas:
+            self._append(SKIPPED_TYPE, reason="source_sha_pending",
+                         sourceBranch=ref, sourceSha=sha, **base)
+            return queue_depth
+        if max_depth and queue_depth >= max_depth:
+            self._append("rejected_queue_full", reason="max_queue_depth",
+                         sourceBranch=ref, sourceSha=sha, **base)
+            return queue_depth
+        self._append(ENQUEUED_TYPE, sourceBranch=ref, sourceSha=sha,
+                     authorDispatchId=None, **base)
+        pending_shas.add(sha)
+        outcomes["enqueued"] += 1
+        return queue_depth + 1
+
     # -- git side ---------------------------------------------------------------------
 
     def _ensure_worktree(self):
@@ -569,11 +712,13 @@ class Integrator:
         if _git(root, "rev-parse", "--verify", "--quiet", ref).returncode != 0:
             outcomes["gaps"].append({"code": "main_ref_missing", "ref": ref})
             return False
-        trailers = _scan_main_trailers(root, ref)
-        if not trailers:
-            return True
+        # On a Forgejo remote only merge commits are scanned: the PR's own commits keep
+        # candidate-controlled messages, so a forged `Peer-Source-Sha` inside one must
+        # never map a source sha onto main history.
+        trailers = _scan_main_trailers(root, ref, merges_only=self.forgejo is not None)
         pending, _, merged = self._queue()
         pending_by_sha = {rec.get("sourceSha"): rec for rec in pending}
+        resolved = set()
         for source_sha in sorted(trailers):
             if source_sha in merged:
                 continue
@@ -604,8 +749,55 @@ class Integrator:
                 verifyDurationMs=None, reconciled=True, via="trailer_scan",
                 observedAt=self._clock(),
                 cumulativeUsageSnapshot=self._usage())
+            resolved.add(source_sha)
             outcomes["reconciled"] += 1
+        if self.forgejo is not None:
+            # Second recovery channel: a PR the API reports merged but whose merge commit
+            # carried no usable trailer (or whose branch is already gone) still resolves
+            # through the PR state plus the merge-commit parent scan.
+            return self._reconcile_forgejo_pulls(
+                root, outcomes, pending_by_sha, merged, resolved)
         return True
+
+    def _reconcile_forgejo_pulls(self, root, outcomes, pending_by_sha, merged, resolved):
+        """Write `merge_ok` for pending PR candidates the API already reports merged."""
+        complete = True
+        for source_sha in sorted(pending_by_sha):
+            if source_sha in merged or source_sha in resolved:
+                continue
+            candidate = pending_by_sha[source_sha]
+            index = candidate.get("prIndex")
+            if not isinstance(index, int) or isinstance(index, bool):
+                continue
+            try:
+                pull = self._forgejo_api.get_pull(index)
+            except ForgejoError as error:
+                outcomes["gaps"].append({"code": "forgejo_pr_read_failed",
+                                         "prIndex": index,
+                                         "detail": str(error)[:300]})
+                complete = False
+                continue
+            if not _pull_request_merged(pull):
+                continue
+            commit_sha = _find_merge_commit(root, self._main_ref(), source_sha)
+            if commit_sha is None:
+                # Merged per the API but no merge commit names the source as a parent:
+                # unresolved, so the reconcile is incomplete and the drain stays off.
+                outcomes["gaps"].append({"code": "merge_commit_unresolved",
+                                         "sourceSha": source_sha, "prIndex": index})
+                complete = False
+                continue
+            self._append(
+                "merge_ok", newMainSha=commit_sha, sourceSha=source_sha,
+                sourceBranch=candidate.get("sourceBranch"),
+                postId=candidate.get("postId"),
+                runId=candidate.get("runId"), seq=candidate.get("seq"),
+                prIndex=index, verifyDurationMs=None, reconciled=True,
+                via="forgejo_pr_state", observedAt=self._clock(),
+                cumulativeUsageSnapshot=self._usage())
+            resolved.add(source_sha)
+            outcomes["reconciled"] += 1
+        return complete
 
     def _usage(self):
         snapshot = None
@@ -676,8 +868,17 @@ class Integrator:
             self._append("merge_conflict", conflicts=sorted(conflicts), **common)
             outcomes["conflicts"] += 1
             return
+        # A Forgejo candidate is merged server-side under branch protection, so there is
+        # no rewritten tip to push: the local rebase exists to prove applicability and to
+        # feed `verifyCommand`, and the `Peer-Source-Sha` trailer rides in the merge
+        # commit message the API call supplies instead of in rewritten commits.
+        forgejo_pr = candidate.get("prIndex")
         try:
-            new_tip = _rewrite_with_trailer(root, base=self._main_ref(), sha=source_sha)
+            if forgejo_pr is None:
+                new_tip = _rewrite_with_trailer(root, base=self._main_ref(),
+                                                sha=source_sha)
+            else:
+                new_tip = _git_out(root, "rev-parse", "HEAD").strip()
         except RuntimeError as error:
             self._append("merge_fail", stage="rewrite", reason=str(error)[:300], **common)
             outcomes["failed"] += 1
@@ -706,6 +907,9 @@ class Integrator:
                          verifyDurationMs=_duration_ms(verify), **common)
             outcomes["failed"] += 1
             return
+        if forgejo_pr is not None:
+            self._merge_forgejo_pull(root, candidate, common, verify, outcomes)
+            return
         # Push the exact verified commit, non-force; the remote FF check is the CAS.
         pushed = _git(root, "push", "origin",
                       "%s:refs/heads/%s" % (new_tip, self.integration["mainBranch"]))
@@ -719,6 +923,71 @@ class Integrator:
                      verifyDurationMs=_duration_ms(verify),
                      cumulativeUsageSnapshot=self._usage())
         outcomes["merged"] += 1
+
+    def _merge_forgejo_pull(self, root, candidate, common, verify, outcomes):
+        """Merge one verified PR candidate through the Forgejo API (branch protection).
+
+        The API call carries `head_commit_id` so a moved PR head is refused server-side,
+        and a merge-commit message containing the `Peer-Source-Sha` trailer. Whatever the
+        API answered, `origin/<main>` is the authority afterwards: the source sha being an
+        ancestor of main — true for every merge-style merge — is what turns an
+        already-merged rejection into `merge_ok` instead of a false failure, which is also
+        the crash window between the API call and the journal write.
+        """
+        source_sha = candidate["sourceSha"]
+        index = candidate["prIndex"]
+        message = "Peer Swarm integrator merge\n\n%s: %s\n" % (TRAILER_KEY, source_sha)
+        api_merged = False
+        api_error = None
+        try:
+            self._forgejo_api.merge_pull_request(
+                index, head_sha=source_sha, message=message)
+            api_merged = True
+        except ForgejoError as error:
+            api_error = error
+        try:
+            self._fetch_main(root)
+        except RuntimeError as error:
+            self._append("merge_fail", stage="merge", reason="origin_fetch_failed",
+                         detail=str(error)[:300],
+                         verifyDurationMs=_duration_ms(verify), **common)
+            outcomes["failed"] += 1
+            return
+        ancestor = _git(root, "merge-base", "--is-ancestor",
+                        source_sha, self._main_ref())
+        if ancestor.returncode == 0:
+            new_main = _find_merge_commit(root, self._main_ref(), source_sha)
+            if new_main is None:
+                trailers = _scan_main_trailers(root, self._main_ref(), merges_only=True)
+                new_main = trailers.get(source_sha)
+            self._append(
+                "merge_ok", newMainSha=new_main, **common,
+                verifyDurationMs=_duration_ms(verify),
+                alreadyMerged=not api_merged,
+                via="forgejo_merge" if api_merged else "forgejo_observed",
+                cumulativeUsageSnapshot=self._usage())
+            outcomes["merged"] += 1
+            return
+        if ancestor.returncode != 1:
+            self._append("merge_fail", stage="merge", reason="ancestor_check_failed",
+                         verifyDurationMs=_duration_ms(verify), **common)
+            outcomes["failed"] += 1
+            return
+        if api_merged:
+            # The API claimed success but main does not contain the source: an
+            # unverifiable merge is journaled as a failure, never silently retried into
+            # a second merge attempt against an already-merged PR.
+            self._append("merge_fail", stage="merge",
+                         reason="forgejo_merge_unverified",
+                         verifyDurationMs=_duration_ms(verify), **common)
+            outcomes["failed"] += 1
+            return
+        detail = "%s %s" % (api_error.status, api_error.detail) \
+            if api_error is not None else "unknown"
+        self._append("merge_fail", stage="merge", reason="forgejo_merge_rejected",
+                     detail=detail[:300],
+                     verifyDurationMs=_duration_ms(verify), **common)
+        outcomes["failed"] += 1
 
     def _verify(self, root):
         command = list(self.integration.get("verifyCommand") or [])
