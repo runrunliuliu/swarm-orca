@@ -10,12 +10,13 @@ import {
   formatCenterAge,
   formatCenterDuration,
   itemProject,
+  itemTaskFlowMerged,
   recentCenterItems,
   renewableCenterRuns,
   reportKpis
 } from './auto-evolve-center-model'
 import { centerAttention } from './auto-evolve-attention-model'
-import { itemStateLabel } from './auto-evolve-center-labels'
+import { itemStatusLabel, taskFlowReasonLabel } from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import { CandidateSupplyBanner } from './CandidateSupplyBanner'
 import { RuntimeRebindBanner } from './RuntimeRebindConfirm'
@@ -38,6 +39,23 @@ function statePillClass(state: string): string {
   return 'ae-pill--neutral'
 }
 
+/** A task-flow state owns the pill colour: a recovered/merged Failed attempt is
+ *  never red, and intermediate states read as progress, not failure. */
+function taskFlowPillClass(state: string): string {
+  switch (state) {
+    case 'merged':
+      return 'ae-pill--success'
+    case 'pending_reverify':
+    case 'pending_review':
+    case 'pending_merge':
+      return 'ae-pill--info'
+    case 'failed':
+      return 'ae-pill--danger'
+    default:
+      return 'ae-pill--neutral'
+  }
+}
+
 function modelLabel(item: AutoEvolveItem): string {
   const agent = item.agent || ''
   const model = item.modelId || ''
@@ -57,6 +75,10 @@ function RunRow({
   onOpenStream: (stream: AutoEvolveCenterStream) => void
 }): React.JSX.Element {
   const activityAt = item.activityAt ?? item.startedAt ?? null
+  // A task-flow merge is delivered even when the historical attempt is Failed;
+  // show it once, in the state slot, instead of a still-failing attempt label.
+  const taskFlowMerged = item.taskFlow?.state === 'merged'
+  const merged = itemTaskFlowMerged(item)
   const action =
     item.kind === 'review'
       ? { stream: 'reviews' as const, key: 'review' }
@@ -79,23 +101,37 @@ function RunRow({
           <span className="truncate text-[13px] font-medium text-foreground">{item.title}</span>
           {/* Delivery-kind rows render their own merge state inside
               AutoEvolveDeliverEntry; a second Merged pill here would say it
-              twice. */}
-          {item.merged === true && item.kind !== 'delivery' ? (
+              twice. A task-flow merge already reads "Merged" in the state
+              slot, so only an attempt-level merge gets this extra pill. */}
+          {merged && !taskFlowMerged && item.kind !== 'delivery' ? (
             <span className="ae-pill ae-pill--success">
               {translate('auto.components.auto-evolve-center.overview.merged', 'Merged')}
             </span>
           ) : null}
         </span>
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
-          <span className={cn('ae-pill', statePillClass(item.state))}>
-            {item.kind === 'delivery' && item.merged == null
+          <span
+            className={cn(
+              'ae-pill',
+              item.taskFlow
+                ? taskFlowPillClass(item.taskFlow.state)
+                : statePillClass(item.state)
+            )}
+          >
+            {item.kind === 'delivery' && item.merged == null && !taskFlowMerged
               ? translate(
                   'auto.components.auto-evolve-center.delivery.acceptedPending',
                   'Accepted · awaiting delivery'
                 )
-              : itemStateLabel(item.state)}
+              : itemStatusLabel(item)}
           </span>
-          <span className="truncate">{item.reason}</span>
+          <span className="truncate">
+            {item.taskFlow
+              ? item.taskFlow.reason
+                ? taskFlowReasonLabel(item.taskFlow.reason)
+                : null
+              : item.reason}
+          </span>
           <span className="text-muted-foreground/70">{itemProject(item)}</span>
           {activityAt !== null ? (
             <span className="tabular-nums">{formatCenterAge(activityAt, now)}</span>

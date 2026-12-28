@@ -36,6 +36,9 @@ function makeModel(snapshot: AutoEvolveCenterSnapshot): AutoEvolveCenterModel {
     renewAuthorization: vi.fn(async () => true),
     takeover: vi.fn(async () => true),
     authorizeRetry: vi.fn(async () => true),
+    taskReverify: vi.fn(async () => true),
+    taskReview: vi.fn(async () => true),
+    taskSyncDelivery: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null)
   }
 }

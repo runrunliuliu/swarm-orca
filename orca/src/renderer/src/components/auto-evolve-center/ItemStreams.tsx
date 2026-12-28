@@ -3,8 +3,13 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import type { AutoEvolveItem } from '../../../../shared/auto-evolve-center-types'
-import { retryGateReasonLabel } from './auto-evolve-center-labels'
-import { itemProject } from './auto-evolve-center-model'
+import {
+  retryGateReasonLabel,
+  itemStateLabel,
+  itemStatusLabel,
+  taskFlowReasonLabel
+} from './auto-evolve-center-labels'
+import { itemProject, itemTaskFlowMerged } from './auto-evolve-center-model'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
@@ -291,6 +296,105 @@ function RetryApproval({
   )
 }
 
+/** Only an http(s) URL becomes an anchor; the flow's PR link is server-derived
+ *  but the renderer still refuses any other scheme before rendering it. */
+function safeWebUrl(value: string | null | undefined): string | null {
+  if (!value) {
+    return null
+  }
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** Task-level recovery/delivery actions (#623/#629). Each action binds to the
+ *  displayed item id; the backend re-derives eligibility, the reviewed head and
+ *  the merge proof from its own flow, so a stale click cannot fabricate a
+ *  delivery. A button only appears when the flow already holds the branch/head
+ *  the backend requires; otherwise we say what is missing instead of guessing. */
+function TaskFlowActions({
+  model,
+  item
+}: {
+  model: AutoEvolveCenterModel
+  item: AutoEvolveItem
+}): React.JSX.Element | null {
+  const flow = item.taskFlow
+  if (!flow || flow.state === 'merged') {
+    return null
+  }
+  const targetBranch = flow.targetBranch?.trim() || ''
+  const reverifyPending = model.pending.has(`task-reverify:${item.id}`)
+  const reviewPending = model.pending.has(`task-review:${item.id}`)
+  const syncPending = model.pending.has(`task-sync-delivery:${item.id}`)
+  // Mirrors auto_evolve_center.py: reverify needs an eligible failed/pending
+  // flow; review needs pending_review plus the flow's head and branch; sync
+  // proves a merge against a branch (pending_merge already carries its head).
+  const canReverify =
+    flow.reverifyEligible === true &&
+    (flow.state === 'failed' || flow.state === 'pending_reverify')
+  const canReview =
+    flow.state === 'pending_review' && Boolean(flow.headSha) && Boolean(targetBranch)
+  const canSync =
+    Boolean(targetBranch) && (flow.state === 'pending_merge' || Boolean(flow.headSha))
+  const missingFacts = (flow.state === 'pending_review' && !canReview) || !canSync
+  return (
+    <span className="mt-1 flex flex-wrap items-center gap-1.5">
+      {canReverify ? (
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={reverifyPending}
+          onClick={() => void model.taskReverify(item.id)}
+        >
+          {translate('auto.components.auto-evolve-center.taskFlow.reverify', 'Re-verify')}
+        </Button>
+      ) : null}
+      {canReview ? (
+        <>
+          <Button
+            size="xs"
+            variant="secondary"
+            disabled={reviewPending}
+            onClick={() => void model.taskReview(item.id, 'accepted', targetBranch)}
+          >
+            {translate('auto.components.auto-evolve-center.taskFlow.accept', 'Accept task')}
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={reviewPending}
+            onClick={() => void model.taskReview(item.id, 'rejected', targetBranch)}
+          >
+            {translate('auto.components.auto-evolve-center.taskFlow.reject', 'Send back')}
+          </Button>
+        </>
+      ) : null}
+      {canSync ? (
+        <Button
+          size="xs"
+          variant="ghost"
+          disabled={syncPending}
+          onClick={() => void model.taskSyncDelivery(item.id, targetBranch)}
+        >
+          {translate('auto.components.auto-evolve-center.taskFlow.sync', 'Sync delivery')}
+        </Button>
+      ) : null}
+      {missingFacts ? (
+        <span className="text-[11px] text-muted-foreground">
+          {translate(
+            'auto.components.auto-evolve-center.taskFlow.missingFacts',
+            'Target branch or head not recorded yet — action unavailable.'
+          )}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
 /** Notifications stream: informational only — nothing here requires an answer. */
 export function NotificationStream({
   model,
@@ -311,34 +415,85 @@ export function NotificationStream({
   }
   return (
     <ul className="flex flex-col gap-1.5" data-testid="notification-stream">
-      {items.map((item) => (
-        <li
-          key={item.id}
-          className="flex items-start gap-2 rounded-md bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
-        >
-          <span
-            className="mt-1.5 size-1.5 flex-none rounded-full bg-muted-foreground/50"
-            aria-hidden
-          />
-          <span className="min-w-0">
-            <ItemTitle item={item} />
-            <span className="mt-0.5 block truncate">
-              {item.state} · {item.reason}
-            </span>
-            {item.occupancy && (
-              <span className="mt-0.5 block">
-                {translate('auto.components.auto-evolve-center.claim', 'Claim')}{' '}
-                {item.occupancy.issueClaim} ·{' '}
-                {translate('auto.components.auto-evolve-center.slot', 'Slot')}{' '}
-                {item.occupancy.executionSlot} ·{' '}
-                {translate('auto.components.auto-evolve-center.reservation', 'Reservation')}{' '}
-                {item.occupancy.reservation}
+      {items.map((item) => {
+        const merged = itemTaskFlowMerged(item)
+        const prUrl = merged ? safeWebUrl(item.taskFlow?.prUrl) : null
+        const flowReason = item.taskFlow?.reason
+        // A merged task is delivered history: show the flow's own label and
+        // commit/PR instead of the stale attempt state and failure reason.
+        const reason = merged
+          ? ''
+          : flowReason
+            ? taskFlowReasonLabel(flowReason)
+            : item.reason
+        return (
+          <li
+            key={item.id}
+            className="flex items-start gap-2 rounded-md bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+          >
+            <span
+              className={
+                merged
+                  ? 'mt-1.5 size-1.5 flex-none rounded-full bg-status-success'
+                  : 'mt-1.5 size-1.5 flex-none rounded-full bg-muted-foreground/50'
+              }
+              aria-hidden
+            />
+            <span className="min-w-0">
+              <ItemTitle item={item} />
+              <span className="mt-0.5 block truncate">
+                {itemStatusLabel(item)}
+                {reason ? ` · ${reason}` : ''}
               </span>
-            )}
-            <RetryApproval model={model} item={item} />
-          </span>
-        </li>
-      ))}
+              {merged ? (
+                <span className="mt-0.5 flex flex-wrap items-center gap-2">
+                  {item.taskFlow?.commit ? (
+                    <span className="font-mono text-[10px]">
+                      {item.taskFlow.commit.slice(0, 8)}
+                    </span>
+                  ) : null}
+                  {prUrl ? (
+                    <a
+                      href={prUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[11px] underline-offset-2 hover:underline"
+                    >
+                      {translate('auto.components.auto-evolve-center.taskFlow.viewPr', 'PR')}
+                    </a>
+                  ) : null}
+                </span>
+              ) : null}
+              {merged ? (
+                // Keep the underlying attempt inspectable as history without
+                // presenting it as the current failure.
+                <span className="mt-0.5 block truncate text-[11px] opacity-80">
+                  {translate(
+                    'auto.components.auto-evolve-center.taskFlow.history',
+                    'Historical attempt: {{state}}{{reason}}',
+                    {
+                      state: itemStateLabel(item.state),
+                      reason: item.reason ? ` · ${item.reason}` : ''
+                    }
+                  )}
+                </span>
+              ) : null}
+              {item.occupancy && (
+                <span className="mt-0.5 block">
+                  {translate('auto.components.auto-evolve-center.claim', 'Claim')}{' '}
+                  {item.occupancy.issueClaim} ·{' '}
+                  {translate('auto.components.auto-evolve-center.slot', 'Slot')}{' '}
+                  {item.occupancy.executionSlot} ·{' '}
+                  {translate('auto.components.auto-evolve-center.reservation', 'Reservation')}{' '}
+                  {item.occupancy.reservation}
+                </span>
+              )}
+              {merged ? null : <RetryApproval model={model} item={item} />}
+              <TaskFlowActions model={model} item={item} />
+            </span>
+          </li>
+        )
+      })}
     </ul>
   )
 }

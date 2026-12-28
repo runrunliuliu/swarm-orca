@@ -8,6 +8,7 @@ import {
   parseAutoEvolveCenterRequest,
   resolveAutoEvolveCenterConfig
 } from './service'
+import type { AutoEvolveCenterRequest } from '../../shared/auto-evolve-center-types'
 
 const cleanup: string[] = []
 
@@ -266,6 +267,53 @@ describe('parseAutoEvolveCenterRequest', () => {
       reason: 'reviewed',
       confirmed: true
     })
+  })
+  it('validates and narrows task-level reverify/review/sync-delivery requests', () => {
+    expect(parseAutoEvolveCenterRequest({ action: 'task-reverify', id: 'item-1' })).toEqual({
+      action: 'task-reverify',
+      id: 'item-1'
+    })
+    expect(() =>
+      parseAutoEvolveCenterRequest({ action: 'task-reverify', id: 'item-1', runtimeId: 'forged' })
+    ).toThrow('invalid request')
+    expect(
+      parseAutoEvolveCenterRequest({
+        action: 'task-review',
+        id: 'item-1',
+        verdict: 'accepted',
+        targetBranch: 'main'
+      })
+    ).toEqual({ action: 'task-review', id: 'item-1', verdict: 'accepted', targetBranch: 'main' })
+    expect(() =>
+      parseAutoEvolveCenterRequest({ action: 'task-review', id: 'item-1', verdict: 'maybe' })
+    ).toThrow('invalid request')
+    // Inputs that could fabricate evidence are not in the whitelist.
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'task-review',
+        id: 'item-1',
+        verdict: 'accepted',
+        reviewer: 'forged',
+        notes: 'forged'
+      })
+    ).toThrow('invalid request')
+    expect(
+      parseAutoEvolveCenterRequest({
+        action: 'task-sync-delivery',
+        id: 'item-1',
+        targetBranch: 'main'
+      })
+    ).toEqual({ action: 'task-sync-delivery', id: 'item-1', targetBranch: 'main' })
+    for (const forged of [
+      { headSha: 'abc123' },
+      { mergeCommit: 'abc123' },
+      { pr: { url: 'https://github.com/acme/demo/pull/9', state: 'merged' } },
+      { repo: 'id:x' }
+    ]) {
+      expect(() =>
+        parseAutoEvolveCenterRequest({ action: 'task-sync-delivery', id: 'item-1', ...forged })
+      ).toThrow('invalid request')
+    }
   })
 })
 
@@ -618,4 +666,65 @@ describe('executeAutoEvolveCenterRequest', () => {
     )
     expect(result).toEqual({ status: 'ok', snapshot })
   })
+
+  const snapshot = {
+    runs: [],
+    items: [
+      {
+        id: 'item-1',
+        repo: 'id:repo-1',
+        issue: 605,
+        title: 'Historical failure now merged',
+        state: 'Failed',
+        kind: 'notification',
+        reason: 'attempt_failed',
+        head: 'feedface',
+        baselineOk: false,
+        authorizationOk: false,
+        budgetOk: false,
+        taskFlow: {
+          state: 'merged',
+          reason: null,
+          headSha: 'feedface',
+          review: 'accepted',
+          verification: 'passed',
+          recordCount: 3,
+          sourceAttemptId: 'attempt-1',
+          reverifyEligible: null,
+          commit: 'feedface',
+          prUrl: 'https://github.com/acme/demo/pull/9',
+          targetBranch: 'main',
+          mergedAt: 123_456
+        }
+      }
+    ],
+    policies: []
+  }
+  const taskActions: AutoEvolveCenterRequest[] = [
+    { action: 'task-reverify', id: 'item-1' },
+    { action: 'task-review', id: 'item-1', verdict: 'accepted', targetBranch: 'main' },
+    { action: 'task-sync-delivery', id: 'item-1', targetBranch: 'main' }
+  ]
+  it.each(taskActions)(
+    'preserves item.taskFlow and forwards $action to the backend',
+    async (request) => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-taskflow-'))
+      cleanup.push(dir)
+      const script = path.join(dir, 'center.py')
+      await writeFile(
+        script,
+        [
+          'import json, sys',
+          'req = json.loads(sys.argv[sys.argv.index("--request") + 1])',
+          `assert req == ${JSON.stringify(request)}, req`,
+          `print(${JSON.stringify(JSON.stringify(snapshot))})`
+        ].join('\n')
+      )
+      const result = await executeAutoEvolveCenterRequest(request, {
+        ORCA_AUTO_EVOLVE_CENTER: script,
+        ORCA_AUTO_EVOLVE_STATE_DIRS: dir
+      })
+      expect(result).toEqual({ status: 'ok', snapshot })
+    }
+  )
 })

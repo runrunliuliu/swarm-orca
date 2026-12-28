@@ -33,6 +33,15 @@ export function itemReady(item: AutoEvolveItem): boolean {
   return item.baselineOk && item.authorizationOk && item.budgetOk
 }
 
+/** A task is delivered when either the attempt-level merge flag or the derived
+ *  task flow reports a proven merge (#623). A historical Failed attempt with a
+ *  merged task flow is delivered, not an active failure. */
+export function itemTaskFlowMerged(
+  item: Pick<AutoEvolveItem, 'merged' | 'taskFlow'>
+): boolean {
+  return item.merged === true || item.taskFlow?.state === 'merged'
+}
+
 /** Aggregate same-design decisions by `decision.key`; the backend decides each
  *  affected task independently after one user choice. */
 export function groupDecisionItems(items: readonly AutoEvolveItem[]): DecisionGroup[] {
@@ -75,7 +84,7 @@ export function partitionCenterItems(snapshot: AutoEvolveCenterSnapshot): Center
     // still owed a delivery", and a merged card belongs to the recent list
     // with its PR link, not here a second time.
     deliveries: snapshot.items.filter(
-      (item) => item.kind === 'delivery' && item.merged !== true
+      (item) => item.kind === 'delivery' && !itemTaskFlowMerged(item)
     ),
     notifications: snapshot.items.filter((item) => item.kind === 'notification')
   }
@@ -405,8 +414,9 @@ export type CenterReportKpis = {
 /** KPI tiles for the morning-report panel, derived from the same snapshot. */
 export function reportKpis(snapshot: AutoEvolveCenterSnapshot): CenterReportKpis {
   const items = snapshot.items
-  const delivered = items.filter((item) => item.state === 'Accepted' || item.merged === true)
-    .length
+  const delivered = items.filter(
+    (item) => item.state === 'Accepted' || itemTaskFlowMerged(item)
+  ).length
   const pendingReview = items.filter((item) => item.kind === 'review').length
   const durations = items
     .map((item) => item.durationMs)

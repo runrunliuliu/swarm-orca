@@ -128,6 +128,31 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
       reason: z.string().min(1).max(MAX_TEXT_CHARS),
       confirmed: z.literal(true)
     })
+    .strict(),
+  // Task-level recovery/delivery actions (#629/#623). The reviewed head, the
+  // merge SHA and merged-PR evidence are never accepted from the renderer: the
+  // backend derives them from its own flow and validates any operator evidence,
+  // so only the item id and the flow's branch are forwarded.
+  z
+    .object({
+      action: z.literal('task-reverify'),
+      id: z.string().min(1).max(MAX_TEXT_CHARS)
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('task-review'),
+      id: z.string().min(1).max(MAX_TEXT_CHARS),
+      verdict: z.enum(['accepted', 'rejected']),
+      targetBranch: z.string().min(1).max(MAX_TEXT_CHARS).optional()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('task-sync-delivery'),
+      id: z.string().min(1).max(MAX_TEXT_CHARS),
+      targetBranch: z.string().min(1).max(MAX_TEXT_CHARS).optional()
+    })
     .strict()
 ])
 
@@ -166,6 +191,29 @@ const AutoEvolveDecisionSchema = z.object({
   reversibility: z.string(),
   context: AutoEvolveDecisionContextSchema.optional()
 })
+
+// Task-level recovery/delivery state (#623). `passthrough` keeps any field a
+// newer backend adds to `taskFlow` instead of silently dropping it, and every
+// known field is optional/nullable because real flows emit nulls.
+const AutoEvolveTaskFlowSchema = z
+  .object({
+    state: z.enum(['failed', 'pending_reverify', 'pending_review', 'pending_merge', 'merged']),
+    reason: z.string().nullable().optional(),
+    headSha: z.string().nullable().optional(),
+    review: z.enum(['accepted', 'rejected', 'unknown']).optional(),
+    verification: z.enum(['passed', 'failed', 'unknown']).optional(),
+    recordCount: z.number().optional(),
+    sourceAttemptId: z.string().nullable().optional(),
+    reverifyEligible: z.boolean().nullable().optional(),
+    liveHead: z.string().nullable().optional(),
+    targetBranch: z.string().nullable().optional(),
+    commit: z.string().nullable().optional(),
+    prUrl: z.string().nullable().optional(),
+    repo: z.string().nullable().optional(),
+    basis: z.record(z.string(), z.unknown()).nullable().optional(),
+    mergedAt: z.number().nullable().optional()
+  })
+  .passthrough()
 
 const deliveryFields = {
   restartScope: z.string().optional(),
@@ -232,7 +280,8 @@ const AutoEvolveItemSchema = z.object({
       ...deliveryFields,
       reviewedHead: z.string()
     })
-    .optional()
+    .optional(),
+  taskFlow: AutoEvolveTaskFlowSchema.optional()
 })
 
 const AutoEvolveCandidateSupplySchema = z.object({
