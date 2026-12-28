@@ -56,7 +56,8 @@ vi.mock('electron', () => ({
   session: { defaultSession: {} }
 }))
 vi.mock('../window/foreground-activation-policy', () => ({
-  isBackgroundLaunch: mocks.backgroundLaunch
+  isBackgroundLaunch: mocks.backgroundLaunch,
+  applyBackgroundActivationPolicy: vi.fn()
 }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: true } }))
 vi.mock('./cli-launch-redirect', () => ({

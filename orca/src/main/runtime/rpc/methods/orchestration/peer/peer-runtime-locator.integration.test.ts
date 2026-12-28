@@ -285,7 +285,8 @@ describe('scheduler runtime locators (native)', () => {
     vi.stubEnv('XDG_CONFIG_HOME', files.emptyConfigHome)
     vi.stubEnv('ORCA_USER_DATA', '')
     vi.stubEnv('ORCA_USER_DATA_PATH', '')
-    vi.stubEnv('HOME', join(files.root, 'home'))
+    const homeDir = join(files.root, 'home')
+    vi.stubEnv('HOME', homeDir)
 
     launched(files, null)
     const result = await waitForResult(files.stateDir)
@@ -293,11 +294,23 @@ describe('scheduler runtime locators (native)', () => {
     // The CLI fell back to the platform default, found no metadata there, and said so by name:
     // this is the `runtime_unavailable` exit the issue was about, before any trial effect.
     expect(result.ok).toBe(false)
-    expect(result.userDataPath).toBe(join(files.emptyConfigHome, 'orca'))
+    // Why per-platform: getDefaultUserDataPath mirrors Electron's userData root — XDG on
+    // Linux, ~/Library/Application Support on macOS, %APPDATA% on Windows (which the
+    // supervisor's env allowlist never forwards, so the CLI refuses before resolving one).
+    const expectedUserDataPath =
+      process.platform === 'darwin'
+        ? join(homeDir, 'Library', 'Application Support', 'orca')
+        : process.platform === 'win32'
+          ? null
+          : join(files.emptyConfigHome, 'orca')
+    expect(result.userDataPath).toBe(expectedUserDataPath)
     expect(result.error).toMatchObject({ code: 'runtime_unavailable' })
-    expect(String((result.error as { message: string }).message)).toContain(
-      join(files.emptyConfigHome, 'orca')
-    )
+    const errorMessage = String((result.error as { message: string }).message)
+    if (expectedUserDataPath === null) {
+      expect(errorMessage).toContain('APPDATA')
+    } else {
+      expect(errorMessage).toContain(expectedUserDataPath)
+    }
     // Why zero frames: a failure has to be a local refusal, not a quiet call into some other
     // runtime — the fixture socket stays silent and the real one is never addressed.
     expect(stub.frames()).toHaveLength(0)

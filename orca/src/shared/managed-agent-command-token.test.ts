@@ -39,5 +39,10 @@ describe('managed agent command tokens', () => {
     expect(isSafeOverrideExecutableToken('../bin/codex')).toBe(false)
     expect(isSafeOverrideExecutableToken('/opt/codex;echo')).toBe(false)
     expect(isSafeOverrideExecutableToken('/opt/codex\0')).toBe(false)
+    // Why @: versioned install roots (Homebrew `node@24`, `python@3.13`) are
+    // ordinary override targets; @ is not a shell metacharacter.
+    expect(isSafeOverrideExecutableToken('/opt/homebrew/Cellar/node@24/24.23.0_1/bin/node')).toBe(
+      true
+    )
   })
 })
