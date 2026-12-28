@@ -23,10 +23,15 @@ export type SyntheticTitleSpinnerTick<TProfile> = {
   profile: TProfile
 }
 
-export function advanceSyntheticTitleSpinnerEntries<TProfile>(args: {
-  entries: Map<string, SyntheticTitleSpinnerEntry<TProfile>>
+export function advanceSyntheticTitleSpinnerEntries<
+  TProfile,
+  TEntry extends SyntheticTitleSpinnerEntry<TProfile> = SyntheticTitleSpinnerEntry<TProfile>
+>(args: {
+  entries: Map<string, TEntry>
   frameCount: number
   getPtyIdForPaneKey: (paneKey: string) => string | null | undefined
+  /** Called before an unmapped entry is dropped so the owner can retire its side state. */
+  onDrop?: (paneKey: string, entry: TEntry) => void
 }): SyntheticTitleSpinnerTick<TProfile>[] {
   if (args.frameCount <= 0) {
     return []
@@ -36,6 +41,7 @@ export function advanceSyntheticTitleSpinnerEntries<TProfile>(args: {
   for (const [paneKey, entry] of args.entries) {
     const ptyId = args.getPtyIdForPaneKey(paneKey)
     if (!ptyId) {
+      args.onDrop?.(paneKey, entry)
       args.entries.delete(paneKey)
       continue
     }

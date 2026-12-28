@@ -34,6 +34,7 @@ import type {
   AgentPromptSentDedupeEntry,
   EnrichedAgentHookEventPayload,
   NormalizedLocalHook,
+  PaneAuthorityTransferListener,
   PaneKeyAliasEntry,
   PaneKeyAliasPersistenceListener,
   PaneStatusClearListener,
@@ -92,6 +93,7 @@ export abstract class AgentHookServerState {
   protected onPaneStatusCleared: PaneStatusClearListener | null = null
   protected paneStatusClearListeners = new Set<PaneStatusClearListener>()
   protected statusDropListeners = new Set<StatusDropListener>()
+  protected paneAuthorityTransferListeners = new Set<PaneAuthorityTransferListener>()
   protected statusChangeListeners = new Set<StatusChangeListener>()
   protected statusFreshnessListeners = new Set<StatusFreshnessListener>()
   protected providerSessionChangeListeners = new Set<ProviderSessionChangeListener>()

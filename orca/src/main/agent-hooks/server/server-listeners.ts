@@ -14,6 +14,7 @@ import type {
   AgentHookStatusChangeEntry,
   AgentHookStatusFreshnessObservation,
   EnrichedAgentHookEventPayload,
+  PaneAuthorityTransferListener,
   StatusDropListener
 } from './server-types'
 import { toAgentStatusIpcPayload } from './server-status-identity'
@@ -159,7 +160,9 @@ export abstract class AgentHookServerListeners extends AgentHookServerState {
 
   /** Multi-subscriber tap on definitive live-row deletions. `dropStatusEntry` is a user
    * dismissal, so it never routes through the pane-status-clear fan-out — pane-owned
-   * cleanup (synthetic spinners) still has to retire with the row it was driving. */
+   * cleanup (synthetic spinners) still has to retire with the row it was driving.
+   * Authority retirement emits for every fenced key, row or not: side state keyed by a
+   * fenced alias must retire even when that key never held a status row. */
   subscribeStatusDrop(listener: StatusDropListener): () => void {
     this.statusDropListeners.add(listener)
     return () => {
@@ -174,6 +177,26 @@ export abstract class AgentHookServerListeners extends AgentHookServerState {
         listener(paneKey)
       } catch (err) {
         console.error('[agent-hooks] status-drop listener threw', err)
+      }
+    }
+  }
+
+  /** Multi-subscriber tap on pane authority moving between pane keys. The status row
+   *  migrates inside `transferPaneAuthority`; pane-keyed side state (synthetic title
+   *  spinners) must follow or the source key's timer keeps driving a dead identity. */
+  subscribePaneAuthorityTransfer(listener: PaneAuthorityTransferListener): () => void {
+    this.paneAuthorityTransferListeners.add(listener)
+    return () => {
+      this.paneAuthorityTransferListeners.delete(listener)
+    }
+  }
+
+  protected emitPaneAuthorityTransfer(fromPaneKey: string, toPaneKey: string): void {
+    for (const listener of this.paneAuthorityTransferListeners) {
+      try {
+        listener({ fromPaneKey, toPaneKey })
+      } catch (err) {
+        console.error('[agent-hooks] pane-authority-transfer listener threw', err)
       }
     }
   }

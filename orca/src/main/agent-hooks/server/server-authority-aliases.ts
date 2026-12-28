@@ -246,5 +246,12 @@ export abstract class AgentHookServerAuthorityAliases extends AgentHookServerAut
       this.scheduleStatusPersist()
       this.notifyStatusChangeListeners()
     }
+    // Why: the row moved but pane-keyed side state did not — a synthetic title spinner
+    // keyed by the source pane would keep rotating under a dead identity (#632).
+    for (const fromKey of new Set([fromPaneKey, previousOwnerPaneKey, physicalPaneKey])) {
+      if (fromKey !== toPaneKey) {
+        this.emitPaneAuthorityTransfer(fromKey, toPaneKey)
+      }
+    }
   }
 }
