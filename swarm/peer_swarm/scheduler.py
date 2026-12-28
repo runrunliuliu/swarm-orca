@@ -24,6 +24,7 @@ released → archived. A failure records its reason and stays in the current sta
 
 import json
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -54,6 +55,8 @@ GAP_EVENTS = {
     "quiescence_unproven": "quiescence_unproven",
     "release_incomplete": "release_incomplete",
     "archive_failed": "archive_failed",
+    "integrator_drain_incomplete": "integrator_drain_incomplete",
+    "integrator_tick_failed": "integrator_tick_failed",
 }
 
 DEFAULT_POLL_SECONDS = 5.0
@@ -86,7 +89,8 @@ class Scheduler:
                  archive_handoff=None,
                  usage_config=None, clock=None, sleep=None, poll_seconds=None,
                  capture_timeout=capture_module.DEFAULT_TIMEOUT, provision_timeout=None,
-                 diff_stat=None, on_tick=None, on_slot_event=None):
+                 diff_stat=None, on_tick=None, on_slot_event=None,
+                 integrator_slack=None):
         self.plan_path = Path(plan_path)
         self.state_dir = Path(state_dir).resolve()
         self.launch_id = launch_id
@@ -132,6 +136,16 @@ class Scheduler:
         # once per observed started slot, after `supervisor.observe` and before any teardown.
         self.on_tick = on_tick
         self.on_slot_event = on_slot_event
+        # Integrator hosting (plan v2 `integration.enabled`, #609 / M1b): at most one tick
+        # thread in flight, its outcome collected by the schedule loop; `_integrator_halt`
+        # stops new ticks once `stopping` begins so the drain owns the queue from there.
+        self._integrator_thread = None
+        self._integrator_outcome = None
+        self._integrator_halt = threading.Event()
+        self._integrator_run_ids = set()
+        self._integrator_failure_reported = False
+        # Seconds added to `verifyTimeoutMs` when bounding one tick's join; tests shrink it.
+        self._integrator_slack = 30.0 if integrator_slack is None else integrator_slack
 
     # -- entry -----------------------------------------------------------------------------
 
@@ -725,10 +739,14 @@ class Scheduler:
                 # The controller creates its Run; the store may only accept that Run's members
                 # once this binding exists, so it is recorded as soon as the Run is observable.
                 self._bind_evaluator_run(journal, slot, observation)
+                run_id = (observation or {}).get("runId")
+                if run_id:
+                    self._integrator_run_ids.add(run_id)
                 if self._rolling():
                     self._service_generations(journal, slot, observation)
                 if observation.get("phase") in TERMINAL_PHASES:
                     teardown_module.teardown_slot(self, journal, slot, observation)
+            self._service_integrator(journal)
             started = self._started_slots(journal)
             torn = self._torn_down(journal)
             if all(started.get(slot["slotId"]) in ("skipped",) or slot["slotId"] in torn
@@ -949,8 +967,9 @@ class Scheduler:
     # -- observation projections (D7 / M5, design §3.5C) ----------------------------------
 
     def _write_observation(self, journal):
-        """Publish both projections. A projection failure is a gap, never a trial failure."""
+        """Publish all projections. A projection failure is a gap, never a trial failure."""
         self._write_members(journal)
+        self._write_generations(journal)
         self._write_evaluation()
 
     def _write_members(self, journal):
@@ -964,6 +983,19 @@ class Scheduler:
             overview_module.write(self.state_dir, overview_module.MEMBERS_FILE, document)
         except (OSError, ValueError) as error:
             self._note_observation_gap("members_projection_failed", error)
+
+    def _write_generations(self, journal):
+        """`generations.v1.json` — the per-generation history `members.v1.json` cannot hold."""
+        try:
+            document = overview_module.generation_rows(
+                plan=self.plan, plan_sha256=self.plan_sha256,
+                slots=self._slots(journal), slot_logs=self._slot_logs(journal),
+                state_dir=self.state_dir, captures=self._captures,
+                observed_at=self._clock().isoformat())
+            overview_module.write(self.state_dir, overview_module.GENERATIONS_FILE,
+                                  document)
+        except (OSError, ValueError) as error:
+            self._note_observation_gap("generations_projection_failed", error)
 
     def _write_evaluation(self):
         if not self._evaluator_ready():
@@ -994,6 +1026,221 @@ class Scheduler:
             return
         detail = getattr(error, "code", None) or type(error).__name__
         self.gaps.append({"code": code, "detail": str(detail)[:200]})
+
+    # -- integrator hosting (plan v2 `integration.enabled`, issue #609 / M1b) --------------
+    #
+    # `integrator.py` (#608) is hosted here, never inside a controller: ticks run on one
+    # managed daemon thread so a slow `verifyCommand` cannot stall the schedule loop, and at
+    # most one tick is ever in flight. Every outcome is journaled as `integrator_tick`; the
+    # `stopping`-phase drain (`_drain_integration`, called from `teardown.quiesce`) joins the
+    # in-flight tick to completion and then drains the queue itself — a tick is never
+    # abandoned mid-verify, so nothing can push to `main` after quiescence is claimed.
+
+    _INTEGRATOR_DRAIN_TICKS = 4
+
+    def _integration_enabled(self):
+        return (self.plan.get("integration") or {}).get("enabled") is True
+
+    @staticmethod
+    def _integrator_module():
+        try:
+            from . import integrator as module
+            return module
+        except ImportError:
+            return None
+
+    def _integration_run_ids(self, journal):
+        """Runs whose Boards may carry `patch_summary` posts: observed this process plus
+        every Run id the slot logs prove (a restart re-derives them, never trusts memory)."""
+        ids = set(self._integrator_run_ids)
+        for records in self._slot_logs(journal).values():
+            try:
+                facts = controller_module.fold(records)
+            except Exception:
+                continue
+            if facts.get("runId"):
+                ids.add(facts["runId"])
+        return sorted(ids)
+
+    def _service_integrator(self, journal):
+        """Keep at most one integrator tick in flight; journal each finished outcome."""
+        if not self._integration_enabled() or self._integrator_halt.is_set():
+            return
+        thread = self._integrator_thread
+        if thread is not None:
+            if thread.is_alive():
+                return
+            self._record_integrator_outcome(journal, self._take_integrator_outcome())
+        run_ids = self._integration_run_ids(journal)
+        if not run_ids:
+            return
+        self._integrator_outcome = None
+        self._integrator_thread = threading.Thread(
+            target=self._integrator_worker, args=(run_ids,), daemon=True)
+        self._integrator_thread.start()
+
+    def _integrator_worker(self, run_ids):
+        outcome = {"gaps": []}
+        try:
+            module = self._integrator_module()
+            if module is None:
+                outcome["error"] = "integrator_module_unavailable"
+            else:
+                integrator = module.Integrator(
+                    self.state_dir, self.plan, self.native, run_ids,
+                    usage_snapshot=self._integrator_usage_snapshot)
+                result = integrator.tick()
+                for key in ("reconciled", "enqueued", "merged", "conflicts", "failed"):
+                    outcome[key] = result.get(key, 0)
+                outcome["gaps"] = list(result.get("gaps") or [])
+        except Exception as error:  # noqa: BLE001 - a tick failure is evidence, not a crash
+            outcome["error"] = getattr(error, "code", None) or type(error).__name__
+            outcome["gaps"].append({"code": "integrator_tick_failed",
+                                    "detail": str(error)[:300]})
+        self._integrator_outcome = outcome
+
+    def _take_integrator_outcome(self):
+        outcome = self._integrator_outcome
+        self._integrator_outcome = None
+        return outcome
+
+    def _record_integrator_outcome(self, journal, outcome):
+        if not outcome:
+            return
+        details = {key: outcome[key] for key in
+                   ("reconciled", "enqueued", "merged", "conflicts", "failed")
+                   if key in outcome}
+        details["gaps"] = outcome.get("gaps") or []
+        if outcome.get("error"):
+            details["error"] = outcome["error"]
+        journal.append(state=journal.state(), event="integrator_tick", details=details)
+        if outcome.get("error") and not self._integrator_failure_reported:
+            # Recurring tick failures would otherwise flood the gap fold with one row per
+            # poll; the first is journaled as a trial gap, later ones stay in tick details.
+            self._integrator_failure_reported = True
+            journal.append(state=journal.state(), event="integrator_tick_failed",
+                           details={"error": outcome["error"]})
+
+    def _integrator_usage_snapshot(self):
+        """Cumulative pre-release usage for `merge_ok` records: measured sums only."""
+        tokens, captured, with_tokens = 0, 0, 0
+        coverages = []
+        for path in sorted(self.state_dir.glob("generations/*/*/gen-*/usage.json")):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            captured += 1
+            coverages.append(usage_module.coverage_or_unknown(record.get("coverage")))
+            value = record.get("tokens")
+            if isinstance(value, int) and not isinstance(value, bool):
+                tokens += value
+                with_tokens += 1
+        if not captured:
+            coverage = "unknown"
+        elif all(item == "exact" for item in coverages):
+            coverage = "exact"
+        elif any(item in ("exact", "partial") for item in coverages):
+            coverage = "partial"
+        else:
+            coverage = "unknown"
+        return {"final": False, "coverage": coverage,
+                "tokens": tokens if with_tokens else None,
+                "generationsCaptured": captured,
+                "generationsWithTokens": with_tokens,
+                "note": "pre-release per-generation sums; unmeasured is a gap, never 0"}
+
+    def _integrator_bound(self):
+        """Worst-case seconds one tick may run: every queued candidate verified serially,
+        each bounded by the plan's `verifyTimeoutMs`, plus slack for git/fetch overhead."""
+        integration = self.plan.get("integration") or {}
+        timeout_ms = integration.get("verifyTimeoutMs") or 0
+        depth = integration.get("maxQueueDepth") or 1
+        return (float(timeout_ms) * max(int(depth), 1)) / 1000.0 + self._integrator_slack
+
+    def _drain_tick(self, journal, run_ids, bound):
+        """One integrator tick on a joined thread; `(completed, outcome)` — never abandoned."""
+        self._integrator_outcome = None
+        thread = threading.Thread(target=self._integrator_worker, args=(run_ids,),
+                                  daemon=True)
+        self._integrator_thread = thread
+        thread.start()
+        thread.join(bound)
+        if thread.is_alive():
+            return False, None
+        outcome = self._take_integrator_outcome()
+        self._record_integrator_outcome(journal, outcome)
+        return True, outcome
+
+    def _integration_pending(self):
+        module = self._integrator_module()
+        name = getattr(module, "STATUS_FILE", "integration-status.json") \
+            if module is not None else "integration-status.json"
+        try:
+            status = json.loads((self.state_dir / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        value = status.get("pendingCount")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def _integration_gap(self, journal, reason, **extra):
+        details = {"reason": reason}
+        details.update(extra)
+        journal.append(state="stopping", event="integrator_drain_incomplete",
+                       details=details)
+
+    def _drain_integration(self, journal):
+        """Ordered drain for `integration.enabled`, called from `teardown.quiesce`.
+
+        Returns False when the drain cannot be *proven*: a still-live tick thread past its
+        bound, or a queue that stays pending / keeps reporting discovery gaps after the
+        bounded ticks. False keeps the trial in `stopping` — `quiescent`, capture and archive
+        are never claimed while merge evidence may still be moving.
+        """
+        if not self._integration_enabled():
+            return True
+        self._integrator_halt.set()
+        bound = self._integrator_bound()
+        # The in-flight tick is joined to completion and its outcome journaled as evidence,
+        # but it started before the halt and is not itself a drain tick: the drain decision
+        # rests only on ticks `_drain_tick` runs to completion inside this bound.
+        thread = self._integrator_thread
+        if thread is not None:
+            if thread.is_alive():
+                thread.join(bound)
+                if thread.is_alive():
+                    self._integration_gap(journal, "tick_unfinished")
+                    return False
+            outcome = self._take_integrator_outcome()
+            if outcome is not None:
+                self._record_integrator_outcome(journal, outcome)
+        run_ids = self._integration_run_ids(journal)
+        if not run_ids:
+            # No Run was ever proven, so no Worker could have posted a patch_summary.
+            journal.append(state="stopping", event="integrator_drained",
+                           details={"reason": "no_run_ids"})
+            return True
+        ticks = 0
+        while ticks < self._INTEGRATOR_DRAIN_TICKS:
+            completed, outcome = self._drain_tick(journal, run_ids, bound)
+            if not completed:
+                self._integration_gap(journal, "tick_unfinished", phase="drain")
+                return False
+            ticks += 1
+            outcome = outcome or {}
+            # A tick that raised leaves `integration-status.json` stale — `pendingCount`
+            # alone can read 0 from a previous pass, so the outcome itself must be clean:
+            # no exception and no discovery gap on this tick.
+            if (self._integration_pending() == 0 and not outcome.get("error")
+                    and not (outcome.get("gaps") or [])):
+                journal.append(state="stopping", event="integrator_drained",
+                               details={"ticks": ticks})
+                return True
+        self._integration_gap(journal, "drain_incomplete", ticks=ticks,
+                              pendingCount=self._integration_pending())
+        return False
 
     # -- summary ---------------------------------------------------------------------------
 
@@ -1062,11 +1309,26 @@ class Scheduler:
             selection={"direction": self.plan["selection"]["direction"],
                        "tieBreak": list(self.plan["selection"]["tieBreak"])},
             termination=self._termination(journal),
+            generations=self._generations_summary(journal),
             # The summary is captured *into* the archive, so it cannot contain the archive's own
             # verdict without a second write that would change the captured bytes. The verdict is
             # the journal's `archived` record and the delivery index entry.
             archive={"state": "pending",
                      "note": "archive verdict is in the trial journal and the archive index"})
+
+    def _generations_summary(self, journal):
+        """The `generations` block: aggregate of the same rows `generations.v1.json` publishes."""
+        try:
+            document = overview_module.generation_rows(
+                plan=self.plan, plan_sha256=self.plan_sha256,
+                slots=self._slots(journal), slot_logs=self._slot_logs(journal),
+                state_dir=self.state_dir, captures=self._captures,
+                observed_at=self._clock().isoformat())
+        except (OSError, ValueError, KeyError):
+            return None
+        return summary_module.generations_summary(
+            document.get("generations"),
+            merge_outcomes=document.get("mergeOutcomes"))
 
     def _termination(self, journal):
         """How each slot ended, and the trial's rollup, taken from the controllers' own logs.

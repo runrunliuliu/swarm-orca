@@ -189,6 +189,14 @@ def quiesce(owner, journal):
         # this is the point where the queue is drained: bounded by `evaluatorDrainMs`, and
         # before the capture that archives the results.
         owner._drain_evaluator(journal, "quiesce")
+        # With `integration.enabled` the integrator queue drains here too, before
+        # `quiescent` is claimed: a drain that cannot prove itself (a tick still live past
+        # its bound, or a queue that stays pending) keeps the trial in `stopping`, so no
+        # capture, release or archive step can run while merge evidence may still move.
+        if not owner._drain_integration(journal):
+            journal.append(state="stopping", event="quiescence_unproven",
+                           details={"reason": "integrator_drain_incomplete"})
+            return
         journal.transition("quiescent", event="quiescent",
                            details={"gapCount": len(owner.gaps)})
 
