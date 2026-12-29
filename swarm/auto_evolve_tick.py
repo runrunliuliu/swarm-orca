@@ -21,7 +21,7 @@ from auto_evolve_prompts import (
     ISSUE_BRIEF_NAME, MENTORED_BOOTSTRAP_PROMPT, MENTOR_MODE_CHECKPOINT_PATH,
     MENTOR_MODE_SKILL_PATH, issue_brief_text, materialize_issue_brief, task_prompt,
 )
-from auto_evolve_mentor import PROMPT_DELIVERY_CAPABILITY
+from auto_evolve_mentor import PROMPT_DELIVERY_CAPABILITY, mentor_watch_config
 import auto_evolve_launch as launching
 import auto_evolve_reconcile as reconciliation
 import auto_evolve_settlement as settlement
@@ -542,6 +542,11 @@ class Round:
             request['settle'] = {
                 'archiveDir': str(Path(config['archiveDir']) / params['name']),
                 'baseBranch': baseline['sha']}
+            if request.get('launchMode') == 'mentored':
+                # First-plan-gate supervision thresholds ride the request so
+                # launch and every reconcile tick see the same values (#706).
+                request['mentorWatch'] = mentor_watch_config(
+                    config.get('mentorWatch'))
             # Legacy per-issue intent files are read-only evidence (issue
             # #565): a new attempt may proceed only when the bound attempt is
             # ledger-terminal with retry permission; a terminal denial is an

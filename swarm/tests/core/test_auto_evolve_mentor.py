@@ -378,7 +378,9 @@ class MentoredTickTests(MentoredTickCase):
         self.assertEqual(result['state'], 'Running')
         self.assertEqual(self.kinds(),
                          ['runCreate', 'mentorCreate', 'wait', 'send', 'send'])
-        self.assertEqual(self.worker_trace, ['idle', 'formal-send', 'working'])
+        # #706: an active pair is confirmed on the formal prompt's own
+        # durable receipt, so the pane-level turn poll never runs.
+        self.assertEqual(self.worker_trace, ['idle', 'formal-send'])
         self.assertIn('terminal.startupFollowup', self.calls)
         mentor, _ = self.mentor_receipt(result['attemptId'])
         self.assertEqual(mentor['status'], 'active')
@@ -406,30 +408,38 @@ class MentoredTickTests(MentoredTickCase):
         self.assertEqual(entry['ledger']['delivery']['verdict'], 'development_started')
 
     def test_formal_prompt_without_turn_is_launch_unconfirmed_and_keeps_mentor_receipt(self):
-        # Issue #576: when the active pair's formal Worker prompt never starts
-        # a turn, the launch is Unconfirmed with no-turn-observed and the pair
-        # receipt stays on the attempt for observation/recycle.
+        # Issue #576/#706: when the active pair's formal Worker prompt never
+        # reaches turn_started, the delivery verdict is launch_unconfirmed but
+        # the accepted prompt and pair are proven — the attempt lands Running
+        # (holding its slot) and the per-tick watch owns the pending turn.
         self.startup_followup = {'deliveryId': 'd-bootstrap', 'handle': 'term',
                                  'outcome': 'input_accepted', 'turnObserved': False}
         self.bootstrap_idle = True
         self.status = 'idle'
+        # Only the Worker's formal prompt lacks turn_started; the Mentor's
+        # own prompt still proves its turn so the pair stays active.
+        self.send_prompt_stages = {'*': ['input_accepted', 'turn_started'],
+                                   'term': ['input_accepted']}
         self.enable_mentored()
         self.authorize(launch_mode='mentored')
         self.run_tick('--execute')
         entry = self.entry()
-        self.assertEqual(entry['schedulerState'], 'Unconfirmed')
-        self.assertEqual(entry['ledgerState'], 'Unconfirmed')
+        self.assertEqual(entry['schedulerState'], 'Running')
+        self.assertEqual(entry['ledgerState'], 'Running')
         attempt = entry['ledger']
-        self.assertEqual(attempt['failure']['code'], 'launch_unconfirmed')
         ref = tick.ledger.attempt_ref(self.creates[0][0])
         evidence = tick.ledger.read_attempt_evidence(self.state, ref, 'delivery')
-        self.assertEqual(evidence['reason'], 'no-turn-observed')
+        self.assertEqual(evidence['reason'], 'formal_turn_unconfirmed')
         worktree = self.store.attempt(attempt['attemptId'])['worktree']
         self.assertEqual(worktree['mentor']['status'], 'active')
+        self.assertEqual(worktree['mentor']['workerTask']['status'], 'pending')
         self.assertEqual((worktree['mentor']['runId'], worktree['mentor']['mentorHandle']),
                          (self.RUN, self.MENTOR))
+        # The last send is the launch-time observation replay of the durable
+        # formal-prompt mutation — observation only, never a resend (#706).
         self.assertEqual(self.kinds(),
-                         ['runCreate', 'mentorCreate', 'wait', 'send', 'send'])
+                         ['runCreate', 'mentorCreate', 'wait', 'send', 'send',
+                          'send'])
 
     def test_bootstrap_dead_worker_is_launch_unconfirmed_without_pair(self):
         # Issue #576: a Worker process that never comes up keeps the original

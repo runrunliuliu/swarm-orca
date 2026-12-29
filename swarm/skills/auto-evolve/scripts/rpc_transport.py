@@ -55,17 +55,25 @@ def read_metadata(path, runtime_id):
     return endpoint, token
 
 
-def call(metadata_path, runtime_id, method, params, timeout=60):
+def call(metadata_path, runtime_id, method, params, timeout=60, *,
+         orchestration_request_id=None):
     """Return the native envelope, including failures. Never retry even a read.
 
     Total deadline (not refreshed by keepalives) bounds the operator's wait.
     A timeout/EOF after sending is UNKNOWN, not proof the mutation failed.
+    `orchestration_request_id` makes a durable mutation replayable by the
+    host's mutation receipt instead of resending its effect (issue #706).
     """
     if not 0 < timeout <= 600:
         raise RpcError('timeout must be in (0, 600] seconds')
     endpoint, token = read_metadata(metadata_path, runtime_id)
     request_id = str(uuid.uuid4())
     request = {'id': request_id, 'authToken': token, 'method': method, 'params': params}
+    if orchestration_request_id is not None:
+        if not (isinstance(orchestration_request_id, str)
+                and 0 < len(orchestration_request_id) <= 128):
+            raise RpcError('orchestration_request_id_invalid')
+        request['orchestrationRequestId'] = orchestration_request_id
     if method.startswith('orchestration.'):
         request['orchestrationContractVersion'] = ORCHESTRATION_CONTRACT_VERSION
     wire = (json.dumps(request, ensure_ascii=False) + '\n').encode()
