@@ -136,6 +136,9 @@ export type AutoEvolveItem = AutoEvolveDeliveryFields & {
   reason: string
   head: string
   verificationCommand?: string
+  /** Change-evidence risk classification ('low' | 'medium' | 'high'); present
+   *  on review items so the UI can flag elevated-risk reviews (#673). */
+  risk?: string
   /** Human-readable project label (`owner/repo`); falls back to a short repo id. */
   project?: string
   issueUrl?: string

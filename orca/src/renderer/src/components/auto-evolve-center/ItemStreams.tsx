@@ -88,7 +88,7 @@ function ItemTitle({ item }: { item: AutoEvolveItem }): React.JSX.Element {
   )
 }
 
-/** Reviews stream: low-risk verified deliveries awaiting an accept/reject. */
+/** Reviews stream: verified deliveries of any classified risk awaiting an accept/reject. */
 export function ReviewStream({
   model,
   items

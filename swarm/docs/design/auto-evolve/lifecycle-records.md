@@ -312,8 +312,9 @@ python3 -B auto_evolve_center.py --state-dir "$STATE_A" --state-dir "$STATE_B" \
   （必须是选项之一）、`consequence`、`evidence`、`rollback`、`reversibility` 为文本，
   `comparison` 以选项为键，每项含 `benefit`、`cost`、`risk`。旧记录缺失的文本不推断。
   相同问题、选项和卡片上下文才共用决定。只有一个选项、已过期或两库不一致的记录不允许直接批准。
-- 变更证据可带 `risk`（`low`、`medium`、`high`）。仅显式 `low` 且同一 head 最新验证通过的
-  `ReadyForReview` 进入审查，其他记录仍可在通知和原 CLI 检查。接受只登记审查。
+- 变更证据可带 `risk`（`low`、`medium`、`high`）。任一已分类风险且同一 head 最新验证通过的
+  `ReadyForReview` 都进入审查并在 item 上透传 `risk` 供 UI 提示；未分类（无 `risk`）的记录仍留在
+  通知和原 CLI 检查。接受只登记审查。
 - 确认前后用 M2 账本的基线、工作区 head、变更 head、授权和已计费预留逐项复核，
   不探测远端 Git。额外自定义预算没有用量计量时拒绝恢复。暂停、授权集合变化或撤销使旧确认失效。
   单次选择不成为策略；允许、禁止仅绑定当时的授权 ID，最迟在相关授权或决策最早到期时失效。
