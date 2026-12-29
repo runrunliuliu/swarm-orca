@@ -517,6 +517,43 @@ class BaselineReproductionCase(unittest.TestCase):
         self.assertIs(self._verdict(self.sha2, self.fix), False)
         self.assertIs(self._verdict(self.head, self.fix), False)
 
+    def test_mining_detector_self_changes_do_not_invalidate_baseline(self):
+        # #682: the detector's own sources and the session taxonomy are not
+        # reproduction targets; business paths mapped to each mechanism still
+        # flip the verdict.
+        mining = self.repo / 'swarm/auto_evolve_efficiency_mining.py'
+        taxonomy = self.repo / 'swarm/session_taxonomy.py'
+        tests_dir = self.repo / 'swarm/tests'
+        tests_dir.mkdir()
+        mining.write_text('v1\n')
+        taxonomy.write_text('v1\n')
+        (tests_dir / 'run_offline.sh').write_text('v1\n')
+        self._commit('mining baseline')
+        observed = self._git('rev-parse', 'HEAD')
+        mining.write_text('v2 detector upgrade\n')
+        taxonomy.write_text('v2 taxonomy\n')
+        self._commit('detector upgrade')
+        current = self._git('rev-parse', 'HEAD')
+        for mechanism in (
+                'redundant_test_execution', 'excessive_polling',
+                'explicit_sleep_wait', 'blocking_low_output_command',
+                'repeated_command_failure'):
+            self.assertIs(
+                self._verdict(observed, current, mechanism=mechanism),
+                True, mechanism)
+        (tests_dir / 'run_offline.sh').write_text('v2\n')
+        self._commit('runner change')
+        changed = self._git('rev-parse', 'HEAD')
+        for mechanism in ('redundant_test_execution',
+                          'blocking_low_output_command',
+                          'repeated_command_failure'):
+            self.assertIs(
+                self._verdict(observed, changed, mechanism=mechanism),
+                False, mechanism)
+        self.assertIs(
+            self._verdict(observed, changed,
+                          mechanism='excessive_polling'), True)
+
     def test_fail_closed_cases(self):
         self.assertIsNone(self._verdict(None, self.head))
         self.assertIsNone(self._verdict(self.sha1, None))

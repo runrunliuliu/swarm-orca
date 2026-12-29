@@ -7,12 +7,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import auto_evolve_cluster as cluster
 import auto_evolve_efficiency_collect as eff_collect
 import auto_evolve_efficiency_mining as mining
+import auto_evolve_efficiency_judge as judge_adapter
 import auto_evolve_live as live
 import auto_evolve_live_config as live_config
 import session_adapters as adapters
 from session_fixtures import iso
+
+#: Fixed dry-run clock inside the mining window of the session_record
+#: fixtures (last_at 2026-01-01T00:10:00Z).
+FIXED_AT = 1767226200000
 
 
 def step(seq, at, command, *, duration=None, scope='targeted', exit_code=0,
@@ -168,6 +174,165 @@ class FindingValidationTests(unittest.TestCase):
                          ([], 'evidence_unresolvable'))
 
 
+def failure_step(seq, at, command, duration, *, exit_code=1):
+    return {'seq': seq, 'at': at, 'kind': 'tool', 'tool': 'exec',
+            'detail': {'command': command, 'exitCode': exit_code,
+                       'durationMs': duration}}
+
+
+class MultiSignalBriefTests(unittest.TestCase):
+    """#682: one brief carries every whitelisted waste signal, sanitized."""
+
+    def span_doc(self):
+        return trace('issue-700', 'ts1', [attempt('a1', [
+            step(1, 1_000, 'tests/run_offline.sh --modules a.b', duration=200_000),
+            step(2, 300_000, 'tests/run_offline.sh --modules a.b', duration=200_000),
+            failure_step(3, 400_000, 'make build', 50_000),
+            failure_step(4, 460_000, 'make build', 60_000),
+            failure_step(5, 520_000, 'make build', 70_000),
+            {'seq': 6, 'at': 530_000, 'kind': 'tool', 'tool': 'check',
+             'detail': {'query': True}},
+        ])])
+
+    def detections(self):
+        return {'ts1': {'long_session_span': {
+            'status': 'observed',
+            'candidates': [{'attemptId': 'a1', 'segments': [
+                {'cause': 'poll_series', 'durationMs': 900_000,
+                 'firstSeq': 6, 'lastSeq': 6, 'polls': 12,
+                 'object': 'dispatch:abc'},
+                {'cause': 'explicit_sleep_wait', 'durationMs': 300_000,
+                 'seq': 3, 'command': 'sleep 30', 'tool': 'exec'},
+                # Same family as the repeated test calls: the low-output
+                # signal must yield so one call feeds one lower bound.
+                {'cause': 'long_low_output', 'durationMs': 400_000,
+                 'seq': 1, 'command': 'tests/run_offline.sh --modules a.b',
+                 'tool': 'exec'},
+                # Unmapped causes stay report-only.
+                {'cause': 'model_or_unattributed', 'durationMs': 999_000,
+                 'firstSeq': 6, 'lastSeq': 6},
+            ]}]}}}
+
+    def brief(self):
+        return mining.build_briefs(
+            [self.span_doc()], threshold_ms=50_000,
+            detections=self.detections())[0]
+
+    def test_multi_signal_brief_orders_by_lower_bound_and_stays_sanitized(self):
+        brief = self.brief()
+        self.assertEqual(brief['wasteMsLow'], 1_530_000)
+        self.assertEqual(len(brief['groups']), 1)
+        signals = {s['mechanism']: s for s in brief['signals']}
+        self.assertEqual(set(signals), {
+            mining.EXCESSIVE_POLLING, mining.EXPLICIT_SLEEP_WAIT,
+            mining.REPEATED_COMMAND_FAILURE})
+        self.assertEqual(signals[mining.EXCESSIVE_POLLING]['wasteMsLow'], 900_000)
+        self.assertEqual(signals[mining.EXPLICIT_SLEEP_WAIT]['family'], 'sleep 30')
+        failure = signals[mining.REPEATED_COMMAND_FAILURE]
+        self.assertEqual((failure['family'], failure['wasteMsLow'],
+                          failure['detail']['exitCodes']),
+                         ('make build', 130_000, [1]))
+        self.assertEqual(brief['observedAt'], 530_000)
+        self.assertGreaterEqual(brief['wasteMsHigh'], brief['wasteMsLow'])
+        for signal in brief['signals']:
+            self.assertGreater(signal['wasteMsLow'], 0)
+            self.assertGreaterEqual(signal['wasteMsHigh'],
+                                    signal['wasteMsLow'])
+        payload = mining.judge_input([brief])
+        self.assertEqual(payload['mechanisms'], sorted(mining.MECHANISMS))
+        self.assertFalse(mining.leaks_absolute_path(payload))
+        self.assertIsNone(judge_adapter.validate_payload(payload))
+
+    def test_window_days_keeps_only_recently_observed_tasks(self):
+        at = 1_700_000_000_000
+        recent = trace('issue-new', 'tnew', [attempt('a1', [
+            failure_step(1, at - 60_000, 'make build', 50_000),
+            failure_step(2, at - 10_000, 'make build', 60_000),
+        ])])
+        old = trace('issue-old', 'told', [attempt('a1', [
+            failure_step(1, at - 8 * mining.DAY_MS, 'make build', 50_000),
+            failure_step(2, at - 8 * mining.DAY_MS + 10_000, 'make build',
+                         60_000),
+        ])])
+        docs = [recent, old]
+        unwindowed = mining.build_briefs(docs, threshold_ms=50_000)
+        self.assertEqual([b['taskKey'] for b in unwindowed],
+                         ['issue-new', 'issue-old'])
+        windowed = mining.build_briefs(docs, threshold_ms=50_000,
+                                       window_days=7, at=at)
+        self.assertEqual([b['taskKey'] for b in windowed], ['issue-new'])
+
+    def test_judge_findings_cover_whitelisted_mechanisms_and_cluster(self):
+        doc700 = self.span_doc()
+        brief = mining.build_briefs(
+            [doc700], threshold_ms=50_000,
+            detections=self.detections())[0]
+        reply = {'findings': [
+            {'taskKey': 'issue-700', 'mechanism': mining.EXCESSIVE_POLLING,
+             'site': {'commandFamily': 'poll:dispatch:abc'},
+             'confidence': 'high', 'rationale': 'poll loop'},
+            {'taskKey': 'issue-700', 'mechanism': mining.EXPLICIT_SLEEP_WAIT,
+             'site': {'commandFamily': 'sleep 30'},
+             'confidence': 'medium', 'rationale': 'sleep wait'},
+            {'taskKey': 'issue-700', 'mechanism': mining.REPEATED_COMMAND_FAILURE,
+             'site': {'commandFamily': 'make build'},
+             'confidence': 'medium', 'rationale': 'retry loop'},
+            {'taskKey': 'issue-700', 'mechanism': 'bogus_mechanism',
+             'site': {'commandFamily': 'make build'},
+             'confidence': 'high', 'rationale': 'not whitelisted'},
+            {'taskKey': 'issue-700', 'mechanism': mining.MECHANISM,
+             'site': {'commandFamily': 'tests/run_offline.sh --modules a.b'},
+             'confidence': 'high', 'rationale': 'same run repeated'},
+        ]}
+        findings, rejected = mining.validate_findings(
+            reply, [brief], {'issue-700': {'ts1'}})
+        self.assertEqual(len(findings), 4)
+        self.assertEqual([r['reason'] for r in rejected],
+                         ['mechanism_not_allowed'])
+        by_mechanism = {f['mechanism']: f for f in findings}
+        self.assertEqual(by_mechanism[mining.EXCESSIVE_POLLING]['wasteMsLow'],
+                         900_000)
+        self.assertEqual(by_mechanism[mining.REPEATED_COMMAND_FAILURE][
+            'site']['toolFamily'], 'make build')
+
+        # A second task with the same wait mechanism lands on the same
+        # fingerprint, so both candidates share one cluster group.
+        other_doc = trace('issue-701', 'ts2', [attempt('a1', [
+            {'seq': 1, 'at': 2_000, 'kind': 'tool', 'tool': 'wait',
+             'detail': {'command': 'sleep 90', 'durationMs': 90_000}},
+        ])])
+        other_detections = {'ts2': {'long_session_span': {
+            'status': 'observed',
+            'candidates': [{'attemptId': 'a1', 'segments': [
+                {'cause': 'explicit_sleep_wait', 'durationMs': 90_000,
+                 'seq': 1, 'command': 'sleep 90', 'tool': 'wait'},
+            ]}]}}}
+        other_brief = mining.build_briefs(
+            [other_doc], threshold_ms=50_000, detections=other_detections)[0]
+        other_reply = {'findings': [
+            {'taskKey': 'issue-701', 'mechanism': mining.EXPLICIT_SLEEP_WAIT,
+             'site': {'commandFamily': 'sleep 90'},
+             'confidence': 'high', 'rationale': 'sleep wait'}]}
+        other_findings, other_rejected = mining.validate_findings(
+            other_reply, [other_brief], {'issue-701': {'ts2'}})
+        self.assertEqual(other_rejected, [])
+        sleep_700 = by_mechanism[mining.EXPLICIT_SLEEP_WAIT]
+
+        def candidate_for(finding, doc, task_brief):
+            return mining.candidate_from_finding(
+                finding, task_brief,
+                {'task': doc['task'], 'meta': {}, 'outcome': None}, {})
+
+        candidates = [
+            candidate_for(sleep_700, doc700, brief),
+            candidate_for(other_findings[0], other_doc, other_brief)]
+        self.assertEqual(cluster.fingerprint_for(candidates[0]),
+                         cluster.fingerprint_for(candidates[1]))
+        groups = cluster.cluster_candidates(candidates)
+        self.assertEqual(len(groups), 1)
+        self.assertIn('no_confirmed_tasks', groups[0]['admission']['reasons'])
+
+
 def session_record():
     return {
         'agent': 'devin', 'session_id': 's1', 'contract': 'ATIF-v1.7',
@@ -190,7 +355,7 @@ def session_record():
 
 
 class LiveIntegrationTests(unittest.TestCase):
-    def run_once(self, mining_section, manifests=None):
+    def run_once(self, mining_section, manifests=None, at=FIXED_AT):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -212,17 +377,17 @@ class LiveIntegrationTests(unittest.TestCase):
         config_path.write_text(json.dumps(config))
         return live.run_once(live.build_parser().parse_args([
             'run', '--state-dir', str(state), '--config', str(config_path),
-            '--session', str(manifest)]))
+            '--session', str(manifest), '--at', str(at)]))
 
     def test_mining_gate_tracks_each_trace_even_with_a_shared_fingerprint(self):
         original = live._mining_pass
 
-        def mine(config, sources, rows, execute):
+        def mine(config, sources, rows, execute, **kwargs):
             config['baselines'] = {'example/project': {'baselineSha': 'a' * 40}}
             config['efficiencyMining']['judge'] = {}
             for row in rows.values():
                 row['meta']['observedBaselineSha'] = 'a' * 40
-            return original(config, sources, rows, True)
+            return original(config, sources, rows, True, **kwargs)
 
         manifests = []
         commands = ['tests/run_offline.sh --modules a.b',
@@ -476,6 +641,42 @@ print(json.dumps({'findings': [{
         idx = captured['command'].index('--timeout-seconds')
         self.assertEqual(captured['command'][idx + 1], '8')
 
+    def test_unchanged_brief_is_served_from_the_judge_cache(self):
+        doc = trace('issue-8', 't9', [attempt('a1', [
+            step(1, 1_000, 'tests/run_offline.sh --modules a.b', duration=100_000),
+            step(2, 200_000, 'tests/run_offline.sh --modules a.b', duration=100_000),
+        ])])
+        sources = [{'trace': doc, 'meta': {}}]
+        rows = {'t9': {'task': doc['task'], 'meta': {}, 'outcome': None,
+                       'traceId': 't9'}}
+        config = {'efficiencyMining': {
+            'thresholdMs': 50_000, 'topN': 5, 'windowDays': None,
+            'judge': {'command': [sys.executable, '-c', self.STUB],
+                      'timeoutSeconds': 10, 'totalBudgetSeconds': 20}}}
+        calls = []
+
+        def fake(judge, payload):
+            calls.append(payload['briefs'][0]['taskKey'])
+            return {'findings': [{
+                'taskKey': 'issue-8', 'mechanism': mining.MECHANISM,
+                'site': {'commandFamily':
+                         payload['briefs'][0]['groups'][0]['family']},
+                'confidence': 'high', 'rationale': 'repeated'}]}, None, None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(live, '_mining_judge_reply', fake):
+                first, _ = live._mining_pass(config, sources, rows, True,
+                                             state_dir=tmp)
+                second, candidates = live._mining_pass(
+                    config, sources, rows, True, state_dir=tmp)
+        self.assertEqual(calls, ['issue-8'])
+        self.assertEqual((first['cacheHits'], first['cacheMisses'],
+                          first['judge']['calls']), (0, 1, 1))
+        self.assertEqual((second['cacheHits'], second['cacheMisses'],
+                          second['judge']['calls'], second['judge']['state'],
+                          second['findings']), (1, 0, 0, 'ok', 1))
+        self.assertEqual(candidates['t9'][0]['avoidableMs'], 100_000)
+
     def test_all_briefs_failing_marks_judge_degraded(self):
         sources, rows = self.three_brief_inputs()
         script = "import json; print(json.dumps({'reason': 'UNKNOWN: timeout'}))"
@@ -569,6 +770,23 @@ class MiningConfigTests(unittest.TestCase):
         with self.assertRaises(live_config.LiveConfigError):
             live_config.normalize_live(
                 {'efficiencyMining': {'thresholdMs': 0}}, strict=True)
+
+    def test_window_days_defaults_to_the_efficiency_policy_period(self):
+        section = live_config.normalize_live({
+            'efficiencyMining': {'thresholdMs': 60_000},
+            'efficiency': {'policy': {'period': '14d'}}},
+            strict=True)['efficiencyMining']
+        self.assertEqual(section['windowDays'], 14)
+        explicit = live_config.normalize_live(
+            {'efficiencyMining': {'windowDays': 3}},
+            strict=True)['efficiencyMining']
+        self.assertEqual(explicit['windowDays'], 3)
+        default = live_config.normalize_live(
+            {'efficiencyMining': {}}, strict=True)['efficiencyMining']
+        self.assertEqual(default['windowDays'], 7)
+        with self.assertRaises(live_config.LiveConfigError):
+            live_config.normalize_live(
+                {'efficiencyMining': {'windowDays': 0}}, strict=True)
 
 
 if __name__ == '__main__':

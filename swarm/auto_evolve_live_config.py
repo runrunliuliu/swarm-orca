@@ -479,6 +479,15 @@ def _normalize_quality_risk(efficiency_raw, legacy_quality, strict):
     return qr
 
 
+def _period_days(period):
+    """efficiency.policy.period -> days, mirroring the live runner's parse."""
+    days = {'daily': 1, 'weekly': 7}.get(period)
+    if days is None and isinstance(period, str) \
+            and re.fullmatch(r'[1-9][0-9]{0,3}d', period):
+        days = int(period[:-1])
+    return days
+
+
 def normalize_live(raw, *, strict=False):
     """Return the canonical `live` shape with defaults filled, preserving unknowns."""
     if raw is None:
@@ -724,6 +733,13 @@ def normalize_live(raw, *, strict=False):
             'topN': _int_in_range(
                 mining_raw.get('topN'), 10, 1, 50, strict,
                 'live_efficiency_mining_topn_invalid'),
+            # Rolling window (#682): defaults to the efficiency policy period
+            # so the daily pass only re-judges recently active tasks.
+            'windowDays': _int_in_range(
+                mining_raw.get('windowDays'),
+                _period_days(policy.get('period')) or 7,
+                1, 3660, strict,
+                'live_efficiency_mining_window_invalid'),
         })
         judge_raw = mining_raw.get('judge')
         if judge_raw is None:
