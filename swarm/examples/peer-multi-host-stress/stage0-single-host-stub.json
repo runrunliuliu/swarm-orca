@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "kind": "peer_multi_host_stress_config",
+  "trialId": "trial-mh-stage0",
+  "stage": "stage0_single_host_stub",
+  "nodeStateRoot": "{runDir}/nodes",
+  "secretsDir": "{runDir}/secrets",
+  "centers": {
+    "remoteBoard": {
+      "url": "http://127.0.0.1:18080",
+      "local": {
+        "bind": "127.0.0.1",
+        "port": 18080,
+        "db": "{runDir}/remote-board.sqlite3",
+        "bodyMaxBytes": 65536,
+        "titleMaxBytes": 1024
+      }
+    },
+    "controlPlane": {
+      "url": "http://127.0.0.1:18081",
+      "local": {
+        "bind": "127.0.0.1",
+        "port": 18081,
+        "db": "{runDir}/control-plane.sqlite3",
+        "archiveDir": "{runDir}/cp-archive",
+        "leaseTimeoutMs": 90000,
+        "heartbeatIntervalMs": 20000
+      }
+    },
+    "modelProxy": {
+      "url": "http://127.0.0.1:18082",
+      "kind": "stub_metering",
+      "meteringFile": "{runDir}/proxy-metering.jsonl",
+      "budget": {"maxTokens": 1000000, "coverage": "exact"}
+    },
+    "mergeTrain": {
+      "stateDir": "{runDir}/merge-train",
+      "remoteUrl": "{benchDir}/repo.git",
+      "mainBranch": "main",
+      "planFile": "{benchDir}/plan.v2.json",
+      "scopePolicyFile": "{benchDir}/scope-policy.json",
+      "runIds": ["{trialId}"],
+      "bearerFile": "{runDir}/secrets/git.bearer",
+      "batchSize": 8,
+      "maxSpeculativeBatches": 1,
+      "verifierConcurrency": 4,
+      "pollIntervalSeconds": 2
+    }
+  },
+  "nodes": {
+    "count": 4,
+    "capacitySlots": 64,
+    "nodeIdPrefix": "node-",
+    "hostLabelPrefix": "host-",
+    "stateDir": "{nodeStateRoot}/{nodeId}/state",
+    "archiveDir": "{nodeStateRoot}/{nodeId}/archive",
+    "nodeTokenFile": "{secretsDir}/{nodeId}.cp.token",
+    "boardTokenFile": "{secretsDir}/{nodeId}.board.token",
+    "planFile": "{nodeStateRoot}/{nodeId}/plan.v2.json",
+    "heartbeatIntervalMs": 20000,
+    "retryBackoffMs": 1000,
+    "retryBackoffMaxMs": 30000,
+    "readinessTimeoutMs": 10000,
+    "runnerPollSeconds": 1.0
+  },
+  "load": {
+    "kind": "stub_http",
+    "concurrency": 512,
+    "durationSeconds": 300,
+    "warmupSeconds": 10,
+    "seed": 667,
+    "stubPortBase": 18100,
+    "mix": {
+      "boardPosts": 40,
+      "boardReads": 40,
+      "boardSnapshots": 10,
+      "cpHeartbeats": 8,
+      "proxyRequests": 10,
+      "gitFetches": 2
+    }
+  },
+  "gates": {
+    "minMergesPerHour": 10,
+    "maxConflictRate": 0.2,
+    "maxScopeRejectionRate": 0.05,
+    "maxBoardNoiseRatio": 0.1,
+    "maxSnapshotP95Ms": 500,
+    "maxSnapshotSuccessRateMin": 0.95,
+    "maxUnknownTokenRatio": 0.2,
+    "maxLostNodes": 0,
+    "maxJournalGaps": 0
+  },
+  "replay": {
+    "enabled": true,
+    "repo": "{benchDir}/repo.git",
+    "hiddenEval": "{benchDir}/hidden_eval",
+    "planFile": "{benchDir}/plan.json",
+    "arms": ["B"],
+    "outDir": "{runDir}/replay"
+  },
+  "report": {
+    "outDir": "{runDir}/report",
+    "input": "{runDir}/metrics-input.json"
+  }
+}
