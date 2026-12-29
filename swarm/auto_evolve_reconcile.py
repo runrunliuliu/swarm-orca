@@ -378,7 +378,7 @@ def _escalate_permission(ctx, entry, row, attempt, request, facts):
 def _escalate_mentor(ctx, entry, row, attempt, request, facts):
     """Turn an unhandled Mentor ``escalate`` verdict into NeedsDecision (#594)."""
     if (facts.get('error') or ctx.store is None
-            or request.get('runtimeId') != ctx.args.runtime_id):
+            or (request.get('runtimeId') != ctx.args.runtime_id and not _runtime_adopted(ctx, row))):
         return
     mentor = facts.get('mentor')
     if not (isinstance(mentor, dict)

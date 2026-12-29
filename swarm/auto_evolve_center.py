@@ -893,7 +893,7 @@ def _policy_for_root(root, *, launch_file_path=None, host_config_path=None,
     return policy
 
 
-def _item(root, entry, status, revision, at, *, policy=None, retry=None):
+def _item(root, entry, status, revision, at, *, policy=None, retry=None, runtime_id=None, history_size=0):
     attempt = entry['ledger'] or {}
     row = entry['scheduler'] or {}
     auth = status.get('authorization') or {}
@@ -910,6 +910,9 @@ def _item(root, entry, status, revision, at, *, policy=None, retry=None):
     ledger_aligned = bool(attempt and not entry['stateMismatch']
                           and (not row or row['attemptId'] == attempt['attemptId']))
     baseline = (attempt.get('baseline') or {}).get('sha')
+    # Once-only decisions do not depend on other projects' policy eligibility.
+    if (detail.get('card') or {}).get('type') == 'mentor_escalate':
+        revision = _digest(auth.get('authId'), auth.get('runtimeId'), history_size)
     item = {
         'id': _digest(str(root), entry['taskKey'], attempt.get('attemptId'),
                       len(attempt.get('transitions', [])), event, head, revision),
@@ -1006,6 +1009,17 @@ def _item(root, entry, status, revision, at, *, policy=None, retry=None):
         if deadline <= at:
             item['reason'] = 'decision_expired'
         elif detail.get('question') and (mentor_continue or len(set(options)) >= 2):
+            if mentor_continue:
+                blockers = ops.mentor_resume_blockers(
+                    scheduler.SchedulerStore(root, read_only=True), row, attempt, detail,
+                    auth, status['stops'], at, runtime_id)
+                item['authorizationOk'] = not blockers
+                if not item['baselineOk']:
+                    blockers.append('Baseline or head changed. Revalidate the worktree before continuing.')
+                if not item['budgetOk']:
+                    blockers.append('Budget or reservation unavailable. Verify start limits and held slots.')
+                if blockers:
+                    item['decisionBlockers'] = blockers
             item['kind'] = 'decision'
             decision = {
                 **{name: card.get(name, '') for name in (
@@ -1070,7 +1084,7 @@ def _global_stop_resumable(code, reason, auth, at):
 
 
 def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
-              launch_file_path=None, host_config_path=None, _diag=None):
+              launch_file_path=None, host_config_path=None, _diag=None, once_grants=None):
     single_root = len(roots) == 1
     stage = time.perf_counter()
     policies_by_root = {
@@ -1179,12 +1193,16 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
                 retry_by_task[task_key] = verdict
         for entry in source['tasks']:
             item = _item(root, entry, source['scheduler']['status'] or {},
-                         revision, at, policy=policies_by_root[root],
-                         retry=retry_by_task.get(entry.get('taskKey')))
+                         revision, at, policy=policies_by_root[root], runtime_id=runtime_id,
+                         history_size=len(history), retry=retry_by_task.get(entry.get('taskKey')))
             row = entry['scheduler'] or {}
             attempt = entry['ledger'] or {}
             targets[item['id']] = (root, row.get('attemptId') or attempt.get('attemptId'),
                                    row.get('authId'))
+            # A pool-local exception may fund only this explicit confirmation.
+            if (once_grants is not None and _ready(item)
+                    and item.get('decision', {}).get('type') == 'mentor_escalate'):
+                once_grants[item['id']] = source['scheduler']['status']['authorization']
             items.append(item)
     _diag_mark(_diag, 'snapshot.items', stage, items=len(items))
     stage = time.perf_counter()
@@ -1356,10 +1374,11 @@ def _apply(roots, request, history, now, *, runtime_id=None,
            launch_file_path=None, _diag=None):
     at = now()
     single_root = len(roots) == 1
+    once_grants = {}
     view, targets, grants = _snapshot(
         roots, history, at, runtime_id=runtime_id, launch=launch,
         launch_file_path=launch_file_path, host_config_path=host_config_path,
-        _diag=_diag)
+        _diag=_diag, once_grants=once_grants)
     action = request['action']
     policies = view['policies']
     if action == 'revoke':
@@ -1730,6 +1749,9 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         selected_grants = {targets[i['id']][2] for i in selected}
         allowed = {key: auth for key, auth in grants.items()
                    if scope in ('all', 'deny') or key in selected_grants}
+        if card['type'] == 'mentor_escalate':
+            allowed = {auth['authId']: auth for i in ids if (auth := once_grants.get(i))}
+            require(allowed, 'decision_not_ready')
         event = {'id': _digest(ids, choice, scope), 'version': len(history) + 1,
                  'at': at, 'ids': ids, 'key': card['key'], 'question': card['question'],
                  'scope': scope, 'choice': choice, 'grants': sorted(allowed),
@@ -1766,7 +1788,8 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             outcomes[original['id']] = 'missing'
             continue
         item = _item(root, entry, source['scheduler']['status'] or {},
-                     _digest(sorted(grants), len(history)), at, policy=policy)
+                     _digest(sorted(grants), len(history)), at, policy=policy,
+                     runtime_id=runtime_id, history_size=len(history))
         if item['id'] != original['id']:
             outcomes[original['id']] = 'changed'
             continue
@@ -1791,7 +1814,8 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             choice = choices.pop()
             actor = 'policy:' + next(p['id'] for p in matching if p['choice'] == choice)
         try:
-            ops.decide(root, attempt, choice=choice, decided_by=actor, at=at)
+            ops.decide(root, attempt, choice=choice, decided_by=actor, at=at,
+                       runtime_id=runtime_id)
         except ops.OpsError:
             # A sibling can change between the re-read and commit; leave it
             # pending, keep already-applied items, and still record history.

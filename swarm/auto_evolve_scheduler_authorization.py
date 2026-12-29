@@ -301,6 +301,29 @@ class _AuthorizationMethods:
                 'stopCleared': stop_cleared,
             }
 
+    def runtime_rebound(self, attempt_id, original, auth):
+        """Follow only this grant's audited rebinds since the attempt was reserved."""
+        with self._transaction() as connection:
+            events = connection.execute("""
+                SELECT detail FROM events
+                WHERE kind = 'authorization_runtime_rebound' AND seq > (
+                    SELECT seq FROM events WHERE kind = 'reserved' AND attempt_id = ?)
+                ORDER BY seq""", (attempt_id,))
+            current = original
+            for event in events:
+                detail = _load(event['detail'])
+                if not isinstance(detail, dict):
+                    return False
+                if detail.get('authId') != auth['authId']:
+                    continue
+                if (detail.get('previousRuntimeId') != current
+                        or not detail.get('runtimeId')
+                        or detail.get('repo') != auth['repo']
+                        or detail.get('providerIdentity') != auth['providerIdentity']):
+                    return False
+                current = detail['runtimeId']
+            return current == auth['runtimeId']
+
     def record_runtime_recovery(self, attempt_id, *, runtime_id,
                                 previous_runtime_id, evidence=None, at=None):
         """Adopt one in-flight attempt after an authorization runtime rebind.

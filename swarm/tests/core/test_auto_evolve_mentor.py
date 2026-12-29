@@ -486,6 +486,98 @@ class MentoredTickTests(MentoredTickCase):
         mentor, _ = self.mentor_receipt(aid)
         self.assertEqual(mentor['status'], 'active')
 
+    def pending_escalation(self):
+        aid, _, _ = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('escalate', 'milestone', seq=3))
+        self.run_tick('--execute')
+        self.check_state('NeedsDecision')
+        return aid
+
+    def center_call(self, action='snapshot', runtime='rt', **request):
+        return center.execute([self.state], dict(request, action=action),
+                              now=lambda: self.at, runtime_id=runtime)
+
+    def resume_escalation(self, *, rebound, paused):
+        aid = self.pending_escalation()
+        runtime = 'rt2' if rebound else 'rt'
+        if rebound:
+            self.rebind(runtime)
+        before, = self.center_call(runtime=runtime)['items']
+        if paused:
+            self.store.pause(scope='pool', target='other', code='admission_unverified',
+                             reason='unrelated', at=self.at)
+        view = self.center_call(runtime=runtime)
+        item, = view['items']
+        self.assertTrue(item['authorizationOk'], item.get('decisionBlockers'))
+        self.assertEqual(view['runs'][0]['policyBlocked'], paused)
+        self.assertEqual(item['id'], before['id'])
+        result = self.center_call('decide', runtime, ids=[item['id']], scope='once',
+                                  choice='continue', confirmed=True)
+        self.assertEqual(result['decisionResult']['applied'], [item['id']])
+        self.assertEqual(self.check_state('Running')['scheduler']['attemptId'], aid)
+        facts, = self.run_tick('--execute', runtime=runtime)['reconciliation']
+        if rebound:
+            self.assertEqual(facts['recovery']['verdict'], 'adopted')
+        self.assertEqual(facts['mentorGate'], 'mentor_escalate_resolved')
+        entry = self.check_state('Running')
+        self.assertEqual(entry['ledger']['runtimeId'], 'rt')
+        self.assertEqual(entry['scheduler']['request']['runtimeId'], 'rt')
+        self.assertEqual(len(self.store.attempts()), 1)
+        if rebound and not paused:
+            self.set_mentor_inbox(self.mentor_message('escalate', 'pre-delivery', seq=4))
+            self.run_tick('--execute', runtime=runtime)
+            self.check_state('NeedsDecision')
+
+    def test_mentor_resume_rebound(self):
+        self.resume_escalation(rebound=True, paused=False)
+
+    def test_mentor_resume_unrelated_pool(self):
+        self.resume_escalation(rebound=False, paused=True)
+
+    def test_mentor_resume_rebound_and_unrelated_pool(self):
+        self.resume_escalation(rebound=True, paused=True)
+
+    def test_mentor_resume_rechecks_blockers(self):
+        self.pending_escalation()
+        self.rebind()
+        item, = self.center_call(runtime='rt2')['items']
+        args = dict(ids=[item['id']], scope='once', choice='continue', confirmed=True)
+
+        def blocked(runtime='rt2'):
+            current, = self.center_call(runtime=runtime)['items']
+            self.assertFalse(current['authorizationOk'])
+            self.assertTrue(current['decisionBlockers'])
+            with self.assertRaisesRegex(tick.ops.OpsError, 'decision_not_ready'):
+                self.center_call('decide', runtime, **args)
+
+        blocked('other-runtime')
+        with self.store._transaction(write=True) as db:
+            event = db.execute("SELECT seq, detail FROM events WHERE kind = 'authorization_runtime_rebound'").fetchone()
+            broken = dict(json.loads(event['detail']), previousRuntimeId='unrelated')
+            db.execute('UPDATE events SET detail = ? WHERE seq = ?', (json.dumps(broken), event['seq']))
+        blocked()
+        with self.store._transaction(write=True) as db:
+            db.execute('UPDATE events SET detail = ? WHERE seq = ?', (event['detail'], event['seq']))
+        decide = tick.ops.decide
+
+        def pause_before_write(*pos, **kw):
+            self.store.pause(scope='pool', target='pool', code='user_pause',
+                             reason='hold', at=self.at)
+            return decide(*pos, **kw)
+
+        with patch.object(tick.ops, 'decide', pause_before_write):
+            with self.assertRaisesRegex(tick.ops.OpsError, 'decision_not_ready'):
+                self.center_call('decide', 'rt2', **args)
+        for scope, target in [('pool', 'pool'), ('pool', 'pool2'), ('global', '')]:
+            with self.subTest(target=target):
+                self.store.pause(scope=scope, target=target, code='user_pause',
+                                 reason='hold', at=self.at)
+                blocked()
+                label = f'{scope} {target}'.strip()
+                reasons = self.center_call(runtime='rt2')['items'][0]['decisionBlockers']
+                self.assertTrue(any(f'({label}, user_pause)' in b for b in reasons))
+        self.check_state('NeedsDecision')
+
     def test_mentor_escalate_resume_waits_for_newer_verdict_then_settles(self):
         aid, _, _ = self.mentored_settle()
         escalate = self.mentor_message('escalate', 'milestone', seq=3,

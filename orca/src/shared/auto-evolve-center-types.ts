@@ -155,6 +155,7 @@ export type AutoEvolveItem = AutoEvolveDeliveryFields & {
   /** Pre-resume recheck flags; a decision is only answerable while all hold. */
   baselineOk: boolean
   authorizationOk: boolean
+  decisionBlockers?: string[]
   budgetOk: boolean
   decision?: AutoEvolveDecision
   delivery?: AutoEvolveDelivery
