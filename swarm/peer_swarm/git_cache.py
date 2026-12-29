@@ -11,18 +11,21 @@ under `directory_lock` by `ensure_mirror` / `refresh`. Same-UID filesystem permi
 are a cooperative tier-1 boundary, not a kernel isolation boundary.
 """
 
+import contextlib
 import json
 import os
 import subprocess
 import time
 from pathlib import Path
 
-from coordinator_io import directory_lock, replace_json
+from coordinator_io import LockBusy, directory_lock, replace_json
 
 from .errors import refuse
 
 MIRROR_DIR_NAME = "mirror.git"
 MIRROR_STATE_FILE = "mirror-state.json"
+DEFAULT_LOCK_TIMEOUT_S = 60.0
+DEFAULT_LOCK_POLL_S = 0.05
 
 
 def _git_env():
@@ -53,15 +56,35 @@ def _git_or_refuse(git, args, *, cwd=None, op="git"):
 class GitMirrorCache:
     """One node-local bare mirror cache with locked periodic fetch and `--reference` clones."""
 
-    def __init__(self, cache_root, remote_url, *, git="git", clock=None):
+    def __init__(self, cache_root, remote_url, *, git="git", clock=None, sleep=None,
+                 lock_timeout_s=DEFAULT_LOCK_TIMEOUT_S, lock_poll_s=DEFAULT_LOCK_POLL_S):
         if not isinstance(remote_url, str) or not remote_url.strip():
             refuse("peer_git_cache_invalid", field="remoteUrl", reason="non_empty_required")
         self.cache_root = Path(cache_root).expanduser()
         self.remote_url = remote_url.strip()
         self.git = git
         self._clock = clock or time.monotonic
+        self._sleep = sleep or time.sleep
+        self.lock_timeout_s = max(float(lock_timeout_s), 0.0)
+        self.lock_poll_s = max(float(lock_poll_s), 0.005)
         self.mirror_dir = self.cache_root / MIRROR_DIR_NAME
         self.state_file = self.cache_root / MIRROR_STATE_FILE
+
+    @contextlib.contextmanager
+    def _mirror_lock(self, root):
+        """Acquire non-blocking `directory_lock` with bounded wait for concurrent cold slots."""
+        deadline = float(self._clock()) + self.lock_timeout_s
+        while True:
+            try:
+                with directory_lock(root, "git-mirror"):
+                    yield
+                    return
+            except LockBusy:
+                remaining = deadline - float(self._clock())
+                if remaining <= 0:
+                    refuse("peer_git_cache_busy", path=str(root),
+                           timeoutSeconds=self.lock_timeout_s)
+                self._sleep(min(self.lock_poll_s, remaining))
 
     def _open_root(self):
         self.cache_root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -97,23 +120,38 @@ class GitMirrorCache:
         """Create the bare mirror if absent, or fetch updates if already present."""
         return self.refresh(min_interval_s=0.0)
 
+    def _verify_bound_remote(self):
+        """Ensure an existing mirror is bound to `self.remote_url`; never silently retarget."""
+        current = _run_git(self.git, ["-C", str(self.mirror_dir),
+                                      "remote", "get-url", "origin"])
+        if current.returncode != 0:
+            refuse("peer_git_cache_invalid", field="remoteUrl",
+                   reason="mirror_origin_missing", path=str(self.mirror_dir))
+        actual = current.stdout.decode("utf-8", "replace").strip()
+        if actual != self.remote_url:
+            refuse("peer_git_cache_remote_mismatch",
+                   expected=self.remote_url, actual=actual,
+                   mirrorDir=str(self.mirror_dir))
+
     def refresh(self, *, min_interval_s=0.0):
-        """Update the bare mirror under `directory_lock`; skip if within `min_interval_s`."""
+        """Update the bare mirror under bounded lock wait; skip if within `min_interval_s`."""
         root = self._open_root()
-        with directory_lock(root, "git-mirror"):
+        with self._mirror_lock(root):
             now_mono = float(self._clock())
-            created = False
             if not (self.mirror_dir / "HEAD").is_file():
                 _git_or_refuse(
                     self.git,
                     ["clone", "--mirror", "--quiet", self.remote_url, str(self.mirror_dir)],
                     op="clone_mirror",
                 )
-                created = True
                 head_sha = self._mirror_head()
                 self._write_state(refreshed_at=now_mono, head_sha=head_sha)
                 return {"created": True, "refreshed": True,
                         "mirrorDir": str(self.mirror_dir), "headSha": head_sha}
+
+            # Verify remote binding BEFORE any interval shortcut: never reuse or retarget
+            # a shared object store belonging to a different remote.
+            self._verify_bound_remote()
 
             state = self._read_state()
             last = state.get("lastRefreshedMonotonic")
@@ -125,20 +163,6 @@ class GitMirrorCache:
                         "mirrorDir": str(self.mirror_dir),
                         "headSha": self._mirror_head()}
 
-            current = _run_git(self.git, ["-C", str(self.mirror_dir),
-                                          "remote", "get-url", "origin"])
-            if current.returncode != 0:
-                _git_or_refuse(
-                    self.git,
-                    ["-C", str(self.mirror_dir), "remote", "add", "origin", self.remote_url],
-                    op="remote_add",
-                )
-            elif current.stdout.decode("utf-8", "replace").strip() != self.remote_url:
-                _git_or_refuse(
-                    self.git,
-                    ["-C", str(self.mirror_dir), "remote", "set-url", "origin", self.remote_url],
-                    op="remote_set_url",
-                )
             _git_or_refuse(
                 self.git,
                 ["-C", str(self.mirror_dir), "fetch", "--prune", "--quiet", "origin"],
@@ -146,7 +170,7 @@ class GitMirrorCache:
             )
             head_sha = self._mirror_head()
             self._write_state(refreshed_at=now_mono, head_sha=head_sha)
-            return {"created": created, "refreshed": True,
+            return {"created": False, "refreshed": True,
                     "mirrorDir": str(self.mirror_dir), "headSha": head_sha}
 
     def clone_with_reference(self, target_dir, *, branch=None, sha=None,

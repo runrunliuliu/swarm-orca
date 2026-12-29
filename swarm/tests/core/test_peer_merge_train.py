@@ -800,6 +800,50 @@ class MergeTrainCase(unittest.TestCase):
         origin_url = _git(clone_target, "remote", "get-url", "origin").stdout.decode().strip()
         self.assertEqual(origin_url, str(self.bare))
 
+        # Binding check runs before interval shortcut: a different remoteUrl is refused fail-closed.
+        other_bare = self.root / "other-repo.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(other_bare)], check=True)
+        wrong_cache = git_cache.GitMirrorCache(
+            self.root / "mirror-cache", str(other_bare), clock=lambda: now_box[0]
+        )
+        with self.assertRaises(Refusal) as raised:
+            wrong_cache.refresh(min_interval_s=300.0)
+        self.assertEqual(raised.exception.code, "peer_git_cache_remote_mismatch")
+        # Original mirror origin remains intact.
+        mirror_origin = _git(cache.mirror_dir, "remote", "get-url", "origin").stdout.decode().strip()
+        self.assertEqual(mirror_origin, str(self.bare))
+
+    def test_git_mirror_cache_concurrent_cold_clones_share_single_mirror(self):
+        cold_root = self.root / "cold-mirror-cache"
+        barrier = threading.Barrier(2)
+        results = [None, None]
+        errors = []
+
+        def worker(idx):
+            try:
+                cache = git_cache.GitMirrorCache(cold_root, str(self.bare), lock_timeout_s=30.0)
+                barrier.wait(timeout=10.0)
+                results[idx] = cache.clone_with_reference(
+                    self.root / ("concurrent-slot-%d" % idx)
+                )
+            except Exception as error:  # noqa: BLE001
+                errors.append(error)
+
+        t0 = threading.Thread(target=worker, args=(0,))
+        t1 = threading.Thread(target=worker, args=(1,))
+        t0.start()
+        t1.start()
+        t0.join(timeout=30.0)
+        t1.join(timeout=30.0)
+
+        self.assertEqual(errors, [])
+        self.assertIsNotNone(results[0])
+        self.assertIsNotNone(results[1])
+        self.assertEqual(results[0]["mirrorDir"], results[1]["mirrorDir"])
+        self.assertTrue(results[0]["usesAlternates"])
+        self.assertTrue(results[1]["usesAlternates"])
+        self.assertEqual(results[0]["headSha"], results[1]["headSha"])
+
     # -----------------------------------------------------------------------
     # Standalone CLI entry point with validated operator scope policy
 
