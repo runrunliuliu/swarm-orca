@@ -192,6 +192,41 @@ describe('autoEvolveCenter feed IPC', () => {
     expect(feedMessages(sender).at(-1)?.snapshot).toEqual(SNAPSHOT_B)
   })
 
+  it('ingests feed-polled snapshots into the attention coordinator (#690)', async () => {
+    const reviewSnapshot: AutoEvolveCenterSnapshot = {
+      runs: [],
+      items: [
+        {
+          id: 'item-1',
+          repo: 'repo-a',
+          issue: 1,
+          title: 'task',
+          state: 'ReadyForReview',
+          kind: 'review',
+          reason: 'ready',
+          head: 'abc123',
+          baselineOk: true,
+          authorizationOk: true,
+          budgetOk: true
+        }
+      ],
+      policies: []
+    }
+    service.execute.mockImplementation(async (request: { action: string }) =>
+      request.action === 'snapshot'
+        ? { status: 'ok', snapshot: reviewSnapshot }
+        : { status: 'ok', snapshot: SNAPSHOT_B }
+    )
+    const sender = new FakeSender(1)
+    subscribe(sender)
+    await vi.advanceTimersByTimeAsync(0)
+
+    const attentionState = ipc.handle.get('autoEvolveCenter:attentionState')!
+    expect(attentionState({ sender }, undefined)).toMatchObject({
+      alerts: [expect.objectContaining({ kind: 'review_batch' })]
+    })
+  })
+
   it('feed-refresh handle triggers a coalesced read for subscribers', async () => {
     const sender = new FakeSender(1)
     subscribe(sender)

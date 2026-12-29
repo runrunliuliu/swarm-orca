@@ -101,5 +101,8 @@ describe('AutoEvolveAttentionOverlay', () => {
       expect(snoozeAttention).toHaveBeenCalledWith('decision:dec-1', 15 * 60_000)
     })
     expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'decide' }))
+    // #690: the overlay never polls `snapshot` itself — freshness comes from
+    // the app-resident main-process feed.
+    expect(request).not.toHaveBeenCalled()
   })
 })

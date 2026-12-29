@@ -349,7 +349,8 @@ describe('DiscoveryConfigPage', () => {
         'pi',
         'devin',
         'codebuddy',
-        'antigravity'
+        'antigravity',
+        'trae'
       ])
       expect(optionValues(modelSelect)).toEqual(['__agent_default__', 'gpt-6.3-astra'])
     })

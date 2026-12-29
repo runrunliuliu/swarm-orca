@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from 'react'
-import type { AutoEvolveGoalsIndexEntry } from '../../../../shared/auto-evolve-center-types'
+import type {
+  AutoEvolveCenterDiagnosticsTrigger,
+  AutoEvolveGoalsIndexEntry
+} from '../../../../shared/auto-evolve-center-types'
 import { requestAutoEvolveCenterWithDiagnostics } from './auto-evolve-center-diagnostics'
 
 // Sidebar-visible goals index: one cheap `goals-index` request shared by every
@@ -19,7 +22,9 @@ function emit(): void {
   }
 }
 
-async function fetchIndex(): Promise<void> {
+async function fetchIndex(
+  trigger: AutoEvolveCenterDiagnosticsTrigger
+): Promise<void> {
   const api = window.api?.autoEvolveCenter
   if (!api) {
     entries = []
@@ -29,7 +34,7 @@ async function fetchIndex(): Promise<void> {
   try {
     const result = await requestAutoEvolveCenterWithDiagnostics(
       { action: 'goals-index' },
-      'page-action'
+      trigger
     )
     entries =
       result !== null && result.status === 'ok' && 'goalsIndex' in result ? result.goalsIndex : []
@@ -40,11 +45,13 @@ async function fetchIndex(): Promise<void> {
   emit()
 }
 
-function requestIndex(): void {
+function requestIndex(
+  trigger: AutoEvolveCenterDiagnosticsTrigger = 'page-action'
+): void {
   if (inflight) {
     return
   }
-  inflight = fetchIndex().finally(() => {
+  inflight = fetchIndex(trigger).finally(() => {
     inflight = null
   })
 }
@@ -54,10 +61,12 @@ function ensureStarted(): void {
     return
   }
   started = true
-  requestIndex()
+  // Automatic fetches are background work, not user actions: they must not
+  // pollute page-action latency diagnostics (#690).
+  requestIndex('background-poll')
   window.setInterval(() => {
     if (document.visibilityState === 'visible') {
-      requestIndex()
+      requestIndex('background-poll')
     }
   }, POLL_INTERVAL_MS)
 }

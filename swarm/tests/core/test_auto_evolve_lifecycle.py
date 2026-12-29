@@ -3,6 +3,7 @@
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_scheduler as scheduler
@@ -793,6 +794,53 @@ class TaskRecordTests(LifecycleCase):
             lifecycle.record_task_record(self.root, 'f' * 64,
                                          {'recordType': 'reverify'})
         self.assertEqual(caught.exception.code, 'task_not_found')
+
+
+class StatusCacheTests(LifecycleCase):
+    """status_cached: unchanged ledgers are folded once per process (#690)."""
+
+    def test_hit_skips_the_ledger_read_and_returns_an_independent_copy(self):
+        ref = self.reserve()
+        key = ref['taskKey']
+        first = lifecycle.status_cached(self.root, key)
+        second = lifecycle.status_cached(self.root, key)
+        self.assertEqual(first, second)
+        self.assertIsNot(first, second)
+        second['attempts'].clear()
+        self.assertTrue(lifecycle.status_cached(self.root, key)['attempts'])
+
+    def test_ledger_append_invalidates_the_entry(self):
+        ref = self.reserve()
+        key = ref['taskKey']
+        lifecycle.status_cached(self.root, key)
+        with mock.patch.object(lifecycle, '_events',
+                               wraps=lifecycle._events) as spy:
+            lifecycle.status_cached(self.root, key)
+            self.assertEqual(spy.call_count, 0)
+            lifecycle.record_task_record(self.root, key, {'recordType': 'reverify'})
+            appended = spy.call_count
+            report = lifecycle.status_cached(self.root, key)
+            self.assertEqual(spy.call_count, appended + 1)
+        self.assertEqual(report['records'][-1]['recordType'], 'reverify')
+
+    def test_in_place_event_edit_invalidates_the_entry(self):
+        ref = self.reserve()
+        key = ref['taskKey']
+        lifecycle.status_cached(self.root, key)
+        task_dir = self.root / 'ledger' / 'tasks' / key
+        target = sorted((task_dir / 'events').glob('*.json'))[1]
+        raw = target.read_bytes()
+        target.write_bytes(raw[:-2] + b'xx')
+        with self.assertRaises(lifecycle.LifecycleError):
+            lifecycle.status_cached(self.root, key)
+
+    def test_policy_is_part_of_the_cache_key(self):
+        ref = self.reserve()
+        key = ref['taskKey']
+        plain = lifecycle.status_cached(self.root, key)
+        custom = lifecycle.status_cached(self.root, key, policy={})
+        self.assertEqual(plain, custom)
+        self.assertEqual(lifecycle.status(self.root, key, policy={}), custom)
 
 
 if __name__ == '__main__':

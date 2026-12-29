@@ -33,7 +33,8 @@ const TRIGGERS = [
   'feed-poll',
   'page-action',
   'tick-log',
-  'expand-filter'
+  'expand-filter',
+  'background-poll'
 ] as const satisfies readonly AutoEvolveCenterDiagnosticsTrigger[]
 
 const ContextSchema = z

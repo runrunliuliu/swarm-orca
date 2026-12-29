@@ -24,6 +24,9 @@ import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
 
 GIT_TIMEOUT = 30
+# HEAD resolution reads at most this many nested symbolic refs before it
+# gives up and falls back to git.
+REF_CHAIN_LIMIT = 8
 SHA = lifecycle.SHA
 DIGEST = lifecycle.digest
 TASK_RECORD_LIMIT = lifecycle.TASK_RECORD_LIMIT
@@ -68,11 +71,117 @@ def _git(path, *args):
     return proc.stdout.decode('utf-8', 'replace').strip()
 
 
+def _gitdir_for(path):
+    """The worktree's git dir (`.git` dir, or the `gitdir:` pointer file)."""
+    dotgit = Path(path) / '.git'
+    try:
+        if dotgit.is_dir():
+            return dotgit
+        if dotgit.is_file():
+            text = dotgit.read_text(errors='replace').strip()
+            if text.startswith('gitdir:'):
+                target = text.split(':', 1)[1].strip()
+                gitdir = Path(target)
+                if not gitdir.is_absolute():
+                    gitdir = Path(path) / gitdir
+                return gitdir
+    except OSError:
+        return None
+    return None
+
+
+def _commondir_for(gitdir):
+    """The shared git dir a linked worktree's `commondir` file points at."""
+    try:
+        raw = (Path(gitdir) / 'commondir').read_text(errors='replace').strip()
+    except OSError:
+        return Path(gitdir)
+    if not raw:
+        return Path(gitdir)
+    target = Path(raw)
+    return target if target.is_absolute() else Path(gitdir) / target
+
+
+def _read_ref(path):
+    """('sha', hex) or ('ref', name) from one loose-ref file, else None."""
+    try:
+        text = Path(path).read_text(errors='replace').strip()
+    except OSError:
+        return None
+    if text.startswith('ref:'):
+        name = text[4:].strip()
+        return ('ref', name) if name else None
+    return ('sha', text) if SHA.fullmatch(text) else None
+
+
+def _packed_ref(base, refname):
+    try:
+        lines = (Path(base) / 'packed-refs').read_text(
+            errors='replace').splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        if not line or line.startswith('#') or line.startswith('^'):
+            continue
+        sha, _, ref = line.partition(' ')
+        sha, ref = sha.strip(), ref.strip()
+        if ref == refname and SHA.fullmatch(sha):
+            return sha
+    return None
+
+
+def _resolve_ref(gitdir, commondir, refname, depth=0):
+    """refname -> commit sha via loose refs (worktree gitdir first, then the
+    common dir) and packed-refs; symbolic refs are followed a bounded number
+    of times. None when nothing resolves."""
+    if depth >= REF_CHAIN_LIMIT or not refname:
+        return None
+    for base in dict.fromkeys((gitdir, commondir)):
+        found = _read_ref(Path(base) / refname)
+        if found is None:
+            continue
+        kind, value = found
+        if kind == 'sha':
+            return value
+        return _resolve_ref(gitdir, commondir, value, depth + 1)
+    for base in dict.fromkeys((commondir, gitdir)):
+        packed = _packed_ref(base, refname)
+        if packed is not None:
+            return packed
+    return None
+
+
+def _worktree_head(path):
+    """HEAD of a worktree root resolved without spawning git, or None."""
+    gitdir = _gitdir_for(path)
+    if gitdir is None or not gitdir.is_dir():
+        return None
+    commondir = _commondir_for(gitdir)
+    head = _read_ref(gitdir / 'HEAD')
+    if head is None:
+        return None
+    kind, value = head
+    if kind == 'sha':
+        return value
+    return _resolve_ref(gitdir, commondir, value)
+
+
 def worktree_head(path):
-    """Current HEAD of a bound worktree, or None when it cannot be read."""
+    """Current HEAD of a bound worktree, or None when it cannot be read.
+
+    The common case (a `.git` dir or `gitdir:` pointer with a resolvable HEAD)
+    is answered by reading a handful of small files; anything unusual — a
+    subdirectory path, a missing gitdir, an exotic ref layout — falls back to
+    `git rev-parse HEAD`, which still covers what the pure-Python reader does
+    not model.
+    """
     if not isinstance(path, str) or not path:
         return None
-    head = _git(path, 'rev-parse', 'HEAD')
+    if not Path(path).is_dir():
+        return None
+    head = _worktree_head(path)
+    if head is None:
+        head = _git(path, 'rev-parse', 'HEAD')
     return head if isinstance(head, str) and SHA.fullmatch(head) else None
 
 
@@ -100,7 +209,7 @@ def _target_branch_hint(path):
 
 def _report(root, task_key, policy=None):
     try:
-        return lifecycle.status(root, task_key, policy=policy)
+        return lifecycle.status_cached(root, task_key, policy=policy)
     except lifecycle.LifecycleError as error:
         raise TaskflowError(error.code, error.detail) from error
 
