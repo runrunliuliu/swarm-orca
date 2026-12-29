@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import auto_evolve_efficiency_collect as eff_collect
 import auto_evolve_efficiency_mining as mining
@@ -105,6 +106,13 @@ class MiningAggregationTests(unittest.TestCase):
 
 
 class MiningSanitizationTests(unittest.TestCase):
+    def test_modules_stop_at_shell_boundaries(self):
+        for tail in (' 2>&1 > "$ARCH/log.txt"; EC=$?', '>>log', '| tee log',
+                     '; echo done', ' && next', ' || next', ' E=$(python3 x)'):
+            with self.subTest(tail=tail):
+                command = 'tests/run_offline.sh --modules b.a a.b' + tail
+                self.assertEqual(mining.module_selection(command), ['a.b', 'b.a'])
+
     def test_absolute_paths_and_log_plumbing_never_reach_the_judge_input(self):
         command = ('/Users/private/repo/tests/run_offline.sh --modules b.a a.b '
                    '--log /tmp/private/log.txt > /tmp/private/out.txt')
@@ -182,7 +190,7 @@ def session_record():
 
 
 class LiveIntegrationTests(unittest.TestCase):
-    def run_once(self, mining_section):
+    def run_once(self, mining_section, manifests=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -195,7 +203,7 @@ class LiveIntegrationTests(unittest.TestCase):
         if mining_section is not None:
             config['efficiencyMining'] = mining_section
         manifest = root / 'manifest.json'
-        manifest.write_text(json.dumps({
+        manifest.write_text(json.dumps(manifests or {
             'task': {'taskKey': 'issue-610', 'repo': 'example/project',
                      'baselineSha': 'a' * 40},
             'sessions': [session_record()],
@@ -205,6 +213,51 @@ class LiveIntegrationTests(unittest.TestCase):
         return live.run_once(live.build_parser().parse_args([
             'run', '--state-dir', str(state), '--config', str(config_path),
             '--session', str(manifest)]))
+
+    def test_mining_gate_tracks_each_trace_even_with_a_shared_fingerprint(self):
+        original = live._mining_pass
+
+        def mine(config, sources, rows, execute):
+            config['baselines'] = {'example/project': {'baselineSha': 'a' * 40}}
+            config['efficiencyMining']['judge'] = {}
+            for row in rows.values():
+                row['meta']['observedBaselineSha'] = 'a' * 40
+            return original(config, sources, rows, True)
+
+        manifests = []
+        commands = ['tests/run_offline.sh --modules a.b',
+                    '/tmp/tests/run_offline.sh --modules c.d',
+                    'tests/run_blast.sh --range ' + 'b' * 40,
+                    'tests/run_blast.sh --range HEAD~2', 'python3 -m unittest a.b']
+        for i, command in enumerate(commands):
+            session = session_record()
+            for call in session['tool_calls']:
+                call['command'] = command
+            identity = {'provider': 'github', 'host': 'github.com',
+                        'owner': 'other' if i == 3 else 'example', 'repo': 'project'}
+            task = {'taskKey': 't%d' % i, 'repo': None if i in (0, 4) else 'id:local',
+                    'providerIdentity': identity}
+            manifests.append({'task': task, 'sessions': [session]})
+
+        def judge(_, payload):
+            return {'findings': [
+                {'taskKey': b['taskKey'], 'mechanism': mining.MECHANISM,
+                 'site': {'commandFamily': b['groups'][0]['family']},
+                 'confidence': 'high', 'rationale': 'repeated'}
+                for b in payload['briefs']]}, None, None
+
+        with patch.object(live, '_mining_pass', mine), patch.object(
+                live, '_mining_judge_reply', judge):
+            report = self.run_once({'thresholdMs': 60_000, 'topN': 5}, manifests)
+        items = {i['taskKey']: i for i in report['efficiencyMining']['items']}
+        self.assertEqual((report['skippedRepos'], report['groups']), (1, 2))
+        self.assertEqual(len({items['t%d' % i]['fingerprint'] for i in range(4)}), 1)
+        self.assertEqual(items['t2']['site']['commandFamily'], 'tests/run_blast.sh --range <ref>')
+        admissions = {g['fingerprint']: g['efficiencyAdmission'] for g in report['groupsDetail']}
+        self.assertEqual(admissions[items['t0']['fingerprint']]['independentTasks'], 3)
+        self.assertEqual(items['t4']['gate']['firstBlocker'], 'independent_tasks_1<2')
+        self.assertTrue(items['t0']['gate']['admitted'])
+        self.assertEqual(items['t3']['gate']['firstBlocker'], 'repo_not_allowed')
 
     def test_absent_section_keeps_the_run_inert(self):
         report = self.run_once(None)

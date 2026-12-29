@@ -2255,13 +2255,16 @@ def _mining_pass(config, sources, rows_by_trace, execute):
     return section, candidates
 
 
-def _attach_mining_gate(section, groups):
+def _attach_mining_gate(section, groups, filtered=None):
     """Every finding gets the real efficiency-gate verdict and first blocker."""
     gates = {group.get('fingerprint'): group.get('efficiencyAdmission') or {}
              for group in groups}
     for item in section.get('items') or []:
-        gate = gates.get(item.get('fingerprint')) or {}
-        reasons = list(gate.get('reasons') or [])
+        # A filtered trace can share a fingerprint with an admitted group.
+        trace_id = item['evidenceRefs'][0].split(':', 1)[1]
+        blocker = (filtered or {}).get(trace_id)
+        gate = {} if blocker else gates.get(item['fingerprint'], {})
+        reasons = list(gate['reasons']) if gate else [blocker or 'group_not_found']
         item['gate'] = {'admitted': gate.get('admitted') is True,
                         'reasons': reasons,
                         'firstBlocker': reasons[0] if reasons else None}
@@ -2331,10 +2334,12 @@ def _run_once(args, stack):
         config, sources, rows_by_trace, effective_execute)
     candidates = []
     skipped_repos = 0
+    mining_filtered = {}
     allowed = set(config.get('allowedRepos') or [])
     repro_cache = {}
     for row in rows:
         if row['meta'].get('observationOnly'):
+            mining_filtered[row['traceId']] = 'observation_only'
             continue
         for candidate in (list(row.get('candidates') or [])
                           + mining_candidates.get(row['traceId'], [])):
@@ -2347,8 +2352,14 @@ def _run_once(args, stack):
                     if candidate['poolSourceRef'] else [])
             candidate['poolTraceId'] = row.get('traceId')
             repo = candidate.get('repo')
-            if ((allowed and repo not in allowed)
-                    or (config.get('githubRepo') and repo != config['githubRepo'])):
+            blocker = None
+            if allowed and repo not in allowed:
+                blocker = 'repo_not_allowed'
+            elif config.get('githubRepo') and repo != config['githubRepo']:
+                blocker = 'github_repo_mismatch'
+            if blocker:
+                if candidate.get('mining'):
+                    mining_filtered[row['traceId']] = blocker
                 skipped_repos += 1
                 continue
             candidates.append(candidate)
@@ -2384,7 +2395,7 @@ def _run_once(args, stack):
                 'samples': [{k: v for k, v in sample.items()
                              if k not in ('comparability', 'outliers')}
                             for sample in baseline['baselines']]}
-    _attach_mining_gate(mining_section, groups)
+    _attach_mining_gate(mining_section, groups, mining_filtered)
 
     # M3 problem pool (issue #584): revocable occurrence store plus a
     # read-only admission comparison. Writes happen only on an effective
