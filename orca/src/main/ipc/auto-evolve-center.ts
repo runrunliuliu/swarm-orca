@@ -2,11 +2,17 @@ import path from 'node:path'
 import { app, BrowserWindow, ipcMain, Notification } from 'electron'
 import {
   executeAutoEvolveCenterRequest,
+  disposeAutoEvolveCenterWorker,
   parseAutoEvolveCenterRequest,
   resolveAutoEvolveCenterConfig,
   type AutoEvolveCenterRuntimeContext
 } from '../auto-evolve-center/service'
 import { AutoEvolveCenterSnapshotFeed } from '../auto-evolve-center/snapshot-feed'
+import {
+  appendAutoEvolveCenterDiagnostic,
+  parseAutoEvolveCenterDiagnosticsContext,
+  parseAutoEvolveCenterPerfReport
+} from '../auto-evolve-center/diagnostics'
 import {
   executeAutoEvolveLiveRequest,
   parseAutoEvolveLiveRequest
@@ -78,19 +84,26 @@ export function registerAutoEvolveCenterHandlers(
   runtime?: AutoEvolveCenterRuntimeContext,
   store?: Store
 ): void {
+  app.once('will-quit', disposeAutoEvolveCenterWorker)
   const userDataDir = app.getPath('userData')
   const feed = new AutoEvolveCenterSnapshotFeed({
-    fetchSnapshot: async () => {
+    fetchSnapshot: async (diagnostics) => {
       const configVersion = feedConfigVersion()
       const result = await executeAutoEvolveCenterRequest(
         { action: 'snapshot' },
         process.env,
         userDataDir,
-        runtime
+        runtime,
+        diagnostics
       )
       return { result, configVersion }
     },
-    configVersion: feedConfigVersion
+    configVersion: feedConfigVersion,
+    reportDiagnostics: (record) =>
+      appendAutoEvolveCenterDiagnostic(userDataDir, {
+        type: 'auto-evolve-center.feed',
+        ...record
+      })
   })
   const subscriptions = new Map<
     number,
@@ -136,7 +149,22 @@ export function registerAutoEvolveCenterHandlers(
       subscription.release()
     }
   })
-  ipcMain.handle('autoEvolveCenter:feed-refresh', () => feed.refresh())
+  ipcMain.handle('autoEvolveCenter:feed-refresh', (_event, diagnostics: unknown) =>
+    feed.refresh(parseAutoEvolveCenterDiagnosticsContext(diagnostics) ?? undefined)
+  )
+
+  ipcMain.removeHandler('autoEvolveCenter:diagnostics')
+  ipcMain.handle('autoEvolveCenter:diagnostics', (_event, report: unknown) => {
+    const parsed = parseAutoEvolveCenterPerfReport(report)
+    if (parsed) {
+      appendAutoEvolveCenterDiagnostic(userDataDir, {
+        type: 'auto-evolve-center.perf',
+        source: 'renderer',
+        ...parsed
+      })
+    }
+    return true
+  })
 
   const attention = new AutoEvolveAttentionCoordinator({
     storagePath: path.join(userDataDir, AUTO_EVOLVE_ATTENTION_FILENAME),
@@ -152,25 +180,29 @@ export function registerAutoEvolveCenterHandlers(
   })
 
   ipcMain.removeHandler('autoEvolveCenter:request')
-  ipcMain.handle('autoEvolveCenter:request', async (_event, request: unknown) => {
-    // The operation binds the config it was issued under: if the runtime is
-    // replaced mid-flight its returned snapshot is foreign state, and the
-    // feed drops it instead of rolling windows back.
-    const issuedConfigVersion = feedConfigVersion()
-    const result = await executeAutoEvolveCenterRequest(
-      parseAutoEvolveCenterRequest(request),
-      process.env,
-      userDataDir,
-      runtime
-    )
-    // Every snapshot-bearing result is the post-operation truth: fold it
-    // into the shared feed so all windows re-base without their own re-read.
-    feed.applyResult(result, issuedConfigVersion)
-    if (result.status === 'ok' && 'snapshot' in result) {
-      attention.ingestSnapshot(result.snapshot)
+  ipcMain.handle(
+    'autoEvolveCenter:request',
+    async (_event, request: unknown, diagnostics: unknown) => {
+      // The operation binds the config it was issued under: if the runtime is
+      // replaced mid-flight its returned snapshot is foreign state, and the
+      // feed drops it instead of rolling windows back.
+      const issuedConfigVersion = feedConfigVersion()
+      const result = await executeAutoEvolveCenterRequest(
+        parseAutoEvolveCenterRequest(request),
+        process.env,
+        userDataDir,
+        runtime,
+        parseAutoEvolveCenterDiagnosticsContext(diagnostics) ?? undefined
+      )
+      // Every snapshot-bearing result is the post-operation truth: fold it
+      // into the shared feed so all windows re-base without their own re-read.
+      feed.applyResult(result, issuedConfigVersion)
+      if (result.status === 'ok' && 'snapshot' in result) {
+        attention.ingestSnapshot(result.snapshot)
+      }
+      return result
     }
-    return result
-  })
+  )
 
   ipcMain.removeHandler('autoEvolveCenter:live')
   ipcMain.handle('autoEvolveCenter:live', (_event, request: unknown) => {
@@ -186,7 +218,12 @@ export function registerAutoEvolveCenterHandlers(
 
   ipcMain.removeHandler('autoEvolveCenter:attentionSnooze')
   ipcMain.handle('autoEvolveCenter:attentionSnooze', (_event, key: unknown, delayMs: unknown) => {
-    if (typeof key !== 'string' || !key.trim() || typeof delayMs !== 'number' || !Number.isFinite(delayMs)) {
+    if (
+      typeof key !== 'string' ||
+      !key.trim() ||
+      typeof delayMs !== 'number' ||
+      !Number.isFinite(delayMs)
+    ) {
       throw new Error('auto_evolve_center: invalid snooze request')
     }
     return attention.snooze(key, delayMs)

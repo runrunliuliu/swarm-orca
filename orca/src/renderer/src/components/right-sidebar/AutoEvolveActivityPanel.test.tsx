@@ -95,6 +95,19 @@ describe('AutoEvolveActivityPanel', () => {
         autoEvolveCenter: {
           request: vi.fn(async () => ({ status: 'ok' as const, snapshot })),
           live: vi.fn(),
+          subscribeFeed: vi.fn((listener: (message: unknown) => void) => {
+            listener({
+              version: 1,
+              configVersion: 'cfg-1',
+              status: 'ok',
+              snapshot,
+              fetchedAt: NOW,
+              error: null,
+              stale: false
+            })
+            return () => {}
+          }),
+          refreshFeed: vi.fn(async () => {}),
           getAttentionState: vi.fn(async () => ({
             alerts: [],
             snoozed: [],

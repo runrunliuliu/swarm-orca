@@ -10,11 +10,12 @@ import type {
   AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
 import { refreshAutoEvolveGoalsIndex } from './auto-evolve-goals-index'
-import { refreshAutoEvolveCenterFeed, useAutoEvolveCenterFeedMessage } from './auto-evolve-center-feed'
 import {
-  centerAttention,
-  type CenterAttention
-} from './auto-evolve-attention-model'
+  refreshAutoEvolveCenterFeed,
+  useAutoEvolveCenterFeedMessage
+} from './auto-evolve-center-feed'
+import { requestAutoEvolveCenterWithDiagnostics } from './auto-evolve-center-diagnostics'
+import { centerAttention, type CenterAttention } from './auto-evolve-attention-model'
 
 /** What a `decide` submission came back with (#394). `reported` is false when
  *  the deployed backend predates the per-item receipt; callers then fall back
@@ -102,13 +103,13 @@ function centerApi(): NonNullable<Window['api']>['autoEvolveCenter'] | undefined
 }
 
 async function callCenter(
-  request: AutoEvolveCenterRequest
+  request: AutoEvolveCenterRequest,
+  trigger: 'page-action' | 'tick-log' = 'page-action'
 ): Promise<AutoEvolveCenterResult | null> {
-  const api = centerApi()
-  if (!api) {
+  if (centerApi() === undefined) {
     return null
   }
-  return api.request(request)
+  return requestAutoEvolveCenterWithDiagnostics(request, trigger)
 }
 
 function feedStatus(status: 'loading' | 'ok' | 'unconfigured' | 'error'): AutoEvolveCenterStatus {
@@ -353,9 +354,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
           action: 'renew-authorization',
           repo,
           ...(options?.maxStarts === undefined ? {} : { maxStarts: options.maxStarts }),
-          ...(options?.durationHours === undefined
-            ? {}
-            : { durationHours: options.durationHours }),
+          ...(options?.durationHours === undefined ? {} : { durationHours: options.durationHours }),
           confirmed: true
         })) !== null
       if (ok) {
@@ -490,7 +489,8 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
 
   const loadTickLog = useCallback(async (lines?: number): Promise<AutoEvolveTickLog | null> => {
     const result = await callCenter(
-      lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines }
+      lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines },
+      'tick-log'
     )
     if (result && result.status === 'ok' && 'tickLog' in result) {
       return result.tickLog

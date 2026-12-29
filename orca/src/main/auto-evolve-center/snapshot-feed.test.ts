@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
+  AutoEvolveCenterDiagnosticsContext,
   AutoEvolveCenterFeedMessage,
   AutoEvolveCenterResult,
   AutoEvolveCenterSnapshot
@@ -139,6 +140,57 @@ describe('AutoEvolveCenterSnapshotFeed', () => {
     await Promise.all([first, second, third])
     await tick()
     expect(calls).toHaveLength(2)
+  })
+
+  it('records reused-in-flight and follow-up correlation for tagged refreshes', async () => {
+    const calls: FetchCall[] = []
+    const records: Record<string, unknown>[] = []
+    let ids = 0
+    const feed = new AutoEvolveCenterSnapshotFeed({
+      fetchSnapshot: () =>
+        new Promise((resolve, reject) => {
+          calls.push({ resolve, reject })
+        }),
+      configVersion: () => 'cfg-1',
+      now: () => 1,
+      pollIntervalMs: 60_000,
+      createRequestId: () => `req-${(ids += 1)}`,
+      reportDiagnostics: (record) => records.push(record)
+    })
+    const { sender } = collect()
+    feed.subscribe(sender)
+    await tick()
+    expect(calls).toHaveLength(1)
+
+    const caller: AutoEvolveCenterDiagnosticsContext = {
+      requestId: 'caller-1',
+      trigger: 'manual-refresh'
+    }
+    const pending = feed.refresh(caller)
+    await tick()
+    expect(calls).toHaveLength(1)
+    expect(records).toEqual([
+      expect.objectContaining({
+        event: 'refresh-reused-in-flight',
+        callerRequestId: 'caller-1',
+        trigger: 'manual-refresh',
+        executingRequestId: 'req-1'
+      })
+    ])
+
+    calls[0].resolve({ result: ok(), configVersion: 'cfg-1' })
+    await tick()
+    expect(calls).toHaveLength(2)
+    expect(records).toContainEqual(
+      expect.objectContaining({
+        event: 'refresh-follow-up',
+        callerRequestId: 'caller-1',
+        executingRequestId: 'caller-1'
+      })
+    )
+    calls[1].resolve({ result: ok(), configVersion: 'cfg-1' })
+    await pending
+    await tick()
   })
 
   it('keeps the last good snapshot marked stale when a refresh fails', async () => {

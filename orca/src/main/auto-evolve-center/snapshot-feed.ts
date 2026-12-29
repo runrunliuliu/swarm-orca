@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import type {
+  AutoEvolveCenterDiagnosticsContext,
   AutoEvolveCenterFeedMessage,
   AutoEvolveCenterFeedStatus,
   AutoEvolveCenterResult,
@@ -7,7 +9,9 @@ import type {
 
 export const AUTO_EVOLVE_CENTER_FEED_POLL_MS = 15_000
 
-export type AutoEvolveCenterFeedFetch = () => Promise<{
+export type AutoEvolveCenterFeedFetch = (
+  diagnostics: AutoEvolveCenterDiagnosticsContext
+) => Promise<{
   result: AutoEvolveCenterResult
   /** Fingerprint of the config the fetch resolved under; '' = unconfigured. */
   configVersion: string
@@ -19,6 +23,9 @@ export type AutoEvolveCenterFeedDeps = {
   configVersion: () => string
   now?: () => number
   pollIntervalMs?: number
+  createRequestId?: () => string
+  /** Main-owned sink hook for coalescing correlation records (#651). */
+  reportDiagnostics?: (record: Record<string, unknown>) => void
 }
 
 type FeedState = {
@@ -71,10 +78,14 @@ export class AutoEvolveCenterSnapshotFeed {
   private appliedSeq = 0
   private readonly now: () => number
   private readonly pollIntervalMs: number
+  private readonly createRequestId: () => string
+  private nextDiagnostics: AutoEvolveCenterDiagnosticsContext | undefined
+  private executingContext: AutoEvolveCenterDiagnosticsContext | null = null
 
   constructor(private readonly deps: AutoEvolveCenterFeedDeps) {
     this.now = deps.now ?? Date.now
     this.pollIntervalMs = deps.pollIntervalMs ?? AUTO_EVOLVE_CENTER_FEED_POLL_MS
+    this.createRequestId = deps.createRequestId ?? randomUUID
   }
 
   subscribe(sender: (message: AutoEvolveCenterFeedMessage) => void): () => void {
@@ -97,12 +108,24 @@ export class AutoEvolveCenterSnapshotFeed {
   }
 
   /** Coalesced read: concurrent callers share the in-flight fetch, and at
-   *  most one follow-up runs afterwards. */
-  refresh(): Promise<void> {
+   *  most one follow-up runs afterwards. `diagnostics` correlates a
+   *  renderer-initiated refresh; timer polls generate their own feed-poll id. */
+  refresh(diagnostics?: AutoEvolveCenterDiagnosticsContext): Promise<void> {
     if (this.inFlight) {
       this.refreshQueued = true
+      if (diagnostics !== undefined) {
+        this.deps.reportDiagnostics?.({
+          type: 'auto-evolve-center.feed',
+          event: 'refresh-reused-in-flight',
+          callerRequestId: diagnostics.requestId,
+          trigger: diagnostics.trigger,
+          executingRequestId: this.executingContext?.requestId ?? null
+        })
+        this.nextDiagnostics = diagnostics
+      }
       return this.inFlight
     }
+    this.nextDiagnostics = diagnostics
     return this.kick()
   }
 
@@ -148,13 +171,20 @@ export class AutoEvolveCenterSnapshotFeed {
   }
 
   private async pump(): Promise<void> {
+    let followUp = false
     do {
       this.refreshQueued = false
-      await this.fetchOnce()
+      const diagnostics = this.nextDiagnostics
+      this.nextDiagnostics = undefined
+      await this.fetchOnce(diagnostics, followUp)
+      followUp = true
     } while (this.refreshQueued && this.subscribers.size > 0)
   }
 
-  private async fetchOnce(): Promise<void> {
+  private async fetchOnce(
+    diagnostics: AutoEvolveCenterDiagnosticsContext | undefined,
+    followUp: boolean
+  ): Promise<void> {
     // Resolve the fingerprint before reading: a runtime switch clears the old
     // runtime's data up front, so a failed fetch under the new config can
     // never leave foreign state looking fresh.
@@ -169,8 +199,22 @@ export class AutoEvolveCenterSnapshotFeed {
       })
     }
     const requestSeq = this.appliedSeq
+    const context: AutoEvolveCenterDiagnosticsContext = diagnostics ?? {
+      requestId: this.createRequestId(),
+      trigger: 'feed-poll'
+    }
+    if (followUp && diagnostics !== undefined) {
+      this.deps.reportDiagnostics?.({
+        type: 'auto-evolve-center.feed',
+        event: 'refresh-follow-up',
+        callerRequestId: diagnostics.requestId,
+        executingRequestId: context.requestId,
+        trigger: context.trigger
+      })
+    }
+    this.executingContext = context
     try {
-      const { result, configVersion } = await this.deps.fetchSnapshot()
+      const { result, configVersion } = await this.deps.fetchSnapshot(context)
       const liveConfig = this.safeConfigVersion()
       if (liveConfig !== configVersion || this.appliedSeq !== requestSeq) {
         // Superseded while in flight — by a config switch or by an
@@ -206,6 +250,8 @@ export class AutoEvolveCenterSnapshotFeed {
         status: 'error',
         error: cause instanceof Error ? cause.message : String(cause)
       })
+    } finally {
+      this.executingContext = null
     }
   }
 

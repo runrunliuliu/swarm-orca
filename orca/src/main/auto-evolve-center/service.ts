@@ -1,7 +1,21 @@
 import path from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { z } from 'zod'
 import { getGiteaRepoRef } from '../gitea/repository-ref'
 import { runProcess } from '../../shared/child-process/run-process'
+import { startSpan } from '../observability/tracer'
+import {
+  appendAutoEvolveCenterDiagnostic,
+  autoEvolveCenterSidecarPath,
+  ingestAutoEvolveCenterSidecar,
+  parseAutoEvolveCenterDiagnosticsContext,
+  removeAutoEvolveCenterSidecar
+} from './diagnostics'
+import {
+  AutoEvolveCenterPythonWorker,
+  autoEvolveCenterWorkerEnvKey,
+  isAutoEvolveCenterWorkerUnsupported
+} from './python-worker'
 import { AutoEvolveGoalsIndexEntrySchema, AutoEvolveGoalsProjectSchema } from './goals-schemas'
 import {
   AUTO_EVOLVE_CENTER_CONFIG_FILENAME,
@@ -10,6 +24,7 @@ import {
   type AutoEvolveCenterConfig
 } from './config'
 import type {
+  AutoEvolveCenterDiagnosticsContext,
   AutoEvolveCenterRequest,
   AutoEvolveCenterResult,
   AutoEvolveCenterSnapshot
@@ -38,6 +53,80 @@ const MAX_REQUEST_BYTES = 64 * 1024
 const MAX_STDERR_CHARS = 500
 const MAX_IDS = 500
 const MAX_TEXT_CHARS = 500
+const AUTO_EVOLVE_CENTER_SLOW_MS = 500
+const ROUTINE_POLL_SAMPLE_MODULUS = 10
+
+type CenterDiagnostics = {
+  context: AutoEvolveCenterDiagnosticsContext
+  sampled: boolean
+  userDataDir?: string
+  sidecarPath?: string
+}
+
+type CenterMetrics = {
+  queueDepth?: number
+  precedingAction?: string | null
+  queueWaitMs?: number
+  dispatchMs?: number
+  configResolveMs?: number
+  trustedResolveMs?: number
+  subprocessMs?: number
+  parseMs?: number
+  sidecarIngestMs?: number
+  pythonRecords?: number
+  responseBytes?: number
+  transport?: 'worker' | 'one-shot'
+  outcome?: 'ok' | 'error' | 'unconfigured'
+  errorName?: string
+}
+
+type QueuedCenterRequest = {
+  action: string
+  requestId?: string
+  trigger?: AutoEvolveCenterDiagnosticsContext['trigger']
+  enqueuedAt: number
+  waitingAhead: number
+  sampled: boolean
+}
+
+const queueEntries: QueuedCenterRequest[] = []
+let lastCompletedAction: string | null = null
+let centerQueueActive = false
+let routinePollCounter = 0
+
+function shouldRecordCenterSpan(
+  record: { durationMs: number; exit: { _tag: string }; attributes: Record<string, unknown> },
+  sampled: boolean
+): boolean {
+  if (record.exit._tag !== 'Success') {
+    return true
+  }
+  if (
+    record.attributes['autoEvolve.trigger'] !== 'feed-poll' ||
+    record.attributes['autoEvolve.action'] !== 'snapshot'
+  ) {
+    return true
+  }
+  return sampled || record.durationMs >= AUTO_EVOLVE_CENTER_SLOW_MS
+}
+
+function shouldPersistCenterDiagnostics(
+  entry: QueuedCenterRequest,
+  metrics: CenterMetrics
+): boolean {
+  if (!entry.requestId) {
+    return false
+  }
+  if (entry.trigger !== 'feed-poll' || entry.action !== 'snapshot') {
+    return true
+  }
+  return (
+    entry.sampled ||
+    metrics.outcome !== 'ok' ||
+    (metrics.subprocessMs ?? 0) >= AUTO_EVOLVE_CENTER_SLOW_MS ||
+    (metrics.queueWaitMs ?? 0) >= AUTO_EVOLVE_CENTER_SLOW_MS
+  )
+}
 
 // The scheduler's `recheck` action is deliberately absent: it is a
 // dispatch-internal recheck, never a client operation.
@@ -603,16 +692,105 @@ async function resolveTrustedRebindArgs(
   throw new Error('auto_evolve_center: provider identity unavailable')
 }
 
-async function invokeCenter(
-  config: AutoEvolveCenterConfig,
-  request: AutoEvolveCenterRequest,
-  trustedArgs?: TrustedCenterArgs,
-  hostConfigPath?: string
-): Promise<AutoEvolveCenterResult> {
-  const requestJson = JSON.stringify(request)
-  if (Buffer.byteLength(requestJson, 'utf8') > MAX_REQUEST_BYTES) {
-    throw new Error('auto_evolve_center: request too large')
+const unsupportedWorkerScripts = new Set<string>()
+let sharedCenterWorker: { key: string; worker: AutoEvolveCenterPythonWorker } | null = null
+
+/** Kill the cached stdio worker (app quit, tests, env/scriptPath change). */
+export function disposeAutoEvolveCenterWorker(): void {
+  sharedCenterWorker?.worker.dispose()
+  sharedCenterWorker = null
+}
+
+function centerWorkerFor(
+  scriptPath: string,
+  env: NodeJS.ProcessEnv
+): AutoEvolveCenterPythonWorker {
+  const key = `${scriptPath}\n${autoEvolveCenterWorkerEnvKey(env)}`
+  if (sharedCenterWorker?.key !== key) {
+    sharedCenterWorker?.worker.dispose()
+    sharedCenterWorker = {
+      key,
+      worker: new AutoEvolveCenterPythonWorker({
+        scriptPath,
+        env,
+        timeoutMs: CENTER_TIMEOUT_MS
+      })
+    }
   }
+  return sharedCenterWorker.worker
+}
+
+type CenterEnvelope = {
+  stateDirs: string[]
+  request: AutoEvolveCenterRequest
+  tickLogPath: string | null
+  launchFilePath: string | null
+  hostConfigPath: string | null
+  runtimeId: string | null
+  expectedProviderIdentity: unknown
+  requestId: string | null
+  trigger: string | null
+  diagnosticsFile: string | null
+}
+
+async function invokePythonCenter(
+  config: AutoEvolveCenterConfig,
+  envelope: CenterEnvelope,
+  env: NodeJS.ProcessEnv,
+  diagnostics: CenterDiagnostics | undefined,
+  metrics: CenterMetrics
+): Promise<unknown> {
+  // ORCA_AUTO_EVOLVE_CENTER_WORKER=0/false pins the legacy one-shot path —
+  // the escape hatch for a deployed script whose --serve-stdio misbehaves.
+  const workerDisabled =
+    env.ORCA_AUTO_EVOLVE_CENTER_WORKER === '0' || env.ORCA_AUTO_EVOLVE_CENTER_WORKER === 'false'
+  if (!workerDisabled && !unsupportedWorkerScripts.has(config.scriptPath)) {
+    try {
+      const workerStarted = performance.now()
+      metrics.transport = 'worker'
+      let response: unknown
+      try {
+        response = await centerWorkerFor(config.scriptPath, env).request(envelope)
+      } finally {
+        metrics.subprocessMs = performance.now() - workerStarted
+      }
+      metrics.responseBytes = Buffer.byteLength(JSON.stringify(response ?? null), 'utf8')
+      const body = response !== null && typeof response === 'object' ? response : null
+      const ok = body && 'ok' in body ? body.ok : undefined
+      const result = body && 'result' in body ? body.result : undefined
+      const detail =
+        body && 'error' in body && typeof body.error === 'string'
+          ? body.error.slice(0, MAX_STDERR_CHARS)
+          : ''
+      if (ok === true) {
+        return result
+      }
+      if (ok === false) {
+        throw new Error(`auto_evolve_center failed: ${detail || 'worker error'}`)
+      }
+      throw new Error('auto_evolve_center: malformed worker response')
+    } catch (error) {
+      if (isAutoEvolveCenterWorkerUnsupported(error)) {
+        // The deployed script predates --serve-stdio: the request never ran,
+        // so falling back to one-shot cannot double-apply a write.
+        unsupportedWorkerScripts.add(config.scriptPath)
+        disposeAutoEvolveCenterWorker()
+      } else {
+        throw error
+      }
+    }
+  }
+  metrics.transport = 'one-shot'
+  return invokePythonOneShot(config, envelope, env, diagnostics, metrics)
+}
+
+async function invokePythonOneShot(
+  config: AutoEvolveCenterConfig,
+  envelope: CenterEnvelope,
+  env: NodeJS.ProcessEnv,
+  diagnostics: CenterDiagnostics | undefined,
+  metrics: CenterMetrics
+): Promise<unknown> {
   const args = ['-B', config.scriptPath]
   for (const dir of config.stateDirs) {
     args.push('--state-dir', dir)
@@ -623,24 +801,44 @@ async function invokeCenter(
   if (config.launchFile) {
     args.push('--launch-file', config.launchFile)
   }
-  if (hostConfigPath) {
-    args.push('--host-config', hostConfigPath)
+  if (envelope.hostConfigPath) {
+    args.push('--host-config', envelope.hostConfigPath)
   }
-  if (trustedArgs) {
-    args.push('--runtime-id', trustedArgs.runtimeId)
-    if (trustedArgs.expectedProviderIdentity) {
+  if (envelope.runtimeId) {
+    args.push('--runtime-id', envelope.runtimeId)
+    if (envelope.expectedProviderIdentity) {
       args.push(
         '--expected-provider-identity',
-        JSON.stringify(trustedArgs.expectedProviderIdentity)
+        JSON.stringify(envelope.expectedProviderIdentity)
       )
     }
   }
-  args.push('--request', requestJson)
-  const result = await runProcess({
-    program: 'python3',
-    args,
-    timeoutMs: CENTER_TIMEOUT_MS
-  })
+  args.push('--request', JSON.stringify(envelope.request))
+  const childEnv =
+    diagnostics?.sidecarPath && diagnostics.userDataDir
+      ? {
+          ...env,
+          AUTO_EVOLVE_CENTER_REQUEST_ID: diagnostics.context.requestId,
+          AUTO_EVOLVE_CENTER_TRIGGER: diagnostics.context.trigger,
+          AUTO_EVOLVE_CENTER_DIAGNOSTICS_FILE: diagnostics.sidecarPath
+        }
+      : env
+  const subprocessStarted = performance.now()
+  let result: Awaited<ReturnType<typeof runProcess>> | undefined
+  try {
+    result = await runProcess({
+      program: 'python3',
+      args,
+      env: childEnv,
+      timeoutMs: CENTER_TIMEOUT_MS
+    })
+  } finally {
+    metrics.subprocessMs = performance.now() - subprocessStarted
+  }
+  if (!result) {
+    throw new Error('auto_evolve_center: subprocess failed')
+  }
+  metrics.responseBytes = Buffer.byteLength(result.stdout, 'utf8')
   if (result.timedOut) {
     throw new Error('auto_evolve_center: request timed out')
   }
@@ -650,31 +848,89 @@ async function invokeCenter(
       `auto_evolve_center failed (exit ${result.code ?? result.signal ?? 'unknown'})${detail ? `: ${detail}` : ''}`
     )
   }
-  let raw: unknown
   try {
-    raw = JSON.parse(result.stdout)
+    return JSON.parse(result.stdout)
   } catch {
     throw new Error('auto_evolve_center: malformed snapshot output')
   }
-  if (request.action === 'goals-index') {
-    const goalsIndex = z.array(AutoEvolveGoalsIndexEntrySchema).safeParse(raw)
-    if (!goalsIndex.success) {
-      throw new Error('auto_evolve_center: malformed goals index output')
+}
+
+async function invokeCenter(
+  config: AutoEvolveCenterConfig,
+  request: AutoEvolveCenterRequest,
+  trustedArgs: TrustedCenterArgs | undefined,
+  hostConfigPath: string | undefined,
+  env: NodeJS.ProcessEnv,
+  diagnostics: CenterDiagnostics | undefined,
+  metrics: CenterMetrics
+): Promise<AutoEvolveCenterResult> {
+  const requestJson = JSON.stringify(request)
+  if (Buffer.byteLength(requestJson, 'utf8') > MAX_REQUEST_BYTES) {
+    throw new Error('auto_evolve_center: request too large')
+  }
+  const envelope: CenterEnvelope = {
+    stateDirs: config.stateDirs,
+    request,
+    tickLogPath: config.tickLogPath ?? null,
+    launchFilePath: config.launchFile ?? null,
+    hostConfigPath: hostConfigPath ?? null,
+    runtimeId: trustedArgs?.runtimeId ?? null,
+    expectedProviderIdentity: trustedArgs?.expectedProviderIdentity ?? null,
+    requestId: diagnostics?.context.requestId ?? null,
+    trigger: diagnostics?.context.trigger ?? null,
+    diagnosticsFile: diagnostics?.sidecarPath ?? null
+  }
+  const subprocessStarted = performance.now()
+  let raw: unknown
+  let pythonFailed = false
+  try {
+    raw = await invokePythonCenter(config, envelope, env, diagnostics, metrics)
+  } catch (error) {
+    pythonFailed = true
+    throw error
+  } finally {
+    if (metrics.subprocessMs === undefined) {
+      metrics.subprocessMs = performance.now() - subprocessStarted
     }
-    return { status: 'ok', goalsIndex: goalsIndex.data }
-  }
-  if (request.action === 'tick-log') {
-    const tickLog = AutoEvolveTickLogSchema.safeParse(raw)
-    if (!tickLog.success) {
-      throw new Error('auto_evolve_center: malformed tick log output')
+    const ingestStarted = performance.now()
+    if (diagnostics?.sidecarPath && diagnostics.userDataDir) {
+      const routinePoll =
+        diagnostics.context.trigger === 'feed-poll' && request.action === 'snapshot'
+      const slow = (metrics.subprocessMs ?? 0) >= AUTO_EVOLVE_CENTER_SLOW_MS
+      if (!routinePoll || diagnostics.sampled || pythonFailed || slow) {
+        metrics.pythonRecords = ingestAutoEvolveCenterSidecar(
+          diagnostics.userDataDir,
+          diagnostics.sidecarPath
+        )
+      }
+      removeAutoEvolveCenterSidecar(diagnostics.sidecarPath)
     }
-    return { status: 'ok', tickLog: tickLog.data }
+    metrics.sidecarIngestMs = performance.now() - ingestStarted
   }
-  const snapshot = parseSnapshot(raw)
-  if (!snapshot) {
-    throw new Error('auto_evolve_center: malformed snapshot output')
+  const parseStarted = performance.now()
+  try {
+    if (request.action === 'goals-index') {
+      const goalsIndex = z.array(AutoEvolveGoalsIndexEntrySchema).safeParse(raw)
+      if (!goalsIndex.success) {
+        throw new Error('auto_evolve_center: malformed goals index output')
+      }
+      return { status: 'ok', goalsIndex: goalsIndex.data }
+    }
+    if (request.action === 'tick-log') {
+      const tickLog = AutoEvolveTickLogSchema.safeParse(raw)
+      if (!tickLog.success) {
+        throw new Error('auto_evolve_center: malformed tick log output')
+      }
+      return { status: 'ok', tickLog: tickLog.data }
+    }
+    const snapshot = parseSnapshot(raw)
+    if (!snapshot) {
+      throw new Error('auto_evolve_center: malformed snapshot output')
+    }
+    return { status: 'ok', snapshot }
+  } finally {
+    metrics.parseMs = performance.now() - parseStarted
   }
-  return { status: 'ok', snapshot }
 }
 
 // Serialize every call: concurrent decide/revoke invocations must not race the
@@ -685,39 +941,149 @@ export function executeAutoEvolveCenterRequest(
   request: AutoEvolveCenterRequest,
   env: NodeJS.ProcessEnv = process.env,
   userDataDir?: string,
-  runtimeContext?: AutoEvolveCenterRuntimeContext
+  runtimeContext?: AutoEvolveCenterRuntimeContext,
+  diagnosticsContext?: unknown
 ): Promise<AutoEvolveCenterResult> {
+  const context = parseAutoEvolveCenterDiagnosticsContext(diagnosticsContext)
+  const routinePoll = context?.trigger === 'feed-poll' && request.action === 'snapshot'
+  const sampled = !routinePoll || ++routinePollCounter % ROUTINE_POLL_SAMPLE_MODULUS === 0
+  const entry: QueuedCenterRequest = {
+    action: request.action,
+    requestId: context?.requestId,
+    trigger: context?.trigger,
+    enqueuedAt: performance.now(),
+    waitingAhead: queueEntries.length + (centerQueueActive ? 1 : 0),
+    sampled
+  }
+  queueEntries.push(entry)
+  const metrics: CenterMetrics = {
+    queueDepth: entry.waitingAhead,
+    precedingAction: lastCompletedAction
+  }
+  const span = startSpan('auto-evolve-center.request', {
+    attributes: {
+      'autoEvolve.action': request.action,
+      'autoEvolve.trigger': context?.trigger ?? 'unknown',
+      'autoEvolve.requestId': context?.requestId ?? 'none',
+      'autoEvolve.queueDepth': entry.waitingAhead,
+      'autoEvolve.precedingAction': lastCompletedAction ?? 'none',
+      'autoEvolve.sampled': sampled
+    },
+    shouldRecord: (record) => shouldRecordCenterSpan(record, sampled)
+  })
+  const diagnostics: CenterDiagnostics | undefined =
+    context && userDataDir
+      ? {
+          context,
+          sampled,
+          userDataDir,
+          sidecarPath: autoEvolveCenterSidecarPath(userDataDir, context.requestId)
+        }
+      : undefined
   const run = queue.then(async () => {
-    const config = resolveAutoEvolveCenterConfig(env, userDataDir)
-    if (!config) {
-      return { status: 'unconfigured' } as const
+    queueEntries.shift()
+    centerQueueActive = true
+    metrics.precedingAction = lastCompletedAction
+    metrics.queueWaitMs = performance.now() - entry.enqueuedAt
+    const dispatchStarted = performance.now()
+    try {
+      const configStarted = performance.now()
+      const config = resolveAutoEvolveCenterConfig(env, userDataDir)
+      metrics.configResolveMs = performance.now() - configStarted
+      if (!config) {
+        metrics.outcome = 'unconfigured'
+        return { status: 'unconfigured' } as const
+      }
+      const trustedStarted = performance.now()
+      const trustedArgs: TrustedCenterArgs | undefined =
+        request.action === 'rebind-runtime'
+          ? await resolveTrustedRebindArgs(request.repo, runtimeContext)
+          : request.action === 'renew-authorization'
+            ? { runtimeId: resolveTrustedRuntimeId(requireRuntimeContext(runtimeContext)) }
+            : request.action === 'snapshot' && runtimeContext
+              ? (() => {
+                  // Best-effort runtime id for the health section's alignment
+                  // check; a missing runtime identity must not break snapshots.
+                  try {
+                    const runtimeId = runtimeContext.getRuntimeId()?.trim()
+                    return runtimeId ? { runtimeId } : undefined
+                  } catch {
+                    return undefined
+                  }
+                })()
+              : undefined
+      metrics.trustedResolveMs = performance.now() - trustedStarted
+      const hostConfigPath =
+        request.action === 'renew-authorization' && userDataDir
+          ? path.join(userDataDir, AUTO_EVOLVE_HOST_CONFIG_FILENAME)
+          : undefined
+      return await invokeCenter(
+        config,
+        request,
+        trustedArgs,
+        hostConfigPath,
+        env,
+        diagnostics,
+        metrics
+      )
+    } finally {
+      metrics.dispatchMs = performance.now() - dispatchStarted
+      centerQueueActive = false
+      lastCompletedAction = request.action
     }
-    const trustedArgs: TrustedCenterArgs | undefined =
-      request.action === 'rebind-runtime'
-        ? await resolveTrustedRebindArgs(request.repo, runtimeContext)
-        : request.action === 'renew-authorization'
-          ? { runtimeId: resolveTrustedRuntimeId(requireRuntimeContext(runtimeContext)) }
-          : request.action === 'snapshot' && runtimeContext
-            ? (() => {
-                // Best-effort runtime id for the health section's alignment
-                // check; a missing runtime identity must not break snapshots.
-                try {
-                  const runtimeId = runtimeContext.getRuntimeId()?.trim()
-                  return runtimeId ? { runtimeId } : undefined
-                } catch {
-                  return undefined
-                }
-              })()
-            : undefined
-    const hostConfigPath =
-      request.action === 'renew-authorization' && userDataDir
-        ? path.join(userDataDir, AUTO_EVOLVE_HOST_CONFIG_FILENAME)
-        : undefined
-    return invokeCenter(config, request, trustedArgs, hostConfigPath)
   })
   queue = run.then(
     () => undefined,
     () => undefined
   )
-  return run
+  const roundMs = (value: number | undefined): number | undefined =>
+    value === undefined ? undefined : Math.round(value * 100) / 100
+  const finish = (outcome: 'ok' | 'error', cause?: unknown): void => {
+    for (const [key, value] of Object.entries(metrics)) {
+      if (value !== undefined) {
+        span.setAttribute(`autoEvolve.${key}`, value)
+      }
+    }
+    if (userDataDir && context && shouldPersistCenterDiagnostics(entry, metrics)) {
+      appendAutoEvolveCenterDiagnostic(userDataDir, {
+        type: 'auto-evolve-center.request',
+        requestId: context.requestId,
+        trigger: context.trigger,
+        action: request.action,
+        sampled: entry.sampled,
+        queueDepth: metrics.queueDepth,
+        precedingAction: metrics.precedingAction,
+        queueWaitMs: roundMs(metrics.queueWaitMs),
+        dispatchMs: roundMs(metrics.dispatchMs),
+        configResolveMs: roundMs(metrics.configResolveMs),
+        trustedResolveMs: roundMs(metrics.trustedResolveMs),
+        subprocessMs: roundMs(metrics.subprocessMs),
+        parseMs: roundMs(metrics.parseMs),
+        sidecarIngestMs: roundMs(metrics.sidecarIngestMs),
+        pythonRecords: metrics.pythonRecords,
+        responseBytes: metrics.responseBytes,
+        transport: metrics.transport,
+        outcome: metrics.outcome,
+        errorName: metrics.errorName
+      })
+    }
+    if (outcome === 'error') {
+      span.fail(cause instanceof Error ? cause : String(cause ?? 'auto_evolve_center failed'))
+    } else {
+      span.end()
+    }
+  }
+  return run.then(
+    (result) => {
+      metrics.outcome ??= result.status === 'unconfigured' ? 'unconfigured' : 'ok'
+      finish('ok')
+      return result
+    },
+    (error) => {
+      metrics.outcome = 'error'
+      metrics.errorName = error instanceof Error ? error.name : typeof error
+      finish('error', error)
+      throw error
+    }
+  )
 }

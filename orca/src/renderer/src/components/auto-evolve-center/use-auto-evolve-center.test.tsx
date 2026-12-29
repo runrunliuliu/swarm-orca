@@ -12,9 +12,15 @@ import { useAutoEvolveCenter } from './use-auto-evolve-center'
 import { useAutoEvolveCenterFeedResident } from './auto-evolve-center-feed'
 
 const mocks = vi.hoisted(() => ({
-  request: vi.fn<(request: AutoEvolveCenterRequest) => Promise<AutoEvolveCenterResult>>(),
+  request:
+    vi.fn<
+      (
+        request: AutoEvolveCenterRequest,
+        diagnostics?: { requestId: string; trigger: string }
+      ) => Promise<AutoEvolveCenterResult>
+    >(),
   subscribeFeed: vi.fn(),
-  refreshFeed: vi.fn<() => Promise<void>>(),
+  refreshFeed: vi.fn<(diagnostics?: unknown) => Promise<void>>(),
   toastError: vi.fn(),
   toastSuccess: vi.fn()
 }))
@@ -94,7 +100,15 @@ describe('useAutoEvolveCenter', () => {
   it('subscribes to the resident feed and reports ready on the first ok push', async () => {
     const snapshot: AutoEvolveCenterSnapshot = {
       ...EMPTY_SNAPSHOT,
-      runs: [{ repo: 'repo-a', startsUsed: 1, maxStarts: 4, deadlineAt: Date.now() + 1000, paused: false }]
+      runs: [
+        {
+          repo: 'repo-a',
+          startsUsed: 1,
+          maxStarts: 4,
+          deadlineAt: Date.now() + 1000,
+          paused: false
+        }
+      ]
     }
     const { result } = renderHook(() => useAutoEvolveCenter())
     expect(mocks.subscribeFeed).toHaveBeenCalledTimes(1)
@@ -151,12 +165,17 @@ describe('useAutoEvolveCenter', () => {
   it('clears old data when the feed switches config version', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
     await act(async () => {
-      emitOk({ ...EMPTY_SNAPSHOT, runs: [{ repo: 'old', startsUsed: 1, maxStarts: 1, deadlineAt: 9, paused: false }] })
+      emitOk({
+        ...EMPTY_SNAPSHOT,
+        runs: [{ repo: 'old', startsUsed: 1, maxStarts: 1, deadlineAt: 9, paused: false }]
+      })
     })
     await waitFor(() => expect(result.current.snapshot?.runs[0]?.repo).toBe('old'))
 
     await act(async () => {
-      emit(feedMessage({ configVersion: 'cfg-2', status: 'loading', snapshot: null, fetchedAt: null }))
+      emit(
+        feedMessage({ configVersion: 'cfg-2', status: 'loading', snapshot: null, fetchedAt: null })
+      )
     })
     expect(result.current.snapshot).toBeNull()
     expect(result.current.status).toBe('loading')
@@ -236,13 +255,16 @@ describe('useAutoEvolveCenter', () => {
       outcome = await result.current.decide(['i2', 'i1'], 'safe', 'project')
     })
     expect(outcome).toEqual({ outcomes: {}, applied: [], reported: false })
-    expect(mocks.request).toHaveBeenCalledWith({
-      action: 'decide',
-      ids: ['i2', 'i1'],
-      choice: 'safe',
-      scope: 'project',
-      confirmed: true
-    })
+    expect(mocks.request).toHaveBeenCalledWith(
+      {
+        action: 'decide',
+        ids: ['i2', 'i1'],
+        choice: 'safe',
+        scope: 'project',
+        confirmed: true
+      },
+      expect.objectContaining({ trigger: 'page-action' })
+    )
   })
 
   it('drops a duplicate decide while the same id set is in flight', async () => {
@@ -266,9 +288,7 @@ describe('useAutoEvolveCenter', () => {
       release?.({ status: 'ok', snapshot: EMPTY_SNAPSHOT })
       await Promise.all([first, second])
     })
-    const decideCalls = mocks.request.mock.calls.filter(
-      (call) => call[0].action === 'decide'
-    )
+    const decideCalls = mocks.request.mock.calls.filter((call) => call[0].action === 'decide')
     expect(decideCalls).toHaveLength(1)
     await expect(second).resolves.toBeNull()
     await expect(first).resolves.toEqual({ outcomes: {}, applied: [], reported: false })
@@ -326,9 +346,7 @@ describe('useAutoEvolveCenter', () => {
       release?.({ status: 'ok', snapshot: EMPTY_SNAPSHOT })
       await Promise.all([accept, reject])
     })
-    const reviewCalls = mocks.request.mock.calls.filter(
-      (call) => call[0].action === 'review'
-    )
+    const reviewCalls = mocks.request.mock.calls.filter((call) => call[0].action === 'review')
     expect(reviewCalls).toHaveLength(1)
     expect(reviewCalls[0][0]).toEqual({ action: 'review', id: 'r1', verdict: 'accepted' })
     await expect(reject).resolves.toBe(false)
@@ -347,20 +365,26 @@ describe('useAutoEvolveCenter', () => {
       await result.current.resumeGlobal('id:repo-1', '', 'Hold cleared')
       await result.current.resumeGlobal('id:repo-1', 'operator', 'Hold cleared')
     })
-    expect(mocks.request).toHaveBeenCalledWith({
-      action: 'resume-global',
-      repo: 'id:repo-1',
-      target: '',
-      reason: 'Hold cleared',
-      confirmed: true
-    })
-    expect(mocks.request).toHaveBeenCalledWith({
-      action: 'resume-global',
-      repo: 'id:repo-1',
-      target: 'operator',
-      reason: 'Hold cleared',
-      confirmed: true
-    })
+    expect(mocks.request).toHaveBeenCalledWith(
+      {
+        action: 'resume-global',
+        repo: 'id:repo-1',
+        target: '',
+        reason: 'Hold cleared',
+        confirmed: true
+      },
+      expect.objectContaining({ trigger: 'page-action' })
+    )
+    expect(mocks.request).toHaveBeenCalledWith(
+      {
+        action: 'resume-global',
+        repo: 'id:repo-1',
+        target: 'operator',
+        reason: 'Hold cleared',
+        confirmed: true
+      },
+      expect.objectContaining({ trigger: 'page-action' })
+    )
   })
 
   it('sends the authorize-retry payload bound to the displayed attempt', async () => {
@@ -380,14 +404,17 @@ describe('useAutoEvolveCenter', () => {
       )
     })
     expect(ok).toBe(true)
-    expect(mocks.request).toHaveBeenCalledWith({
-      action: 'authorize-retry',
-      repo: 'id:repo-1',
-      taskKey: 'task-9',
-      attemptId: 'attempt-7',
-      reason: 'reviewed the failure',
-      confirmed: true
-    })
+    expect(mocks.request).toHaveBeenCalledWith(
+      {
+        action: 'authorize-retry',
+        repo: 'id:repo-1',
+        taskKey: 'task-9',
+        attemptId: 'attempt-7',
+        reason: 'reviewed the failure',
+        confirmed: true
+      },
+      expect.objectContaining({ trigger: 'page-action' })
+    )
   })
 
   it('sends pause and revoke payloads', async () => {
@@ -404,7 +431,10 @@ describe('useAutoEvolveCenter', () => {
     const actions = mocks.request.mock.calls.map((call) => call[0].action)
     expect(actions).toContain('pause')
     expect(actions).toContain('revoke')
-    expect(mocks.request).toHaveBeenCalledWith({ action: 'revoke', id: 'pol-9' })
+    expect(mocks.request).toHaveBeenCalledWith(
+      { action: 'revoke', id: 'pol-9' },
+      expect.objectContaining({ trigger: 'page-action' })
+    )
   })
 
   it('re-reads through the feed after a failed mutation', async () => {
