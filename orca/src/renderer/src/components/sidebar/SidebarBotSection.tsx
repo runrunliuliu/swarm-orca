@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react'
 import { Bot } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { AgentStateDot, type AgentDotState } from '@/components/AgentStateDot'
+import { AgentStateDot } from '@/components/AgentStateDot'
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { isPairedWebClientWindow } from '@/lib/desktop-window-chrome'
 import { getAgentLabel } from '@/lib/agent-catalog'
@@ -15,6 +15,11 @@ import { describeBotTabLifecycle, type BotTabLifecycle } from '../bot/bot-tab-li
 import { EMPTY_BOT_TABS, resolveBotActiveTabId } from '../bot/bot-tab-actions'
 import { useBotTabLaunchInfo, type BotTabLaunchInfo } from '../bot/bot-tab-launch-info'
 import { HideSidebarMenu } from './sidebar-nav-controls'
+
+const WORK_PRIORITY = { idle: 0, done: 1, working: 2, waiting: 3 } satisfies Record<
+  BotTabLifecycle['work'],
+  number
+>
 
 const EMPTY_PTY_IDS: AppState['ptyIdsByTabId'] = {}
 const EMPTY_LAYOUTS: AppState['terminalLayoutsByTabId'] = {}
@@ -55,6 +60,7 @@ export default function SidebarBotSection(): React.JSX.Element | null {
   const terminalLayoutsByTabId = useAppStore((s) => s.terminalLayoutsByTabId ?? EMPTY_LAYOUTS)
   const pendingStartupByTabId = useAppStore((s) => s.pendingStartupByTabId ?? EMPTY_STARTUP)
   const agentStatusByPaneKey = useAppStore((s) => s.agentStatusByPaneKey ?? EMPTY_AGENT_STATUS)
+  const unreadAgentCompletionPanes = useAppStore((s) => s.unreadAgentCompletionPanes)
   const agentStatusEpoch = useAppStore((s) => s.agentStatusEpoch)
   const runtimePaneTitlesByTabId = useAppStore(
     (s) => s.runtimePaneTitlesByTabId ?? EMPTY_RUNTIME_TITLES
@@ -88,10 +94,10 @@ export default function SidebarBotSection(): React.JSX.Element | null {
       pendingStartupByTabId,
       agentStatusByPaneKey,
       agentStatusEpoch,
+      unreadAgentCompletionPanes,
       runtimePaneTitlesByTabId
     }
-    let working = 0
-    let waiting = 0
+    let dotState: BotTabLifecycle['work'] = 'idle'
     let running = 0
     for (const tab of tabs) {
       const lifecycle: BotTabLifecycle = describeBotTabLifecycle({
@@ -102,14 +108,11 @@ export default function SidebarBotSection(): React.JSX.Element | null {
       if (lifecycle.pty !== 'exited') {
         running += 1
       }
-      if (lifecycle.work === 'working') {
-        working += 1
-      } else if (lifecycle.work === 'waiting') {
-        waiting += 1
+      if (WORK_PRIORITY[lifecycle.work] > WORK_PRIORITY[dotState]) {
+        dotState = lifecycle.work
       }
     }
-    const dotState: AgentDotState | null = waiting > 0 ? 'waiting' : working > 0 ? 'working' : null
-    return { count: tabs.length, running, working, waiting, dotState }
+    return { count: tabs.length, running, dotState }
   }, [
     activeView,
     agentStatusByPaneKey,
@@ -118,7 +121,8 @@ export default function SidebarBotSection(): React.JSX.Element | null {
     ptyIdsByTabId,
     runtimePaneTitlesByTabId,
     tabs,
-    terminalLayoutsByTabId
+    terminalLayoutsByTabId,
+    unreadAgentCompletionPanes
   ])
 
   if (!showBotSection || isPairedWebClientWindow()) {
@@ -172,7 +176,7 @@ export default function SidebarBotSection(): React.JSX.Element | null {
               </span>
             </span>
             {summary.running > 0 ? (
-              <AgentStateDot state={summary.dotState ?? 'idle'} size="sm" title={null} />
+              <AgentStateDot state={summary.dotState} size="sm" title={null} />
             ) : null}
             <span className="sr-only">
               {translate(

@@ -25,6 +25,7 @@ export function useBotSessions(isActive: boolean) {
   const terminalLayoutsByTabId = useAppStore((state) => state.terminalLayoutsByTabId)
   const pendingStartupByTabId = useAppStore((state) => state.pendingStartupByTabId)
   const agentStatusByPaneKey = useAppStore((state) => state.agentStatusByPaneKey)
+  const unreadAgentCompletionPanes = useAppStore((state) => state.unreadAgentCompletionPanes)
   const agentStatusEpoch = useAppStore((state) => state.agentStatusEpoch)
   const runtimePaneTitlesByTabId = useAppStore((state) => state.runtimePaneTitlesByTabId)
   const [pendingCloseTabId, setPendingCloseTabId] = useState<string | null>(null)
@@ -140,6 +141,7 @@ export function useBotSessions(isActive: boolean) {
       pendingStartupByTabId,
       agentStatusByPaneKey,
       agentStatusEpoch,
+      unreadAgentCompletionPanes,
       runtimePaneTitlesByTabId
     }
     const result: Record<string, BotTabLifecycle> = {}
@@ -155,7 +157,8 @@ export function useBotSessions(isActive: boolean) {
     ptyIdsByTabId,
     runtimePaneTitlesByTabId,
     tabs,
-    terminalLayoutsByTabId
+    terminalLayoutsByTabId,
+    unreadAgentCompletionPanes
   ])
 
   return {

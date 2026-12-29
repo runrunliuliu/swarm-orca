@@ -50,6 +50,16 @@ describe('describeBotTabLifecycle', () => {
     })
   })
 
+  it('keeps an unread completion after the live status disappears, scoped to its tab', () => {
+    const snapshot = state({
+      unreadAgentCompletionPanes: { 'tab-1:1': 'agent-completion' }
+    })
+    const work = (id: string) =>
+      describeBotTabLifecycle({ tab: { ...tab, id }, state: snapshot, viewMounted: false }).work
+    expect(work('tab-1')).toBe('done')
+    expect(work('tab-10')).toBe('idle')
+  })
+
   it('reports spawning while a queued launch has no live PTY yet', () => {
     expect(
       describeBotTabLifecycle({

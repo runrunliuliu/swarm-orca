@@ -148,26 +148,40 @@ describe('SidebarBotSection', () => {
     expect(entryCard().textContent).not.toContain('·')
   })
 
-  it('shows a stable running dot for live sessions and working/waiting states', () => {
-    renderSection()
-    expect(container!.querySelector('[aria-label="Idle"]')).not.toBeNull()
-
-    const now = Date.now()
-    setState({
-      agentStatusByPaneKey: {
-        't1:11111111-1111-4111-8111-111111111111': {
-          paneKey: 't1:11111111-1111-4111-8111-111111111111',
-          state: 'working',
-          prompt: '',
-          updatedAt: now,
-          stateStartedAt: now,
-          stateHistory: [],
-          agentType: 'claude'
-        }
-      }
+  it('prioritizes waiting, working and unread completion across BOT tabs', () => {
+    const status = (id: string, state: string) => ({
+      paneKey: `${id}:11111111-1111-4111-8111-111111111111`,
+      state,
+      updatedAt: Date.now(),
+      stateStartedAt: Date.now(),
+      stateHistory: [],
+      prompt: '',
+      agentType: 'claude'
     })
+    const done = status('t1', 'done')
+    const working = status('t2', 'working')
+    const waiting = status('t3', 'waiting')
+    setState({
+      tabsByWorktree: { __orca_bot__: ['t3', 't1', 't2'].map((id) => ({ ...BOT_TAB, id })) },
+      ptyIdsByTabId: { t1: ['pty-1'], t2: ['pty-2'], t3: ['pty-3'] },
+      unreadAgentCompletionPanes: { [done.paneKey]: 'agent-completion' }
+    })
+    for (const [entries, label] of [
+      [[done, working, waiting], 'Waiting for input'],
+      [[done, working], 'Working'],
+      [[done], 'Done']
+    ] as const) {
+      mocks.state.agentStatusByPaneKey = Object.fromEntries(entries.map((e) => [e.paneKey, e]))
+      renderSection()
+      expect(entryCard().querySelector(`[aria-label="${label}"]`)).not.toBeNull()
+    }
+
+    mocks.state.activeView = 'bot'
     renderSection()
-    expect(container!.querySelector('[aria-label="Working"]')).not.toBeNull()
+    expect(entryCard().querySelector('[aria-label="Done"]')).not.toBeNull()
+    mocks.state.unreadAgentCompletionPanes = {}
+    renderSection()
+    expect(entryCard().querySelector('[aria-label="Idle"]')).not.toBeNull()
   })
 
   it('shows no status dot when every BOT PTY has exited', () => {

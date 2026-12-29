@@ -6,6 +6,7 @@ import type * as AgentAutoAckPresence from './agent-auto-ack-presence'
 import { useAutoAckViewedAgent } from './useAutoAckViewedAgent'
 import { useAppStore } from '../store'
 import { makeTab, makeTabGroup, makeUnifiedTab } from '../store/slices/store-test-helpers'
+import { BOT_WORKTREE_ID } from '../../../shared/constants'
 import { structuredAgentSessionPaneKey } from '../../../shared/structured-agent-session-projection'
 
 vi.mock('./agent-auto-ack-presence', async (importOriginal) => ({
@@ -79,6 +80,30 @@ describe('useAutoAckViewedAgent focus-group transitions', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+  })
+
+  it('acknowledges only the visible BOT tab on entry and on subsequent tab switches', () => {
+    const activeLeafId = '11111111-1111-4111-8111-111111111111'
+    const layout = { root: null, activeLeafId, expandedLeafId: null }
+    const first = `first:${activeLeafId}`
+    const second = `second:${activeLeafId}`
+    useAppStore.setState({
+      tabsByWorktree: {
+        [BOT_WORKTREE_ID]: ['first', 'second'].map((id) =>
+          makeTab({ id, worktreeId: BOT_WORKTREE_ID })
+        )
+      },
+      terminalLayoutsByTabId: { first: layout, second: layout },
+      unreadAgentCompletionPanes: { [first]: 'agent-completion', [second]: 'agent-completion' }
+    })
+    renderHook(() => useAutoAckViewedAgent(false))
+    expect(Object.keys(useAppStore.getState().unreadAgentCompletionPanes)).toHaveLength(2)
+    useAppStore.getState().openBotPage()
+    expect(useAppStore.getState().unreadAgentCompletionPanes).toEqual({
+      [second]: 'agent-completion'
+    })
+    useAppStore.setState({ activeTabIdByWorktree: { [BOT_WORKTREE_ID]: 'second' } })
+    expect(useAppStore.getState().unreadAgentCompletionPanes).toEqual({})
   })
 
   it('rescans when focusing a group whose structured tab becomes visible', () => {
