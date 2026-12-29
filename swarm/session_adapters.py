@@ -927,6 +927,12 @@ def _finish(session, issue=None):
     return session
 
 
+#: Devin's ATIF transcript names its shell tool ``exec`` and polls the same stream with
+#: ``get_output``; the sessions.db fallback already reads both as shell. Kept in step with
+#: ``DEVIN_DB_SHELL_TOOLS`` so the two Devin paths classify the same call the same way.
+DEVIN_ATIF_SHELL_TOOLS = SHELL_TOOLS | frozenset({"exec", "get_output"})
+
+
 def parse_devin(path):
     """ATIF-v1 JSON from the Devin CLI. Step times are observations, not tool intervals."""
     file = Path(path)
@@ -966,7 +972,8 @@ def parse_devin(path):
             args = _json_arg(call.get("arguments"))
             calls.append(annotate_call({
                 "line": line, "index": len(calls) + 1, "timestamp": timestamp,
-                "name": name, "kind": classify_tool(name, args),
+                "name": name, "kind": classify_tool(name, args,
+                                                     shell_tools=DEVIN_ATIF_SHELL_TOOLS),
                 "call_id": _devin_id(call.get("tool_call_id")),
                 "command": _command_key(args.get("command") or args.get("cmd")),
                 "exit_code": None, "ok": None,
@@ -976,7 +983,8 @@ def parse_devin(path):
             raise ValueError("devin_contract")
         observation = observation or {}
         for result in _devin_objects(observation.get("results")):
-            results[_devin_id(result.get("source_call_id"))].append((line, result))
+            results[_devin_id(result.get("source_call_id"))].append(
+                (line, timestamp, result))
 
     call_counts = Counter(call["call_id"] for call in calls)
     paired = verdicts = 0
@@ -986,11 +994,11 @@ def parse_devin(path):
         if not call_id or call_counts[call_id] != 1 or len(matches) != 1:
             call["shared_output"] = bool(call_id and matches and call_counts[call_id] > 1)
             continue
-        line, result = matches[0]
+        line, result_at, result = matches[0]
         call["shared_output"] = result.get("shared_output") is True
         if line < call["line"] or call["shared_output"]:
             continue
-        _devin_result(call, line, result)
+        _devin_result(call, line, result, result_at)
         paired += 1
         verdicts += call["exit_code"] is not None
 
@@ -1028,11 +1036,12 @@ def _devin_id(value):
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _devin_result(call, line, result):
+def _devin_result(call, line, result, result_at=None):
     texts = _content_texts(result.get("content"))
     code = result.get("exit_code")
     if type(code) is not int:
-        code = (_exit_code("\n".join(texts)) if call["name"].strip().lower() in SHELL_TOOLS
+        code = (_exit_code("\n".join(texts))
+                if call["name"].strip().lower() in DEVIN_ATIF_SHELL_TOOLS
                 else None)
     recorded = result.get("outcome")
     ok = result.get("ok")
@@ -1040,8 +1049,10 @@ def _devin_result(call, line, result):
         ok = False
     elif not isinstance(ok, bool):
         ok = True if recorded == "ok" or code == 0 else None
-    # The observation's step identifies the result record but does not time its completion.
-    call.update(exit_code=code, ok=False if code not in (None, 0) else ok, result_line=line)
+    # The observation step times the result record; it is the close of the call's interval,
+    # not a tool-internal duration. Absent stays None rather than borrowing the call's time.
+    call.update(exit_code=code, ok=False if code not in (None, 0) else ok, result_line=line,
+                result_at=result_at)
     outcome = _call_outcome(call, [recorded])
     facts = _output_facts(texts, None, failed=outcome == "failed")
     truncated = True if result.get("output_truncated") is True else facts["truncated"]

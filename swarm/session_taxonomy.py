@@ -51,8 +51,13 @@ ORCHESTRATION_HINTS = ("orca worktree", "orca orchestration", "orca terminal", "
                        "rpc.py", "start-grant", "coordinator_launch", "worker-show", "gh pr ",
                        "gh issue ")
 
-def classify_tool(name, arguments):
-    """Map one tool call to one canonical kind. Never guesses an unknown tool into a known one."""
+def classify_tool(name, arguments, shell_tools=SHELL_TOOLS):
+    """Map one tool call to one canonical kind. Never guesses an unknown tool into a known one.
+
+    ``shell_tools`` lets an adapter whose transcript names its shell differently (devin's
+    ``exec``/``get_output``) reuse the same command classification instead of degrading every
+    call to ``exec_other``.
+    """
     tool = (name or "").strip().lower()
     if tool in ORCHESTRATION_TOOLS:
         return "orchestration"
@@ -62,7 +67,7 @@ def classify_tool(name, arguments):
         return "read"
     if tool in EDIT_TOOLS:
         return "edit"
-    if tool not in SHELL_TOOLS:
+    if tool not in shell_tools:
         return "exec_other"
     command = arguments.get("command") or arguments.get("cmd") or ""
     if not isinstance(command, str) or not command.strip():
