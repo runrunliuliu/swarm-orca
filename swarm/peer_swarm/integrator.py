@@ -64,7 +64,7 @@ _TRAILER_VALUE = re.compile(r"^%s\s*[:=]\s*(.*)$" % re.escape(TRAILER_KEY), re.I
 TERMINAL_TYPES = frozenset({
     "merge_ok", "merge_conflict", "merge_fail",
     "rejected_missing_evidence", "rejected_invalid_patch_summary",
-    "rejected_queue_full",
+    "rejected_queue_full", "rejected_scope_violation",
 })
 ENQUEUED_TYPE = "patch_summary_enqueued"
 SKIPPED_TYPE = "patch_summary_skipped"
@@ -565,8 +565,11 @@ class Integrator:
             self._append("rejected_queue_full", reason="max_queue_depth",
                          sourceBranch=source["branch"], sourceSha=source["sha"], **base)
             return
+        extra = {}
+        if isinstance(fields.get("scope"), str) and fields["scope"].strip():
+            extra["declaredScope"] = fields["scope"].strip()
         self._append(ENQUEUED_TYPE, sourceBranch=source["branch"],
-                     sourceSha=source["sha"], **base)
+                     sourceSha=source["sha"], **extra, **base)
         outcomes["enqueued"] += 1
         return "enqueued"
 
