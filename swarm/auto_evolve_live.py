@@ -1310,6 +1310,12 @@ _DELIVERY_PATHS = (
     'swarm/skills/auto-evolve/',
     'swarm/auto_evolve_lifecycle.py',
     'swarm/auto_evolve_scheduler.py',
+    'swarm/auto_evolve_scheduler_attempts.py',
+    'swarm/auto_evolve_scheduler_common.py',
+    'swarm/auto_evolve_scheduler_authorization.py',
+    'swarm/auto_evolve_scheduler_emergency.py',
+    'swarm/auto_evolve_scheduler_round.py',
+    'swarm/auto_evolve_scheduler_store.py',
 )
 _QUOTA_PATHS = (
     'swarm/skills/auto-evolve/',
@@ -1318,6 +1324,12 @@ _QUOTA_PATHS = (
     'swarm/auto_evolve_lifecycle.py',
     'swarm/auto_evolve_plan.py',
     'swarm/auto_evolve_scheduler.py',
+    'swarm/auto_evolve_scheduler_attempts.py',
+    'swarm/auto_evolve_scheduler_common.py',
+    'swarm/auto_evolve_scheduler_authorization.py',
+    'swarm/auto_evolve_scheduler_emergency.py',
+    'swarm/auto_evolve_scheduler_round.py',
+    'swarm/auto_evolve_scheduler_store.py',
 )
 _SESSION_PATHS = (
     'swarm/skills/',
