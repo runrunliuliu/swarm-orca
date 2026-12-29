@@ -197,7 +197,7 @@ class PathGuardTests(unittest.TestCase):
             'swarm/auto_evolve_scheduler_fault.py': 'acceptance_gate',
             'swarm/auto_evolve_emergency.py': 'rescue',
             'swarm/deploy/install.sh': 'deploy',
-            'swarm/tests/core/test_auto_evolve_scheduler.py':
+            'swarm/tests/core/test_auto_evolve_scheduler_store.py':
                 'acceptance_gate',
         }
         for path, category in cases.items():

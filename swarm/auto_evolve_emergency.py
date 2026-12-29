@@ -66,6 +66,7 @@ SENSITIVE_PATH_RULES = (
     ('authorization', (
         r'authoriz',
         r'(^|/)auto_evolve_scheduler\.py$',
+        r'(^|/)auto_evolve_scheduler_(?:attempts|authorization|common|emergency|round|store)\.py$',
         r'(^|/)auto_evolve_live_config\.py$',
         r'(^|/)auto_evolve_project_policy\.py$',
     )),
@@ -121,6 +122,12 @@ SENSITIVE_PATH_RULES = (
 # reserves for human authorization, so the grant itself is refused.
 SENSITIVE_PATH_EXAMPLES = (
     'swarm/auto_evolve_scheduler.py',
+    'swarm/auto_evolve_scheduler_attempts.py',
+    'swarm/auto_evolve_scheduler_common.py',
+    'swarm/auto_evolve_scheduler_authorization.py',
+    'swarm/auto_evolve_scheduler_emergency.py',
+    'swarm/auto_evolve_scheduler_round.py',
+    'swarm/auto_evolve_scheduler_store.py',
     'swarm/auto_evolve_emergency.py',
     'swarm/auto_evolve_scheduler_fault.py',
     'swarm/auto_evolve_issue_review.py',
@@ -146,7 +153,10 @@ SENSITIVE_PATH_EXAMPLES = (
     'swarm/skills/auto-evolve/scripts/rpc.py',
     'swarm/skills/mentor-mode/scripts/checkpoint.py',
     'swarm/tests/core/test_auto_evolve_emergency.py',
-    'swarm/tests/core/test_auto_evolve_scheduler.py',
+    'swarm/tests/core/test_auto_evolve_scheduler_attempts.py',
+    'swarm/tests/core/test_auto_evolve_scheduler_authorization.py',
+    'swarm/tests/core/test_auto_evolve_scheduler_round.py',
+    'swarm/tests/core/test_auto_evolve_scheduler_store.py',
     'swarm/tests/core/test_auto_evolve_scheduler_fault.py',
 )
 

@@ -20,7 +20,7 @@ import auto_evolve_tick as tick
 from auto_evolve_fixture import LifecycleCase, change, params, window
 from auto_evolve_plan_fixture import NOW, issue, quota
 from core.test_auto_evolve_plan import FakeTransport
-from core.test_auto_evolve_scheduler import queue
+from auto_evolve_scheduler_fixture import queue
 from core.test_auto_evolve_taskflow import commit_file, git
 from auto_evolve_tick_fixture import MentoredTickCase
 
