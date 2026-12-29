@@ -91,6 +91,8 @@ export function buildMentoredLaunchPrompt(args: MentoredLaunchPromptArgs): strin
  * Continuation prompt when a Mentor is re-enabled on an existing workspace
  * (issue #552): the Worker is already in flight, so the new read-only Mentor
  * joins a fresh lightweight Run and reviews from the current worktree state.
+ * The original launch note is deliberately absent (issue #693): it was
+ * one-shot guidance for the first Mentor and would mislead a re-enabled one.
  */
 export function buildMentoredReenablePrompt(args: {
   runId: string
@@ -99,7 +101,6 @@ export function buildMentoredReenablePrompt(args: {
   issueUrl?: string | null
   repoPath?: string | null
   baseRef?: string | null
-  note?: string | null
 }): string {
   const lines = [
     `以 Mentored 模式重新加入当前工作区：你是 Mentor（只读审查者，不写代码、不代交付）。先完整读取 ${MENTOR_MODE_SKILL_PATH} 再开始审查。`,
@@ -110,10 +111,6 @@ export function buildMentoredReenablePrompt(args: {
     '请先只读检查当前工作区现状（如 git status、git diff、最近提交），基于现状继续等待 Worker 的检查点请求并给出 go|revise|stop|escalate 裁决。',
     `检查点收发只走 ${MENTOR_MODE_CHECKPOINT_PATH}（send 确认 queued 才允许 await；不要手拼 orca orchestration send/check，不要把配对 Run 当 --run）。`
   ]
-  const note = args.note?.trim()
-  if (note) {
-    lines.push('', note)
-  }
   return lines.join('\n')
 }
 

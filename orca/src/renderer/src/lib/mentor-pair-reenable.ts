@@ -180,8 +180,7 @@ export async function reenableMentoredMentor(
       previousRunId,
       issueUrl: nextRetry.issueUrl,
       repoPath: nextRetry.repoPath,
-      baseRef: nextRetry.baseRef,
-      note: nextRetry.note
+      baseRef: nextRetry.baseRef
     })
     const mentorSessionPlan = adoptAgentSessionLaunchVerdict({
       route: 'terminal-tui',

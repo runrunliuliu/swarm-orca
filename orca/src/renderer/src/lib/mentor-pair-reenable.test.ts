@@ -58,6 +58,20 @@ import {
 
 const WORKTREE_ID = 'repo::/test/wt'
 const track = vi.fn()
+const LAUNCH_NOTE_MARKER = 'UNIQUE-LAUNCH-NOTE-693-review-plan-A'
+
+function releasedRetryContext() {
+  return {
+    objective: 'Mentored pair: mentored-ws',
+    workerAgent: 'pi' as const,
+    primaryTabId: 'worker-tab',
+    backendSpawned: false,
+    issueUrl: 'https://github.com/acme/web-app/issues/123',
+    repoPath: '/repo',
+    baseRef: null,
+    note: `首次启动时先审查方案 A ${LAUNCH_NOTE_MARKER}`
+  }
+}
 
 function releasedPair(overrides: Partial<MentoredPairRecord> = {}): MentoredPairRecord {
   return {
@@ -110,7 +124,7 @@ describe('reenableMentoredMentor', () => {
   })
 
   it('creates a new Run, launches a new read-only Mentor with continuation prompt, and returns to active', async () => {
-    upsertMentoredPair(releasedPair())
+    upsertMentoredPair(releasedPair({ retry: releasedRetryContext() }))
     let terminalListCalls = 0
     mockCallRuntimeRpc.mockImplementation(async (_target: unknown, method: string) => {
       if (method === 'terminal.list') {
@@ -171,6 +185,8 @@ describe('reenableMentoredMentor', () => {
     expect(launchedPrompt).toContain('run_new')
     expect(launchedPrompt).toContain('run_old')
     expect(launchedPrompt).toContain('term_worker')
+    expect(launchedPrompt).toContain('重新加入当前工作区')
+    expect(launchedPrompt).not.toContain(LAUNCH_NOTE_MARKER)
     expect(mockCallRuntimeRpc).toHaveBeenCalledWith(
       { kind: 'local' },
       'orchestration.send',
@@ -197,7 +213,7 @@ describe('reenableMentoredMentor', () => {
   })
 
   it('preserves continuation prompt and Worker notification when retrying a failed re-enable', async () => {
-    upsertMentoredPair(releasedPair({ layout: 'tabs' }))
+    upsertMentoredPair(releasedPair({ layout: 'tabs', retry: releasedRetryContext() }))
     mockCallRuntimeRpc.mockImplementation((_target: unknown, method: string) => {
       if (method === 'terminal.list') {
         return Promise.resolve({
@@ -249,6 +265,11 @@ describe('reenableMentoredMentor', () => {
     expect(retryPrompt).toContain('run_new')
     expect(retryPrompt).toContain('run_old')
     expect(retryPrompt).toContain('term_worker')
+    expect(retryPrompt).toContain('重新加入当前工作区')
+    expect(retryPrompt).not.toContain(LAUNCH_NOTE_MARKER)
+    for (const call of mockLaunchAgentInNewTab.mock.calls) {
+      expect(String(call[0].prompt)).not.toContain(LAUNCH_NOTE_MARKER)
+    }
     expect(mockCallRuntimeRpc).toHaveBeenCalledWith(
       { kind: 'local' },
       'orchestration.send',
