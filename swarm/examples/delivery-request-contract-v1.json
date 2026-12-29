@@ -1,0 +1,452 @@
+{
+  "contract": "auto-evolve delivery policy/request v1 shared fixture (issue #696 AD1)",
+  "note": "Synthetic identifiers only. Both swarm/tests/core/test_auto_evolve_delivery_policy.py and orca/src/shared/auto-evolve-delivery-contract.test.ts evaluate these exact cases; a divergence is a wire break, not a fixture problem.",
+  "cases": [
+    {
+      "name": "legacy_document_without_policy_stays_manual",
+      "expect": "refuse",
+      "code": "delivery_disabled",
+      "policy": null,
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-legacy",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "disabled_policy_refuses_even_with_every_flag_allowed",
+      "expect": "refuse",
+      "code": "delivery_disabled",
+      "policy": {
+        "schemaVersion": 1,
+        "revision": 1,
+        "enabled": false,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": {
+          "commit": true, "pushSource": true, "createPr": true,
+          "merge": true, "closeIssue": true, "archiveAfter": true
+        }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "unknown_policy_version_is_refused",
+      "expect": "refuse",
+      "code": "delivery_policy_unknown_version",
+      "policy": {
+        "schemaVersion": 2,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "enabled_policy_without_target_is_refused",
+      "expect": "refuse",
+      "code": "delivery_target_missing",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "bound_request_is_ready_and_records_policy_scope",
+      "expect": "accept",
+      "policy": {
+        "schemaVersion": 1,
+        "revision": 7,
+        "enabled": true,
+        "agent": "codex",
+        "model": "gpt-5.3-codex",
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "integration": "pr",
+        "allow": {
+          "commit": true, "pushSource": true, "createPr": true,
+          "merge": false, "closeIssue": false, "archiveAfter": false
+        },
+        "maxConcurrent": 2,
+        "maxRetries": 3
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["commit", "pushSource", "createPr"],
+        "agent": "codex",
+        "model": "gpt-5.3-codex",
+        "modelAgent": "codex"
+      },
+      "result": {
+        "status": "ready",
+        "actions": ["commit", "pushSource", "createPr"],
+        "policy": {
+          "version": 1,
+          "revision": 7,
+          "source": "deliveryPolicy",
+          "integration": "pr",
+          "allow": {
+            "commit": true, "pushSource": true, "createPr": true,
+            "merge": false, "closeIssue": false, "archiveAfter": false
+          }
+        }
+      }
+    },
+    {
+      "name": "unknown_request_version_is_refused",
+      "expect": "refuse",
+      "code": "delivery_unknown_version",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 2,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "missing_request_version_is_refused",
+      "expect": "refuse",
+      "code": "delivery_unknown_version",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "missing_reviewed_head_is_refused",
+      "expect": "refuse",
+      "code": "delivery_request_invalid",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "cross_repo_request_is_refused",
+      "expect": "refuse",
+      "code": "delivery_repo_mismatch",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/other#3",
+        "attemptId": "attempt-other",
+        "reviewedHead": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "repo": "example/other",
+        "worktree": "id:example/other::/srv/worktrees/issue-3",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "selector_repo_mismatch_is_refused",
+      "expect": "refuse",
+      "code": "delivery_worktree_mismatch",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/other::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "worktree_path_is_not_a_full_selector",
+      "expect": "refuse",
+      "code": "delivery_worktree_invalid",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "target_branch_mismatch_is_refused",
+      "expect": "refuse",
+      "code": "delivery_target_mismatch",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "develop" },
+        "requested": ["createPr"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "pinned_agent_mismatch_is_refused",
+      "expect": "refuse",
+      "code": "delivery_agent_mismatch",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "agent": "codex",
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "trae",
+        "model": "gpt-5.3-codex",
+        "modelAgent": "trae"
+      }
+    },
+    {
+      "name": "model_from_another_agent_is_refused",
+      "expect": "refuse",
+      "code": "delivery_model_agent_mismatch",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex",
+        "model": "gpt-5.3-codex",
+        "modelAgent": "trae"
+      }
+    },
+    {
+      "name": "model_without_agent_is_refused",
+      "expect": "refuse",
+      "code": "delivery_model_agent_mismatch",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "model": "gpt-5.3-codex"
+      }
+    },
+    {
+      "name": "pinned_model_mismatch_is_refused",
+      "expect": "refuse",
+      "code": "delivery_model_mismatch",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "agent": "codex",
+        "model": "gpt-5.3-codex",
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex",
+        "model": "gpt-legacy",
+        "modelAgent": "codex"
+      }
+    },
+    {
+      "name": "requesting_a_disallowed_action_is_refused",
+      "expect": "refuse",
+      "code": "delivery_not_authorized",
+      "policy": {
+        "schemaVersion": 1,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr", "merge"],
+        "agent": "codex"
+      }
+    },
+    {
+      "name": "receipt_claims_never_elevate_policy_authorization",
+      "expect": "accept",
+      "policy": {
+        "schemaVersion": 1,
+        "revision": 3,
+        "enabled": true,
+        "target": { "repo": "example/project", "remote": "origin", "branch": "main" },
+        "allow": { "createPr": true }
+      },
+      "request": {
+        "schemaVersion": 1,
+        "taskKey": "example/project#12",
+        "attemptId": "attempt-1",
+        "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "repo": "example/project",
+        "worktree": "id:example/project::/srv/worktrees/issue-12",
+        "target": { "remote": "origin", "branch": "main" },
+        "requested": ["createPr"],
+        "agent": "codex",
+        "allowMerge": true,
+        "receipt": {
+          "taskKey": "example/project#12",
+          "attemptId": "attempt-1",
+          "reviewedHead": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "allowMerge": true,
+          "allow": { "merge": true }
+        }
+      },
+      "result": {
+        "status": "ready",
+        "actions": ["createPr"],
+        "policy": {
+          "version": 1,
+          "revision": 3,
+          "source": "deliveryPolicy",
+          "integration": "pr",
+          "allow": {
+            "commit": false, "pushSource": false, "createPr": true,
+            "merge": false, "closeIssue": false, "archiveAfter": false
+          }
+        }
+      }
+    }
+  ]
+}

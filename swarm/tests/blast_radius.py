@@ -228,6 +228,9 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
     "swarm/examples/peer-trial-plan-independent.example.json": ("core.test_peer_trial_plan_example",),
     # The shared TS/Python contract fixture is read by path on both sides; the Python half is this module.
     "swarm/examples/peer-trial-contract-v2.json": ("core.test_peer_trial_plan_example",),
+    # AD1 delivery policy/request contract: the fixture is read by path from Python and TS.
+    "swarm/examples/delivery-request-contract-v1.json": (
+        "core.test_auto_evolve_delivery_policy",),
     # The example plans pin this config's hash, so a config-only diff must also run the module that
     # recomputes the pin (`core.test_peer_trial_plan_example`), not just the config validator.
     "swarm/examples/peer-evaluator-config.example.json": ("core.test_peer_evaluator_docs",
