@@ -11,6 +11,7 @@ zero, and a window delta is recorded as a window change only, never as task cost
 """
 
 import contextlib
+import copy
 import fcntl
 import hashlib
 import json
@@ -1370,9 +1371,7 @@ def _human(record):
             'source': source}
 
 
-def read_attempts(root, task_key_value, policy=None):
-    task_dir = _existing_task_dir(root, task_key_value)
-    events = _events(task_dir)
+def _attempts(task_dir, events, policy):
     attempts = []
     for event in events:
         if event.get('kind') == 'attempt-opened':
@@ -1394,13 +1393,19 @@ def read_attempts(root, task_key_value, policy=None):
     return attempts
 
 
+def read_attempts(root, task_key_value, policy=None):
+    task_dir = _existing_task_dir(root, task_key_value)
+    return _attempts(task_dir, _events(task_dir), policy)
+
+
 def status(root, task_key_value, policy=None):
     task_dir = _existing_task_dir(root, task_key_value)
     task = _read(task_dir / 'task.json')
     claim = _read(task_dir / 'claim.json') if (task_dir / 'claim.json').exists() else None
     hold = (_read(task_dir / 'manual-hold.json')
             if (task_dir / 'manual-hold.json').exists() else None)
-    attempts = read_attempts(root, task_key_value, policy)
+    events = _events(task_dir)
+    attempts = _attempts(task_dir, events, policy)
     diagnostics = []
     if claim is not None:
         holder = next((row for row in attempts if row['attemptId'] == claim.get('attemptId')),
@@ -1411,12 +1416,90 @@ def status(root, task_key_value, policy=None):
             diagnostics.append({'code': 'claim_stale', 'attemptId': claim.get('attemptId')})
     records = [{'recordType': event.get('recordType'), 'at': event.get('at'),
                 **(event.get('record') or {})}
-               for event in _events(task_dir)
+               for event in events
                if event.get('kind') == 'task-record'
                and isinstance(event.get('record'), dict)]
     return {'schemaVersion': SCHEMA_VERSION, 'task': task, 'claim': claim,
             'manualHold': hold, 'attempts': attempts, 'records': records,
             'diagnostics': diagnostics}
+
+
+# ------------------------------------------------- resident-process status cache
+
+_STATUS_CACHE = {}
+_STATUS_CACHE_LIMIT = 4096
+
+
+def _task_fingerprint(task_dir):
+    """Stat signature of every file ``status`` reads, or None.
+
+    Ledger events are immutable append-only files, so (name, mtime_ns, size)
+    per ``events/*.json`` plus the three top-level documents captures any
+    append, rewrite or in-place corruption that could change the folded
+    report — including a same-length edit, which a directory-level mtime
+    would miss.
+    """
+    task_dir = Path(task_dir)
+    parts = []
+    for name in ('task.json', 'claim.json', 'manual-hold.json'):
+        try:
+            stat = os.stat(task_dir / name)
+            parts.append((name, stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            parts.append((name, None))
+    events = []
+    try:
+        with os.scandir(task_dir / 'events') as listing:
+            for entry in listing:
+                if not entry.name.endswith('.json'):
+                    continue
+                stat = entry.stat()
+                events.append((entry.name, stat.st_mtime_ns, stat.st_size))
+    except OSError:
+        return None
+    parts.append(('events', tuple(sorted(events))))
+    return tuple(parts)
+
+
+_POLICY_UNCACHEABLE = object()
+
+
+def _policy_key(policy):
+    if policy is None:
+        return None
+    try:
+        return digest(canonical(policy))
+    except (TypeError, ValueError):
+        return _POLICY_UNCACHEABLE
+
+
+def status_cached(root, task_key_value, policy=None):
+    """``status`` memoized on the task ledger's file fingerprint.
+
+    Read paths that scan every task (``collect_status``, goals
+    ``version_stats``) call this so an unchanged ledger is parsed once per
+    resident process instead of once per poll. The fingerprint stats every
+    file ``status`` reads, so any ledger write invalidates the entry and a
+    miss behaves exactly like ``status``. Cached reports are deep-copied on
+    the way out: callers own their result and may not poison the cache.
+    """
+    task_dir = _task_dir(root, task_key_value)
+    if not task_dir.is_dir():
+        return status(root, task_key_value, policy=policy)
+    fingerprint = _task_fingerprint(task_dir)
+    policy_key = _policy_key(policy)
+    if policy_key is _POLICY_UNCACHEABLE:
+        return status(root, task_key_value, policy=policy)
+    cache_key = (str(Path(root)), task_key_value, policy_key)
+    entry = _STATUS_CACHE.get(cache_key)
+    if entry is not None and entry[0] == fingerprint:
+        return copy.deepcopy(entry[1])
+    result = status(root, task_key_value, policy=policy)
+    if fingerprint is not None:
+        if len(_STATUS_CACHE) >= _STATUS_CACHE_LIMIT:
+            _STATUS_CACHE.clear()
+        _STATUS_CACHE[cache_key] = (fingerprint, copy.deepcopy(result))
+    return result
 
 
 # ------------------------------------------------- per-attempt evidence (v3)

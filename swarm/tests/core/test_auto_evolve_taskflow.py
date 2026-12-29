@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import auto_evolve_center as center
 import auto_evolve_evidence as evidence
@@ -635,6 +636,46 @@ class CenterFlowTests(TaskflowCase):
         with self.assertRaises(ops.OpsError) as caught:
             self.act('task-sync-delivery', item)
         self.assertEqual(caught.exception.code, 'task_sync_not_allowed')
+
+
+class WorktreeHeadTests(TaskflowCase):
+    """worktree_head resolves HEAD without spawning git (#690)."""
+
+    def test_main_checkout_and_linked_worktree(self):
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        self.assertEqual(taskflow.worktree_head(str(self.repo)), head)
+        linked = self.scratch / 'linked'
+        git(self.repo, 'worktree', 'add', str(linked), '-b', 'linked-head')
+        # A linked worktree's .git is a `gitdir:` pointer file; HEAD must be
+        # resolved through the commondir without a git subprocess.
+        self.assertTrue((linked / '.git').is_file())
+        with mock.patch.object(taskflow, '_git',
+                               side_effect=AssertionError('git spawned')):
+            self.assertEqual(taskflow.worktree_head(str(linked)), head)
+            self.assertEqual(taskflow.worktree_head(str(self.repo)), head)
+
+    def test_detached_head_and_packed_refs(self):
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        git(self.repo, 'checkout', '--detach', head)
+        self.assertEqual(taskflow.worktree_head(str(self.repo)), head)
+        git(self.repo, 'pack-refs', '--all')
+        git(self.repo, 'checkout', 'main')
+        self.assertEqual(taskflow.worktree_head(str(self.repo)), head)
+
+    def test_subdirectory_and_missing_paths(self):
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        # No .git at a subdirectory: the git fallback still answers.
+        sub = self.repo / 'sub'
+        sub.mkdir()
+        (sub / 'file.txt').write_text('x')
+        self.assertEqual(taskflow.worktree_head(str(sub)), head)
+        # A deleted worktree must not fall through to the git fallback: that
+        # would re-introduce one fork per cleaned-up historical path.
+        with mock.patch.object(taskflow, '_git',
+                               side_effect=AssertionError('git spawned')):
+            self.assertIsNone(taskflow.worktree_head(str(self.scratch / 'absent')))
+        self.assertIsNone(taskflow.worktree_head(None))
+        self.assertIsNone(taskflow.worktree_head(''))
 
 
 if __name__ == '__main__':

@@ -9,12 +9,10 @@ import type {
   AutoEvolveAttentionTarget
 } from '../../../../shared/auto-evolve-center-types'
 import { formatCenterRemaining } from './auto-evolve-center-model'
-import { requestAutoEvolveCenterWithDiagnostics } from './auto-evolve-center-diagnostics'
 import './auto-evolve-center.css'
 
 const SNOOZE_15M_MS = 15 * 60_000
 const SNOOZE_1H_MS = 60 * 60_000
-const BACKGROUND_POLL_MS = 30_000
 const MAX_VISIBLE_ALERTS = 3
 
 /**
@@ -46,7 +44,6 @@ export function AutoEvolveAttentionOverlay(): React.JSX.Element | null {
       return
     }
     let active = true
-    let configured = true
 
     if (api.getAttentionState) {
       void api.getAttentionState().then((state) => {
@@ -67,34 +64,15 @@ export function AutoEvolveAttentionOverlay(): React.JSX.Element | null {
       }
     })
 
-    // Keep main-process attention state fresh even while the user stays in a
-    // terminal workspace away from the Tasks page; stops immediately if unconfigured.
-    const pollSnapshot = async (): Promise<void> => {
-      if (!configured || document.visibilityState === 'hidden') {
-        return
-      }
-      try {
-        const result = await requestAutoEvolveCenterWithDiagnostics(
-          { action: 'snapshot' },
-          'feed-poll'
-        )
-        if (result !== null && result.status === 'unconfigured') {
-          configured = false
-        }
-      } catch {
-        // Ignore transient poll errors; next interval or manual refresh retries.
-      }
-    }
-
-    void pollSnapshot()
-    const pollTimer = window.setInterval(() => void pollSnapshot(), BACKGROUND_POLL_MS)
+    // Snapshot freshness comes from the app-resident main-process feed (#690):
+    // this overlay never issues its own `snapshot` request, so it cannot
+    // collide with the feed poll in the worker queue.
     const clockTimer = window.setInterval(() => setNow(Date.now()), 30_000)
 
     return () => {
       active = false
       unsubState?.()
       unsubNavigate?.()
-      window.clearInterval(pollTimer)
       window.clearInterval(clockTimer)
     }
   }, [navigateToTarget])

@@ -14,6 +14,7 @@ export type AutoEvolveCenterDiagnosticsTrigger =
   | 'page-action'
   | 'tick-log'
   | 'expand-filter'
+  | 'background-poll'
 
 export type AutoEvolveCenterDiagnosticsContext = {
   requestId: string

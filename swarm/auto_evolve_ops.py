@@ -129,7 +129,8 @@ def _ledger_keys(root):
 
 
 def _ledger_reports(root, policy=None):
-    return {key: lifecycle.status(root, key, policy=policy) for key in _ledger_keys(root)}
+    return {key: lifecycle.status_cached(root, key, policy=policy)
+            for key in _ledger_keys(root)}
 
 
 def _ledger_attempt(root, attempt_id, task_key=None):

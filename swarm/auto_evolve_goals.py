@@ -678,7 +678,7 @@ def _executed_attempts(root):
         scheduler_attempts = []
     for key in _ledger_task_keys(root):
         try:
-            report = lifecycle.status(Path(root), key)
+            report = lifecycle.status_cached(Path(root), key)
         except (lifecycle.LifecycleError, OSError, ValueError):
             continue
         task = report.get('task') or {}

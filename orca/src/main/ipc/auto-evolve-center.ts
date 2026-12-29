@@ -86,6 +86,18 @@ export function registerAutoEvolveCenterHandlers(
 ): void {
   app.once('will-quit', disposeAutoEvolveCenterWorker)
   const userDataDir = app.getPath('userData')
+  const attention = new AutoEvolveAttentionCoordinator({
+    storagePath: path.join(userDataDir, AUTO_EVOLVE_ATTENTION_FILENAME),
+    isNotificationsEnabled: () => store?.getSettings().notifications.enabled ?? true,
+    deliverSystemNotification: deliverAutoEvolveSystemNotification,
+    onStateChange: (state) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) {
+          win.webContents.send('autoEvolveCenter:attentionUpdated', state)
+        }
+      }
+    }
+  })
   const feed = new AutoEvolveCenterSnapshotFeed({
     fetchSnapshot: async (diagnostics) => {
       const configVersion = feedConfigVersion()
@@ -96,6 +108,16 @@ export function registerAutoEvolveCenterHandlers(
         runtime,
         diagnostics
       )
+      // Feed-polled snapshots are the attention coordinator's freshness source
+      // (#690): the overlay no longer issues its own snapshot requests. A
+      // result from a superseded runtime is foreign state and is not ingested.
+      if (
+        result.status === 'ok' &&
+        'snapshot' in result &&
+        feedConfigVersion() === configVersion
+      ) {
+        attention.ingestSnapshot(result.snapshot)
+      }
       return { result, configVersion }
     },
     configVersion: feedConfigVersion,
@@ -164,19 +186,6 @@ export function registerAutoEvolveCenterHandlers(
       })
     }
     return true
-  })
-
-  const attention = new AutoEvolveAttentionCoordinator({
-    storagePath: path.join(userDataDir, AUTO_EVOLVE_ATTENTION_FILENAME),
-    isNotificationsEnabled: () => store?.getSettings().notifications.enabled ?? true,
-    deliverSystemNotification: deliverAutoEvolveSystemNotification,
-    onStateChange: (state) => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) {
-          win.webContents.send('autoEvolveCenter:attentionUpdated', state)
-        }
-      }
-    }
   })
 
   ipcMain.removeHandler('autoEvolveCenter:request')
