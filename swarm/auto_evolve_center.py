@@ -980,12 +980,17 @@ def _item(root, entry, status, revision, at, *, policy=None, retry=None, runtime
             delivery['reviewedHead'] = flow['headSha']
         item['delivery'] = delivery
     elif entry['state'] == 'ReadyForReview':
-        if head and change.get('risk') == 'low':
+        # Any classified risk level reaches the review stream once the same
+        # head's latest verification passed; risk is surfaced, never a gate
+        # that hides the Accept/Send back entry (#673). Missing risk stays a
+        # notification: the producer did not classify the change.
+        if head and change.get('risk') in ('low', 'medium', 'high'):
             try:
                 ready = evidence.status(
                     root, entry['taskKey'], policy=policy)['attempts'][-1]
                 if ready['attemptId'] == attempt['attemptId'] and ready['gates']['readyForReview']['ok']:
                     item['kind'] = 'review'
+                    item['risk'] = change['risk']
                     item['verificationCommand'] = ops._latest_verification_summary(ready, head)['command']
                     hint = (entry.get('deliveryHint')
                             if isinstance(entry.get('deliveryHint'), dict)

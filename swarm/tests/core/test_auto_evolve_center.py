@@ -267,6 +267,26 @@ class CenterTests(OpsCase):
         self.review_ready()
         self.assertEqual(self.call()['items'][0]['kind'], 'notification')
 
+    def test_classified_risk_review_reaches_review_stream(self):
+        # #673: medium/high risk no longer hides the review entry; the risk
+        # level rides on the item so the UI can flag it.
+        for risk, verdict in (('medium', 'accepted'), ('high', 'rejected')):
+            with self.subTest(risk=risk):
+                case = OpsCase()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                case.review_ready(risk=risk)
+                view = center.execute([case.root], {'action': 'snapshot'},
+                                      now=lambda: case.at)
+                item = view['items'][0]
+                self.assertEqual((item['kind'], item['risk']), ('review', risk))
+                after = center.execute(
+                    [case.root],
+                    {'action': 'review', 'id': item['id'], 'verdict': verdict},
+                    now=lambda: case.at)
+                self.assertEqual(after['items'][0]['state'],
+                                 'Accepted' if verdict == 'accepted' else 'Rejected')
+
     def test_snapshot_carries_display_fields_and_per_pool_stops(self):
         ref = self.review_ready(risk='low')
         ops.record_review(self.root, 'attempt-1', verdict='accepted',

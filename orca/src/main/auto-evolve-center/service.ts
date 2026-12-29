@@ -337,6 +337,7 @@ const AutoEvolveItemSchema = z.object({
   reason: z.string(),
   head: z.string(),
   verificationCommand: z.string().optional(),
+  risk: z.string().optional(),
   project: z.string().optional(),
   issueUrl: z.string().optional(),
   poolId: z.string().optional(),
