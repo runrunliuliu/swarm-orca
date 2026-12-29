@@ -1,25 +1,30 @@
-"""Board backend abstraction for Peer Swarm (multi-host-scaling §3.1.1, issue #662 / C0).
+"""Board backend abstraction for Peer Swarm (multi-host-scaling §3.1.1).
 
 One `BoardClient` interface — `list` / `read` / `inspect` / `snapshot` — hides whether the
-Run's Board lives in this host's Orca SQLite (`local_orca`, the only backend that exists
-today) or behind the center Remote Board service (`remote_http`, a C1 deliverable). The
-interface is frozen now so C1 plugs in without touching callers.
+Run's Board lives in this host's Orca SQLite (`local_orca`) or behind the center Remote
+Board service (`remote_http`, the C1 deliverable of issue #665). The interface is frozen
+so callers never learn which backend a plan selected.
 
-`LocalOrcaBoardClient` wraps the existing `orca orchestration board-inspect` read verb and
-is behavior-identical to calling `native.board_inspect` directly: `list` is the metadata
-page, `read` is the `post=` detail, `inspect` is the raw passthrough, and `snapshot` does
-the same bounded pagination + detail reads the controller always did and hands the flat
-post list to `board_protocol.compile_onboarding_snapshot` — the single-machine path keeps
-compiling client-side, exactly as before.
+`LocalOrcaBoardClient` wraps the existing `orca orchestration board-inspect` read verb
+and is behavior-identical to calling `native.board_inspect` directly: `list` is the
+metadata page, `read` is the `post=` detail, `inspect` is the raw passthrough, and
+`snapshot` does the same bounded pagination + detail reads the controller always did and
+hands the flat post list to `board_protocol.compile_onboarding_snapshot` — the
+single-machine path keeps compiling client-side, exactly as before.
 
-`board_client_for(plan, native)` is the fail-closed seam: a plan that names
-`board.backend: "remote_http"` is refused here, before any local effect, because no remote
-client exists yet — it must never silently degrade onto the local SQLite Board
-(design §4.1/§1.3).
+`RemoteHttpBoardClient` speaks the §3.1.2 six-endpoint contract through
+`board_remote.RemoteBoardTransport`: the remote board is *trial*-scoped, so the client
+binds `trialId` at construction and the `run` argument every caller passes is accepted
+for interface parity and ignored. Wire posts name their resource `ref`; the client maps
+`ref` to `postId` at this boundary so `board_protocol` and the integrator see exactly the
+shape the local backend produces. `board_client_for` probes `/healthz` while building a
+remote client — an unreachable service refuses before any local effect, and there is no
+silent degradation onto the local SQLite Board (§4.1).
 """
 
 from . import board_protocol
-from .errors import refuse
+from . import board_remote
+from .errors import Refusal, refuse
 
 BOARD_BACKENDS = ("local_orca", "remote_http")
 LOCAL_BACKEND = "local_orca"
@@ -138,6 +143,113 @@ class LocalOrcaBoardClient(BoardClient):
         return posts
 
 
+class RemoteHttpBoardClient(BoardClient):
+    """`remote_http`: the center Remote Board service, trial-scoped (issue #665 / C1).
+
+    Construction binds the plan's `trialId` plus the `board.remote` block; the `run`
+    argument on every method is accepted for interface parity and ignored — the remote
+    Board is one shared board per trial, not one per local Run. `probe()` is the
+    fail-closed `/healthz` check `board_client_for` runs before returning this client.
+    """
+
+    def __init__(self, *, endpoint, token, trial_id, focus_scopes=None,
+                 snapshot_max_bytes=None, transport=None, timeout=None,
+                 retries=None):
+        self._trial_id = trial_id
+        self._focus_scopes = [str(scope) for scope in (focus_scopes or ())]
+        self._snapshot_max_bytes = snapshot_max_bytes
+        kwargs = {}
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        if retries is not None:
+            kwargs["retries"] = retries
+        self._transport = transport or board_remote.RemoteBoardTransport(
+            endpoint, token, **kwargs)
+
+    @property
+    def trial_id(self):
+        return self._trial_id
+
+    def probe(self):
+        """`/healthz` must answer ok:true; anything else refuses (no local fallback)."""
+        return self._transport.healthz()
+
+    @staticmethod
+    def _map_post(post):
+        """Wire `ref` -> protocol `postId`; every other field passes through."""
+        if not isinstance(post, dict):
+            return post
+        mapped = dict(post)
+        if "ref" in mapped:
+            mapped["postId"] = mapped["ref"]
+        return mapped
+
+    @classmethod
+    def _map_page(cls, page):
+        if not isinstance(page, dict):
+            return {}
+        mapped = dict(page)
+        posts = mapped.get("posts")
+        if isinstance(posts, list):
+            mapped["posts"] = [cls._map_post(post) for post in posts]
+        return mapped
+
+    def list(self, run, *, cursor=None, limit=None, tag=None):
+        result = self._transport.list_posts(
+            self._trial_id, tag=tag, since_seq=cursor or 0, limit=limit)
+        return self._map_page((result or {}).get("page") or {})
+
+    @staticmethod
+    def _is_not_found(error):
+        return (isinstance(error, Refusal)
+                and error.details.get("error") == "board_post_not_found")
+
+    def read(self, run, post):
+        try:
+            result = self._transport.get_post(self._trial_id, post)
+        except Refusal as error:
+            if self._is_not_found(error):
+                return None
+            raise
+        detail = (result or {}).get("post")
+        return self._map_post(detail) if isinstance(detail, dict) else None
+
+    def inspect(self, run, *, cursor=None, limit=None, tag=None, post=None):
+        if post is not None:
+            try:
+                result = self._transport.get_post(self._trial_id, post)
+            except Refusal as error:
+                if self._is_not_found(error):
+                    return {"post": None}
+                raise
+            detail = (result or {}).get("post")
+            return {"post": self._map_post(detail) if isinstance(detail, dict)
+                    else None}
+        result = self._transport.list_posts(
+            self._trial_id, tag=tag, since_seq=cursor or 0, limit=limit)
+        return {"page": self._map_page((result or {}).get("page") or {})}
+
+    def snapshot(self, run, *, main_head=None, merge_records=None, generation=None,
+                 max_bytes, now=None, budget=None, gaps=None):
+        """The server-compiled two-level snapshot; `merge_records`/`budget` are
+        center-side inputs the remote service owns, so they are not sent. The
+        effective cap is the *tighter* of the caller's budget and the plan's
+        `snapshotMaxBytes` — a caller can shrink but never grow past the plan."""
+        caps = [cap for cap in (max_bytes, self._snapshot_max_bytes)
+                if cap is not None]
+        cap = min(caps) if caps else None
+        result = self._transport.snapshot(
+            self._trial_id, focus_scopes=self._focus_scopes, max_bytes=cap,
+            main_head=main_head, generation=generation)
+        return (result or {}).get("snapshot") or ""
+
+    def create_post(self, *, title, tags, body, idem_key):
+        """Worker-side post through the same transport (used by `swarm-board`)."""
+        result = self._transport.create_post(
+            self._trial_id, title=title, tags=tags, body=body, idem_key=idem_key)
+        return self._map_post((result or {}).get("post"))
+
+
 def _note_gap(gaps, event, **kwargs):
     if gaps is not None:
         gaps.append({"event": event, "kwargs": kwargs})
@@ -151,19 +263,33 @@ def as_board_client(native):
 
 
 def board_client_for(plan, native):
-    """The BoardClient a validated plan selects; fail-closed on unimplemented backends.
+    """The BoardClient a validated plan selects; fail-closed on bad remote config.
 
-    `board.backend` absent means `local_orca` (every pre-C0 plan). `remote_http` is a
-    schema-legal C0 value whose client lands in C1: constructing it here refuses rather
-    than letting the trial read the local SQLite Board under a remote plan's name.
+    `board.backend` absent means `local_orca` (every pre-C0 plan). `remote_http`
+    (C1, issue #665) builds a `RemoteHttpBoardClient` from `board.remote` +
+    `plan.trialId`, reads the bearer token from `remote.tokenFile` under the
+    owner-only file rules, and probes `/healthz` before returning — an unreachable
+    or refusing service raises `Refusal` here, before the caller touches the journal
+    or any local effect, and nothing ever falls back to the local SQLite Board.
     """
     board = (plan or {}).get("board") or {}
     backend = board.get("backend") or LOCAL_BACKEND
     if backend == LOCAL_BACKEND:
         return as_board_client(native)
     if backend == "remote_http":
-        refuse("peer_board_backend_unavailable", backend=backend,
-               reason="remote_backend_not_implemented")
+        remote = board.get("remote") or {}
+        trial_id = (plan or {}).get("trialId")
+        if not isinstance(trial_id, str) or not trial_id.strip():
+            refuse("peer_plan_invalid", field="trialId",
+                   reason="trial_id_required_for_remote_board")
+        token = board_remote.read_token_file(remote.get("tokenFile") or "")
+        client = RemoteHttpBoardClient(
+            endpoint=remote.get("endpoint") or "", token=token,
+            trial_id=trial_id.strip(),
+            focus_scopes=remote.get("focusScopes") or (),
+            snapshot_max_bytes=remote.get("snapshotMaxBytes"))
+        client.probe()
+        return client
     refuse("peer_plan_invalid", field="board.backend",
            reason="board_backend_unsupported", backend=backend,
            supported=list(BOARD_BACKENDS))

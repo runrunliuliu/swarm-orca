@@ -6,8 +6,9 @@ Three frozen surfaces are pinned here:
   every field optional, every cross-field rule fail-closed, and a pre-C0 plan
   validating byte-identically (no new field may become required).
 * `board_client.py` — `LocalOrcaBoardClient` is behavior-identical to calling
-  `native.board_inspect` directly, and `board_client_for` refuses `remote_http`
-  rather than letting a remote plan silently read the local SQLite Board.
+  `native.board_inspect` directly, and `board_client_for` selects the backend
+  fail-closed: `remote_http` (C1, #665) builds and probes a `RemoteHttpBoardClient`
+  or refuses — it never silently reads the local SQLite Board under a remote plan.
 * `center_contract.py` — the §4.2 executor-agnostic vocabulary: six logical ids,
   no executor-private fields, no host-absolute paths.
 """
@@ -243,11 +244,19 @@ class BoardClientSeamTest(unittest.TestCase):
             self.assertIsInstance(client, LocalOrcaBoardClient)
             self.assertIs(client._native, native)
 
-    def test_board_client_for_refuses_remote_http(self):
+    def test_board_client_for_remote_http_requires_trial_and_token(self):
+        # `remote_http` is a real backend since C1 (#665): it refuses fail-closed on a
+        # plan missing `trialId`, and on an unreadable token file — never a local
+        # fallback. The happy path lives in test_peer_remote_board.
         with self.assertRaises(Refusal) as raised:
             board_client_for({"board": {"enabled": True, "backend": "remote_http",
                                         "remote": BOARD_REMOTE}}, FakeBoard())
-        self.assertEqual(raised.exception.code, "peer_board_backend_unavailable")
+        self.assertEqual(raised.exception.code, "peer_plan_invalid")
+        with self.assertRaises(Refusal) as raised:
+            board_client_for({"trialId": "trial-x",
+                              "board": {"enabled": True, "backend": "remote_http",
+                                        "remote": BOARD_REMOTE}}, FakeBoard())
+        self.assertEqual(raised.exception.code, "peer_board_token_invalid")
 
     def test_board_client_for_refuses_unknown_backend(self):
         with self.assertRaises(Refusal) as raised:
@@ -354,13 +363,16 @@ class ExternalIntegrationGateTest(unittest.TestCase):
     def test_integrator_refuses_a_remote_board_plan(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state"
-            plan = {"integration": dict(INTEGRATION),
+            plan = {"trialId": "trial-multi",
+                    "integration": dict(INTEGRATION),
                     "board": {"enabled": True, "backend": "remote_http",
                               "remote": BOARD_REMOTE}}
+            # BOARD_REMOTE.tokenFile does not exist here: the remote client refuses
+            # before the Integrator touches the journal — no local fallback.
             with self.assertRaises(Refusal) as raised:
                 Integrator(state, plan, FakeBoard(), "run_1")
             self.assertEqual(raised.exception.code,
-                             "peer_board_backend_unavailable")
+                             "peer_board_token_invalid")
 
     def test_scheduler_run_refuses_remote_board_before_local_effects(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -378,8 +390,10 @@ class ExternalIntegrationGateTest(unittest.TestCase):
                 evaluator=None)
             with self.assertRaises(Refusal) as raised:
                 scheduler.run()
+            # remote_http is real since C1: the pinned tokenFile is absent, so the
+            # client build refuses — still before open_journal, still no local fallback.
             self.assertEqual(raised.exception.code,
-                             "peer_board_backend_unavailable")
+                             "peer_board_token_invalid")
             # The refusal lands before open_journal: no journal, no state dir contents.
             self.assertFalse(state.exists() and any(state.iterdir()))
 
