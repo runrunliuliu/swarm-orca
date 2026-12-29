@@ -1,12 +1,15 @@
 import type { AppState } from '@/store/types'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
-import { resolveTerminalTabActivityStatus } from '../tab-bar/terminal-tab-activity-status'
+import {
+  hasUnreadAgentCompletionForTerminalTab,
+  resolveTerminalTabActivityStatus
+} from '../tab-bar/terminal-tab-activity-status'
 
 export type BotTabLifecycle = {
   view: 'mounted' | 'hidden'
   pty: 'spawning' | 'alive' | 'exited'
   agent: 'starting' | 'ready' | 'exited'
-  work: 'idle' | 'working' | 'waiting'
+  work: 'idle' | 'working' | 'waiting' | 'done'
 }
 
 type BotLifecycleState = Pick<
@@ -16,6 +19,7 @@ type BotLifecycleState = Pick<
   | 'pendingStartupByTabId'
   | 'agentStatusByPaneKey'
   | 'agentStatusEpoch'
+  | 'unreadAgentCompletionPanes'
   | 'runtimePaneTitlesByTabId'
 >
 
@@ -51,12 +55,19 @@ export function describeBotTabLifecycle(args: {
     ptyIdsByTabId: state.ptyIdsByTabId,
     terminalLayout: state.terminalLayoutsByTabId[tab.id]
   })
-  const work: BotTabLifecycle['work'] =
-    status === 'working' || status === 'monitoring'
-      ? 'working'
-      : status === 'permission'
-        ? 'waiting'
-        : 'idle'
+  let work: BotTabLifecycle['work'] = 'idle'
+  if (status === 'permission') {
+    work = 'waiting'
+  } else if (status === 'working' || status === 'monitoring') {
+    work = 'working'
+  } else if (
+    status !== 'failed' &&
+    status !== 'interrupted' &&
+    hasUnreadAgentCompletionForTerminalTab(state.unreadAgentCompletionPanes, tab.id)
+  ) {
+    // The live 'done' row can disappear before acknowledgement or persist after it.
+    work = 'done'
+  }
   return {
     view: viewMounted ? 'mounted' : 'hidden',
     pty,

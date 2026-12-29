@@ -1,4 +1,4 @@
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
+import { BOT_WORKTREE_ID, FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
 import { isStructuredTab } from '@/components/native-chat/structured-agent-session-tabs'
 import type { Tab } from '../../../shared/tab-types'
 
@@ -48,7 +48,7 @@ function resolveWorkspaceAutoAckTarget(
  */
 export function resolveAutoAckTabTargets(
   state: AutoAckTargetState,
-  options: { floatingPanelVisible: boolean }
+  options: { floatingPanelVisible: boolean; botTabId?: string | null }
 ): AutoAckTabTarget[] {
   const targets: AutoAckTabTarget[] = []
   if (options.floatingPanelVisible) {
@@ -61,6 +61,13 @@ export function resolveAutoAckTabTargets(
     if (floating) {
       targets.push(floating)
     }
+  }
+  if (
+    state.activeView === 'bot' &&
+    options.botTabId &&
+    !targets.some((t) => t.tabId === options.botTabId)
+  ) {
+    targets.push({ tabId: options.botTabId, worktreeId: BOT_WORKTREE_ID, surfaceKind: 'terminal' })
   }
   if (state.activeView !== 'terminal') {
     return targets
