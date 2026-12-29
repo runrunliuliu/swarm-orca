@@ -109,6 +109,8 @@ MAX_RECENT_RUNS = 20
 MAX_SESSION_FILES = 5000
 REVIEWER_ADAPTER = Path(__file__).resolve().with_name('auto_evolve_reviewer_adapter.py')
 GOAL_JUDGE_ADAPTER = Path(__file__).resolve().with_name('auto_evolve_goal_judge.py')
+EFFICIENCY_JUDGE_ADAPTER = Path(__file__).resolve().with_name(
+    'auto_evolve_efficiency_judge.py')
 
 
 class LiveConfigError(Exception):
@@ -176,6 +178,9 @@ def default_live():
         # Optional: an explicit configured dict when the operator enables the
         # relevance judge; None keeps collect_snapshot on the zero-call baseline.
         'goals': {'judge': None},
+        # Optional (issue #638): absent means the deterministic task-efficiency
+        # pre-filter does not run at all and the report section says so.
+        'efficiencyMining': None,
         'efficiency': {
             'policy': {
                 'version': '1',
@@ -226,6 +231,25 @@ def reviewer_command(reviewer):
     ]
     if reviewer.get('model'):
         command.extend(['--model', reviewer['model']])
+    return command
+
+
+def efficiency_judge_command(judge):
+    """Trusted efficiency-mining judge command; never taken from input.
+
+    Same shape as :func:`goal_judge_command`: metadata-only template, with the
+    collector appending ``--live`` only when it actually invokes the adapter.
+    """
+    executable = sys.executable or 'python3'
+    command = [
+        executable, '-B', str(EFFICIENCY_JUDGE_ADAPTER),
+        'mine',
+        '--agent', judge['agent'],
+        '--reasoning-effort', judge['reasoningEffort'],
+        '--timeout-seconds', str(judge['timeoutSeconds']),
+    ]
+    if judge.get('model'):
+        command.extend(['--model', judge['model']])
     return command
 
 
@@ -678,6 +702,72 @@ def normalize_live(raw, *, strict=False):
         'qualityRisk': quality_risk,
     })
     live['efficiency'] = efficiency
+
+    # Optional stage-one/stage-two task-efficiency mining (#638). Absent or
+    # explicitly disabled keeps the run byte-identical apart from the report
+    # section; the judge sub-section is optional and defaults to briefs only.
+    mining_raw = raw.get('efficiencyMining')
+    if mining_raw is None or (isinstance(mining_raw, dict)
+                              and mining_raw.get('enabled') is False):
+        live['efficiencyMining'] = None
+    elif not isinstance(mining_raw, dict):
+        if strict:
+            raise LiveConfigError('live_efficiency_mining_invalid')
+        live['efficiencyMining'] = None
+    else:
+        mining = _deep_copy(mining_raw)
+        mining.pop('enabled', None)
+        mining.update({
+            'thresholdMs': _int_in_range(
+                mining_raw.get('thresholdMs'), 120000, 1, 86_400_000, strict,
+                'live_efficiency_mining_threshold_invalid'),
+            'topN': _int_in_range(
+                mining_raw.get('topN'), 10, 1, 50, strict,
+                'live_efficiency_mining_topn_invalid'),
+        })
+        judge_raw = mining_raw.get('judge')
+        if judge_raw is None:
+            mining['judge'] = None
+        elif not isinstance(judge_raw, dict):
+            if strict:
+                raise LiveConfigError('live_efficiency_mining_judge_invalid')
+            mining['judge'] = None
+        else:
+            judge = _deep_copy(judge_raw)
+            agent = _string(judge_raw.get('agent'), 'codex', strict,
+                            'live_efficiency_mining_judge_agent_invalid',
+                            allow_empty=False)
+            model_raw = judge_raw.get('model')
+            if model_raw is None:
+                model = None
+            elif isinstance(model_raw, str):
+                model = model_raw.strip() or None
+            elif strict:
+                raise LiveConfigError('live_efficiency_mining_judge_model_invalid')
+            else:
+                model = None
+            effort = judge_raw.get('reasoningEffort', 'low')
+            if effort is None:
+                effort = 'low'
+            if effort not in REASONING_EFFORTS:
+                if strict:
+                    raise LiveConfigError(
+                        'live_efficiency_mining_judge_reasoning_invalid', effort)
+                effort = 'low'
+            judge.update({
+                'agent': agent,
+                'model': model,
+                'reasoningEffort': effort,
+                'timeoutSeconds': _int_in_range(
+                    judge_raw.get('timeoutSeconds'), 120, 1, 3600, strict,
+                    'live_efficiency_mining_judge_timeout_invalid'),
+                'totalBudgetSeconds': _int_in_range(
+                    judge_raw.get('totalBudgetSeconds'), 180, 1, 3600, strict,
+                    'live_efficiency_mining_judge_budget_invalid'),
+            })
+            judge['command'] = efficiency_judge_command(judge)
+            mining['judge'] = judge
+        live['efficiencyMining'] = mining
 
     triage_raw = _section(raw, 'triage', strict)
     triage = _deep_copy(triage_raw)
@@ -1468,6 +1558,28 @@ def validate_live(host_doc, now, *, state_dirs=None, github_probe=None):
                 '%s · reasoning %s · %ds per issue · %ds round budget'
                 % (judge['agent'], judge['reasoningEffort'], judge['timeoutSeconds'],
                    judge['totalBudgetSeconds']))
+
+    mining_judge = ((live.get('efficiencyMining') or {}).get('judge'))
+    if mining_judge is not None:
+        if mining_judge['agent'] not in ('codex', 'agy', 'antigravity'):
+            add('efficiency_mining_judge', 'blocked',
+                'Efficiency mining judge agent unavailable',
+                'Agent %s is not supported by the trusted efficiency judge adapter.'
+                % mining_judge['agent'])
+        elif not EFFICIENCY_JUDGE_ADAPTER.is_file():
+            add('efficiency_mining_judge', 'blocked',
+                'Trusted efficiency mining judge adapter missing',
+                str(EFFICIENCY_JUDGE_ADAPTER.name))
+        elif mining_judge['command'] != efficiency_judge_command(mining_judge):
+            add('efficiency_mining_judge', 'blocked',
+                'Efficiency mining judge command is not trusted adapter output',
+                'Save the configuration again to regenerate the adapter command.')
+        else:
+            add('efficiency_mining_judge', 'ok', 'Efficiency mining judge available',
+                '%s · reasoning %s · %ds per call · %ds round budget'
+                % (mining_judge['agent'], mining_judge['reasoningEffort'],
+                   mining_judge['timeoutSeconds'],
+                   mining_judge['totalBudgetSeconds']))
 
     # Authorization / pause / expiry
     state = authorization_state(live, now)

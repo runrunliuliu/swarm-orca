@@ -46,7 +46,7 @@ class DevinAdapterTests(unittest.TestCase):
         self.assertEqual((read["recorded_output_bytes"], read["exit_code"], read["outcome"]),
                          (6, 0, "ok"))
         self.assertEqual((read["result_line"], read["result_at"], read["tool_wall_ms"]),
-                         (4, None, None))
+                         (4, iso(5), None))
         self.assertEqual((poll["poll_object"], poll["outcome"]), ("cell-1", "running"))
 
     def test_withholds_content_digest_when_result_cannot_prove_identity(self):
@@ -74,6 +74,22 @@ class DevinAdapterTests(unittest.TestCase):
                     self.assertEqual((parsed["output_digest"], parsed["recorded_output_bytes"],
                                       parsed["output_truncated"], parsed["outcome"]),
                                      (None, size, truncated, outcome))
+
+    def test_devin_exec_is_shell_and_carries_exit_verdict_and_result_time(self):
+        # ATIF names the shell tool `exec`; the sessions.db fallback already treats it as
+        # shell, so the transcript path must classify and time the same call the same way.
+        session = self.parse([
+            {"source": "agent", "timestamp": iso(1), "tool_calls": [
+                {"tool_call_id": "t1", "function_name": "exec",
+                 "arguments": {"command": "tests/run_offline.sh --modules a.b"}}]},
+            {"timestamp": iso(9), "observation": {"results": [
+                {"source_call_id": "t1", "content": "FAILED\nExit code: 1"}]}},
+        ])
+        call = session["tool_calls"][0]
+        self.assertEqual((call["kind"], call["test_scope"]), ("test", "targeted"))
+        self.assertEqual((call["exit_code"], call["outcome"], call["result_at"]),
+                         (1, "failed", iso(9)))
+        self.assertEqual(session["exit_code_coverage"], {"results": 1, "with_verdict": 1})
 
     def test_rejects_incompatible_version_or_session_identity(self):
         for fields in ({"schema_version": "ATIF-v2.0"}, {"schema_version": "ATIF-v1.invalid"},

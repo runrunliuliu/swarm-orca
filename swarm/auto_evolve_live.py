@@ -33,6 +33,7 @@ import auto_evolve_detector as detector
 import auto_evolve_efficiency as efficiency
 import auto_evolve_efficiency_collect as eff_collect
 import auto_evolve_efficiency_detect as eff_detect
+import auto_evolve_efficiency_mining as eff_mining
 import auto_evolve_efficiency_review as eff_review
 import auto_evolve_issue_draft as draft
 import auto_evolve_issue_publish as publish
@@ -251,6 +252,14 @@ def load_config(path, host=None):
     if long_session is not None:
         require(isinstance(long_session, dict), 'config_long_session')
         _long_session_policy(long_session)
+    # The judge command is always regenerated from metadata: a config file may
+    # name any argv, but the runner only ever executes the trusted adapter.
+    try:
+        efficiency_mining = live_config.normalize_live(
+            {'efficiencyMining': value.get('efficiencyMining')},
+            strict=True)['efficiencyMining']
+    except live_config.LiveConfigError as error:
+        raise LiveError(error.code) from error
     return {
         'schemaVersion': LIVE_SCHEMA_VERSION,
         'path': str(path) if path else None, 'configDigest': digest,
@@ -276,6 +285,7 @@ def load_config(path, host=None):
         'problemPool': pool_cfg,
         'backfillBudget': backfill_budget,
         'longSession': long_session,
+        'efficiencyMining': efficiency_mining,
         'baselineMinSamples': efficiency_cfg.get('baselineMinSamples', 2),
         'maxGroupsPerRun': max_groups,
     }
@@ -375,8 +385,8 @@ def _session_manifests(raw):
 def _load_session_file(path, raw=None):
     if raw is None:
         raw = Path(path).read_bytes()
-    raw = json.loads(raw)
     digest = lifecycle.digest(raw)
+    raw = json.loads(raw)
     manifests = _session_manifests(raw)
     sources = []
     for index, entry in enumerate(manifests):
@@ -1316,6 +1326,14 @@ _SESSION_PATHS = (
     'swarm/auto_evolve_efficiency_collect.py',
     'swarm/auto_evolve_trace_collect.py',
 )
+# Repeated test execution is changed by the runner scripts and the taxonomy that
+# decides which call was a test; a mechanism without a mapping stays fail-closed.
+_TEST_COST_PATHS = (
+    'swarm/tests/run_offline.sh',
+    'swarm/tests/run_blast.sh',
+    'swarm/session_taxonomy.py',
+    'swarm/auto_evolve_efficiency_mining.py',
+)
 MECHANISM_PATHS = {
     'launch_command_ineffective': _DELIVERY_PATHS,
     'task_delivery_unconfirmed': _DELIVERY_PATHS,
@@ -1326,6 +1344,7 @@ MECHANISM_PATHS = {
     'quota_evidence_missing': _QUOTA_PATHS,
     'repeated_identical_read': _SESSION_PATHS,
     'no_progress_polling': _SESSION_PATHS,
+    eff_mining.MECHANISM: _TEST_COST_PATHS,
 }
 
 
@@ -2120,6 +2139,123 @@ def _execute_blockers(config, auth_status):
     return blockers
 
 
+def _brief_trace_ids(briefs):
+    return {brief['taskKey']: {item['traceId']
+                               for group in brief['groups']
+                               for item in group.get('evidence') or []
+                               if item.get('traceId')}
+            for brief in briefs}
+
+
+def _mining_judge_reply(judge, payload):
+    """One bounded trusted-adapter call; any failure is data, never a finding."""
+    command = list(judge['command']) + ['--live']
+    try:
+        completed = subprocess.run(
+            command, input=json.dumps(payload, ensure_ascii=False),
+            capture_output=True, text=True,
+            timeout=min(judge['timeoutSeconds'] + 5, judge['totalBudgetSeconds'] + 5),
+            check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, 'judge_transport', getattr(error, 'strerror', None) or type(error).__name__
+    try:
+        reply = json.loads(completed.stdout or '{}')
+    except (ValueError, RecursionError):
+        return None, 'judge_invalid_output', None
+    reason = reply.get('reason') if isinstance(reply, dict) else None
+    if isinstance(reason, str) and reason.startswith('UNKNOWN:'):
+        return None, 'judge_degraded', reason
+    if completed.returncode != 0:
+        return None, 'judge_failed', completed.returncode
+    return reply, None, None
+
+
+def _mining_pass(config, sources, rows_by_trace, execute):
+    """Deterministic briefs plus one bounded judge call; findings re-enter the pipeline.
+
+    Returns ``(section, candidates_by_trace)``. With no configured section the
+    section only states ``enabled: false`` and nothing else runs. The judge is
+    only invoked on an effective execute run: dry-run never starts a model.
+    """
+    section = {'enabled': False, 'scannedTasks': 0, 'briefs': 0, 'findings': 0}
+    mining = config.get('efficiencyMining')
+    if mining is None:
+        return section, {}
+    docs = [source.get('trace') for source in sources
+            if isinstance(source.get('trace'), dict)
+            and not (source.get('meta') or {}).get('observationOnly')]
+    briefs = eff_mining.build_briefs(docs, threshold_ms=mining['thresholdMs'],
+                                     top_n=mining['topN'])
+    judge = mining.get('judge')
+    section = {
+        'enabled': True,
+        'scannedTasks': len({(doc.get('task') or {}).get('taskKey') for doc in docs
+                             if (doc.get('task') or {}).get('taskKey')}),
+        'briefs': len(briefs), 'findings': 0, 'items': [], 'rejected': [],
+        'judge': {'configured': judge is not None, 'state': 'not_run', 'reason': None},
+    }
+    if not briefs:
+        section['judge']['state'] = 'no_briefs'
+        return section, {}
+    if judge is None:
+        section['judge']['state'] = 'briefs_only'
+        return section, {}
+    if not execute:
+        section['judge']['state'] = 'dry_run'
+        return section, {}
+    reply, error, detail = _mining_judge_reply(judge, eff_mining.judge_input(briefs))
+    if error is not None:
+        section['judge'].update({'state': 'degraded', 'reason': str(detail or error)})
+        return section, {}
+    known = _brief_trace_ids(briefs)
+    # Resolvability means "this run actually loaded that trace", not "the brief
+    # cited itself": intersect with the rows before validating.
+    trace_ids = {task_key: {trace_id for trace_id in ids if trace_id in rows_by_trace}
+                 for task_key, ids in known.items()}
+    findings, rejected = eff_mining.validate_findings(reply, briefs, trace_ids)
+    section['rejected'] = rejected
+    if rejected:
+        section['judge']['state'] = 'partial'
+    else:
+        section['judge']['state'] = 'ok'
+    brief_by_task = {brief['taskKey']: brief for brief in briefs}
+    candidates = {}
+    for finding in findings:
+        trace_id = finding['evidenceRefs'][0].split(':', 1)[1] if finding[
+            'evidenceRefs'] else None
+        row = rows_by_trace.get(trace_id)
+        if row is None:
+            section['rejected'].append({'taskKey': finding['taskKey'],
+                                        'reason': 'evidence_unresolvable'})
+            continue
+        candidate = eff_mining.candidate_from_finding(
+            finding, brief_by_task[finding['taskKey']], row, row.get('meta'))
+        candidates.setdefault(trace_id, []).append(candidate)
+        section['items'].append({
+            'taskKey': finding['taskKey'], 'issue': finding['issue'],
+            'site': finding['site'], 'phaseSpan': finding['phaseSpan'],
+            'wasteMsLow': finding['wasteMsLow'], 'wasteMsHigh': finding['wasteMsHigh'],
+            'confidence': finding['confidence'],
+            'evidenceRefs': finding['evidenceRefs'],
+            'fingerprint': cluster.fingerprint_for(candidate),
+        })
+    section['findings'] = len(section['items'])
+    return section, candidates
+
+
+def _attach_mining_gate(section, groups):
+    """Every finding gets the real efficiency-gate verdict and first blocker."""
+    gates = {group.get('fingerprint'): group.get('efficiencyAdmission') or {}
+             for group in groups}
+    for item in section.get('items') or []:
+        gate = gates.get(item.get('fingerprint')) or {}
+        reasons = list(gate.get('reasons') or [])
+        item['gate'] = {'admitted': gate.get('admitted') is True,
+                        'reasons': reasons,
+                        'firstBlocker': reasons[0] if reasons else None}
+    return section
+
+
 def run_once(args):
     with ExitStack() as stack:
         return _run_once(args, stack)
@@ -2179,6 +2315,8 @@ def _run_once(args, stack):
                                'error': getattr(error, 'code',
                                                 type(error).__name__)})
     rows_by_trace = {row['traceId']: row for row in rows}
+    mining_section, mining_candidates = _mining_pass(
+        config, sources, rows_by_trace, effective_execute)
     candidates = []
     skipped_repos = 0
     allowed = set(config.get('allowedRepos') or [])
@@ -2186,7 +2324,8 @@ def _run_once(args, stack):
     for row in rows:
         if row['meta'].get('observationOnly'):
             continue
-        for candidate in row.get('candidates') or []:
+        for candidate in (list(row.get('candidates') or [])
+                          + mining_candidates.get(row['traceId'], [])):
             candidate = _with_reproduction(
                 candidate, row, config, repro_cache, index=index,
                 stats=index.stats if index is not None else None)
@@ -2233,6 +2372,7 @@ def _run_once(args, stack):
                 'samples': [{k: v for k, v in sample.items()
                              if k not in ('comparability', 'outliers')}
                             for sample in baseline['baselines']]}
+    _attach_mining_gate(mining_section, groups)
 
     # M3 problem pool (issue #584): revocable occurrence store plus a
     # read-only admission comparison. Writes happen only on an effective
@@ -2302,6 +2442,7 @@ def _run_once(args, stack):
         'longSessionPhaseSummary': long_session_phase_summary,
         'swmProposals': swm_proposals,
         'launchModeSummary': launch_mode_summary,
+        'efficiencyMining': mining_section,
         'authorization': {k: v for k, v in auth_status.items()
                           if k != 'authorization'},
         'groupsDetail': [], 'reviews': [], 'publish': [],
@@ -3125,6 +3266,9 @@ def _summary(report):
         'longSessionPhaseSummary': report.get('longSessionPhaseSummary'),
         'swmProposals': report.get('swmProposals'),
         'launchModeSummary': report.get('launchModeSummary'),
+        'efficiencyMining': {key: value for key, value in
+                             (report.get('efficiencyMining') or {}).items()
+                             if key != 'items'},
         'candidates': report.get('candidates'),
         'groups': report.get('groups'),
         'draftWorthy': report.get('draftWorthy'),

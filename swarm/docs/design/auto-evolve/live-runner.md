@@ -71,6 +71,13 @@ python3 -B auto_evolve_live.py summary
                  "maintenance": {"value": 0.1, "unit": "seconds"}},
     "qualityRisk": {"verificationPlan": ["rerun detector on baseline"]}
   },
+  "efficiencyMining": {
+    "thresholdMs": 120000, "topN": 10,
+    "judge": {"agent": "codex", "reasoningEffort": "low",
+              "timeoutSeconds": 120, "totalBudgetSeconds": 180}
+  },
   "limits": {"maxGroupsPerRun": 20}
 }
 ```
+
+`efficiencyMining` 是可选的任务级效率粗筛（#638），整段缺省或 `"enabled": false` 时不运行，行为与之前一致。启用后阶段一只从已归一化的 trace step 生成按 taskKey 聚合的内部简报：同归一化命令键重复出现的次数、实测/估算时长、检查点阶段归因与覆盖缺口；浪费时间只统计重复出现中**实测**时长的下界，估算值单列，不进入 `avoidableMs`。阶段二仅在有效执行轮启动一次有界 judge（受 `timeoutSeconds`/`totalBudgetSeconds`/`topN` 限制，输入只有脱敏简报，绝对路径一律拒绝），finding 的时长与证据取自确定性简报而不是模型输出，并重新进入既有的聚类、准入、两轮审稿与 ROI 闸门，不新增发布旁路。单任务 finding 仍会被 `independent_tasks_N<2` 拦下，`latest.json` 的 `efficiencyMining` 段记录扫描任务数、简报数、finding 数以及每条的门禁判定与首个阻断原因。
