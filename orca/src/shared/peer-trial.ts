@@ -123,7 +123,18 @@ export type PeerTrialIntegrationForgejo = {
   repository: string
 }
 
-/** Plan v2 integration section (§4.2.1): `enabled: false` carries no other field. */
+/** Plan v2 `integration.mergeTrain` (multi-host §3.3): read by the center Merge Train only. */
+export type PeerTrialMergeTrain = {
+  batchSize: number
+  maxSpeculativeBatches: number
+  verifierConcurrency: number
+}
+
+/**
+ * Plan v2 integration section (§4.2.1 + multi-host §4): `enabled: false` carries no other
+ * field. `mode` defaults to `local` — the node's own `integrator.py`; `external` hands
+ * merging to the center Merge Train and requires a git-remote `remoteUrl`.
+ */
 export type PeerTrialIntegration =
   | { enabled: false }
   | {
@@ -137,7 +148,38 @@ export type PeerTrialIntegration =
       mergeStrategy: 'rebase_ff_only'
       maxQueueDepth: number
       forgejo?: PeerTrialIntegrationForgejo
+      mode?: 'local' | 'external'
+      mergeTrain?: PeerTrialMergeTrain
     }
+
+/** Plan v2 `board.remote` (multi-host §3.1.1): the center Remote Board endpoint + token file. */
+export type PeerTrialBoardRemote = {
+  endpoint: string
+  tokenFile: string
+  focusScopes?: string[]
+  snapshotMaxBytes?: number
+}
+
+/**
+ * Plan v2 `board` (multi-host §4): `backend` defaults to `local_orca`; `remote_http`
+ * requires the full `remote` block — a missing `endpoint`/`tokenFile` is a refusal,
+ * never a silent local fallback.
+ */
+export type PeerTrialBoardV2 = {
+  enabled: boolean
+  backend?: 'local_orca' | 'remote_http'
+  remote?: PeerTrialBoardRemote
+}
+
+/** Plan v2 `cluster` (multi-host §3.2): absent means single-machine. */
+export type PeerTrialCluster = {
+  enabled: boolean
+  controlPlaneUrl?: string
+  nodeId?: string
+  nodeTokenFile?: string
+  modelProxyUrl?: string
+  disableLocalQuotaRouting?: boolean
+}
 
 /**
  * The fixed trial plan (`peer-trial-v1`). Everything here is inside the plan hash, so a plan cannot
@@ -163,11 +205,13 @@ export type PeerTrialPlanV1 = {
  * `maxTokens` is the cumulative token cap evaluated against `usage.tokens` — an `unknown`
  * coverage generation is a gap, never a zero (README §4.1.2/§4.1.4).
  */
-export type PeerTrialPlanV2 = Omit<PeerTrialPlanV1, 'schemaVersion' | 'budget'> & {
+export type PeerTrialPlanV2 = Omit<PeerTrialPlanV1, 'schemaVersion' | 'budget' | 'board'> & {
   schemaVersion: typeof PEER_TRIAL_PLAN_V2_SCHEMA_VERSION
   budget: { maxSubmissions: number; maxCostUnits?: number; maxTokens?: number }
+  board: PeerTrialBoardV2
   lifecycle: PeerTrialLifecycle
   integration?: PeerTrialIntegration
+  cluster?: PeerTrialCluster
 }
 
 export type PeerTrialPlan = PeerTrialPlanV1 | PeerTrialPlanV2
