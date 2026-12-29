@@ -260,6 +260,36 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
     expect(mocks.setActiveWorktree).not.toHaveBeenCalled()
   })
 
+  it('keeps blockers visible while disclosing the original Mentor message and evidence on demand', async () => {
+    const snapshot = makeAttentionSnapshot()
+    const item = snapshot.items[0]
+    const question = `Mentor escalated mentored attempt ${'x'.repeat(80)} on issue #272 at checkpoint milestone. Review\nResume review? More context.`
+    if (!item.decision) {
+      throw new Error('Expected a decision fixture')
+    }
+    item.decision = {
+      ...item.decision,
+      key: 'mentor',
+      type: 'mentor_escalate',
+      question,
+      evidence: 'trace.log'
+    }
+    item.authorizationOk = false
+    item.decisionBlockers = ['Grant expired']
+    setCenterApi(snapshot)
+    render(<SidebarAutoEvolveAttention />)
+    fireEvent.click(await screen.findByTestId('sidebar-auto-evolve-decisions-trigger'))
+    const preview = await screen.findByText('Review Resume review? More context.')
+    expect(preview.closest('details')).toBeNull()
+    expect(screen.getByText(/Grant expired/).closest('details')).toBeNull()
+    const details = screen.getByText(question.replace(/\s+/g, ' ')).closest('details')
+    expect(details).not.toHaveAttribute('open')
+    expect(details).toHaveTextContent('trace.log')
+    fireEvent.click(details!.querySelector('summary')!)
+    expect(details).toHaveAttribute('open')
+    expect(mocks.openTaskPage).not.toHaveBeenCalled()
+  })
+
   it('opens a strictly read-only popover, restores terminal split focus on close, and deep-links without switching worktree', async () => {
     setCenterApi(makeAttentionSnapshot())
     render(<SidebarAutoEvolveAttention />)

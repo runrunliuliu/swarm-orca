@@ -17806,6 +17806,24 @@
         "notWired": "此版本暂不支持"
       },
       "auto-evolve-center": {
+        "popover": {
+          "title": "待你决策",
+          "summary": "{{decisions}} 项决策 · 阻塞 {{blocked}} 项",
+          "close": "关闭",
+          "dueIn": "剩余 {{time}}",
+          "resume": "继续",
+          "recommended": "推荐：{{choice}}",
+          "mentor": "导师升级",
+          "details": "完整详情",
+          "openEvidence": "比较选项与证据",
+          "pendingReviews": "{{count}} 项待审查",
+          "handleLater": "审查队列",
+          "openCenter": "打开决策中心"
+        },
+        "permission": {
+          "optionContinue": "已在终端处理，继续",
+          "optionKeepWaiting": "暂时继续等待"
+        },
         "authorizationRenew": {
           "expiredHint": "授权已过期——确认续签以恢复自动处理。",
           "exhaustedHint": "启动次数已用完——确认续签以继续自动处理。",

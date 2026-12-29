@@ -7,11 +7,8 @@ import { translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store'
 import { blockedTaskKey } from './auto-evolve-attention-model'
 import type { AutoEvolveAttentionSummary } from './auto-evolve-sidebar-attention'
-import {
-  formatCenterRemaining,
-  itemProject,
-  type DecisionGroup
-} from './auto-evolve-center-model'
+import { formatCenterRemaining, itemProject, type DecisionGroup } from './auto-evolve-center-model'
+import { decisionOptionLabel } from './auto-evolve-center-labels'
 import { decisionTypeLabel } from './DecisionGroupCard'
 import {
   captureAutoEvolveReturnLocation,
@@ -27,8 +24,39 @@ type AutoEvolveQuickDecisionsPopoverProps = {
   trigger: React.ReactElement
 }
 
-function decisionGroupProjects(group: DecisionGroup): string[] {
-  return [...new Set(group.items.map((item) => itemProject(item)))]
+function previewQuestion({ type, question }: DecisionGroup['decision']): string {
+  // The Mentor envelope repeats the issue and puts the attempt ID before the review.
+  const body =
+    type === 'mentor_escalate'
+      ? question
+          .replace(/^Mentor escalated mentored attempt \S+ on issue #\S+ at checkpoint \S+\. /, '')
+          .replace(
+            / Leave this decision pending to keep waiting with the Mentor pair bound, or use takeover\/cancel to stop the attempt\.$/,
+            ''
+          )
+      : question
+  return (body.trim() || question).replace(/[a-zA-Z0-9_./:-]{32,}/g, '…').replace(/\s+/g, ' ')
+}
+
+function recheckReasons(group: DecisionGroup): string[] {
+  const reasons = new Set<string>()
+  for (const item of group.items) {
+    if (!item.baselineOk) {
+      reasons.add(translate('auto.components.auto-evolve-center.item.baseline', 'baseline'))
+    }
+    if (!item.authorizationOk) {
+      reasons.add(
+        translate('auto.components.auto-evolve-center.item.authorization', 'authorization')
+      )
+    }
+    if (!item.budgetOk) {
+      reasons.add(translate('auto.components.auto-evolve-center.item.budget', 'budget'))
+    }
+    for (const reason of item.decisionBlockers ?? []) {
+      reasons.add(reason)
+    }
+  }
+  return [...reasons]
 }
 
 /**
@@ -102,17 +130,13 @@ export function AutoEvolveQuickDecisionsPopover({
         wheelScroll
         onCloseAutoFocus={handleCloseAutoFocus}
         data-testid="auto-evolve-quick-decisions-popover"
-        className="w-[min(460px,calc(100vw-24px))]"
+        className="ae-scope flex max-h-[min(640px,var(--radix-popover-content-available-height,78vh))] w-[min(460px,calc(100vw-24px))] max-w-[var(--radix-popover-content-available-width,calc(100vw-24px))] flex-col"
       >
-        <div className="ae-scope -m-4 flex max-h-[min(78vh,640px)] flex-col">
-        <div className="ae-hairline-b flex items-center gap-2 px-4 py-3">
+        <div className="ae-hairline-b flex shrink-0 items-center gap-2 px-4 py-3">
           <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">
-            {translate(
-              'auto.components.auto-evolve-center.popover.title',
-              'Needs your decision'
-            )}
+            {translate('auto.components.auto-evolve-center.popover.title', 'Needs your decision')}
           </h2>
-          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+          <span className="min-w-0 truncate text-xs tabular-nums text-muted-foreground">
             {translate(
               'auto.components.auto-evolve-center.popover.summary',
               '{{decisions}} decisions · blocking {{blocked}}',
@@ -134,46 +158,67 @@ export function AutoEvolveQuickDecisionsPopover({
           </Button>
         </div>
 
-        <div className="scrollbar-sleek ae-rows min-h-0 flex-1 overflow-y-auto">
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label={translate(
+            'auto.components.auto-evolve-center.popover.title',
+            'Needs your decision'
+          )}
+          className="scrollbar-sleek ae-rows min-h-0 overflow-y-auto overscroll-contain focus-visible:outline-offset-[-2px]"
+        >
           {summary.decisionGroups.map((group) => {
             const { decision } = group
             const blockedTasks = new Set(group.items.map(blockedTaskKey)).size
-            const projects = decisionGroupProjects(group)
+            const tasks = group.items.map(
+              (item) => itemProject(item) + (item.issue ? ' #' + item.issue : '')
+            )
+            const reasons = recheckReasons(group)
+            const mentor = decision.type === 'mentor_escalate'
             const expired = group.validUntil <= now
             const remainingText = expired
               ? translate('auto.components.auto-evolve-center.card.expired', 'Expired')
-              : translate(
-                  'auto.components.auto-evolve-center.popover.dueIn',
-                  'Due in {{time}}',
-                  { time: formatCenterRemaining(Math.max(0, group.validUntil - now)) }
-                )
+              : translate('auto.components.auto-evolve-center.popover.dueIn', 'Due in {{time}}', {
+                  time: formatCenterRemaining(Math.max(0, group.validUntil - now))
+                })
             const recommended = decision.recommended
             const recommendedDetail = recommended ? decision.comparison?.[recommended] : undefined
-            const rationale =
-              recommendedDetail?.benefit ||
-              recommendedDetail?.cost ||
-              recommendedDetail?.risk ||
-              ''
+            const choice =
+              mentor && recommended === 'continue'
+                ? translate('auto.components.auto-evolve-center.popover.resume', 'Continue')
+                : decisionOptionLabel(decision.type, recommended)
+            const details = [
+              decision.question,
+              decision.impact,
+              decision.consequence,
+              recommended &&
+                translate(
+                  'auto.components.auto-evolve-center.popover.recommended',
+                  'Recommended: {{choice}}',
+                  { choice: recommended }
+                ),
+              recommendedDetail?.benefit,
+              recommendedDetail?.cost,
+              recommendedDetail?.risk,
+              decision.evidence,
+              decision.rollback
+            ].filter(Boolean)
 
             return (
               <div
                 key={group.key}
                 data-testid="auto-evolve-popover-decision-item"
                 data-decision-key={group.key}
-                className="flex flex-col gap-2 px-4 py-3.5"
+                className="flex flex-col gap-2.5 px-4 py-3.5 text-xs wrap-anywhere"
               >
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="ae-pill ae-pill--warning ae-pill--xs">
-                    {decisionTypeLabel(decision.type)}
-                  </span>
-                  {decision.impact ? (
-                    <span className="ae-pill ae-pill--neutral ae-pill--xs ae-pill--wrap">
-                      {decision.impact}
-                    </span>
-                  ) : null}
-                  <span className="min-w-0 truncate text-muted-foreground">
-                    {projects.join(', ')}
-                  </span>
+                <div className="flex items-center gap-2">
+                  <h3 className="flex min-w-0 flex-1 gap-1 font-semibold" title={tasks.join(', ')}>
+                    <span className="truncate">{itemProject(group.items[0])}</span>
+                    {group.items[0].issue > 0 && (
+                      <span className="shrink-0">#{group.items[0].issue}</span>
+                    )}
+                    {tasks.length > 1 && <span className="shrink-0">+{tasks.length - 1}</span>}
+                  </h3>
                   <span
                     className={
                       expired
@@ -186,44 +231,63 @@ export function AutoEvolveQuickDecisionsPopover({
                   </span>
                 </div>
 
-                <h3 className="break-words text-sm font-semibold leading-snug text-foreground">
-                  {decision.question}
-                </h3>
-
-                <p className="break-words text-xs leading-relaxed text-muted-foreground">
-                  {decision.consequence
-                    ? decision.consequence
-                    : translate(
-                        'auto.components.auto-evolve-center.popover.blockedFallback',
-                        'Blocking {{count}} task(s) until decided; no automatic approval on expiry.',
-                        { count: blockedTasks }
-                      )}
+                <p className="line-clamp-3 text-sm leading-snug font-normal">
+                  {previewQuestion(decision)}
                 </p>
-
-                {recommended ? (
-                  <p className="break-words text-xs leading-relaxed text-muted-foreground">
-                    <span className="font-medium text-status-success">
-                      {translate(
-                        'auto.components.auto-evolve-center.popover.recommended',
-                        'Recommended: {{choice}}',
-                        { choice: recommended }
-                      )}
-                    </span>
-                    {rationale ? ` — ${rationale}` : null}
+                {recommended && (
+                  <p className="line-clamp-2 text-status-success">
+                    {translate(
+                      'auto.components.auto-evolve-center.popover.recommended',
+                      'Recommended: {{choice}}',
+                      { choice }
+                    )}
                   </p>
-                ) : null}
+                )}
+                {reasons.length > 0 && (
+                  <p className="text-destructive">
+                    {translate(
+                      'auto.components.auto-evolve-center.card.notReady',
+                      'Recheck pending'
+                    )}{' '}
+                    · {reasons.join(' · ')}
+                  </p>
+                )}
+                <details className="text-muted-foreground">
+                  <summary className="cursor-pointer">
+                    {mentor
+                      ? translate(
+                          'auto.components.auto-evolve-center.popover.mentor',
+                          'Mentor escalation'
+                        )
+                      : decisionTypeLabel(decision.type)}
+                    {' · '}
+                    {translate(
+                      'auto.components.auto-evolve-center.popover.details',
+                      'Full details'
+                    )}
+                  </summary>
+                  <div className="mt-2 space-y-2 leading-relaxed whitespace-pre-wrap">
+                    <p>{tasks.join(', ')}</p>
+                    {details.map((text, index) => (
+                      <p key={index}>{text}</p>
+                    ))}
+                  </div>
+                </details>
 
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
                   <Button
                     type="button"
                     size="xs"
                     variant="secondary"
+                    className="max-w-full"
                     onClick={() => jumpToDecision(group, true)}
                   >
-                    {translate(
-                      'auto.components.auto-evolve-center.popover.openEvidence',
-                      'Compare options & evidence'
-                    )}
+                    <span className="truncate">
+                      {translate(
+                        'auto.components.auto-evolve-center.popover.openEvidence',
+                        'Compare options & evidence'
+                      )}
+                    </span>
                     <ArrowRight className="size-3" />
                   </Button>
                   <span className="text-[11px] tabular-nums text-muted-foreground">
@@ -237,9 +301,6 @@ export function AutoEvolveQuickDecisionsPopover({
               </div>
             )
           })}
-        </div>
-
-        <div className="ae-rows border-t border-border">
           {summary.reviewCount > 0 ? (
             <button
               type="button"
@@ -263,21 +324,20 @@ export function AutoEvolveQuickDecisionsPopover({
               <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             </button>
           ) : null}
-          <button
-            type="button"
-            onClick={() => jumpToView('decisions')}
-            className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent"
-          >
-            <span className="min-w-0 flex-1 truncate">
-              {translate(
-                'auto.components.auto-evolve-center.popover.openCenter',
-                'Open Decision Center'
-              )}
-            </span>
-            <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          </button>
         </div>
-        </div>
+        <button
+          type="button"
+          onClick={() => jumpToView('decisions')}
+          className="flex w-full shrink-0 items-center gap-2 border-t border-border px-4 py-2.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent"
+        >
+          <span className="min-w-0 flex-1 truncate">
+            {translate(
+              'auto.components.auto-evolve-center.popover.openCenter',
+              'Open Decision Center'
+            )}
+          </span>
+          <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        </button>
       </PopoverContent>
     </Popover>
   )

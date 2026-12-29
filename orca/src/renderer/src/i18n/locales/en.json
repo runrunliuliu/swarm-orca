@@ -18240,6 +18240,24 @@
         }
       },
       "auto-evolve-center": {
+        "popover": {
+          "title": "Needs your decision",
+          "summary": "{{decisions}} decisions · blocking {{blocked}}",
+          "close": "Close",
+          "dueIn": "Due in {{time}}",
+          "resume": "Continue",
+          "recommended": "Recommended: {{choice}}",
+          "mentor": "Mentor escalation",
+          "details": "Full details",
+          "openEvidence": "Compare options & evidence",
+          "pendingReviews": "{{count}} pending reviews",
+          "handleLater": "Review queue",
+          "openCenter": "Open Decision Center"
+        },
+        "permission": {
+          "optionContinue": "continue · I handled it in the terminal, continue",
+          "optionKeepWaiting": "keep_waiting · Keep waiting for now"
+        },
         "authorizationRenew": {
           "expiredHint": "Authorization expired — confirm renewal to resume automatic processing.",
           "exhaustedHint": "Start limit reached — confirm renewal to continue automatic processing.",
