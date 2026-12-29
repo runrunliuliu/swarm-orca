@@ -1,0 +1,305 @@
+"""Versioned Auto Evolve delivery policy and request contract (issue #696, AD1).
+
+This module defines the contract only: the project-level `deliveryPolicy`
+document and the delivery request a hand or background path must present. It
+claims no delivery, starts no agent, pushes nothing and merges nothing; the
+queue/claim and launch wiring belong to AD3/AD4.
+
+The policy is read from the `deliveryPolicy` member of the project config
+documents that already carry `projectPolicy`. A document without that member —
+every configuration written before AD1 — stays manual: the default policy is
+disabled, so `evaluate()` refuses with `delivery_disabled`. Neither a policy
+nor a receipt can authorize a merge: only `allow.merge` in the policy is read
+for authorization, and request/receipt fields are never consulted for it.
+"""
+
+import json
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+ALLOW_KEYS = ('commit', 'pushSource', 'createPr', 'merge', 'closeIssue', 'archiveAfter')
+INTEGRATION_MODES = ('pr', 'local-merge', 'squash')
+SOURCE_PROJECT = 'deliveryPolicy'
+SOURCE_DEFAULT = 'default'
+HEAD_HEX_LENGTHS = (40, 64)
+_HEX = set('0123456789abcdef')
+
+
+class DeliveryPolicyError(ValueError):
+    """A policy or request document that cannot be used safely."""
+
+    def __init__(self, code, detail=None):
+        self.code = code
+        self.detail = detail
+        super().__init__(code if detail is None else '%s: %s' % (code, detail))
+
+
+def _require(condition, code, detail=None):
+    if not condition:
+        raise DeliveryPolicyError(code, detail)
+
+
+def _text(value, code, detail):
+    _require(isinstance(value, str) and value.strip(), code, detail)
+    return value.strip()
+
+
+# ------------------------------------------------------------------ policy
+
+def default_policy():
+    """The backward-compatible policy: disabled, everything manual."""
+    return {
+        'schemaVersion': SCHEMA_VERSION,
+        'revision': 0,
+        'enabled': False,
+        'agent': None,
+        'model': None,
+        'target': None,
+        'integration': 'pr',
+        'allow': {key: False for key in ALLOW_KEYS},
+        'maxConcurrent': 1,
+        'maxRetries': 2,
+        'source': SOURCE_DEFAULT,
+    }
+
+
+def normalize_policy(value, source=SOURCE_PROJECT):
+    """Validate and normalize a delivery policy; None means the manual default."""
+    if value is None:
+        return default_policy()
+    _require(isinstance(value, dict), 'delivery_policy_invalid')
+    version = value.get('schemaVersion')
+    _require(type(version) is int and version == SCHEMA_VERSION,
+             'delivery_policy_unknown_version', version)
+    revision = value.get('revision', 0)
+    _require(type(revision) is int and revision >= 0,
+             'delivery_policy_invalid', 'revision')
+    enabled = value.get('enabled', False)
+    _require(isinstance(enabled, bool), 'delivery_policy_invalid', 'enabled')
+    agent = value.get('agent')
+    if agent is not None:
+        agent = _text(agent, 'delivery_policy_invalid', 'agent')
+    model = value.get('model')
+    if model is not None:
+        model = _text(model, 'delivery_policy_invalid', 'model')
+        _require(agent is not None, 'delivery_policy_invalid', 'model without agent')
+    target = value.get('target')
+    if target is not None:
+        _require(isinstance(target, dict), 'delivery_policy_invalid', 'target')
+        target = {
+            'repo': _text(target.get('repo'), 'delivery_policy_invalid', 'target.repo'),
+            'remote': _text(target.get('remote'), 'delivery_policy_invalid', 'target.remote'),
+            'branch': _text(target.get('branch'), 'delivery_policy_invalid', 'target.branch'),
+        }
+    integration = value.get('integration', 'pr')
+    _require(integration in INTEGRATION_MODES, 'delivery_policy_invalid', 'integration')
+    raw_allow = value.get('allow', {})
+    _require(isinstance(raw_allow, dict), 'delivery_policy_invalid', 'allow')
+    unknown = sorted(set(raw_allow) - set(ALLOW_KEYS))
+    _require(not unknown, 'delivery_policy_invalid',
+             'unknown allow key: ' + ','.join(unknown))
+    allow = {}
+    for key in ALLOW_KEYS:
+        flag = raw_allow.get(key, False)
+        _require(isinstance(flag, bool), 'delivery_policy_invalid', 'allow.' + key)
+        allow[key] = flag
+    max_concurrent = value.get('maxConcurrent', 1)
+    _require(type(max_concurrent) is int and max_concurrent >= 1,
+             'delivery_policy_invalid', 'maxConcurrent')
+    max_retries = value.get('maxRetries', 2)
+    _require(type(max_retries) is int and max_retries >= 0,
+             'delivery_policy_invalid', 'maxRetries')
+    resolved_source = value.get('source', source)
+    _require(isinstance(resolved_source, str) and resolved_source.strip(),
+             'delivery_policy_invalid', 'source')
+    return {
+        'schemaVersion': SCHEMA_VERSION,
+        'revision': revision,
+        'enabled': enabled,
+        'agent': agent,
+        'model': model,
+        'target': target,
+        'integration': integration,
+        'allow': allow,
+        'maxConcurrent': max_concurrent,
+        'maxRetries': max_retries,
+        'source': resolved_source,
+    }
+
+
+def from_document(document):
+    """Read the `deliveryPolicy` member; anything without it stays manual."""
+    if not isinstance(document, dict) or 'deliveryPolicy' not in document:
+        return default_policy()
+    return normalize_policy(document.get('deliveryPolicy'))
+
+
+def load_file(path):
+    """Load a policy from a config document; a missing file or member is manual."""
+    if not path:
+        return default_policy()
+    config_path = Path(path)
+    if not config_path.is_file():
+        return default_policy()
+    try:
+        document = json.loads(config_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        raise DeliveryPolicyError('delivery_policy_unreadable',
+                                  type(error).__name__) from error
+    return from_document(document)
+
+
+def from_config_paths(*paths):
+    """Return the policy from the first config file that declares `deliveryPolicy`.
+
+    Missing files or documents without the member keep the manual default; a
+    malformed policy document raises.
+    """
+    for path in paths:
+        if not path:
+            continue
+        config_path = Path(path)
+        if not config_path.is_file():
+            continue
+        try:
+            document = json.loads(config_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as error:
+            raise DeliveryPolicyError('delivery_policy_unreadable',
+                                      type(error).__name__) from error
+        if isinstance(document, dict) and 'deliveryPolicy' in document:
+            return from_document(document)
+    return default_policy()
+
+
+# ----------------------------------------------------------------- request
+
+def _refused(code):
+    return {'status': 'refused', 'code': code}
+
+
+def _hex_head(value, detail):
+    normalized = _text(value, 'delivery_request_invalid', detail).lower()
+    _require(len(normalized) in HEAD_HEX_LENGTHS and set(normalized) <= _HEX,
+             'delivery_request_invalid', detail)
+    return normalized
+
+
+def _parse_worktree(selector):
+    """A full selector is `id:<repoId>::<absolute path>`; a path alone is not."""
+    _require(isinstance(selector, str) and selector.startswith('id:'),
+             'delivery_worktree_invalid', 'worktree')
+    _require('\n' not in selector and '\r' not in selector,
+             'delivery_worktree_invalid', 'worktree')
+    repo_id, path = selector[3:].split('::', 1) if '::' in selector[3:] else ('', '')
+    _require(repo_id.strip() and path.startswith('/') and len(path) > 1,
+             'delivery_worktree_invalid', 'worktree')
+    return repo_id.strip(), path
+
+
+def _normalize_request(value):
+    _require(isinstance(value, dict), 'delivery_request_invalid')
+    version = value.get('schemaVersion')
+    _require(type(version) is int and version == SCHEMA_VERSION,
+             'delivery_unknown_version', version)
+    task_key = _text(value.get('taskKey'), 'delivery_request_invalid', 'taskKey')
+    attempt_id = _text(value.get('attemptId'), 'delivery_request_invalid', 'attemptId')
+    reviewed_head = _hex_head(value.get('reviewedHead'), 'reviewedHead')
+    live_head = value.get('liveHead')
+    if live_head is not None:
+        live_head = _hex_head(live_head, 'liveHead')
+    repo = _text(value.get('repo'), 'delivery_request_invalid', 'repo')
+    worktree = _text(value.get('worktree'), 'delivery_worktree_invalid', 'worktree')
+    target = value.get('target')
+    _require(isinstance(target, dict), 'delivery_request_invalid', 'target')
+    remote = _text(target.get('remote'), 'delivery_request_invalid', 'target.remote')
+    branch = _text(target.get('branch'), 'delivery_request_invalid', 'target.branch')
+    requested = value.get('requested')
+    _require(isinstance(requested, list) and requested,
+             'delivery_request_invalid', 'requested')
+    actions = []
+    for item in requested:
+        _require(item in ALLOW_KEYS, 'delivery_request_invalid', 'requested')
+        _require(item not in actions, 'delivery_request_invalid', 'requested duplicate')
+        actions.append(item)
+    agent = value.get('agent')
+    if agent is not None:
+        agent = _text(agent, 'delivery_request_invalid', 'agent')
+    model = value.get('model')
+    if model is not None:
+        model = _text(model, 'delivery_request_invalid', 'model')
+    model_agent = value.get('modelAgent')
+    if model_agent is not None:
+        model_agent = _text(model_agent, 'delivery_request_invalid', 'modelAgent')
+    return {
+        'taskKey': task_key,
+        'attemptId': attempt_id,
+        'reviewedHead': reviewed_head,
+        'liveHead': live_head,
+        'repo': repo,
+        'worktree': worktree,
+        'target': {'remote': remote, 'branch': branch},
+        'actions': actions,
+        'agent': agent,
+        'model': model,
+        'modelAgent': model_agent,
+    }
+
+
+def evaluate(policy, request):
+    """Decide whether one delivery request may start under one policy.
+
+    Returns `{'status': 'ready', 'actions': [...], 'policy': {...}}` or
+    `{'status': 'refused', 'code': '<stable code>'}`. The ready envelope records
+    the policy version, revision, source and authorized scope against which the
+    request was admitted. Unknown request/receipt members are ignored: a
+    receipt can carry taskKey/attemptId/reviewedHead, but it can never grant an
+    action that `policy.allow` does not.
+    """
+    try:
+        normalized = normalize_policy(policy)
+    except DeliveryPolicyError as error:
+        code = error.code
+        if code not in ('delivery_policy_unknown_version', 'delivery_policy_unreadable'):
+            code = 'delivery_policy_invalid'
+        return _refused(code)
+    if not normalized['enabled']:
+        return _refused('delivery_disabled')
+    if normalized['target'] is None:
+        return _refused('delivery_target_missing')
+    try:
+        parsed = _normalize_request(request)
+    except DeliveryPolicyError as error:
+        return _refused(error.code)
+    if parsed['repo'] != normalized['target']['repo']:
+        return _refused('delivery_repo_mismatch')
+    try:
+        repo_id, _path = _parse_worktree(parsed['worktree'])
+    except DeliveryPolicyError as error:
+        return _refused(error.code)
+    if repo_id != parsed['repo']:
+        return _refused('delivery_worktree_mismatch')
+    if parsed['target']['remote'] != normalized['target']['remote'] \
+            or parsed['target']['branch'] != normalized['target']['branch']:
+        return _refused('delivery_target_mismatch')
+    if normalized['agent'] is not None and parsed['agent'] != normalized['agent']:
+        return _refused('delivery_agent_mismatch')
+    if parsed['model'] is not None and parsed['agent'] is None:
+        return _refused('delivery_model_agent_mismatch')
+    if parsed['modelAgent'] is not None and parsed['modelAgent'] != parsed['agent']:
+        return _refused('delivery_model_agent_mismatch')
+    if normalized['model'] is not None and parsed['model'] != normalized['model']:
+        return _refused('delivery_model_mismatch')
+    for action in parsed['actions']:
+        if not normalized['allow'][action]:
+            return _refused('delivery_not_authorized')
+    return {
+        'status': 'ready',
+        'actions': parsed['actions'],
+        'policy': {
+            'version': normalized['schemaVersion'],
+            'revision': normalized['revision'],
+            'source': normalized['source'],
+            'integration': normalized['integration'],
+            'allow': dict(normalized['allow']),
+        },
+    }
