@@ -23,6 +23,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from coordinator_io import canonical, digest
 
@@ -64,7 +65,7 @@ _EFFORT_EXEMPT_AGENTS = ("pi",)
 
 _PLAN_FIELDS = ("schemaVersion", "trialId", "task", "runtime", "baseline", "members", "limits",
                 "budget", "board", "evaluator", "selection")
-_PLAN_FIELDS_V2 = _PLAN_FIELDS + ("lifecycle", "integration")
+_PLAN_FIELDS_V2 = _PLAN_FIELDS + ("lifecycle", "integration", "cluster")
 _LIMIT_FIELDS = ("maxWorkers", "controllerLimit", "launchSkewMs", "startupTimeoutMs",
                  "perWorkerDurationMs", "trialDeadlineAt", "stopGraceMs", "evaluatorDrainMs")
 _RUNTIME_FIELDS = ("cli", "agent", "model", "effort", "backendVariant")
@@ -77,7 +78,24 @@ _LIFECYCLE_FIELDS = ("mode", "perGenerationDurationMs", "maxGenerationsPerSlot",
 _INTEGRATION_DISABLED_FIELDS = ("enabled",)
 _INTEGRATION_ENABLED_FIELDS = ("enabled", "remoteUrl", "mainBranch", "branchPrefix",
                                "verifyCommand", "verifyTimeoutMs", "verifyLimits",
-                               "mergeStrategy", "maxQueueDepth", "forgejo")
+                               "mergeStrategy", "maxQueueDepth", "forgejo",
+                               "mode", "mergeTrain")
+_INTEGRATION_MODES = ("local", "external")
+_MERGE_TRAIN_FIELDS = ("batchSize", "maxSpeculativeBatches", "verifierConcurrency")
+# Plan v2 multi-host extensions (multi-host-scaling §4, issue #662 / C0): every field is
+# optional and absent means single-machine, so a pre-C0 plan validates byte-identically.
+_BOARD_BACKENDS = ("local_orca", "remote_http")
+_BOARD_V2_FIELDS = ("enabled", "backend", "remote")
+_BOARD_REMOTE_FIELDS = ("endpoint", "tokenFile", "focusScopes", "snapshotMaxBytes")
+_CLUSTER_FIELDS = ("enabled", "controlPlaneUrl", "nodeId", "nodeTokenFile",
+                   "modelProxyUrl", "disableLocalQuotaRouting")
+_HTTP_SCHEMES = ("https", "http")
+# `integration.mode: "external"` points at the center Git/Merge Train service; `ssh://` and
+# `git://` are as valid a remote as https there (design §4.1 requires a non-local URL).
+_GIT_REMOTE_SCHEMES = ("https", "http", "ssh", "git")
+# A URL must carry a literal non-empty authority in the raw string: `https:///path` would
+# normalize into a host under JS `new URL`, so the check is on the text, not the parse.
+_URL_HEAD = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s]")
 _INTEGRATION_FORGEJO_FIELDS = ("apiUrl", "repository")
 _FORGEJO_API_URL = re.compile(r"^https?://\S+$")
 _FORGEJO_REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -173,7 +191,7 @@ def validate(raw, *, now=None, require_future_deadline=True):
                supported=list(PLAN_SCHEMA_VERSIONS))
     is_v2 = version == SCHEMA_VERSION_V2
     fields = _PLAN_FIELDS_V2 if is_v2 else _PLAN_FIELDS
-    required = [field for field in fields if field != "integration"]
+    required = [field for field in fields if field not in ("integration", "cluster")]
     plan = _object(raw, code=code, field="plan", keys=fields, required=required)
     _string(plan["trialId"], code=code, field="trialId", high=128)
 
@@ -269,11 +287,14 @@ def validate(raw, *, now=None, require_future_deadline=True):
         _integer(budget["maxTokens"], code=code, field="budget.maxTokens",
                  low=0, high=1_000_000_000)
 
-    _object(plan["board"], code=code, field="board", keys=("enabled",))
-    if not isinstance(plan["board"]["enabled"], bool):
+    board = _object(plan["board"], code=code, field="board",
+                   keys=_BOARD_V2_FIELDS if is_v2 else ("enabled",),
+                   required=("enabled",))
+    if not isinstance(board["enabled"], bool):
         refuse(code, field="board.enabled", reason="boolean_required")
 
     if is_v2:
+        _validate_board(board, code=code)
         lifecycle = _object(plan["lifecycle"], code=code, field="lifecycle",
                             keys=_LIFECYCLE_FIELDS)
         if lifecycle["mode"] != "rolling_generation":
@@ -293,6 +314,8 @@ def validate(raw, *, now=None, require_future_deadline=True):
         if "integration" in plan:
             # Present-but-null is not "absent": the TS schema is `.optional()`, which refuses null.
             _validate_integration(plan["integration"], code=code)
+        if "cluster" in plan:
+            _validate_cluster(plan["cluster"], code=code)
 
     evaluator = plan["evaluator"]
     if evaluator is not None:
@@ -332,6 +355,107 @@ def validate(raw, *, now=None, require_future_deadline=True):
     return plan
 
 
+def _url_parts(value):
+    """(scheme, hostname) for a URL with a literal non-empty authority, else None.
+
+    The raw-string authority check keeps parity with the TS `new URL` boundary:
+    `https:///path` must not normalize into a host on either side of the contract.
+    """
+    if not isinstance(value, str) or not _URL_HEAD.match(value):
+        return None
+    if any(char.isspace() for char in value):
+        return None
+    try:
+        parts = urlsplit(value)
+        hostname = parts.hostname
+        # `.port` is the only accessor that validates: `host:bad` and out-of-range ports
+        # raise ValueError here even though `.hostname` parses fine — the same refusal
+        # `new URL` gives on the TS side.
+        parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if not scheme or not hostname:
+        return None
+    return scheme, hostname
+
+
+def _check_url(value, *, code, field, schemes):
+    _string(value, code=code, field=field, high=4096)
+    parts = _url_parts(value)
+    if parts is None or parts[0] not in schemes:
+        refuse(code, field=field, reason="url_with_host_required",
+               schemes=sorted(schemes))
+
+
+def _validate_board(board, *, code):
+    """Plan v2 `board.backend`/`board.remote` (multi-host-scaling §4, fail-closed).
+
+    `local_orca` is the default and the only backend with a client today; naming
+    `board.remote` under it is refused so a plan cannot *look* remote while reading the
+    local SQLite Board. `remote_http` requires the full remote block — a missing
+    `endpoint`/`tokenFile` is a refusal, never a silent local fallback (design §4.1).
+    """
+    backend = board.get("backend", "local_orca")
+    if backend not in _BOARD_BACKENDS:
+        refuse(code, field="board.backend", reason="board_backend_unsupported",
+               supported=list(_BOARD_BACKENDS))
+    # Presence, not truthiness: `"remote": null` is a declared remote block the TS
+    # `.optional()` already refuses — Python must not silently read it as absent.
+    has_remote = "remote" in board
+    if backend != "remote_http":
+        if has_remote:
+            refuse(code, field="board.remote",
+                   reason="board_remote_requires_remote_backend")
+        return
+    if not has_remote:
+        refuse(code, field="board.remote", reason="missing_field")
+    section = _object(board["remote"], code=code, field="board.remote",
+                      keys=_BOARD_REMOTE_FIELDS, required=("endpoint", "tokenFile"))
+    _check_url(section["endpoint"], code=code, field="board.remote.endpoint",
+               schemes=_HTTP_SCHEMES)
+    _absolute(section["tokenFile"], code=code, field="board.remote.tokenFile")
+    if "focusScopes" in section:
+        scopes = section["focusScopes"]
+        if not isinstance(scopes, list) or len(scopes) > 64:
+            refuse(code, field="board.remote.focusScopes", reason="list_required")
+        for index, scope in enumerate(scopes):
+            _string(scope, code=code,
+                    field="board.remote.focusScopes[%d]" % index, high=4096)
+    if "snapshotMaxBytes" in section:
+        _integer(section["snapshotMaxBytes"], code=code,
+                 field="board.remote.snapshotMaxBytes", low=1024, high=1_048_576)
+
+
+def _validate_cluster(cluster, *, code):
+    """Plan v2 `cluster` (multi-host-scaling §3.2/§4): absent means single-machine.
+
+    Every field beyond `enabled` is optional per the brief; the one fail-closed rule is
+    the quota split — a node that routes model traffic through the center Proxy must not
+    also run local quota routing, or the two limiters fight (design §1.3/§4.1).
+    """
+    section = _object(cluster, code=code, field="cluster", keys=_CLUSTER_FIELDS,
+                      required=("enabled",))
+    if not isinstance(section["enabled"], bool):
+        refuse(code, field="cluster.enabled", reason="boolean_required")
+    for field in ("controlPlaneUrl", "modelProxyUrl"):
+        if field in section:
+            _check_url(section[field], code=code, field="cluster." + field,
+                       schemes=_HTTP_SCHEMES)
+    if "nodeId" in section:
+        _string(section["nodeId"], code=code, field="cluster.nodeId", high=128)
+    if "nodeTokenFile" in section:
+        _absolute(section["nodeTokenFile"], code=code, field="cluster.nodeTokenFile")
+    if "disableLocalQuotaRouting" in section \
+            and not isinstance(section["disableLocalQuotaRouting"], bool):
+        refuse(code, field="cluster.disableLocalQuotaRouting",
+               reason="boolean_required")
+    if section["enabled"] is True and "modelProxyUrl" in section \
+            and section.get("disableLocalQuotaRouting") is not True:
+        refuse(code, field="cluster.disableLocalQuotaRouting",
+               reason="model_proxy_requires_quota_routing_disabled")
+
+
 def _validate_integration(integration, *, code):
     """Plan v2 `integration` (§4.2.1): disabled carries only `enabled`; enabled is fully pinned."""
     if integration is None:
@@ -348,7 +472,7 @@ def _validate_integration(integration, *, code):
     section = _object(integration, code=code, field="integration",
                       keys=_INTEGRATION_ENABLED_FIELDS,
                       required=[field for field in _INTEGRATION_ENABLED_FIELDS
-                                if field != "forgejo"])
+                                if field not in ("forgejo", "mode", "mergeTrain")])
     _string(section["remoteUrl"], code=code, field="integration.remoteUrl", high=4096)
     _string(section["mainBranch"], code=code, field="integration.mainBranch", high=256)
     _string(section["branchPrefix"], code=code, field="integration.branchPrefix", high=256)
@@ -372,6 +496,28 @@ def _validate_integration(integration, *, code):
              low=1, high=1024)
     if "forgejo" in section:
         _validate_integration_forgejo(section["forgejo"], code=code)
+    mode = section.get("mode", "local")
+    if mode not in _INTEGRATION_MODES:
+        refuse(code, field="integration.mode", reason="integration_mode_unsupported",
+               supported=list(_INTEGRATION_MODES))
+    if "mergeTrain" in section:
+        _validate_merge_train(section["mergeTrain"], code=code)
+    if mode == "external":
+        # The center Merge Train is a service, so the remote must be a real URL — a
+        # filesystem path would mean the "external" integrator is still a local repo.
+        _check_url(section["remoteUrl"], code=code, field="integration.remoteUrl",
+                   schemes=_GIT_REMOTE_SCHEMES)
+
+
+def _validate_merge_train(merge_train, *, code):
+    """`integration.mergeTrain` (multi-host-scaling §3.3/§4): read by the center
+    Integrator only — nodes validate the shape and otherwise ignore it."""
+    section = _object(merge_train, code=code, field="integration.mergeTrain",
+                      keys=_MERGE_TRAIN_FIELDS, required=_MERGE_TRAIN_FIELDS)
+    for field, low, high in (("batchSize", 1, 64), ("maxSpeculativeBatches", 0, 16),
+                             ("verifierConcurrency", 1, 64)):
+        _integer(section[field], code=code,
+                 field="integration.mergeTrain." + field, low=low, high=high)
 
 
 def _validate_integration_forgejo(forgejo, *, code):

@@ -418,6 +418,258 @@
         "evaluator": null,
         "selection": { "direction": "maximize", "tieBreak": ["earliestAccepted", "candidateSha256"] }
       }
+    },
+    {
+      "name": "v2_multi_host_accepted",
+      "expect": "accept",
+      "plan": {
+        "schemaVersion": 2,
+        "trialId": "contract-v2-mh",
+        "task": {
+          "prompt": "Peer long-horizon contract fixture prompt.",
+          "promptSha256": "dcc69ad80132e5fbfa54c136d8d841da18a4e798b5d4bd1abe04cf263917f5ef"
+        },
+        "runtime": { "cli": "orca", "agent": "trae", "model": "gpt-5.6-sol", "effort": "high" },
+        "baseline": { "repo": "/srv/scaffold", "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "scaffoldSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+        "members": [
+          { "memberId": "builder-1", "group": "team-a", "order": 0, "grantRef": { "path": "/srv/grants/team-a.json", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }, "role": "builder" },
+          { "memberId": "tester-1", "group": "team-a", "order": 1, "grantRef": { "path": "/srv/grants/team-a.json", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }, "role": "tester" }
+        ],
+        "limits": {
+          "maxWorkers": 2,
+          "controllerLimit": 1,
+          "launchSkewMs": 1000,
+          "startupTimeoutMs": 60000,
+          "perWorkerDurationMs": 600000,
+          "trialDeadlineAt": "2999-01-01T00:00:00+00:00",
+          "stopGraceMs": 10000,
+          "evaluatorDrainMs": 20000
+        },
+        "budget": { "maxSubmissions": 8, "maxCostUnits": 20, "maxTokens": 5000 },
+        "board": {
+          "enabled": true,
+          "backend": "remote_http",
+          "remote": {
+            "endpoint": "https://board.example.com",
+            "tokenFile": "/srv/tokens/board.token",
+            "focusScopes": ["run:*"],
+            "snapshotMaxBytes": 65536
+          }
+        },
+        "lifecycle": {
+          "mode": "rolling_generation",
+          "perGenerationDurationMs": 2700000,
+          "maxGenerationsPerSlot": 20,
+          "retireGraceMs": 120000,
+          "respawnCooldownMs": 5000,
+          "silenceTimeoutMs": 1200000,
+          "coldStartContextMaxBytes": 16384
+        },
+        "integration": {
+          "enabled": true,
+          "remoteUrl": "http://127.0.0.1:3000/owner/repo.git",
+          "mainBranch": "main",
+          "branchPrefix": "peer/",
+          "verifyCommand": ["tests/run_blast.sh", "--range", "origin/main"],
+          "verifyTimeoutMs": 300000,
+          "verifyLimits": { "cpuSeconds": 240, "memoryBytes": 4294967296 },
+          "mergeStrategy": "rebase_ff_only",
+          "maxQueueDepth": 64,
+          "mode": "external",
+          "mergeTrain": { "batchSize": 4, "maxSpeculativeBatches": 2, "verifierConcurrency": 4 }
+        },
+        "cluster": {
+          "enabled": true,
+          "controlPlaneUrl": "https://control.example.com",
+          "nodeId": "node-1",
+          "nodeTokenFile": "/srv/tokens/node.token",
+          "modelProxyUrl": "https://proxy.example.com",
+          "disableLocalQuotaRouting": true
+        },
+        "evaluator": null,
+        "selection": { "direction": "minimize", "tieBreak": ["earliestAccepted", "candidateSha256"] }
+      }
+    },
+    {
+      "name": "v2_board_remote_under_local_rejected",
+      "expect": "reject",
+      "plan": {
+        "schemaVersion": 2,
+        "trialId": "contract-v2-bad-board",
+        "task": {
+          "prompt": "Peer long-horizon contract fixture prompt.",
+          "promptSha256": "dcc69ad80132e5fbfa54c136d8d841da18a4e798b5d4bd1abe04cf263917f5ef"
+        },
+        "runtime": { "cli": "orca", "agent": "codex", "model": "gpt-5.3-codex" },
+        "baseline": { "repo": "/srv/scaffold", "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "scaffoldSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+        "members": [
+          { "memberId": "peer-1", "group": "team-a", "order": 0, "grantRef": { "path": "/srv/grants/team-a.json", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" } }
+        ],
+        "limits": {
+          "maxWorkers": 1,
+          "controllerLimit": 1,
+          "launchSkewMs": 1000,
+          "startupTimeoutMs": 60000,
+          "perWorkerDurationMs": 600000,
+          "trialDeadlineAt": "2999-01-01T00:00:00+00:00",
+          "stopGraceMs": 10000,
+          "evaluatorDrainMs": 20000
+        },
+        "budget": { "maxSubmissions": 1 },
+        "board": {
+          "enabled": true,
+          "backend": "local_orca",
+          "remote": { "endpoint": "https://board.example.com", "tokenFile": "/srv/tokens/board.token" }
+        },
+        "lifecycle": {
+          "mode": "rolling_generation",
+          "perGenerationDurationMs": 600000,
+          "maxGenerationsPerSlot": 3,
+          "retireGraceMs": 30000,
+          "respawnCooldownMs": 1000,
+          "silenceTimeoutMs": 300000,
+          "coldStartContextMaxBytes": 4096
+        },
+        "evaluator": null,
+        "selection": { "direction": "maximize", "tieBreak": ["earliestAccepted", "candidateSha256"] }
+      }
+    },
+    {
+      "name": "v2_board_endpoint_bad_port_rejected",
+      "expect": "reject",
+      "plan": {
+        "schemaVersion": 2,
+        "trialId": "contract-v2-bad-port",
+        "task": {
+          "prompt": "Peer long-horizon contract fixture prompt.",
+          "promptSha256": "dcc69ad80132e5fbfa54c136d8d841da18a4e798b5d4bd1abe04cf263917f5ef"
+        },
+        "runtime": { "cli": "orca", "agent": "codex", "model": "gpt-5.3-codex" },
+        "baseline": { "repo": "/srv/scaffold", "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "scaffoldSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+        "members": [
+          { "memberId": "peer-1", "group": "team-a", "order": 0, "grantRef": { "path": "/srv/grants/team-a.json", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" } }
+        ],
+        "limits": {
+          "maxWorkers": 1,
+          "controllerLimit": 1,
+          "launchSkewMs": 1000,
+          "startupTimeoutMs": 60000,
+          "perWorkerDurationMs": 600000,
+          "trialDeadlineAt": "2999-01-01T00:00:00+00:00",
+          "stopGraceMs": 10000,
+          "evaluatorDrainMs": 20000
+        },
+        "budget": { "maxSubmissions": 1 },
+        "board": {
+          "enabled": true,
+          "backend": "remote_http",
+          "remote": { "endpoint": "https://host:bad/repo", "tokenFile": "/srv/tokens/board.token" }
+        },
+        "lifecycle": {
+          "mode": "rolling_generation",
+          "perGenerationDurationMs": 600000,
+          "maxGenerationsPerSlot": 3,
+          "retireGraceMs": 30000,
+          "respawnCooldownMs": 1000,
+          "silenceTimeoutMs": 300000,
+          "coldStartContextMaxBytes": 4096
+        },
+        "evaluator": null,
+        "selection": { "direction": "maximize", "tieBreak": ["earliestAccepted", "candidateSha256"] }
+      }
+    },
+    {
+      "name": "v2_integration_external_path_remote_rejected",
+      "expect": "reject",
+      "plan": {
+        "schemaVersion": 2,
+        "trialId": "contract-v2-bad-ext",
+        "task": {
+          "prompt": "Peer long-horizon contract fixture prompt.",
+          "promptSha256": "dcc69ad80132e5fbfa54c136d8d841da18a4e798b5d4bd1abe04cf263917f5ef"
+        },
+        "runtime": { "cli": "orca", "agent": "codex", "model": "gpt-5.3-codex" },
+        "baseline": { "repo": "/srv/scaffold", "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "scaffoldSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+        "members": [
+          { "memberId": "peer-1", "group": "team-a", "order": 0, "grantRef": { "path": "/srv/grants/team-a.json", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" } }
+        ],
+        "limits": {
+          "maxWorkers": 1,
+          "controllerLimit": 1,
+          "launchSkewMs": 1000,
+          "startupTimeoutMs": 60000,
+          "perWorkerDurationMs": 600000,
+          "trialDeadlineAt": "2999-01-01T00:00:00+00:00",
+          "stopGraceMs": 10000,
+          "evaluatorDrainMs": 20000
+        },
+        "budget": { "maxSubmissions": 1 },
+        "board": { "enabled": true },
+        "lifecycle": {
+          "mode": "rolling_generation",
+          "perGenerationDurationMs": 600000,
+          "maxGenerationsPerSlot": 3,
+          "retireGraceMs": 30000,
+          "respawnCooldownMs": 1000,
+          "silenceTimeoutMs": 300000,
+          "coldStartContextMaxBytes": 4096
+        },
+        "integration": {
+          "enabled": true,
+          "remoteUrl": "/srv/repo.git",
+          "mainBranch": "main",
+          "branchPrefix": "peer/",
+          "verifyCommand": ["true"],
+          "verifyTimeoutMs": 300000,
+          "verifyLimits": { "cpuSeconds": 240, "memoryBytes": 4294967296 },
+          "mergeStrategy": "rebase_ff_only",
+          "maxQueueDepth": 64,
+          "mode": "external"
+        },
+        "evaluator": null,
+        "selection": { "direction": "maximize", "tieBreak": ["earliestAccepted", "candidateSha256"] }
+      }
+    },
+    {
+      "name": "v2_cluster_proxy_without_quota_disable_rejected",
+      "expect": "reject",
+      "plan": {
+        "schemaVersion": 2,
+        "trialId": "contract-v2-bad-cluster",
+        "task": {
+          "prompt": "Peer long-horizon contract fixture prompt.",
+          "promptSha256": "dcc69ad80132e5fbfa54c136d8d841da18a4e798b5d4bd1abe04cf263917f5ef"
+        },
+        "runtime": { "cli": "orca", "agent": "codex", "model": "gpt-5.3-codex" },
+        "baseline": { "repo": "/srv/scaffold", "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "scaffoldSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+        "members": [
+          { "memberId": "peer-1", "group": "team-a", "order": 0, "grantRef": { "path": "/srv/grants/team-a.json", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" } }
+        ],
+        "limits": {
+          "maxWorkers": 1,
+          "controllerLimit": 1,
+          "launchSkewMs": 1000,
+          "startupTimeoutMs": 60000,
+          "perWorkerDurationMs": 600000,
+          "trialDeadlineAt": "2999-01-01T00:00:00+00:00",
+          "stopGraceMs": 10000,
+          "evaluatorDrainMs": 20000
+        },
+        "budget": { "maxSubmissions": 1 },
+        "board": { "enabled": true },
+        "lifecycle": {
+          "mode": "rolling_generation",
+          "perGenerationDurationMs": 600000,
+          "maxGenerationsPerSlot": 3,
+          "retireGraceMs": 30000,
+          "respawnCooldownMs": 1000,
+          "silenceTimeoutMs": 300000,
+          "coldStartContextMaxBytes": 4096
+        },
+        "cluster": { "enabled": true, "modelProxyUrl": "https://proxy.example.com" },
+        "evaluator": null,
+        "selection": { "direction": "maximize", "tieBreak": ["earliestAccepted", "candidateSha256"] }
+      }
     }
   ]
 }

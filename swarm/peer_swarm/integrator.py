@@ -33,6 +33,7 @@ from pathlib import Path
 from coordinator_io import LockBusy, directory_lock, fsync_dir, now, replace_json
 
 from . import runner
+from .board_client import board_client_for
 from .errors import refuse
 from .forgejo import ForgejoClient, ForgejoError, read_token_file
 from .journal import AppendLog
@@ -342,10 +343,12 @@ class Integrator:
     """One deterministic merge gate bound to a trial state directory.
 
     `native` is any object with `board_inspect(run, *, cursor, limit, tag, post)` —
-    `NativeClient.board_inspect` in production, a fake in tests. `run_ids` names the Runs
-    whose Boards may carry `patch_summary` posts. `usage_snapshot` is an optional callable
-    returning the cumulative usage dict recorded verbatim into each `merge_ok`; when absent
-    or returning a non-dict the snapshot is the explicit unknown shape, never a zero.
+    `NativeClient.board_inspect` in production, a fake in tests — or an already-built
+    `BoardClient` (multi-host C0, `board.backend` selects the backend). `run_ids` names
+    the Runs whose Boards may carry `patch_summary` posts. `usage_snapshot` is an
+    optional callable returning the cumulative usage dict recorded verbatim into each
+    `merge_ok`; when absent or returning a non-dict the snapshot is the explicit
+    unknown shape, never a zero.
     """
 
     def __init__(self, state_dir, plan, native, run_ids, *, git="git",
@@ -381,6 +384,9 @@ class Integrator:
         self.state_dir = _open_state_dir(state_dir)
         self.integration = dict(integration)
         self.native = native
+        # The plan selects the Board backend fail-closed: `remote_http` refuses here rather
+        # than merging against the local SQLite Board under a remote plan's name.
+        self.board = board_client_for(plan, native)
         self.run_ids = [run_ids] if isinstance(run_ids, str) else list(run_ids or [])
         self.forgejo = integration.get("forgejo")
         self._forgejo_api = None
@@ -473,7 +479,7 @@ class Integrator:
             cursor = self._cursor_for(run_id)
             for _ in range(DEFAULT_MAX_PAGES):
                 try:
-                    result = self.native.board_inspect(
+                    page = self.board.list(
                         run_id, tag="patch_summary", cursor=cursor,
                         limit=DEFAULT_PAGE_LIMIT)
                 except Exception as error:  # noqa: BLE001 - a board read gap stalls, never kills
@@ -481,8 +487,7 @@ class Integrator:
                                              "runId": run_id,
                                              "detail": str(error)[:300]})
                     break
-                page = (result or {}).get("page") or {}
-                posts = page.get("posts") or []
+                posts = (page or {}).get("posts") or []
                 if not posts:
                     break
                 for meta in posts:
@@ -521,7 +526,7 @@ class Integrator:
                 "authorDispatchId": meta.get("authorDispatchId"),
                 "title": meta.get("title")}
         try:
-            detail = self.native.board_inspect(run_id, post=post_id)
+            post = self.board.read(run_id, post_id)
         except Exception as error:  # noqa: BLE001
             # No decision record is written, so the post stays discoverable: the caller
             # stops this run's paging and the next tick retries it from the last decided
@@ -529,7 +534,7 @@ class Integrator:
             outcomes["gaps"].append({"code": "board_post_read_failed", "postId": post_id,
                                      "detail": str(error)[:300]})
             return "read_failed"
-        body = ((detail or {}).get("post") or {}).get("body")
+        body = (post or {}).get("body")
         fields, problems = parse_patch_summary(body)
         source, reason = validate_candidate(
             fields, branch_prefix=self.integration.get("branchPrefix") or "", git=self.git)

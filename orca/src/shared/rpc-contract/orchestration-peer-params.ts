@@ -113,10 +113,121 @@ const PeerTrialIntegrationEnabledSchema = z
   })
   .strict()
 
-const PeerTrialIntegrationSchema = z.discriminatedUnion('enabled', [
-  PeerTrialIntegrationDisabledSchema,
-  PeerTrialIntegrationEnabledSchema
-])
+/**
+ * Plan v2 multi-host extensions (multi-host-scaling §4, #662 / C0). Every field is optional
+ * and absent means single-machine; the cross-field rules mirror `swarm/peer_swarm/plan.py`
+ * fail-closed, including the literal-authority URL check (`https:///path` must not normalize
+ * into a host the way `new URL` would on its own).
+ */
+const LiteralAuthorityUrl = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#\s]/
+
+function urlWithSchemes(value: string, schemes: readonly string[]): boolean {
+  if (!LiteralAuthorityUrl.test(value) || /\s/.test(value)) {
+    return false
+  }
+  try {
+    const url = new URL(value)
+    return schemes.includes(url.protocol.slice(0, -1)) && url.hostname.length > 0
+  } catch {
+    return false
+  }
+}
+
+const HttpUrl = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine((value) => urlWithSchemes(value, ['https', 'http']), 'expected an http(s) URL')
+
+const PeerTrialBoardRemoteSchema = z
+  .object({
+    endpoint: HttpUrl,
+    tokenFile: AbsolutePath,
+    focusScopes: z.array(z.string().min(1).max(4096)).max(64).optional(),
+    snapshotMaxBytes: z.number().int().min(1024).max(1_048_576).optional()
+  })
+  .strict()
+
+const PeerTrialBoardV2Schema = z
+  .object({
+    enabled: z.boolean(),
+    backend: z.enum(['local_orca', 'remote_http']).optional(),
+    remote: PeerTrialBoardRemoteSchema.optional()
+  })
+  .strict()
+  .superRefine((board, ctx) => {
+    const backend = board.backend ?? 'local_orca'
+    if (backend !== 'remote_http' && board.remote !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'board.remote requires board.backend "remote_http"',
+        path: ['remote']
+      })
+    }
+    if (backend === 'remote_http' && board.remote === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'board.backend "remote_http" requires board.remote',
+        path: ['remote']
+      })
+    }
+  })
+
+const PeerTrialMergeTrainSchema = z
+  .object({
+    batchSize: z.number().int().min(1).max(64),
+    maxSpeculativeBatches: z.number().int().min(0).max(16),
+    verifierConcurrency: z.number().int().min(1).max(64)
+  })
+  .strict()
+
+const PeerTrialIntegrationV2EnabledSchema = PeerTrialIntegrationEnabledSchema.extend({
+  mode: z.enum(['local', 'external']).optional(),
+  mergeTrain: PeerTrialMergeTrainSchema.optional()
+}).strict()
+
+const PeerTrialIntegrationV2Schema = z
+  .discriminatedUnion('enabled', [
+    PeerTrialIntegrationDisabledSchema,
+    PeerTrialIntegrationV2EnabledSchema
+  ])
+  .superRefine((integration, ctx) => {
+    if (
+      integration.enabled === true &&
+      integration.mode === 'external' &&
+      !urlWithSchemes(integration.remoteUrl, ['https', 'http', 'ssh', 'git'])
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'integration.mode "external" requires a git remote URL',
+        path: ['remoteUrl']
+      })
+    }
+  })
+
+const PeerTrialClusterSchema = z
+  .object({
+    enabled: z.boolean(),
+    controlPlaneUrl: HttpUrl.optional(),
+    nodeId: z.string().min(1).max(128).optional(),
+    nodeTokenFile: AbsolutePath.optional(),
+    modelProxyUrl: HttpUrl.optional(),
+    disableLocalQuotaRouting: z.boolean().optional()
+  })
+  .strict()
+  .superRefine((cluster, ctx) => {
+    if (
+      cluster.enabled === true &&
+      cluster.modelProxyUrl !== undefined &&
+      cluster.disableLocalQuotaRouting !== true
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'cluster.modelProxyUrl requires disableLocalQuotaRouting: true',
+        path: ['disableLocalQuotaRouting']
+      })
+    }
+  })
 
 /**
  * `peer-trial-v1`: the fixed plan the scheduler receives and the only thing the plan hash covers.
@@ -163,13 +274,17 @@ export const PeerTrialPlanV1Schema = z
   })
   .strict()
 
-/** `peer-trial-v2`: same frozen fields plus `lifecycle`, `integration`, roles and `maxTokens`. */
+/** `peer-trial-v2`: same frozen fields plus `lifecycle`, `integration`, roles, `maxTokens`,
+ * and the optional multi-host sections `board.backend`/`board.remote`, `integration.mode`/
+ * `mergeTrain`, `cluster` (#662 / C0 — absent means single-machine). */
 export const PeerTrialPlanV2Schema = PeerTrialPlanV1Schema.extend({
   schemaVersion: z.literal(PEER_TRIAL_PLAN_V2_SCHEMA_VERSION),
   members: z.array(PeerTrialPlanMemberV2Schema).min(1).max(64),
   budget: PeerTrialPlanBudgetV2Schema,
+  board: PeerTrialBoardV2Schema,
   lifecycle: PeerTrialLifecycleSchema,
-  integration: PeerTrialIntegrationSchema.optional()
+  integration: PeerTrialIntegrationV2Schema.optional(),
+  cluster: PeerTrialClusterSchema.optional()
 })
 
 export const PeerTrialPlanSchema = z.discriminatedUnion('schemaVersion', [

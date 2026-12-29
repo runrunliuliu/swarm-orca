@@ -33,6 +33,7 @@ from pathlib import Path
 from coordinator_io import directory_lock, LockBusy
 
 from . import board_protocol
+from .board_client import board_client_for
 from . import plan as plan_module
 from . import roles as roles_module
 from . import worker as worker_module
@@ -81,6 +82,7 @@ class Controller:
         self.log = None
         self.intents = None
         self.lifecycle = None
+        self._board = None
         self._lock = None
 
     # -- setup -----------------------------------------------------------------------------
@@ -115,6 +117,9 @@ class Controller:
         slot_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.assignment = assignment
         self.plan = plan
+        # Fail-closed like the scheduler: a `board.backend` this host cannot serve refuses
+        # the assignment here, before any Board read — never a silent local fallback.
+        self._board = board_client_for(plan, self.native)
         self.slot_dir = slot_dir
         self.log = AppendLog(slot_dir / SLOT_LOG, clock=self._clock)
         self.intents = AppendLog(slot_dir / INTENTS, clock=self._clock)
@@ -703,10 +708,6 @@ class Controller:
     # best-effort: a Board or git failure degrades to the base prompt plus a journaled gap,
     # never a blocked respawn.
 
-    _SNAPSHOT_PAGE_LIMIT = 200
-    _SNAPSHOT_MAX_PAGES = 8
-    _SNAPSHOT_MAX_POSTS = 256
-
     def _generation_prompt(self, member, run, generation, prompt):
         """The prompt one respawned generation starts with: role block, base text, snapshot."""
         prompt = self._member_prompt(member["memberId"], prompt)
@@ -725,13 +726,20 @@ class Controller:
         return prompt + "\n\n" + snapshot
 
     def _cold_start_snapshot(self, member, run, generation):
-        return board_protocol.compile_onboarding_snapshot(
-            posts=self._snapshot_posts(run["runId"]),
+        # The BoardClient owns the bounded traversal (pages, controlled-tag detail reads,
+        # ordering, byte cap); this side only replays its gap records under the journal's
+        # own event names — identical evidence, one implementation.
+        gaps = []
+        text = self._board.snapshot(
+            run["runId"],
             main_head=self._member_head(member),
             merge_records=self._merge_records(),
             generation=generation,
             max_bytes=self.plan["lifecycle"]["coldStartContextMaxBytes"],
-            now=self._clock(), budget=self._budget_status())
+            now=self._clock(), budget=self._budget_status(), gaps=gaps)
+        for gap in gaps:
+            self._record(gap["event"], **gap["kwargs"])
+        return text
 
     def _budget_status(self):
         """The scheduler's `budget-status.json`, or None — budget warnings ride the snapshot."""
@@ -742,64 +750,6 @@ class Controller:
         except (OSError, ValueError):
             return None
         return value if isinstance(value, dict) else None
-
-    def _snapshot_posts(self, run_id):
-        """Every post that can classify into a snapshot section, as full `board-inspect` detail.
-
-        Metadata pages carry tags but no body, so only posts with at least one controlled tag
-        are re-read through `post=` — a free-form post classifies `other` and contributes
-        nothing. Page and detail reads are bounded; hitting either bound is a journaled gap,
-        not silent truncation.
-        """
-        metas, cursor, pages = [], None, 0
-        while pages < self._SNAPSHOT_MAX_PAGES:
-            try:
-                result = self.native.board_inspect(run_id, cursor=cursor,
-                                                   limit=self._SNAPSHOT_PAGE_LIMIT)
-            except Exception as error:  # noqa: BLE001 - a read gap degrades the snapshot
-                self._record("cold_start_board_gap", runId=run_id, page=pages,
-                             detail=type(error).__name__)
-                break
-            page = (result or {}).get("page") or {}
-            batch = page.get("posts") or []
-            if not batch:
-                break
-            metas.extend(batch)
-            pages += 1
-            if not page.get("hasMore") or page.get("nextSince") is None:
-                break
-            cursor = page["nextSince"]
-        else:
-            self._record("cold_start_snapshot_truncated", runId=run_id,
-                         reason="page_bound", pages=pages)
-        # Every controlled tag can change the snapshot: `retire` releases claims,
-        # `suggestion_reply` answers suggestions and `patch_summary` names the branches a
-        # merge verdict releases — dropping any of them would show a Worker state that
-        # already moved on.
-        controlled = [meta for meta in metas
-                      if any(tag in board_protocol.TAGS
-                             for tag in board_protocol.tags_of(meta))]
-        if len(controlled) > self._SNAPSHOT_MAX_POSTS:
-            self._record("cold_start_snapshot_truncated", runId=run_id,
-                         reason="post_bound", posts=len(controlled))
-            controlled = controlled[:self._SNAPSHOT_MAX_POSTS]
-        posts = []
-        for meta in controlled:
-            post_id = board_protocol.post_id(meta)
-            if not post_id:
-                continue
-            try:
-                detail = self.native.board_inspect(run_id, post=post_id)
-            except Exception as error:  # noqa: BLE001
-                self._record("cold_start_board_gap", runId=run_id, postId=post_id,
-                             detail=type(error).__name__)
-                continue
-            post = (detail or {}).get("post")
-            if isinstance(post, dict):
-                posts.append(post)
-        posts.sort(key=lambda post: (board_protocol.post_seq(post),
-                                     board_protocol.post_id(post)))
-        return posts
 
     def _merge_records(self):
         """Parsed `<stateDir>/integrator.jsonl`; absent file or corrupt lines are skipped."""

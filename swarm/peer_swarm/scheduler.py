@@ -34,6 +34,7 @@ from coordinator_io import canonical, digest, publish_new, replace_json, write_n
 
 from . import candidate
 from . import capture as capture_module
+from .board_client import as_board_client, board_client_for
 from . import controller as controller_module
 from . import overview as overview_module
 from . import plan as plan_module
@@ -162,6 +163,10 @@ class Scheduler:
         self._budget_status_key = None
         self._budget_gap_reported = False
         self._budget_stop_gap_reported = False
+        # The Board read seam (multi-host C0): built in `run()` once the plan is known, so a
+        # `board.backend: "remote_http"` plan is refused before the journal or any local
+        # effect exists — it must never silently read the local SQLite Board instead.
+        self._board_client = None
 
     # -- entry -----------------------------------------------------------------------------
 
@@ -175,6 +180,7 @@ class Scheduler:
         self.plan_sha256 = plan_module.plan_hash(self.plan)
         self.groups = plan_module.group_members(self.plan)
         self.resolved = plan_module.resolved(self.plan)
+        self._board_client = board_client_for(self.plan, self.native)
         self.working_dir, self.archive_dir = plan_module.resolve_directories(
             str(self.state_dir.parent), str(self.archive_dir))
         self.journal = open_journal(self.state_dir, plan_sha256=self.plan_sha256)
@@ -707,24 +713,24 @@ class Scheduler:
         needed. Pagination is bounded; running out of pages or hitting a read error returns
         None — an incomplete Board view cannot prove "no new post".
         """
-        inspect = getattr(self.native, "board_inspect", None)
+        # The capability check stays on the native seam: a `native` without
+        # `board_inspect` cannot serve any BoardClient backend, so the probe is
+        # unverifiable and the guard judges nothing — never a silent rotation.
         run_id = (observation or {}).get("runId")
-        if inspect is None or not run_id:
+        if getattr(self.native, "board_inspect", None) is None or not run_id:
             self._note_silence_gap("silence_board_probe_unavailable", slot["slotId"])
             return None
         wanted = {candidate["state"].get("dispatchId")
                   for candidate in candidates} - {None}
         if not wanted:
             return {}
+        board = self._board()
 
         def probe():
             latest = {}
             cursor = None
             for _page in range(_SILENCE_PROBE_PAGES):
-                result = inspect(run_id, cursor=cursor, limit=_SILENCE_PROBE_LIMIT)
-                if not isinstance(result, dict):
-                    return latest, False
-                page = result.get("page")
+                page = board.list(run_id, cursor=cursor, limit=_SILENCE_PROBE_LIMIT)
                 if not isinstance(page, dict):
                     return latest, False
                 posts = page.get("posts")
@@ -1401,8 +1407,23 @@ class Scheduler:
 
     _INTEGRATOR_DRAIN_TICKS = 4
 
+    def _board(self):
+        """The plan-selected BoardClient; wraps the current `native` before `run()`.
+
+        The fallback is deliberately not cached: `native` is a seam tests (and a restarted
+        probe) may rebind, and a stale wrapper would keep serving the old backend.
+        """
+        if self._board_client is not None:
+            return self._board_client
+        return as_board_client(self.native)
+
     def _integration_enabled(self):
-        return (self.plan.get("integration") or {}).get("enabled") is True
+        integration = self.plan.get("integration") or {}
+        if integration.get("enabled") is not True:
+            return False
+        # `mode: "external"` hands merging to the center Merge Train (multi-host §4): the
+        # node must not also run the local `integrator.py` against the same remote.
+        return integration.get("mode") != "external"
 
     def _forgejo_integration(self):
         integration = self.plan.get("integration") or {}
