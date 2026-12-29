@@ -2162,12 +2162,28 @@ def _brief_trace_ids(briefs):
 def _mining_judge_reply(judge, payload):
     """One bounded trusted-adapter call; any failure is data, never a finding."""
     command = list(judge['command']) + ['--live']
+    timeout = judge.get('callTimeoutSeconds')
+    if timeout is None:
+        timeout = min(judge['timeoutSeconds'], judge['totalBudgetSeconds'])
+    timeout = max(0.01, float(timeout))
+    if '--timeout-seconds' in command:
+        idx = command.index('--timeout-seconds')
+        if idx + 1 < len(command):
+            try:
+                configured = int(command[idx + 1])
+            except ValueError:
+                configured = None
+            bounded = max(1, int(timeout))
+            if configured is None or bounded < configured:
+                command[idx + 1] = str(bounded)
     try:
         completed = subprocess.run(
             command, input=json.dumps(payload, ensure_ascii=False),
             capture_output=True, text=True,
-            timeout=min(judge['timeoutSeconds'] + 5, judge['totalBudgetSeconds'] + 5),
+            timeout=timeout,
             check=False)
+    except subprocess.TimeoutExpired:
+        return None, 'timeout', 'timeout'
     except (OSError, subprocess.SubprocessError) as error:
         return None, 'judge_transport', getattr(error, 'strerror', None) or type(error).__name__
     try:
@@ -2179,11 +2195,13 @@ def _mining_judge_reply(judge, payload):
         return None, 'judge_degraded', reason
     if completed.returncode != 0:
         return None, 'judge_failed', completed.returncode
+    if not isinstance(reply, dict) or not isinstance(reply.get('findings'), list):
+        return None, 'judge_invalid_output', None
     return reply, None, None
 
 
-def _mining_pass(config, sources, rows_by_trace, execute):
-    """Deterministic briefs plus one bounded judge call; findings re-enter the pipeline.
+def _mining_pass(config, sources, rows_by_trace, execute, *, clock=None):
+    """Deterministic briefs plus per-brief bounded judge calls; findings re-enter the pipeline.
 
     Returns ``(section, candidates_by_trace)``. With no configured section the
     section only states ``enabled: false`` and nothing else runs. The judge is
@@ -2215,42 +2233,119 @@ def _mining_pass(config, sources, rows_by_trace, execute):
     if not execute:
         section['judge']['state'] = 'dry_run'
         return section, {}
-    reply, error, detail = _mining_judge_reply(judge, eff_mining.judge_input(briefs))
-    if error is not None:
-        section['judge'].update({'state': 'degraded', 'reason': str(detail or error)})
-        return section, {}
+    per_brief_timeout = judge.get('timeoutSeconds')
+    if (isinstance(per_brief_timeout, bool)
+            or not isinstance(per_brief_timeout, (int, float))
+            or per_brief_timeout <= 0):
+        per_brief_timeout = 120.0
+    total_budget = judge.get('totalBudgetSeconds')
+    if (isinstance(total_budget, bool)
+            or not isinstance(total_budget, (int, float))
+            or total_budget <= 0):
+        total_budget = 180.0
+    now_fn = clock if clock is not None else time.monotonic
+    started = now_fn()
     known = _brief_trace_ids(briefs)
     # Resolvability means "this run actually loaded that trace", not "the brief
     # cited itself": intersect with the rows before validating.
     trace_ids = {task_key: {trace_id for trace_id in ids if trace_id in rows_by_trace}
                  for task_key, ids in known.items()}
-    findings, rejected = eff_mining.validate_findings(reply, briefs, trace_ids)
-    section['rejected'] = rejected
-    if rejected:
-        section['judge']['state'] = 'partial'
-    else:
-        section['judge']['state'] = 'ok'
     brief_by_task = {brief['taskKey']: brief for brief in briefs}
     candidates = {}
-    for finding in findings:
-        trace_id = finding['evidenceRefs'][0].split(':', 1)[1] if finding[
-            'evidenceRefs'] else None
-        row = rows_by_trace.get(trace_id)
-        if row is None:
-            section['rejected'].append({'taskKey': finding['taskKey'],
-                                        'reason': 'evidence_unresolvable'})
+    calls = 0
+    succeeded = 0
+    failed = 0
+    skipped = 0
+    budget_exhausted = False
+    failures = []
+    skipped_tasks = []
+    for brief in briefs:
+        task_key = brief['taskKey']
+        elapsed = max(0.0, now_fn() - started)
+        if elapsed >= total_budget:
+            budget_exhausted = True
+            skipped += 1
+            skipped_tasks.append(task_key)
             continue
-        candidate = eff_mining.candidate_from_finding(
-            finding, brief_by_task[finding['taskKey']], row, row.get('meta'))
-        candidates.setdefault(trace_id, []).append(candidate)
-        section['items'].append({
-            'taskKey': finding['taskKey'], 'issue': finding['issue'],
-            'site': finding['site'], 'phaseSpan': finding['phaseSpan'],
-            'wasteMsLow': finding['wasteMsLow'], 'wasteMsHigh': finding['wasteMsHigh'],
-            'confidence': finding['confidence'],
-            'evidenceRefs': finding['evidenceRefs'],
-            'fingerprint': cluster.fingerprint_for(candidate),
-        })
+        payload = eff_mining.judge_input([brief])
+        if eff_mining.leaks_absolute_path(payload):
+            failed += 1
+            failures.append({
+                'taskKey': task_key,
+                'error': 'payload_leak',
+                'reason': 'payload_leak',
+            })
+            continue
+        call_judge = dict(judge)
+        call_judge['callTimeoutSeconds'] = min(float(per_brief_timeout),
+                                               float(total_budget) - elapsed)
+        calls += 1
+        reply, error, detail = _mining_judge_reply(call_judge, payload)
+        if error is not None:
+            failed += 1
+            failures.append({
+                'taskKey': task_key,
+                'error': error,
+                'reason': str(detail or error),
+            })
+            continue
+        if not isinstance(reply, dict) or not isinstance(reply.get('findings'), list):
+            failed += 1
+            failures.append({
+                'taskKey': task_key,
+                'error': 'judge_invalid_output',
+                'reason': 'judge_invalid_output',
+            })
+            continue
+        succeeded += 1
+        findings, rejected = eff_mining.validate_findings(reply, [brief], trace_ids)
+        for item in rejected:
+            entry = dict(item)
+            entry.setdefault('taskKey', task_key)
+            section['rejected'].append(entry)
+        for finding in findings:
+            trace_id = finding['evidenceRefs'][0].split(':', 1)[1] if finding[
+                'evidenceRefs'] else None
+            row = rows_by_trace.get(trace_id)
+            if row is None:
+                section['rejected'].append({'taskKey': finding['taskKey'],
+                                            'reason': 'evidence_unresolvable'})
+                continue
+            candidate = eff_mining.candidate_from_finding(
+                finding, brief_by_task[finding['taskKey']], row, row.get('meta'))
+            candidates.setdefault(trace_id, []).append(candidate)
+            section['items'].append({
+                'taskKey': finding['taskKey'], 'issue': finding['issue'],
+                'site': finding['site'], 'phaseSpan': finding['phaseSpan'],
+                'wasteMsLow': finding['wasteMsLow'], 'wasteMsHigh': finding['wasteMsHigh'],
+                'confidence': finding['confidence'],
+                'evidenceRefs': finding['evidenceRefs'],
+                'fingerprint': cluster.fingerprint_for(candidate),
+            })
+    if succeeded == 0:
+        state = 'degraded'
+        reason = (failures[0]['reason'] if failures
+                  else 'budget_exhausted' if budget_exhausted
+                  else 'judge_failed')
+    elif failed > 0 or budget_exhausted or section['rejected']:
+        state = 'partial'
+        reason = ('budget_exhausted' if budget_exhausted
+                  else failures[0]['reason'] if failures
+                  else section['rejected'][0].get('reason'))
+    else:
+        state = 'ok'
+        reason = None
+    section['judge'].update({
+        'state': state,
+        'reason': reason,
+        'calls': calls,
+        'succeeded': succeeded,
+        'failed': failed,
+        'skipped': skipped,
+        'budgetExhausted': budget_exhausted,
+        'failures': failures,
+        'skippedTasks': skipped_tasks,
+    })
     section['findings'] = len(section['items'])
     return section, candidates
 

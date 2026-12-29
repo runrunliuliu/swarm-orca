@@ -321,6 +321,179 @@ print(json.dumps({'findings': [{
         self.assertEqual((section['findings'], candidates), (0, {}))
         self.assertEqual(section['rejected'][0]['reason'], 'evidence_unresolvable')
 
+    def three_brief_inputs(self):
+        specs = [('issue-a', 'ta', 300_000),
+                 ('issue-b', 'tb', 200_000),
+                 ('issue-c', 'tc', 100_000)]
+        sources, rows = [], {}
+        for task_key, trace_id, duration in specs:
+            doc = trace(task_key, trace_id, [attempt('a1', [
+                step(1, 1_000, 'tests/run_offline.sh --modules a.b', duration=duration),
+                step(2, 400_000, 'tests/run_offline.sh --modules a.b', duration=duration),
+            ])])
+            sources.append({'trace': doc, 'meta': {}})
+            rows[trace_id] = {'task': doc['task'], 'meta': {}, 'outcome': None}
+        return sources, rows
+
+    def test_per_brief_all_ok_invokes_one_brief_per_call_in_waste_order(self):
+        sources, rows = self.three_brief_inputs()
+        seen = []
+
+        def fake_reply(judge, payload):
+            self.assertEqual(len(payload['briefs']), 1)
+            brief = payload['briefs'][0]
+            seen.append((brief['taskKey'], judge['callTimeoutSeconds']))
+            return {'findings': [{
+                'taskKey': brief['taskKey'],
+                'mechanism': mining.MECHANISM,
+                'site': {'commandFamily': brief['groups'][0]['family']},
+                'confidence': 'high', 'rationale': 'repeated'}]}, None, None
+
+        config = {'efficiencyMining': {
+            'thresholdMs': 50_000, 'topN': 5,
+            'judge': {'command': [sys.executable, '-c', self.STUB],
+                      'timeoutSeconds': 30, 'totalBudgetSeconds': 100}}}
+        with patch.object(live, '_mining_judge_reply', fake_reply):
+            section, candidates = live._mining_pass(
+                config, sources, rows, True, clock=lambda: 0.0)
+        self.assertEqual([t for t, _ in seen], ['issue-a', 'issue-b', 'issue-c'])
+        self.assertEqual(section['findings'], 3)
+        self.assertEqual(set(candidates.keys()), {'ta', 'tb', 'tc'})
+        judge = section['judge']
+        self.assertEqual(judge['state'], 'ok')
+        self.assertIsNone(judge['reason'])
+        self.assertEqual((judge['calls'], judge['succeeded'], judge['failed'],
+                          judge['skipped'], judge['budgetExhausted']),
+                         (3, 3, 0, 0, False))
+        self.assertEqual((judge['failures'], judge['skippedTasks']), ([], []))
+
+    def test_single_brief_failure_preserves_other_findings_and_marks_partial(self):
+        sources, rows = self.three_brief_inputs()
+        modes = [
+            ('timeout',
+             "import json, sys, time\n"
+             "p = json.load(sys.stdin); b = p['briefs'][0]\n"
+             "if b['taskKey'] == 'issue-b': time.sleep(2.0)\n"
+             "print(json.dumps({'findings': [{'taskKey': b['taskKey'], "
+             "'mechanism': 'redundant_test_execution', "
+             "'site': {'commandFamily': b['groups'][0]['family']}, "
+             "'confidence': 'high', 'rationale': 'repeated'}]}))\n",
+             'timeout', 0.3),
+            ('invalid_output',
+             "import json, sys\n"
+             "p = json.load(sys.stdin); b = p['briefs'][0]\n"
+             "if b['taskKey'] == 'issue-b': print('not-json'); sys.exit(0)\n"
+             "print(json.dumps({'findings': [{'taskKey': b['taskKey'], "
+             "'mechanism': 'redundant_test_execution', "
+             "'site': {'commandFamily': b['groups'][0]['family']}, "
+             "'confidence': 'high', 'rationale': 'repeated'}]}))\n",
+             'judge_invalid_output', 10),
+            ('judge_degraded',
+             "import json, sys\n"
+             "p = json.load(sys.stdin); b = p['briefs'][0]\n"
+             "if b['taskKey'] == 'issue-b': "
+             "print(json.dumps({'reason': 'UNKNOWN: timeout'})); sys.exit(0)\n"
+             "print(json.dumps({'findings': [{'taskKey': b['taskKey'], "
+             "'mechanism': 'redundant_test_execution', "
+             "'site': {'commandFamily': b['groups'][0]['family']}, "
+             "'confidence': 'high', 'rationale': 'repeated'}]}))\n",
+             'judge_degraded', 10),
+        ]
+        for label, script, expected_error, timeout_s in modes:
+            with self.subTest(mode=label):
+                config = {'efficiencyMining': {
+                    'thresholdMs': 50_000, 'topN': 5,
+                    'judge': {'command': [sys.executable, '-c', script],
+                              'timeoutSeconds': timeout_s,
+                              'totalBudgetSeconds': 20}}}
+                section, candidates = live._mining_pass(config, sources, rows, True)
+                self.assertEqual([item['taskKey'] for item in section['items']],
+                                 ['issue-a', 'issue-c'])
+                self.assertEqual(set(candidates.keys()), {'ta', 'tc'})
+                judge = section['judge']
+                self.assertEqual(judge['state'], 'partial')
+                self.assertEqual((judge['calls'], judge['succeeded'],
+                                  judge['failed'], judge['skipped'],
+                                  judge['budgetExhausted']),
+                                 (3, 2, 1, 0, False))
+                self.assertEqual(len(judge['failures']), 1)
+                self.assertEqual(judge['failures'][0]['taskKey'], 'issue-b')
+                self.assertEqual(judge['failures'][0]['error'], expected_error)
+
+    def test_total_budget_exhaustion_stops_further_calls_and_clamps_timeout(self):
+        sources, rows = self.three_brief_inputs()
+        now = [0.0]
+        invocations = []
+
+        def fake_reply(judge, payload):
+            brief = payload['briefs'][0]
+            invocations.append((brief['taskKey'], judge['callTimeoutSeconds']))
+            # Brief 1 consumes 12s (8s left of 20s); Brief 2 consumes 10s (total 22s).
+            now[0] += 12.0 if brief['taskKey'] == 'issue-a' else 10.0
+            return {'findings': [{
+                'taskKey': brief['taskKey'],
+                'mechanism': mining.MECHANISM,
+                'site': {'commandFamily': brief['groups'][0]['family']},
+                'confidence': 'high', 'rationale': 'repeated'}]}, None, None
+
+        config = {'efficiencyMining': {
+            'thresholdMs': 50_000, 'topN': 5,
+            'judge': {'command': [sys.executable, '-c', self.STUB],
+                      'timeoutSeconds': 15, 'totalBudgetSeconds': 20}}}
+        with patch.object(live, '_mining_judge_reply', fake_reply):
+            section, candidates = live._mining_pass(
+                config, sources, rows, True, clock=lambda: now[0])
+        self.assertEqual(invocations, [('issue-a', 15.0), ('issue-b', 8.0)])
+        self.assertEqual([item['taskKey'] for item in section['items']],
+                         ['issue-a', 'issue-b'])
+        self.assertEqual(set(candidates.keys()), {'ta', 'tb'})
+        judge = section['judge']
+        self.assertEqual(judge['state'], 'partial')
+        self.assertEqual(judge['reason'], 'budget_exhausted')
+        self.assertEqual((judge['calls'], judge['succeeded'], judge['failed'],
+                          judge['skipped'], judge['budgetExhausted']),
+                         (2, 2, 0, 1, True))
+        self.assertEqual(judge['skippedTasks'], ['issue-c'])
+
+        # Verify _mining_judge_reply narrows both --timeout-seconds and subprocess timeout.
+        captured = {}
+
+        def fake_run(command, **kwargs):
+            captured['command'] = command
+            captured['timeout'] = kwargs['timeout']
+            return type('Completed', (), {'returncode': 0, 'stdout': '{"findings": []}'})()
+
+        adapter_judge = {
+            'command': live_config.efficiency_judge_command({
+                'agent': 'codex', 'model': None, 'reasoningEffort': 'low',
+                'timeoutSeconds': 120, 'totalBudgetSeconds': 180}),
+            'timeoutSeconds': 120, 'totalBudgetSeconds': 180,
+            'callTimeoutSeconds': 8.5,
+        }
+        with patch.object(live.subprocess, 'run', fake_run):
+            reply, err, _ = live._mining_judge_reply(adapter_judge, {'findings': []})
+        self.assertEqual((reply, err, captured['timeout']), ({'findings': []}, None, 8.5))
+        idx = captured['command'].index('--timeout-seconds')
+        self.assertEqual(captured['command'][idx + 1], '8')
+
+    def test_all_briefs_failing_marks_judge_degraded(self):
+        sources, rows = self.three_brief_inputs()
+        script = "import json; print(json.dumps({'reason': 'UNKNOWN: timeout'}))"
+        config = {'efficiencyMining': {
+            'thresholdMs': 50_000, 'topN': 5,
+            'judge': {'command': [sys.executable, '-c', script],
+                      'timeoutSeconds': 10, 'totalBudgetSeconds': 30}}}
+        section, candidates = live._mining_pass(config, sources, rows, True)
+        self.assertEqual((section['findings'], candidates), (0, {}))
+        judge = section['judge']
+        self.assertEqual(judge['state'], 'degraded')
+        self.assertEqual(judge['reason'], 'UNKNOWN: timeout')
+        self.assertEqual((judge['calls'], judge['succeeded'], judge['failed'],
+                          judge['skipped'], judge['budgetExhausted']),
+                         (3, 0, 3, 0, False))
+        self.assertEqual([f['taskKey'] for f in judge['failures']],
+                         ['issue-a', 'issue-b', 'issue-c'])
+
 
 class DevinAtifEndToEndTests(unittest.TestCase):
     """#610-isomorphic ATIF export: 3 overlapping exec test runs + checkpoint markers."""
