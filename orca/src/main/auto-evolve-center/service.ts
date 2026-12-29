@@ -351,6 +351,7 @@ const AutoEvolveItemSchema = z.object({
   interventions: z.number().nullable().optional(),
   baselineOk: z.boolean(),
   authorizationOk: z.boolean(),
+  decisionBlockers: z.array(z.string()).optional(),
   budgetOk: z.boolean(),
   decision: AutoEvolveDecisionSchema.optional(),
   retry: z
@@ -1000,7 +1001,7 @@ export function executeAutoEvolveCenterRequest(
           ? await resolveTrustedRebindArgs(request.repo, runtimeContext)
           : request.action === 'renew-authorization'
             ? { runtimeId: resolveTrustedRuntimeId(requireRuntimeContext(runtimeContext)) }
-            : request.action === 'snapshot' && runtimeContext
+            : (request.action === 'snapshot' || request.action === 'decide') && runtimeContext
               ? (() => {
                   // Best-effort runtime id for the health section's alignment
                   // check; a missing runtime identity must not break snapshots.

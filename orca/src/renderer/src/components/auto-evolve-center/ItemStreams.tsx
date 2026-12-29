@@ -62,6 +62,11 @@ export function ItemChecks({ item }: { item: AutoEvolveItem }): React.JSX.Elemen
           {check.ok ? '✓' : '✕'} {check.label}
         </Badge>
       ))}
+      {item.decisionBlockers?.map((reason) => (
+        <span key={reason} className="w-full break-words text-xs text-destructive">
+          {reason}
+        </span>
+      ))}
     </span>
   )
 }

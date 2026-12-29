@@ -23,6 +23,7 @@ issue. ``swarm/`` stays standard-library only.
 """
 
 import json
+import sqlite3
 from pathlib import Path
 
 import auto_evolve_evidence as evidence
@@ -819,8 +820,70 @@ def _facts_recheck(authorization, document, at):
             'factsDigest': digest_value}
 
 
+def mentor_resume_blockers(store, row, attempt, detail, auth, stops, at, runtime_id):
+    """Shared by the decision preview and the final ledger write."""
+    from auto_evolve_tick_rpc import blocking_stops
+
+    blockers = []
+    request = row.get('request') or {}
+    known = row.get('worktree') or {}
+    pair = known.get('mentor') or {}
+    binding = attempt.get('worktree') or {}
+    context = detail['card'].get('context') or {}
+    captured = detail.get('conditions') or {}
+    original = attempt.get('runtimeId')
+    if not auth or auth.get('status') != 'active' or auth['deadlineAt'] <= at:
+        blockers.append('Authorization inactive or expired. Verify and renew the original grant.')
+    elif not (auth['authId'] == row.get('authId') == captured.get('authId')
+              and auth['repo'] == row.get('repo')
+              and auth.get('providerIdentity') == request.get('providerIdentity')
+              and auth.get('providerIdentity')
+              and all(request.get(k) == row.get(k) for k in
+                      ('authId', 'repo', 'taskKey', 'issue', 'attemptId'))
+              and row.get('attemptId') == attempt.get('attemptId')
+              and original and original == request.get('runtimeId')):
+        blockers.append('Attempt ownership mismatch. Verify the original grant, repo and provider.')
+    elif runtime_id is not None and auth['runtimeId'] != runtime_id:
+        blockers.append('Runtime changed. Verify the host and rebind the authorization.')
+    elif auth['runtimeId'] != original:
+        # NeedsDecision is outside active reconciliation, so a restart while
+        # paused can have an audited rebind but no per-attempt adoption yet.
+        recovery = known.get('runtimeRecovery') or {}
+        adopted = (isinstance(recovery, dict) and recovery.get('previousRuntimeId') == original
+                   and recovery.get('runtimeId') == auth['runtimeId'])
+        try:
+            verified = adopted or (store and store.runtime_rebound(row['attemptId'], original, auth))
+        except (ValueError, OSError, sqlite3.Error):
+            verified = False
+        if not verified:
+            blockers.append('Runtime rebind unverified. Check the rebind history or take over manually.')
+    if not (pair.get('status') == 'active' and request.get('launchMode') == 'mentored'
+            and known.get('id') and known['id'] == binding.get('worktreeId') == context.get('worktreeId')
+            and known.get('agentTerminalHandle') and known['agentTerminalHandle']
+            == binding.get('terminalHandle') == context.get('workerHandle')
+            == pair.get('workerHandle') == context.get('terminalHandle')
+            and pair.get('runId') and pair['runId'] == context.get('mentorRunId')
+            and pair.get('mentorHandle') and pair['mentorHandle'] == context.get('mentorHandle')):
+        blockers.append('Pair binding mismatch. Verify the worktree, Run and both terminals before takeover.')
+    worker = request.get('poolId')
+    candidate = request.get('mentor')
+    mentor = candidate.get('poolId') if isinstance(candidate, dict) else None
+    if not (isinstance(worker, str) and worker.strip()
+            and worker == row.get('poolId') == request.get('workerPool')
+            and isinstance(mentor, str) and mentor.strip()
+            and mentor == pair.get('mentorPoolId') == request.get('mentorPool')):
+        blockers.append('Pool identity missing or inconsistent. Verify both launch pools.')
+    else:
+        for stop in blocking_stops(stops, request):
+            scope = stop['scope']
+            if scope == 'pool':
+                scope += ' ' + stop['target']
+            blockers.append(f"Paused ({scope}, {stop['code']}). Resolve the stop and resume scheduling.")
+    return blockers
+
+
 def decide(state_dir, attempt_id, *, choice, decided_by, facts=None,
-           task_key=None, at=None):
+           task_key=None, at=None, runtime_id=None):
     """Resolve a pending decision: resume Running or fall back to Blocked.
 
     The decision only ever returns the attempt to ``Running`` (the stage it
@@ -846,6 +909,17 @@ def decide(state_dir, attempt_id, *, choice, decided_by, facts=None,
         request_detail = request.get('detail') or {}
         expired = _decision_expired(request_detail, at)
         changed = _conditions_changed(root, ctx, request_detail.get('conditions'), at)
+        if (request_detail.get('card') or {}).get('type') == 'mentor_escalate':
+            require(row and row['state'] == 'NeedsDecision' and choice == 'continue'
+                    and request_detail.get('options') == ['continue']
+                    and (lattempt.get('baseline') or {}).get('sha')
+                    and not decided_by.startswith('policy:') and not expired and not changed,
+                    'decision_not_ready')
+            auth = store.authorization()
+            blockers = mentor_resume_blockers(store, row, lattempt, request_detail, auth,
+                                              store.active_stops(), at, runtime_id)
+            require(not blockers and auth['budget'] is None and auth['startsUsed'] <= auth['maxStarts']
+                    and row['reservation'] == 'held' and row['counted'], 'decision_not_ready', blockers)
         if expired:
             target, reason = 'Blocked', 'decision_expired'
         elif changed:
