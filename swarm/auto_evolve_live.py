@@ -254,10 +254,17 @@ def load_config(path, host=None):
         _long_session_policy(long_session)
     # The judge command is always regenerated from metadata: a config file may
     # name any argv, but the runner only ever executes the trusted adapter.
+    # The efficiency policy period feeds the mining windowDays default, so it
+    # is forwarded (period only) into the same normalization pass.
+    efficiency_policy = efficiency_cfg.get('policy')
+    efficiency_period = efficiency_policy.get('period') \
+        if isinstance(efficiency_policy, dict) else None
+    mining_normalize = {'efficiencyMining': value.get('efficiencyMining')}
+    if isinstance(efficiency_period, str):
+        mining_normalize['efficiency'] = {'policy': {'period': efficiency_period}}
     try:
         efficiency_mining = live_config.normalize_live(
-            {'efficiencyMining': value.get('efficiencyMining')},
-            strict=True)['efficiencyMining']
+            mining_normalize, strict=True)['efficiencyMining']
     except live_config.LiveConfigError as error:
         raise LiveError(error.code) from error
     return {
@@ -1334,17 +1341,28 @@ _QUOTA_PATHS = (
 _SESSION_PATHS = (
     'swarm/skills/',
     'swarm/session_retrospective.py',
-    'swarm/session_taxonomy.py',
     'swarm/auto_evolve_efficiency_collect.py',
     'swarm/auto_evolve_trace_collect.py',
 )
-# Repeated test execution is changed by the runner scripts and the taxonomy that
-# decides which call was a test; a mechanism without a mapping stays fail-closed.
+# Repeated test execution is changed by the runner scripts themselves. The
+# detector/analysis code that *notices* the waste — session_taxonomy.py,
+# auto_evolve_efficiency_mining.py, the efficiency detectors — is deliberately
+# absent: upgrading the observer must never mark every historical task fixed
+# (issue #682). A mechanism without a mapping stays fail-closed.
 _TEST_COST_PATHS = (
     'swarm/tests/run_offline.sh',
     'swarm/tests/run_blast.sh',
-    'swarm/session_taxonomy.py',
-    'swarm/auto_evolve_efficiency_mining.py',
+)
+# Poll/sleep waiting is agent behaviour shaped by the skills that instruct it;
+# blocking low-output commands and repeated command failures are additionally
+# owned by the test runners agents keep re-invoking.
+_OBSERVATION_PATHS = (
+    'swarm/skills/',
+)
+_COMMAND_WASTE_PATHS = (
+    'swarm/skills/',
+    'swarm/tests/run_offline.sh',
+    'swarm/tests/run_blast.sh',
 )
 MECHANISM_PATHS = {
     'launch_command_ineffective': _DELIVERY_PATHS,
@@ -1357,6 +1375,10 @@ MECHANISM_PATHS = {
     'repeated_identical_read': _SESSION_PATHS,
     'no_progress_polling': _SESSION_PATHS,
     eff_mining.MECHANISM: _TEST_COST_PATHS,
+    eff_mining.EXCESSIVE_POLLING: _OBSERVATION_PATHS,
+    eff_mining.EXPLICIT_SLEEP_WAIT: _OBSERVATION_PATHS,
+    eff_mining.BLOCKING_LOW_OUTPUT: _COMMAND_WASTE_PATHS,
+    eff_mining.REPEATED_COMMAND_FAILURE: _COMMAND_WASTE_PATHS,
 }
 
 
@@ -2153,10 +2175,45 @@ def _execute_blockers(config, auth_status):
 
 def _brief_trace_ids(briefs):
     return {brief['taskKey']: {item['traceId']
-                               for group in brief['groups']
-                               for item in group.get('evidence') or []
+                               for entry in list(brief.get('groups') or [])
+                               + list(brief.get('signals') or [])
+                               for item in entry.get('evidence') or []
                                if item.get('traceId')}
             for brief in briefs}
+
+
+def _mining_cache_key(task_key, payload, judge):
+    """(taskKey, brief payload, judge config, schema) -> cache file stem."""
+    return lifecycle.digest(lifecycle.canonical([
+        'mining-judge', eff_mining.MINING_SCHEMA_VERSION, task_key, payload,
+        {key: judge.get(key) for key in
+         ('agent', 'model', 'reasoningEffort', 'timeoutSeconds',
+          'totalBudgetSeconds')}]))
+
+
+def _mining_cache_read(cache_dir, key):
+    try:
+        data = json.loads(
+            (Path(cache_dir) / (key + '.json')).read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+    reply = data.get('reply') if isinstance(data, dict) else None
+    if isinstance(reply, dict) and isinstance(reply.get('findings'), list):
+        return reply
+    return None
+
+
+def _mining_cache_write(cache_dir, key, reply):
+    directory = Path(cache_dir)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / (key + '.json')
+        tmp = directory / (key + '.tmp')
+        tmp.write_text(json.dumps({'reply': reply}, ensure_ascii=False,
+                                  sort_keys=True))
+        os.replace(tmp, target)
+    except OSError:
+        pass
 
 
 def _mining_judge_reply(judge, payload):
@@ -2200,12 +2257,16 @@ def _mining_judge_reply(judge, payload):
     return reply, None, None
 
 
-def _mining_pass(config, sources, rows_by_trace, execute, *, clock=None):
+def _mining_pass(config, sources, rows_by_trace, execute, *, clock=None,
+                 at=None, state_dir=None):
     """Deterministic briefs plus per-brief bounded judge calls; findings re-enter the pipeline.
 
     Returns ``(section, candidates_by_trace)``. With no configured section the
     section only states ``enabled: false`` and nothing else runs. The judge is
-    only invoked on an effective execute run: dry-run never starts a model.
+    only invoked on an effective execute run: dry-run never starts a model and
+    never touches the judge cache. ``at`` (epoch ms) bounds the rolling
+    ``windowDays`` competition; ``state_dir`` enables the per-brief judge
+    cache so an unchanged brief is not re-judged.
     """
     section = {'enabled': False, 'scannedTasks': 0, 'briefs': 0, 'findings': 0}
     mining = config.get('efficiencyMining')
@@ -2214,14 +2275,19 @@ def _mining_pass(config, sources, rows_by_trace, execute, *, clock=None):
     docs = [source.get('trace') for source in sources
             if isinstance(source.get('trace'), dict)
             and not (source.get('meta') or {}).get('observationOnly')]
-    briefs = eff_mining.build_briefs(docs, threshold_ms=mining['thresholdMs'],
-                                     top_n=mining['topN'])
+    detections = {trace_id: (row.get('efficiencyDetections') or {})
+                  for trace_id, row in rows_by_trace.items()}
+    briefs = eff_mining.build_briefs(
+        docs, threshold_ms=mining['thresholdMs'], top_n=mining['topN'],
+        detections=detections, window_days=mining.get('windowDays'), at=at)
     judge = mining.get('judge')
     section = {
         'enabled': True,
         'scannedTasks': len({(doc.get('task') or {}).get('taskKey') for doc in docs
                              if (doc.get('task') or {}).get('taskKey')}),
         'briefs': len(briefs), 'findings': 0, 'items': [], 'rejected': [],
+        'windowDays': mining.get('windowDays'),
+        'cacheHits': 0, 'cacheMisses': 0,
         'judge': {'configured': judge is not None, 'state': 'not_run', 'reason': None},
     }
     if not briefs:
@@ -2251,6 +2317,8 @@ def _mining_pass(config, sources, rows_by_trace, execute, *, clock=None):
     trace_ids = {task_key: {trace_id for trace_id in ids if trace_id in rows_by_trace}
                  for task_key, ids in known.items()}
     brief_by_task = {brief['taskKey']: brief for brief in briefs}
+    cache_dir = (Path(state_dir) / LIVE_DIR / 'mining-judge'
+                 if state_dir else None)
     candidates = {}
     calls = 0
     succeeded = 0
@@ -2276,19 +2344,31 @@ def _mining_pass(config, sources, rows_by_trace, execute, *, clock=None):
                 'reason': 'payload_leak',
             })
             continue
-        call_judge = dict(judge)
-        call_judge['callTimeoutSeconds'] = min(float(per_brief_timeout),
-                                               float(total_budget) - elapsed)
-        calls += 1
-        reply, error, detail = _mining_judge_reply(call_judge, payload)
-        if error is not None:
-            failed += 1
-            failures.append({
-                'taskKey': task_key,
-                'error': error,
-                'reason': str(detail or error),
-            })
-            continue
+        cache_key = _mining_cache_key(task_key, payload, judge) \
+            if cache_dir is not None else None
+        reply = _mining_cache_read(cache_dir, cache_key) \
+            if cache_key is not None else None
+        if reply is not None:
+            section['cacheHits'] += 1
+        else:
+            if cache_key is not None:
+                section['cacheMisses'] += 1
+            call_judge = dict(judge)
+            call_judge['callTimeoutSeconds'] = min(float(per_brief_timeout),
+                                                   float(total_budget) - elapsed)
+            calls += 1
+            reply, error, detail = _mining_judge_reply(call_judge, payload)
+            if error is not None:
+                failed += 1
+                failures.append({
+                    'taskKey': task_key,
+                    'error': error,
+                    'reason': str(detail or error),
+                })
+                continue
+            if (cache_key is not None and isinstance(reply, dict)
+                    and isinstance(reply.get('findings'), list)):
+                _mining_cache_write(cache_dir, cache_key, reply)
         if not isinstance(reply, dict) or not isinstance(reply.get('findings'), list):
             failed += 1
             failures.append({
@@ -2316,6 +2396,7 @@ def _mining_pass(config, sources, rows_by_trace, execute, *, clock=None):
             candidates.setdefault(trace_id, []).append(candidate)
             section['items'].append({
                 'taskKey': finding['taskKey'], 'issue': finding['issue'],
+                'mechanism': finding['mechanism'],
                 'site': finding['site'], 'phaseSpan': finding['phaseSpan'],
                 'wasteMsLow': finding['wasteMsLow'], 'wasteMsHigh': finding['wasteMsHigh'],
                 'confidence': finding['confidence'],
@@ -2426,7 +2507,8 @@ def _run_once(args, stack):
                                                 type(error).__name__)})
     rows_by_trace = {row['traceId']: row for row in rows}
     mining_section, mining_candidates = _mining_pass(
-        config, sources, rows_by_trace, effective_execute)
+        config, sources, rows_by_trace, effective_execute,
+        at=at, state_dir=state_dir)
     candidates = []
     skipped_repos = 0
     mining_filtered = {}

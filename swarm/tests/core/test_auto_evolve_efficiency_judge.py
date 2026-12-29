@@ -41,12 +41,29 @@ class JudgePayloadTests(unittest.TestCase):
         bad['briefs'][0]['groups'][0]['family'] = '/Users/private/run.sh --modules a.b'
         self.assertEqual(judge.validate_payload(bad), 'payload_leak')
 
-    def test_empty_or_wrong_mechanism_is_refused(self):
-        self.assertEqual(judge.validate_payload({'mechanism': mining.MECHANISM,
-                                                 'briefs': []}), 'input_invalid')
-        self.assertEqual(judge.validate_payload({'mechanism': 'other',
-                                                 'briefs': [brief()]}),
+    def test_mechanism_whitelist_and_empty_briefs_are_refused(self):
+        self.assertEqual(judge.validate_payload({'briefs': []}),
                          'mechanism_invalid')
+        self.assertEqual(judge.validate_payload({'mechanisms': [],
+                                                 'briefs': []}),
+                         'mechanism_invalid')
+        self.assertEqual(judge.validate_payload(
+            {'mechanisms': ['bogus'], 'briefs': [brief()]}),
+            'mechanism_invalid')
+        bad = payload()
+        bad['briefs'][0]['groups'] = []
+        bad['briefs'][0]['signals'] = [{
+            'mechanism': 'not_in_whitelist', 'family': 'sleep 30',
+            'count': 1, 'wasteMsLow': 1, 'wasteMsHigh': 1, 'detail': {}}]
+        self.assertEqual(judge.validate_payload(bad), 'input_invalid')
+        bad['briefs'][0]['signals'][0]['mechanism'] = mining.EXPLICIT_SLEEP_WAIT
+        self.assertIsNone(judge.validate_payload(bad))
+        empty = payload()
+        empty['briefs'][0]['groups'] = []
+        self.assertEqual(judge.validate_payload(empty), 'input_invalid')
+        mistyped = payload()
+        mistyped['briefs'][0]['signals'] = {'mechanism': 'x'}
+        self.assertEqual(judge.validate_payload(mistyped), 'input_invalid')
 
     def test_prompt_carries_no_absolute_path(self):
         text = judge.prompt_for(payload())
