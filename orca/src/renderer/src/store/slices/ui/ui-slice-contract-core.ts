@@ -61,7 +61,7 @@ export type AutoEvolveReturnLocation = {
 }
 
 export type AutoEvolveTaskPageNavigation = {
-  view: 'overview' | 'decisions' | 'reviews' | 'goals'
+  view: 'overview' | 'decisions' | 'reviews' | 'goals' | 'activity'
   decisionKey?: string
   decisionSignature?: string
   decisionQuestion?: string

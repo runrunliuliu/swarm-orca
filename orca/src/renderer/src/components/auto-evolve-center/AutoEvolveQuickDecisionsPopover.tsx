@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react'
-import { ArrowRight, ChevronRight, Clock, FileText, X } from 'lucide-react'
+import { ArrowRight, Clock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useModalReturnFocus } from '@/hooks/useModalReturnFocus'
@@ -10,6 +10,7 @@ import type { AutoEvolveAttentionSummary } from './auto-evolve-sidebar-attention
 import { formatCenterRemaining, itemProject, type DecisionGroup } from './auto-evolve-center-model'
 import { decisionOptionLabel } from './auto-evolve-center-labels'
 import { decisionTypeLabel } from './DecisionGroupCard'
+import { AutoEvolvePopoverQueueRows } from './AutoEvolvePopoverQueueRows'
 import {
   captureAutoEvolveReturnLocation,
   navigateToAutoEvolveCenter
@@ -102,7 +103,7 @@ export function AutoEvolveQuickDecisionsPopover({
   )
 
   const jumpToView = useCallback(
-    (view: 'decisions' | 'reviews') => {
+    (view: 'overview' | 'decisions' | 'reviews' | 'activity') => {
       const returnLocation = captureAutoEvolveReturnLocation()
       skipReturnFocus()
       setOpen(false)
@@ -134,17 +135,49 @@ export function AutoEvolveQuickDecisionsPopover({
       >
         <div className="ae-hairline-b flex shrink-0 items-center gap-2 px-4 py-3">
           <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">
-            {translate('auto.components.auto-evolve-center.popover.title', 'Needs your decision')}
+            {summary.decisionCount > 0
+              ? translate('auto.components.auto-evolve-center.popover.title', 'Needs your decision')
+              : translate(
+                  'auto.components.auto-evolve-center.popover.titleAttention',
+                  'Auto Evolve needs attention'
+                )}
           </h2>
           <span className="min-w-0 truncate text-xs tabular-nums text-muted-foreground">
-            {translate(
-              'auto.components.auto-evolve-center.popover.summary',
-              '{{decisions}} decisions · blocking {{blocked}}',
-              {
-                decisions: summary.decisionCount,
-                blocked: summary.blockedTaskCount
-              }
-            )}
+            {[
+              summary.decisionCount > 0
+                ? translate(
+                    'auto.components.auto-evolve-center.popover.summary',
+                    '{{decisions}} decisions · blocking {{blocked}}',
+                    {
+                      decisions: summary.decisionCount,
+                      blocked: summary.blockedTaskCount
+                    }
+                  )
+                : null,
+              summary.circuitBreakStops.length > 0
+                ? translate(
+                    'auto.components.auto-evolve-center.popover.guardrailStops',
+                    '{{count}} guardrail stops',
+                    { count: summary.circuitBreakStops.length }
+                  )
+                : null,
+              summary.reviewCount > 0
+                ? translate(
+                    'auto.components.auto-evolve-center.popover.pendingReviews',
+                    '{{count}} pending reviews',
+                    { count: summary.reviewCount }
+                  )
+                : null,
+              summary.pendingDeliveryCount > 0
+                ? translate(
+                    'auto.components.auto-evolve-center.popover.pendingDeliveries',
+                    '{{count}} awaiting delivery',
+                    { count: summary.pendingDeliveryCount }
+                  )
+                : null
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </span>
           <Button
             type="button"
@@ -301,40 +334,23 @@ export function AutoEvolveQuickDecisionsPopover({
               </div>
             )
           })}
-          {summary.reviewCount > 0 ? (
-            <button
-              type="button"
-              onClick={() => jumpToView('reviews')}
-              className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-xs transition-colors hover:bg-accent"
-            >
-              <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-              <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                {translate(
-                  'auto.components.auto-evolve-center.popover.pendingReviews',
-                  '{{count}} pending reviews',
-                  { count: summary.reviewCount }
-                )}
-              </span>
-              <span className="shrink-0 text-muted-foreground">
-                {translate(
-                  'auto.components.auto-evolve-center.popover.handleLater',
-                  'Review queue'
-                )}
-              </span>
-              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-            </button>
-          ) : null}
+          <AutoEvolvePopoverQueueRows summary={summary} onJump={jumpToView} />
         </div>
         <button
           type="button"
-          onClick={() => jumpToView('decisions')}
+          onClick={() => jumpToView(summary.decisionCount > 0 ? 'decisions' : 'overview')}
           className="flex w-full shrink-0 items-center gap-2 border-t border-border px-4 py-2.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent"
         >
           <span className="min-w-0 flex-1 truncate">
-            {translate(
-              'auto.components.auto-evolve-center.popover.openCenter',
-              'Open Decision Center'
-            )}
+            {summary.decisionCount > 0
+              ? translate(
+                  'auto.components.auto-evolve-center.popover.openCenter',
+                  'Open Decision Center'
+                )
+              : translate(
+                  'auto.components.auto-evolve-center.popover.openCenterAll',
+                  'Open Auto Evolve'
+                )}
           </span>
           <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         </button>

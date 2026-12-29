@@ -83,11 +83,65 @@ export const SidebarAutoEvolveAttention = React.memo(function SidebarAutoEvolveA
             { time: formatCenterRemaining(summary.nearestRemainingMs) }
           )
 
+  const attentionParts = (
+    [
+      summary.circuitBreakStops.length > 0
+        ? {
+            kind: 'stops',
+            text: translate(
+              'auto.components.auto-evolve-center.popover.guardrailStops',
+              '{{count}} guardrail stops',
+              { count: summary.circuitBreakStops.length }
+            )
+          }
+        : null,
+      summary.pendingDeliveryCount > 0
+        ? {
+            kind: 'deliveries',
+            text: translate(
+              'auto.components.auto-evolve-center.popover.pendingDeliveries',
+              '{{count}} awaiting delivery',
+              { count: summary.pendingDeliveryCount }
+            )
+          }
+        : null,
+      summary.reviewCount > 0
+        ? {
+            kind: 'reviews',
+            text: translate(
+              'auto.components.auto-evolve-center.popover.pendingReviews',
+              '{{count}} pending reviews',
+              { count: summary.reviewCount }
+            )
+          }
+        : null
+    ] as const
+  ).filter((part): part is { kind: string; text: string } => part !== null)
+
+  const primaryKind =
+    summary.decisionCount > 0
+      ? 'decisions'
+      : summary.circuitBreakStops.length > 0
+        ? 'stops'
+        : summary.pendingDeliveryCount > 0
+          ? 'deliveries'
+          : 'reviews'
+  const primaryLabel =
+    primaryKind === 'decisions'
+      ? translate(
+          'auto.components.auto-evolve-center.sidebar.pendingDecisions',
+          '{{count}} decisions pending',
+          { count: summary.decisionCount }
+        )
+      : (attentionParts.find((part) => part.kind === primaryKind)?.text ??
+        attentionParts.map((part) => part.text).join(' · '))
+  const secondaryParts =
+    primaryKind === 'decisions'
+      ? attentionParts.map((part) => part.text)
+      : attentionParts.filter((part) => part.kind !== primaryKind).map((part) => part.text)
+
   return (
-    <div
-      className="ae-scope flex flex-col gap-1 pt-1"
-      data-testid="sidebar-auto-evolve-attention"
-    >
+    <div className="ae-scope flex flex-col gap-1 pt-1" data-testid="sidebar-auto-evolve-attention">
       <button
         type="button"
         onClick={() => navigateToAutoEvolveCenter({ view: 'overview' })}
@@ -106,50 +160,51 @@ export const SidebarAutoEvolveAttention = React.memo(function SidebarAutoEvolveA
         </span>
       </button>
 
-      {summary.decisionCount > 0 ? (
-        <AutoEvolveQuickDecisionsPopover
-          summary={summary}
-          now={now}
-          side="right"
-          align="start"
-          trigger={
-            <button
-              type="button"
-              data-testid="sidebar-auto-evolve-decisions-trigger"
-              className="ae-pending ae-pending--decision flex w-full flex-col gap-1 px-2.5 py-2 text-left transition-colors hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span className="flex w-full items-center gap-1.5 text-xs font-semibold text-status-warning">
-                <Bell className="size-3.5 shrink-0" aria-hidden />
-                <span className="min-w-0 flex-1 truncate tabular-nums">
+      <AutoEvolveQuickDecisionsPopover
+        summary={summary}
+        now={now}
+        side="right"
+        align="start"
+        trigger={
+          <button
+            type="button"
+            data-testid="sidebar-auto-evolve-decisions-trigger"
+            className="ae-pending ae-pending--decision flex w-full flex-col gap-1 px-2.5 py-2 text-left transition-colors hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span className="flex w-full items-center gap-1.5 text-xs font-semibold text-status-warning">
+              <Bell className="size-3.5 shrink-0" aria-hidden />
+              <span className="min-w-0 flex-1 truncate tabular-nums">{primaryLabel}</span>
+              <ChevronRight className="size-3.5 shrink-0 opacity-80" aria-hidden />
+            </span>
+            {summary.decisionCount > 0 ? (
+              <>
+                <span className="text-[11px] leading-snug tabular-nums text-worktree-sidebar-foreground/75">
                   {translate(
-                    'auto.components.auto-evolve-center.sidebar.pendingDecisions',
-                    '{{count}} decisions pending',
-                    { count: summary.decisionCount }
+                    'auto.components.auto-evolve-center.sidebar.blockingCount',
+                    'Blocking {{count}} tasks',
+                    { count: summary.blockedTaskCount }
                   )}
                 </span>
-                <ChevronRight className="size-3.5 shrink-0 opacity-80" aria-hidden />
-              </span>
+                {deadlineLabel ? (
+                  <span
+                    className={cn(
+                      'text-[11px] leading-snug tabular-nums',
+                      summary.nearestRemainingMs === 0 ? 'text-destructive' : 'text-status-warning'
+                    )}
+                  >
+                    {deadlineLabel}
+                  </span>
+                ) : null}
+              </>
+            ) : null}
+            {secondaryParts.length > 0 ? (
               <span className="text-[11px] leading-snug tabular-nums text-worktree-sidebar-foreground/75">
-                {translate(
-                  'auto.components.auto-evolve-center.sidebar.blockingCount',
-                  'Blocking {{count}} tasks',
-                  { count: summary.blockedTaskCount }
-                )}
+                {secondaryParts.join(' · ')}
               </span>
-              {deadlineLabel ? (
-                <span
-                  className={cn(
-                    'text-[11px] leading-snug tabular-nums',
-                    summary.nearestRemainingMs === 0 ? 'text-destructive' : 'text-status-warning'
-                  )}
-                >
-                  {deadlineLabel}
-                </span>
-              ) : null}
-            </button>
-          }
-        />
-      ) : null}
+            ) : null}
+          </button>
+        }
+      />
 
       {summary.reviewCount > 0 ? (
         <button

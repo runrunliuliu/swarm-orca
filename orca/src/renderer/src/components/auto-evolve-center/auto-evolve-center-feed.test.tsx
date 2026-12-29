@@ -13,7 +13,27 @@ import { useAutoEvolveCenter } from './use-auto-evolve-center'
 const mocks = vi.hoisted(() => ({
   subscribeFeed: vi.fn(),
   refreshFeed: vi.fn<() => Promise<void>>(),
-  request: vi.fn()
+  request: vi.fn(),
+  onNavigate: vi.fn(),
+  openTaskPage: vi.fn(),
+  storeState: {
+    activeView: 'terminal' as const,
+    previousViewBeforeTasks: 'terminal' as const,
+    activeWorktreeId: 'wt-1',
+    activeTabType: 'terminal' as const,
+    activeTabId: 'tab-1',
+    activeTabIdByWorktree: {},
+    terminalLayoutsByTabId: {},
+    worktreesByRepo: {},
+    openTaskPage: (...args: unknown[]) => mocks.openTaskPage(...args)
+  }
+}))
+
+vi.mock('@/store', () => ({
+  useAppStore: Object.assign(
+    (selector: (state: typeof mocks.storeState) => unknown) => selector(mocks.storeState),
+    { getState: () => mocks.storeState }
+  )
 }))
 
 vi.mock('sonner', () => ({
@@ -21,6 +41,7 @@ vi.mock('sonner', () => ({
 }))
 
 let feedListener: ((message: AutoEvolveCenterFeedMessage) => void) | null = null
+let navigateListener: ((target: { view: string; decisionKey?: string }) => void) | null = null
 let preloadUnsubscribe: ReturnType<typeof vi.fn>
 let version = 0
 
@@ -45,7 +66,8 @@ function setCenterApi(available: boolean): void {
         ? {
             request: mocks.request,
             subscribeFeed: mocks.subscribeFeed,
-            refreshFeed: mocks.refreshFeed
+            refreshFeed: mocks.refreshFeed,
+            onNavigate: mocks.onNavigate
           }
         : undefined
     },
@@ -58,6 +80,13 @@ beforeEach(() => {
   mocks.subscribeFeed.mockReset()
   mocks.refreshFeed.mockReset().mockResolvedValue(undefined)
   mocks.request.mockReset()
+  mocks.onNavigate.mockReset()
+  mocks.openTaskPage.mockReset()
+  navigateListener = null
+  mocks.onNavigate.mockImplementation((listener) => {
+    navigateListener = listener
+    return vi.fn()
+  })
   feedListener = null
   version = 0
   preloadUnsubscribe = vi.fn()
@@ -125,6 +154,31 @@ describe('auto-evolve-center feed store (#392)', () => {
     const message = getAutoEvolveCenterFeedMessage()
     expect(message?.version).toBe(5)
     expect(message?.status).toBe('ok')
+  })
+
+  it('routes OS notification clicks to the Auto Evolve center from the resident hook (#692)', () => {
+    renderHook(() => useAutoEvolveCenterFeedResident())
+    expect(mocks.onNavigate).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      navigateListener?.({ view: 'activity', decisionKey: undefined })
+    })
+    expect(mocks.openTaskPage).toHaveBeenCalledWith({
+      autoEvolveNavigation: expect.objectContaining({
+        view: 'activity',
+        returnLocation: expect.objectContaining({ view: 'terminal' })
+      })
+    })
+
+    act(() => {
+      navigateListener?.({ view: 'decisions', decisionKey: 'dec-1' })
+    })
+    expect(mocks.openTaskPage).toHaveBeenLastCalledWith({
+      autoEvolveNavigation: expect.objectContaining({
+        view: 'decisions',
+        decisionKey: 'dec-1'
+      })
+    })
   })
 
   it('refreshes through the coalesced channel when the window becomes visible', () => {
