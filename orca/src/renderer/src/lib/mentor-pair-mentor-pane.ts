@@ -60,8 +60,7 @@ export async function ensureMentorPaneAndWorkerPrompt(
         previousRunId: retry.previousRunId ?? null,
         issueUrl: retry.issueUrl,
         repoPath: retry.repoPath,
-        baseRef: retry.baseRef,
-        note: retry.note
+        baseRef: retry.baseRef
       })
     : buildMentoredLaunchPrompt({
         role: 'mentor',
