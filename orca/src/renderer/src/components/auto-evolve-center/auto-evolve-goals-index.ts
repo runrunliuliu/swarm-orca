@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { AutoEvolveGoalsIndexEntry } from '../../../../shared/auto-evolve-center-types'
+import { requestAutoEvolveCenterWithDiagnostics } from './auto-evolve-center-diagnostics'
 
 // Sidebar-visible goals index: one cheap `goals-index` request shared by every
 // repo row, refreshed lazily and after each goals save. The full center
@@ -26,8 +27,12 @@ async function fetchIndex(): Promise<void> {
     return
   }
   try {
-    const result = await api.request({ action: 'goals-index' })
-    entries = result.status === 'ok' && 'goalsIndex' in result ? result.goalsIndex : []
+    const result = await requestAutoEvolveCenterWithDiagnostics(
+      { action: 'goals-index' },
+      'page-action'
+    )
+    entries =
+      result !== null && result.status === 'ok' && 'goalsIndex' in result ? result.goalsIndex : []
   } catch {
     // A failed poll keeps the last known index; the icon is advisory only.
     entries = entries ?? []

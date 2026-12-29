@@ -3,8 +3,10 @@
 import argparse
 import hashlib
 import json
+import os
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -49,12 +51,16 @@ def _sanitize_detail(value):
     return value
 
 
-def _latest_snapshot(root):
+def _latest_snapshot(root, counts=None):
     try:
         path = goals_module.latest_snapshot_path(root)
+        if counts is not None:
+            counts['filesScanned'] += 1
         if path is not None:
             document = json.loads(path.read_text())
             if isinstance(document, dict):
+                if counts is not None:
+                    counts['filesRead'] += 1
                 return document, path.name
     except (OSError, ValueError):
         pass
@@ -454,7 +460,7 @@ def _recent_plan_snapshot_paths(root, limit=MAX_PLAN_SNAPSHOTS_PER_ROOT):
     return [item[2] for item in candidates[:limit]]
 
 
-def _plan_decision_records_for_file(root, repo, project, path):
+def _plan_decision_records_for_file(root, repo, project, path, counts=None):
     """Extract sanitized per-item facts from one frozen plan snapshot.
 
     Never infers per-issue skip reasons when only summary counts exist: legacy
@@ -464,6 +470,8 @@ def _plan_decision_records_for_file(root, repo, project, path):
         document = json.loads(path.read_text())
     except (OSError, ValueError):
         return []
+    if counts is not None:
+        counts['filesRead'] += 1
     if not isinstance(document, dict):
         return []
     plan = document.get('plan')
@@ -659,7 +667,8 @@ def _scheduler_decision_records(ticks):
     return records
 
 
-def _read_decision_records(roots, sources, ticks, limit=DEFAULT_DECISION_RECORDS_LIMIT):
+def _read_decision_records(roots, sources, ticks, limit=DEFAULT_DECISION_RECORDS_LIMIT,
+                           counts=None):
     """Combine sanitized per-item plan facts and scheduler tick facts, bounded."""
     cap = max(1, min(int(limit), MAX_DECISION_RECORDS_LIMIT))
     records = _scheduler_decision_records(ticks)
@@ -668,8 +677,12 @@ def _read_decision_records(roots, sources, ticks, limit=DEFAULT_DECISION_RECORDS
         auth = status.get('authorization') or {}
         repo = auth.get('repo') or ''
         project = _project_label(repo, auth.get('providerIdentity'))
-        for path in _recent_plan_snapshot_paths(root):
-            records.extend(_plan_decision_records_for_file(root, repo, project, path))
+        paths = _recent_plan_snapshot_paths(root)
+        if counts is not None:
+            counts['filesScanned'] += len(paths)
+        for path in paths:
+            records.extend(_plan_decision_records_for_file(
+                root, repo, project, path, counts=counts))
     records.sort(
         key=lambda item: (item['at'], 1 if item['source'] == 'scheduler' else 0, item['id']),
         reverse=True,
@@ -1055,8 +1068,9 @@ def _global_stop_resumable(code, reason, auth, at):
 
 
 def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
-              launch_file_path=None, host_config_path=None):
+              launch_file_path=None, host_config_path=None, _diag=None):
     single_root = len(roots) == 1
+    stage = time.perf_counter()
     policies_by_root = {
         root: _policy_for_root(
             root, launch_file_path=launch_file_path,
@@ -1065,20 +1079,26 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
     }
     sources = [(root, ops.collect_status(root, policy=policies_by_root[root]))
                for root in roots]
+    _diag_mark(_diag, 'snapshot.collect-status', stage, roots=len(roots))
     auth_by_root = {}
     for root, source in sources:
         status = source['scheduler']['status'] or {}
         auth_by_root[root] = (status.get('authorization')
                               or _expired_authorization(root, at))
+    stage = time.perf_counter()
     ticks = _read_tick_events(roots, sources, repo_by_root=auth_by_root)
+    _diag_mark(_diag, 'snapshot.tick-read', stage,
+               roots=len(roots), events=len(ticks))
     runs, items, targets, grants = [], [], {}, {}
     stops, health_projects = [], []
+    file_counts = {'filesScanned': 0, 'filesRead': 0}
+    stage = time.perf_counter()
     for root, source in sources:
         status = source['scheduler']['status'] or {}
         auth = auth_by_root[root]
         repo = (auth or {}).get('repo', '')
         project = _project_label(repo, (auth or {}).get('providerIdentity'))
-        document, snapshot_name = _latest_snapshot(root)
+        document, snapshot_name = _latest_snapshot(root, counts=file_counts)
         pool_admissions = _pool_admissions(document, snapshot_name)
         active_stops = status.get('stops', [])
         has_other_global_stop = any(
@@ -1118,6 +1138,9 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
         health_projects.append(_project_health(
             source, repo, project, ticks, pool_admissions, _snapshot_input(document),
             runtime_id, at))
+    _diag_mark(_diag, 'snapshot.projects', stage,
+               projects=len(health_projects), stops=len(stops), runs=len(runs),
+               **file_counts)
     # Pin the set shown in the scope preview, not just the clicked task.
     revision = _digest(sorted(grants), len(history))
     revoked = {event['revokes'] for event in history if 'revokes' in event}
@@ -1161,6 +1184,8 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
             targets[item['id']] = (root, row.get('attemptId') or attempt.get('attemptId'),
                                    row.get('authId'))
             items.append(item)
+    _diag_mark(_diag, 'snapshot.items', stage, items=len(items))
+    stage = time.perf_counter()
     reports = []
     for root, source in sources:
         # A report failure must not take down the whole snapshot; the overview
@@ -1175,6 +1200,8 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
         reports.append({'repo': repo,
                         'project': _project_label(repo, auth.get('providerIdentity')),
                         'markdown': markdown})
+    _diag_mark(_diag, 'snapshot.reports', stage, reports=len(reports))
+    stage = time.perf_counter()
     goals = []
     for root, source in sources:
         auth = ((source['scheduler']['status'] or {}).get('authorization')) or {}
@@ -1187,7 +1214,12 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
                       'project': _project_label(
                           repo or summary.get('repo') or '',
                           auth.get('providerIdentity'))})
-    decision_records = _read_decision_records(roots, sources, ticks)
+    _diag_mark(_diag, 'snapshot.goals', stage, goals=len(goals))
+    stage = time.perf_counter()
+    decision_records = _read_decision_records(
+        roots, sources, ticks, counts=file_counts)
+    _diag_mark(_diag, 'snapshot.decision-records', stage,
+               records=len(decision_records), **file_counts)
     return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops,
             'goals': goals, 'ticks': ticks, 'decisionRecords': decision_records,
             'health': {'generatedAt': at, 'projects': health_projects,
@@ -1319,12 +1351,13 @@ def _matching(policies, key, grant, at):
 
 def _apply(roots, request, history, now, *, runtime_id=None,
            expected_provider_identity=None, host_config_path=None, launch=None,
-           launch_file_path=None):
+           launch_file_path=None, _diag=None):
     at = now()
     single_root = len(roots) == 1
     view, targets, grants = _snapshot(
         roots, history, at, runtime_id=runtime_id, launch=launch,
-        launch_file_path=launch_file_path, host_config_path=host_config_path)
+        launch_file_path=launch_file_path, host_config_path=host_config_path,
+        _diag=_diag)
     action = request['action']
     policies = view['policies']
     if action == 'revoke':
@@ -1822,40 +1855,163 @@ def _goals_index(roots):
     return entries
 
 
+def _diagnostics_context():
+    """Per-request sidecar target injected by the desktop main process (#651).
+
+    Returns None unless both the correlation id and the file path are present;
+    diagnostics are strictly fail-open and never affect the stdout contract.
+    """
+    path = os.environ.get('AUTO_EVOLVE_CENTER_DIAGNOSTICS_FILE', '').strip()
+    request_id = os.environ.get('AUTO_EVOLVE_CENTER_REQUEST_ID', '').strip()
+    if not path or not request_id:
+        return None
+    return {
+        'path': path,
+        'requestId': request_id,
+        'trigger': os.environ.get('AUTO_EVOLVE_CENTER_TRIGGER', '').strip() or 'unknown',
+    }
+
+
+def _diag_mark(context, stage, started, **fields):
+    if context is None:
+        return
+    try:
+        record = {
+            'type': 'auto-evolve-center.python',
+            'requestId': context['requestId'],
+            'trigger': context['trigger'],
+            'stage': stage,
+            'durationMs': round((time.perf_counter() - started) * 1000, 2),
+        }
+        record.update(fields)
+        path = Path(context['path'])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a', encoding='utf-8') as handle:
+            handle.write(json.dumps(record, separators=(',', ':')) + '\n')
+    except Exception:
+        pass
+
+
 def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None,
             launch_file_path=None, runtime_id=None,
             expected_provider_identity=None, host_config_path=None):
+    return _execute_timed(
+        state_dirs, request, _diagnostics_context(), now=now,
+        tick_log_path=tick_log_path, launch_file_path=launch_file_path,
+        runtime_id=runtime_id,
+        expected_provider_identity=expected_provider_identity,
+        host_config_path=host_config_path)
+
+
+def _execute_timed(state_dirs, request, diag, *, now=ops.lifecycle.now_ms,
+                   tick_log_path=None, launch_file_path=None, runtime_id=None,
+                   expected_provider_identity=None, host_config_path=None):
+    started = time.perf_counter()
+    try:
+        result = _execute_impl(
+            state_dirs, request, now=now, tick_log_path=tick_log_path,
+            launch_file_path=launch_file_path, runtime_id=runtime_id,
+            expected_provider_identity=expected_provider_identity,
+            host_config_path=host_config_path, _diag=diag)
+    except Exception:
+        _diag_mark(diag, 'total', started, outcome='error')
+        raise
+    _diag_mark(diag, 'total', started, outcome='ok')
+    return result
+
+
+def _serve_request(envelope):
+    """One persistent-stdio request (#651): all per-request inputs travel in
+    the envelope so the worker never mutates ``os.environ``."""
+    diag = None
+    request_id = envelope.get('requestId')
+    diag_path = envelope.get('diagnosticsFile')
+    if (isinstance(request_id, str) and request_id
+            and isinstance(diag_path, str) and diag_path):
+        diag = {'path': diag_path, 'requestId': request_id,
+                'trigger': str(envelope.get('trigger') or 'unknown')}
+    state_dirs = envelope.get('stateDirs')
+    request = envelope.get('request')
+    require(isinstance(state_dirs, list) and state_dirs
+            and all(isinstance(item, str) for item in state_dirs),
+            'invalid_state_dirs')
+    require(isinstance(request, dict), 'invalid_request')
+    identity = envelope.get('expectedProviderIdentity')
+    return _execute_timed(
+        state_dirs, request, diag,
+        tick_log_path=envelope.get('tickLogPath'),
+        launch_file_path=envelope.get('launchFilePath'),
+        runtime_id=envelope.get('runtimeId'),
+        expected_provider_identity=identity if isinstance(identity, dict) else None,
+        host_config_path=envelope.get('hostConfigPath'))
+
+
+def _serve_stdio():
+    """NDJSON loop: exactly one response line per request line, always."""
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            response = {'ok': True, 'result': _serve_request(json.loads(line))}
+        except Exception as exc:
+            response = {'ok': False, 'error': str(exc)[:500]}
+        sys.stdout.write(json.dumps(response, separators=(',', ':')) + '\n')
+        sys.stdout.flush()
+
+
+def _execute_impl(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None,
+                  launch_file_path=None, runtime_id=None,
+                  expected_provider_identity=None, host_config_path=None, _diag=None):
     roots = list(dict.fromkeys(ops.state_root(path) for path in state_dirs))
     require(roots and all(root.is_dir() for root in roots), 'state_dir_missing')
     action = request['action']
     if action == 'goals-index':
-        return _goals_index(roots)
+        stage = time.perf_counter()
+        entries = _goals_index(roots)
+        _diag_mark(_diag, 'goals-index', stage, roots=len(roots), entries=len(entries))
+        return entries
     if action == 'tick-log':
         # Never accept a path from the renderer request; only the trusted
         # host-configured --tick-log argument is read.
         lines = request.get('lines', DEFAULT_TICK_LOG_LINES)
         require(isinstance(lines, int) and not isinstance(lines, bool)
                 and 1 <= lines <= MAX_TICK_LOG_LINES, 'invalid_tick_log_lines')
-        return _read_tick_log(tick_log_path, lines=lines)
+        stage = time.perf_counter()
+        result = _read_tick_log(tick_log_path, lines=lines)
+        _diag_mark(_diag, 'tick-log', stage, lines=lines)
+        return result
     if action == 'pause':
         for root in roots:
             if ops._store(root) is not None:
                 ops.pause(root, scope='global', reason='decision_center', at=now())
+    stage = time.perf_counter()
     launch = _launch_agents(launch_file_path)
+    _diag_mark(_diag, 'launch-agents', stage)
     # The first configured state directory owns the shared, append-only history.
     path = roots[0] / 'decision-center.sqlite3'
     writing = action not in ('snapshot', 'pause')
     if not writing and not path.exists():
-        return _snapshot(roots, [], now(), runtime_id=runtime_id,
-                         launch=launch, launch_file_path=launch_file_path,
-                         host_config_path=host_config_path)[0]
+        stage = time.perf_counter()
+        snapshot = _snapshot(roots, [], now(), runtime_id=runtime_id,
+                             launch=launch, launch_file_path=launch_file_path,
+                             host_config_path=host_config_path,
+                             _diag=_diag)[0]
+        _diag_mark(_diag, 'snapshot', stage, roots=len(roots), history=0)
+        return snapshot
     event = None
+    history = []
     with closing(sqlite3.connect(path)) as db, db:
         if writing:
             db.execute('CREATE TABLE IF NOT EXISTS history (event TEXT NOT NULL)')
+            stage = time.perf_counter()
             db.execute('BEGIN IMMEDIATE')
+            _diag_mark(_diag, 'db-lock', stage)
+        stage = time.perf_counter()
         history = [json.loads(row[0]) for row in db.execute('SELECT event FROM history ORDER BY rowid')]
+        _diag_mark(_diag, 'history-load', stage, history=len(history))
         if writing:
+            stage = time.perf_counter()
             event = _apply(
                 roots, request, history, now,
                 runtime_id=runtime_id,
@@ -1863,13 +2019,17 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
                 host_config_path=host_config_path,
                 launch=launch,
                 launch_file_path=launch_file_path,
+                _diag=_diag,
             )
+            _diag_mark(_diag, 'apply', stage, action=action)
             if event:
                 db.execute('INSERT INTO history VALUES (?)', (json.dumps(event),))
                 history.append(event)
+        stage = time.perf_counter()
         snapshot = _snapshot(roots, history, now(), runtime_id=runtime_id,
                            launch=launch, launch_file_path=launch_file_path,
-                           host_config_path=host_config_path)[0]
+                           host_config_path=host_config_path, _diag=_diag)[0]
+        _diag_mark(_diag, 'snapshot', stage, roots=len(roots), history=len(history))
     if isinstance(event, dict) and isinstance(event.get('outcomes'), dict):
         # Decide receipt (#394): the renderer shows the per-item verdict instead
         # of guessing from the post-submit snapshot. deny/policy events carry
@@ -1883,14 +2043,20 @@ def execute(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_path=None
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--state-dir', action='append', required=True)
-    parser.add_argument('--request', required=True)
+    parser.add_argument('--state-dir', action='append')
+    parser.add_argument('--request', default=None)
+    parser.add_argument('--serve-stdio', action='store_true')
     parser.add_argument('--tick-log', default=None)
     parser.add_argument('--launch-file', default=None)
     parser.add_argument('--runtime-id', default=None)
     parser.add_argument('--expected-provider-identity', default=None)
     parser.add_argument('--host-config', default=None)
     args = parser.parse_args()
+    if args.serve_stdio:
+        _serve_stdio()
+        sys.exit(0)
+    if not args.request or not args.state_dir:
+        parser.error('--state-dir and --request are required')
     try:
         expected_identity = (
             json.loads(args.expected_provider_identity)

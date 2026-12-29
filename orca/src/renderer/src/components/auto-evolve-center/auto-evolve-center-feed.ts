@@ -1,5 +1,13 @@
 import { useEffect, useSyncExternalStore } from 'react'
-import type { AutoEvolveCenterFeedMessage } from '../../../../shared/auto-evolve-center-types'
+import type {
+  AutoEvolveCenterDiagnosticsContext,
+  AutoEvolveCenterFeedMessage,
+  AutoEvolveCenterPerfReport
+} from '../../../../shared/auto-evolve-center-types'
+import {
+  createAutoEvolveCenterDiagnosticsContext,
+  reportAutoEvolveCenterDiagnostics
+} from './auto-evolve-center-diagnostics'
 
 /**
  * Renderer-side resident feed store (#392). The main-process feed is already
@@ -64,10 +72,7 @@ export function getAutoEvolveCenterFeedMessage(): AutoEvolveCenterFeedMessage | 
 
 /** Latest shared feed message for any consumer; null before the first push. */
 export function useAutoEvolveCenterFeedMessage(): AutoEvolveCenterFeedMessage | null {
-  return useSyncExternalStore(
-    subscribeAutoEvolveCenterFeed,
-    getAutoEvolveCenterFeedMessage
-  )
+  return useSyncExternalStore(subscribeAutoEvolveCenterFeed, getAutoEvolveCenterFeedMessage)
 }
 
 /**
@@ -80,13 +85,12 @@ export function useAutoEvolveCenterFeedMessage(): AutoEvolveCenterFeedMessage | 
 export function useAutoEvolveCenterFeedResident(): void {
   useAutoEvolveCenterFeedMessage()
   useEffect(() => {
-    const refreshFeed = centerApi()?.refreshFeed
-    if (!refreshFeed) {
+    if (centerApi()?.refreshFeed === undefined) {
       return
     }
     const onVisible = (): void => {
       if (document.visibilityState === 'visible') {
-        void refreshFeed()
+        void refreshAutoEvolveCenterFeed('visibility-refresh')
       }
     }
     document.addEventListener('visibilitychange', onVisible)
@@ -94,24 +98,78 @@ export function useAutoEvolveCenterFeedResident(): void {
   }, [])
 }
 
-export async function refreshAutoEvolveCenterFeed(): Promise<boolean> {
+const FEED_FEEDBACK_TIMEOUT_MS = 2_000
+const FEED_FEEDBACK_POLL_MS = 25
+
+function roundMs(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
+function trackFeedFeedback(
+  context: AutoEvolveCenterDiagnosticsContext,
+  started: number,
+  clickToIpcMs: number,
+  ipcMs: number,
+  beforeVersion: number,
+  outcome: AutoEvolveCenterPerfReport['outcome']
+): void {
+  const deadline = started + FEED_FEEDBACK_TIMEOUT_MS
+  const poll = (): void => {
+    const after = getAutoEvolveCenterFeedMessage()
+    const now = performance.now()
+    if ((after !== null && after.version > beforeVersion) || now >= deadline) {
+      reportAutoEvolveCenterDiagnostics({
+        ...context,
+        action: 'snapshot',
+        clickToIpcMs,
+        ipcMs,
+        clickToFeedbackMs: roundMs(now - started),
+        outcome
+      })
+      return
+    }
+    window.setTimeout(poll, FEED_FEEDBACK_POLL_MS)
+  }
+  poll()
+}
+
+export async function refreshAutoEvolveCenterFeed(
+  trigger: 'manual-refresh' | 'visibility-refresh' | 'feed-poll' = 'manual-refresh'
+): Promise<boolean> {
   const api = centerApi()
   if (!api?.refreshFeed) {
     return false
   }
+  const context = createAutoEvolveCenterDiagnosticsContext(trigger)
   const before = getAutoEvolveCenterFeedMessage()
+  const beforeVersion = before?.version ?? 0
+  const started = performance.now()
+  const ipcStarted = performance.now()
+  const clickToIpcMs = roundMs(ipcStarted - started)
   try {
-    await api.refreshFeed()
+    await api.refreshFeed(context)
   } catch {
+    reportAutoEvolveCenterDiagnostics({
+      ...context,
+      action: 'snapshot',
+      clickToIpcMs,
+      ipcMs: roundMs(performance.now() - ipcStarted),
+      clickToFeedbackMs: roundMs(performance.now() - started),
+      outcome: 'error'
+    })
     return false
   }
+  const ipcMs = roundMs(performance.now() - ipcStarted)
   // A completed IPC call can still leave a failed read or a different runtime.
   const after = getAutoEvolveCenterFeedMessage()
-  return (
+  const ok =
     after?.status === 'ok' &&
     !after.stale &&
     after.snapshot !== null &&
-    after.version > (before?.version ?? 0) &&
+    after.version > beforeVersion &&
     (!before || after.configVersion === before.configVersion)
-  )
+  const outcome: AutoEvolveCenterPerfReport['outcome'] =
+    after?.status === 'unconfigured' ? 'unconfigured' : ok ? 'ok' : 'error'
+  trackFeedFeedback(context, started, clickToIpcMs, ipcMs, beforeVersion, outcome)
+  return ok
 }

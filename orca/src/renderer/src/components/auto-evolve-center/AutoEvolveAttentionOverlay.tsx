@@ -9,6 +9,7 @@ import type {
   AutoEvolveAttentionTarget
 } from '../../../../shared/auto-evolve-center-types'
 import { formatCenterRemaining } from './auto-evolve-center-model'
+import { requestAutoEvolveCenterWithDiagnostics } from './auto-evolve-center-diagnostics'
 import './auto-evolve-center.css'
 
 const SNOOZE_15M_MS = 15 * 60_000
@@ -73,8 +74,11 @@ export function AutoEvolveAttentionOverlay(): React.JSX.Element | null {
         return
       }
       try {
-        const result = await api.request({ action: 'snapshot' })
-        if (result.status === 'unconfigured') {
+        const result = await requestAutoEvolveCenterWithDiagnostics(
+          { action: 'snapshot' },
+          'feed-poll'
+        )
+        if (result !== null && result.status === 'unconfigured') {
           configured = false
         }
       } catch {
@@ -131,11 +135,13 @@ export function AutoEvolveAttentionOverlay(): React.JSX.Element | null {
       className="ae-scope flex flex-col gap-2"
       data-testid="auto-evolve-attention-overlay"
       role="region"
-      aria-label={translate('auto.components.auto-evolve-center.attention.region', 'Auto Evolve alerts')}
+      aria-label={translate(
+        'auto.components.auto-evolve-center.attention.region',
+        'Auto Evolve alerts'
+      )}
     >
       {visible.map((alert) => {
-        const remainingMs =
-          alert.deadlineAt != null ? Math.max(0, alert.deadlineAt - now) : null
+        const remainingMs = alert.deadlineAt != null ? Math.max(0, alert.deadlineAt - now) : null
         return (
           <div
             key={alert.key}
@@ -203,11 +209,7 @@ export function AutoEvolveAttentionOverlay(): React.JSX.Element | null {
               >
                 {translate('auto.components.auto-evolve-center.attention.snooze15m', 'Snooze 15m')}
               </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() => handleSnooze(alert, SNOOZE_1H_MS)}
-              >
+              <Button size="xs" variant="ghost" onClick={() => handleSnooze(alert, SNOOZE_1H_MS)}>
                 {translate('auto.components.auto-evolve-center.attention.snooze1h', '1h')}
               </Button>
             </div>

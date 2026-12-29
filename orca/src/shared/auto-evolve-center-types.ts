@@ -4,6 +4,34 @@
 
 export type AutoEvolveDecisionScope = 'once' | 'project' | 'all' | 'deny'
 
+/** Correlation id + coarse trigger for Auto Evolve latency diagnostics (#651).
+ *  Diagnostics carry timings and counts only — never request payloads, state
+ *  paths, or credentials. */
+export type AutoEvolveCenterDiagnosticsTrigger =
+  | 'manual-refresh'
+  | 'visibility-refresh'
+  | 'feed-poll'
+  | 'page-action'
+  | 'tick-log'
+  | 'expand-filter'
+
+export type AutoEvolveCenterDiagnosticsContext = {
+  requestId: string
+  trigger: AutoEvolveCenterDiagnosticsTrigger
+}
+
+/** Renderer-measured timings reported back to the main-owned diagnostics sink. */
+export type AutoEvolveCenterPerfReport = AutoEvolveCenterDiagnosticsContext & {
+  action?: string
+  /** ms from the UI call to the IPC invoke. */
+  clickToIpcMs?: number
+  /** ms spent inside the preload/main IPC round trip. */
+  ipcMs?: number
+  /** ms from call start to first local feedback/state commit. */
+  clickToFeedbackMs?: number
+  outcome?: 'ok' | 'error' | 'unconfigured' | 'coalesced'
+}
+
 export type AutoEvolveDecisionOptionComparison = {
   benefit: string
   cost: string

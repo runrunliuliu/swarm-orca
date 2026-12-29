@@ -37,6 +37,7 @@ import {
 } from './RuntimeRebindConfirm'
 import { AutonomousDecisionRecordsSection } from './AutonomousDecisionRecordsSection'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+import { trackAutoEvolveCenterUiFeedback } from './auto-evolve-center-diagnostics'
 
 const LOG_POLL_INTERVAL_MS = 15_000
 const DEFAULT_RESUME_REASON = 'Pool quota recovered to admitted'
@@ -890,8 +891,7 @@ export function TickActivityView({
   snapshot: AutoEvolveCenterSnapshot
   onOpenPlan?: (repo: string) => void
 }): React.JSX.Element {
-  const { pending, refresh, resumePool, resumeGlobal, rebindRuntime, takeover, loadTickLog } =
-    model
+  const { pending, refresh, resumePool, resumeGlobal, rebindRuntime, takeover, loadTickLog } = model
   const [filter, setFilter] = useState<ActivityFilter>('all')
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(new Set())
@@ -902,6 +902,7 @@ export function TickActivityView({
   const [refreshing, setRefreshing] = useState(false)
 
   const handleJumpToTick = useCallback((tickEventId: string) => {
+    const finishFeedback = trackAutoEvolveCenterUiFeedback('expand-filter', 'jump-to-tick')
     setFilter('all')
     setFocusedTickId(tickEventId)
     setExpandedIds((prev) => {
@@ -909,6 +910,7 @@ export function TickActivityView({
       next.add(tickEventId)
       return next
     })
+    finishFeedback()
   }, [])
 
   const refreshLog = useCallback(async () => {
@@ -938,14 +940,13 @@ export function TickActivityView({
     if (!autoRefresh) {
       return
     }
-    // Auto-refresh covers both halves: the snapshot feed re-read and the
-    // tick log tail, so ticks/stops and log entries never drift apart.
+    // The snapshot feed already polls every 15s; this timer only tails the
+    // tick log so log entries never drift from the shared snapshot.
     const timer = window.setInterval(() => {
-      void refresh()
       void refreshLog()
     }, LOG_POLL_INTERVAL_MS)
     return () => window.clearInterval(timer)
-  }, [autoRefresh, refresh, refreshLog])
+  }, [autoRefresh, refreshLog])
 
   const stops = useMemo(() => uniqueStops(snapshot.stops), [snapshot.stops])
   const now = model.now
@@ -984,6 +985,11 @@ export function TickActivityView({
   }, [timeline])
 
   const toggleExpanded = (id: string): void => {
+    const collapsing = expandedIds.has(id)
+    const finishFeedback = trackAutoEvolveCenterUiFeedback(
+      'expand-filter',
+      collapsing ? 'collapse-item' : 'expand-item'
+    )
     setExpandedIds((prev) => {
       const next = new Set(prev)
       if (next.has(id)) {
@@ -993,9 +999,15 @@ export function TickActivityView({
       }
       return next
     })
+    finishFeedback()
   }
 
   const toggleLogLine = (lineNumber: number): void => {
+    const collapsing = expandedLogLines.has(lineNumber)
+    const finishFeedback = trackAutoEvolveCenterUiFeedback(
+      'expand-filter',
+      collapsing ? 'collapse-log-line' : 'expand-log-line'
+    )
     setExpandedLogLines((prev) => {
       const next = new Set(prev)
       if (next.has(lineNumber)) {
@@ -1005,6 +1017,7 @@ export function TickActivityView({
       }
       return next
     })
+    finishFeedback()
   }
 
   const filterLabels: Record<ActivityFilter, string> = {
@@ -1146,7 +1159,11 @@ export function TickActivityView({
                 key={item.id}
                 type="button"
                 aria-pressed={filter === item.id}
-                onClick={() => setFilter(item.id)}
+                onClick={() => {
+                  const finishFeedback = trackAutoEvolveCenterUiFeedback('expand-filter', 'filter')
+                  setFilter(item.id)
+                  finishFeedback()
+                }}
                 className={cn(
                   'rounded-full px-2 py-0.5 text-[11px] transition-colors',
                   filter === item.id

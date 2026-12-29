@@ -1,7 +1,9 @@
 import type {
   AutoEvolveAttentionState,
   AutoEvolveAttentionTarget,
+  AutoEvolveCenterDiagnosticsContext,
   AutoEvolveCenterFeedMessage,
+  AutoEvolveCenterPerfReport,
   AutoEvolveCenterRequest,
   AutoEvolveCenterResult,
   AutoEvolveLiveRequest,
@@ -10,16 +12,19 @@ import type {
 
 export type AutoEvolveCenterApi = {
   /** Single entry point; the main process whitelists the center actions. */
-  request: (request: AutoEvolveCenterRequest) => Promise<AutoEvolveCenterResult>
+  request: (
+    request: AutoEvolveCenterRequest,
+    diagnostics?: AutoEvolveCenterDiagnosticsContext
+  ) => Promise<AutoEvolveCenterResult>
   /** Host-private live discovery & issue-filing configuration (#341). */
   live: (request: AutoEvolveLiveRequest) => Promise<AutoEvolveLiveResult>
   /** App-resident snapshot feed (#392): pushes shared state to every window;
    *  returns the unsubscribe function. */
-  subscribeFeed: (
-    listener: (message: AutoEvolveCenterFeedMessage) => void
-  ) => () => void
+  subscribeFeed: (listener: (message: AutoEvolveCenterFeedMessage) => void) => () => void
   /** Ask the resident feed for a coalesced read; resolves when it settles. */
-  refreshFeed: () => Promise<void>
+  refreshFeed: (diagnostics?: AutoEvolveCenterDiagnosticsContext) => Promise<void>
+  /** Renderer-measured timings for the main-owned diagnostics sink (#651). */
+  reportDiagnostics?: (report: AutoEvolveCenterPerfReport) => Promise<void>
   /** Main-process deduplicated cross-window attention state (#395). */
   getAttentionState?: () => Promise<AutoEvolveAttentionState>
   /** Local reminder snooze only — never alters request deadline or authorization. */

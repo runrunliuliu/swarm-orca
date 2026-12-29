@@ -3,7 +3,9 @@ import {
   AUTO_EVOLVE_CENTER_FEED_CHANNEL,
   type AutoEvolveAttentionState,
   type AutoEvolveAttentionTarget,
+  type AutoEvolveCenterDiagnosticsContext,
   type AutoEvolveCenterFeedMessage,
+  type AutoEvolveCenterPerfReport,
   type AutoEvolveCenterRequest,
   type AutoEvolveCenterResult,
   type AutoEvolveLiveRequest,
@@ -25,8 +27,11 @@ function onFeedMessage(_event: unknown, message: AutoEvolveCenterFeedMessage): v
 }
 
 export const autoEvolveCenterApi = {
-  request: (request: AutoEvolveCenterRequest): Promise<AutoEvolveCenterResult> =>
-    ipcRenderer.invoke('autoEvolveCenter:request', request),
+  request: (
+    request: AutoEvolveCenterRequest,
+    diagnostics?: AutoEvolveCenterDiagnosticsContext
+  ): Promise<AutoEvolveCenterResult> =>
+    ipcRenderer.invoke('autoEvolveCenter:request', request, diagnostics),
   live: (request: AutoEvolveLiveRequest): Promise<AutoEvolveLiveResult> =>
     ipcRenderer.invoke('autoEvolveCenter:live', request),
   subscribeFeed: (listener: (message: AutoEvolveCenterFeedMessage) => void): (() => void) => {
@@ -46,7 +51,10 @@ export const autoEvolveCenterApi = {
       }
     }
   },
-  refreshFeed: (): Promise<void> => ipcRenderer.invoke('autoEvolveCenter:feed-refresh'),
+  refreshFeed: (diagnostics?: AutoEvolveCenterDiagnosticsContext): Promise<void> =>
+    ipcRenderer.invoke('autoEvolveCenter:feed-refresh', diagnostics),
+  reportDiagnostics: (report: AutoEvolveCenterPerfReport): Promise<void> =>
+    ipcRenderer.invoke('autoEvolveCenter:diagnostics', report),
   getAttentionState: (): Promise<AutoEvolveAttentionState> =>
     ipcRenderer.invoke('autoEvolveCenter:attentionState'),
   snoozeAttention: (key: string, delayMs: number): Promise<AutoEvolveAttentionState> =>

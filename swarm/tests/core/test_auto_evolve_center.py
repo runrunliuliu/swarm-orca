@@ -56,6 +56,86 @@ class CenterTests(OpsCase):
         with self.assertRaisesRegex(ops.OpsError, 'project_not_found'):
             self.call('goals-save', repo='id:unknown', goals=[])
 
+    def test_diagnostics_sidecar_is_correlated_and_fail_open(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = os.path.join(tmp, 'diag', 'req.ndjson')
+            env = {
+                'AUTO_EVOLVE_CENTER_REQUEST_ID': 'req-test-0001',
+                'AUTO_EVOLVE_CENTER_TRIGGER': 'page-action',
+                'AUTO_EVOLVE_CENTER_DIAGNOSTICS_FILE': sidecar,
+            }
+            with patch.dict(os.environ, env):
+                view = self.call('snapshot')
+            self.assertIn('items', view)
+            with open(sidecar, encoding='utf-8') as handle:
+                records = [json.loads(line) for line in handle if line.strip()]
+            stages = {record['stage'] for record in records}
+            self.assertIn('total', stages)
+            self.assertIn('snapshot', stages)
+            self.assertTrue(records)
+            self.assertTrue(all(
+                record['type'] == 'auto-evolve-center.python'
+                and record['requestId'] == 'req-test-0001'
+                and record['trigger'] == 'page-action'
+                for record in records
+            ))
+            # An unwritable sidecar target must never break the request path.
+            with patch.dict(os.environ, {**env, 'AUTO_EVOLVE_CENTER_DIAGNOSTICS_FILE': tmp}):
+                self.assertIn('items', self.call('snapshot'))
+
+    def test_serve_stdio_reuses_one_process_and_correlates_sidecars(self):
+        import subprocess
+        import sys
+        import tempfile
+        script = os.path.join(os.path.dirname(center.__file__), 'auto_evolve_center.py')
+        with tempfile.TemporaryDirectory() as tmp:
+            sidecar = os.path.join(tmp, 'req-serve.ndjson')
+            proc = subprocess.Popen(
+                [sys.executable, '-B', script, '--serve-stdio'],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True)
+            try:
+                envelope = {
+                    'stateDirs': [str(self.root)],
+                    'request': {'action': 'snapshot'},
+                    'requestId': 'req-serve-1',
+                    'trigger': 'feed-poll',
+                    'diagnosticsFile': sidecar,
+                }
+                proc.stdin.write(json.dumps(envelope) + '\n')
+                proc.stdin.flush()
+                first = json.loads(proc.stdout.readline())
+                self.assertTrue(first['ok'])
+                self.assertIn('items', first['result'])
+                # A second request on the same process proves the loop persists.
+                proc.stdin.write(json.dumps(dict(
+                    envelope, request={'action': 'goals-index'})) + '\n')
+                proc.stdin.flush()
+                second = json.loads(proc.stdout.readline())
+                self.assertTrue(second['ok'])
+                self.assertIsInstance(second['result'], list)
+                # A failing request still answers one line and the loop lives on.
+                proc.stdin.write(json.dumps(dict(
+                    envelope, request={'action': 'bogus'})) + '\n')
+                proc.stdin.flush()
+                third = json.loads(proc.stdout.readline())
+                self.assertFalse(third['ok'])
+                self.assertTrue(third['error'])
+            finally:
+                proc.stdin.close()
+                proc.wait(timeout=15)
+                proc.stderr.close()
+            self.assertEqual(proc.returncode, 0)
+            with open(sidecar, encoding='utf-8') as handle:
+                records = [json.loads(line) for line in handle if line.strip()]
+            self.assertTrue(records)
+            self.assertTrue(all(
+                record['requestId'] == 'req-serve-1'
+                and record['trigger'] == 'feed-poll'
+                for record in records
+            ))
+
     def test_group_rechecks_each_head_and_rejects_replayed_preview(self):
         other = OpsCase()
         other.setUp()

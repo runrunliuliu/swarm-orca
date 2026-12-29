@@ -1,9 +1,11 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   AUTO_EVOLVE_CENTER_CONFIG_FILENAME,
+  disposeAutoEvolveCenterWorker,
   executeAutoEvolveCenterRequest,
   parseAutoEvolveCenterRequest,
   resolveAutoEvolveCenterConfig
@@ -13,6 +15,7 @@ import type { AutoEvolveCenterRequest } from '../../shared/auto-evolve-center-ty
 const cleanup: string[] = []
 
 afterEach(async () => {
+  disposeAutoEvolveCenterWorker()
   await Promise.all(cleanup.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -331,34 +334,42 @@ describe('executeAutoEvolveCenterRequest', () => {
       reasons: [{ code: 'acceptance_missing', count: 1, issues: [] }]
     }
     const snapshot = {
-      runs: [{
-        repo: 'id:repo-1',
-        grantedAt: 500,
-        deadlineAt: 5000,
-        startsUsed: 0,
-        maxStarts: 1,
-        paused: false,
-        policyBlocked: true,
-        availablePoolCount: 1,
-        heldSlots: 0,
-        planExpiresAt: 3000,
-        candidateSupply: supply
-      }],
-      ticks: [{
-        id: 'tick-1',
-        repo: 'id:repo-1',
-        at: 1000,
-        mode: 'execute',
-        action: 'no_launch',
-        kind: 'tick',
-        reason: 'no_candidate',
-        candidateSupply: supply
-      }],
+      runs: [
+        {
+          repo: 'id:repo-1',
+          grantedAt: 500,
+          deadlineAt: 5000,
+          startsUsed: 0,
+          maxStarts: 1,
+          paused: false,
+          policyBlocked: true,
+          availablePoolCount: 1,
+          heldSlots: 0,
+          planExpiresAt: 3000,
+          candidateSupply: supply
+        }
+      ],
+      ticks: [
+        {
+          id: 'tick-1',
+          repo: 'id:repo-1',
+          at: 1000,
+          mode: 'execute',
+          action: 'no_launch',
+          kind: 'tick',
+          reason: 'no_candidate',
+          candidateSupply: supply
+        }
+      ],
       items: [],
       policies: []
     }
     await writeFile(script, `print(${JSON.stringify(JSON.stringify(snapshot))})\n`)
-    const env = { ORCA_AUTO_EVOLVE_CENTER: script, ORCA_AUTO_EVOLVE_STATE_DIRS: dir }
+    const env = {
+      ORCA_AUTO_EVOLVE_CENTER: script,
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+      ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
+    }
     await expect(executeAutoEvolveCenterRequest({ action: 'snapshot' }, env)).resolves.toEqual({
       status: 'ok',
       snapshot
@@ -373,7 +384,11 @@ describe('executeAutoEvolveCenterRequest', () => {
       script,
       'import json\nprint(json.dumps({"runs": [], "items": [{"id": "x"}], "policies": []}))\n'
     )
-    const env = { ORCA_AUTO_EVOLVE_CENTER: script, ORCA_AUTO_EVOLVE_STATE_DIRS: dir }
+    const env = {
+      ORCA_AUTO_EVOLVE_CENTER: script,
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+      ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
+    }
     await expect(executeAutoEvolveCenterRequest({ action: 'snapshot' }, env)).rejects.toThrow(
       'malformed snapshot output'
     )
@@ -387,7 +402,11 @@ describe('executeAutoEvolveCenterRequest', () => {
       script,
       'import json\nprint(json.dumps([{"repo": "id:repo-1", "goalsVersion": 3, "goalCount": 2, "deferredCount": 1}]))\n'
     )
-    const env = { ORCA_AUTO_EVOLVE_CENTER: script, ORCA_AUTO_EVOLVE_STATE_DIRS: dir }
+    const env = {
+      ORCA_AUTO_EVOLVE_CENTER: script,
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+      ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
+    }
     await expect(executeAutoEvolveCenterRequest({ action: 'goals-index' }, env)).resolves.toEqual({
       status: 'ok',
       goalsIndex: [{ repo: 'id:repo-1', goalsVersion: 3, goalCount: 2, deferredCount: 1 }]
@@ -415,7 +434,11 @@ describe('executeAutoEvolveCenterRequest', () => {
         stateDirs: [dir]
       })
     )
-    const result = await executeAutoEvolveCenterRequest({ action: 'snapshot' }, {}, dir)
+    const result = await executeAutoEvolveCenterRequest(
+      { action: 'snapshot' },
+      { ORCA_AUTO_EVOLVE_CENTER_WORKER: '0' },
+      dir
+    )
     expect(result).toEqual({ status: 'ok', snapshot: { runs: [], items: [], policies: [] } })
   })
 
@@ -437,7 +460,8 @@ describe('executeAutoEvolveCenterRequest', () => {
     const env = {
       ORCA_AUTO_EVOLVE_CENTER: script,
       ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
-      ORCA_AUTO_EVOLVE_TICK_LOG: logPath
+      ORCA_AUTO_EVOLVE_TICK_LOG: logPath,
+      ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
     }
     const result = await executeAutoEvolveCenterRequest({ action: 'tick-log', lines: 50 }, env)
     expect(result).toEqual({
@@ -509,7 +533,8 @@ describe('executeAutoEvolveCenterRequest', () => {
     )
     const env = {
       ORCA_AUTO_EVOLVE_CENTER: script,
-      ORCA_AUTO_EVOLVE_STATE_DIRS: dir
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+      ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
     }
 
     await expect(executeAutoEvolveCenterRequest(parsed, env)).rejects.toThrow(
@@ -591,7 +616,8 @@ describe('executeAutoEvolveCenterRequest', () => {
     )
     const env = {
       ORCA_AUTO_EVOLVE_CENTER: script,
-      ORCA_AUTO_EVOLVE_STATE_DIRS: dir
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+      ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
     }
 
     await expect(executeAutoEvolveCenterRequest(parsed, env)).rejects.toThrow(
@@ -661,7 +687,8 @@ describe('executeAutoEvolveCenterRequest', () => {
       { action: 'snapshot' },
       {
         ORCA_AUTO_EVOLVE_CENTER: script,
-        ORCA_AUTO_EVOLVE_STATE_DIRS: dir
+        ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+        ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
       }
     )
     expect(result).toEqual({ status: 'ok', snapshot })
@@ -722,9 +749,179 @@ describe('executeAutoEvolveCenterRequest', () => {
       )
       const result = await executeAutoEvolveCenterRequest(request, {
         ORCA_AUTO_EVOLVE_CENTER: script,
-        ORCA_AUTO_EVOLVE_STATE_DIRS: dir
+        ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+        ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
       })
       expect(result).toEqual({ status: 'ok', snapshot })
     }
   )
+
+  it('correlates renderer context to python sidecar records in the NDJSON sink', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-diag-'))
+    cleanup.push(dir)
+    const script = path.join(dir, 'center.py')
+    await writeFile(
+      script,
+      [
+        'import json, os',
+        'path = os.environ.get("AUTO_EVOLVE_CENTER_DIAGNOSTICS_FILE")',
+        'assert path, "missing diagnostics file"',
+        'os.makedirs(os.path.dirname(path), exist_ok=True)',
+        'record = {"type": "auto-evolve-center.python", "requestId": os.environ["AUTO_EVOLVE_CENTER_REQUEST_ID"], "trigger": os.environ["AUTO_EVOLVE_CENTER_TRIGGER"], "stage": "total", "durationMs": 1.5}',
+        'with open(path, "a", encoding="utf-8") as handle:',
+        '    handle.write(json.dumps(record) + "\\n")',
+        'print(json.dumps({"runs": [], "items": [], "policies": []}))'
+      ].join('\n')
+    )
+    const env = {
+      ORCA_AUTO_EVOLVE_CENTER: script,
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+      ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
+    }
+    const requestId = 'req-diag-0001'
+    const result = await executeAutoEvolveCenterRequest(
+      { action: 'snapshot' },
+      env,
+      dir,
+      undefined,
+      { requestId, trigger: 'page-action' }
+    )
+    expect(result).toEqual({ status: 'ok', snapshot: { runs: [], items: [], policies: [] } })
+
+    const sink = path.join(dir, 'logs', 'auto-evolve-center.ndjson')
+    const records = (await readFile(sink, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line): Record<string, unknown> => JSON.parse(line))
+    const pythonRecord = records.find((record) => record.source === 'python')
+    expect(pythonRecord).toMatchObject({
+      type: 'auto-evolve-center.python',
+      requestId,
+      trigger: 'page-action',
+      stage: 'total'
+    })
+    const requestRecord = records.find((record) => record.type === 'auto-evolve-center.request')
+    expect(requestRecord).toMatchObject({
+      requestId,
+      trigger: 'page-action',
+      action: 'snapshot',
+      outcome: 'ok'
+    })
+    expect(typeof requestRecord?.subprocessMs).toBe('number')
+    expect(existsSync(path.join(dir, 'logs', 'auto-evolve-center', `${requestId}.ndjson`))).toBe(
+      false
+    )
+  })
+
+  it('does not persist routine feed-poll snapshots unless sampled or slow', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-poll-'))
+    cleanup.push(dir)
+    const script = path.join(dir, 'center.py')
+    await writeFile(
+      script,
+      'import json\nprint(json.dumps({"runs": [], "items": [], "policies": []}))\n'
+    )
+    const env = {
+      ORCA_AUTO_EVOLVE_CENTER: script,
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+      ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
+    }
+    const sink = path.join(dir, 'logs', 'auto-evolve-center.ndjson')
+
+    await executeAutoEvolveCenterRequest({ action: 'snapshot' }, env, dir, undefined, {
+      requestId: 'req-poll-0001',
+      trigger: 'feed-poll'
+    })
+    expect(existsSync(sink)).toBe(false)
+
+    await executeAutoEvolveCenterRequest({ action: 'snapshot' }, env, dir, undefined, {
+      requestId: 'req-manual-01',
+      trigger: 'manual-refresh'
+    })
+    expect(existsSync(sink)).toBe(true)
+  })
+
+  it('serves requests through the persistent worker and records transport', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-worker-'))
+    cleanup.push(dir)
+    const script = path.join(__dirname, '__fixtures__', 'fake-center.py')
+    const env = { ORCA_AUTO_EVOLVE_CENTER: script, ORCA_AUTO_EVOLVE_STATE_DIRS: dir }
+
+    for (const requestId of ['req-worker-01', 'req-worker-02']) {
+      const result = await executeAutoEvolveCenterRequest(
+        { action: 'snapshot' },
+        env,
+        dir,
+        undefined,
+        { requestId, trigger: 'manual-refresh' }
+      )
+      expect(result.status).toBe('ok')
+    }
+
+    const sink = path.join(dir, 'logs', 'auto-evolve-center.ndjson')
+    const records = (await readFile(sink, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line): Record<string, unknown> => JSON.parse(line))
+    const requestRecords = records.filter((r) => r.type === 'auto-evolve-center.request')
+    expect(requestRecords).toHaveLength(2)
+    expect(requestRecords.every((r) => r.transport === 'worker')).toBe(true)
+    const pythonRecords = records.filter((r) => r.source === 'python')
+    expect(pythonRecords.map((r) => r.requestId)).toEqual(['req-worker-01', 'req-worker-02'])
+  })
+
+  it('falls back to one-shot when the deployed script lacks --serve-stdio', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-legacy-'))
+    cleanup.push(dir)
+    const script = path.join(__dirname, '__fixtures__', 'fake-center-legacy.py')
+    const env = { ORCA_AUTO_EVOLVE_CENTER: script, ORCA_AUTO_EVOLVE_STATE_DIRS: dir }
+
+    for (const requestId of ['req-legacy-01', 'req-legacy-02']) {
+      const result = await executeAutoEvolveCenterRequest(
+        { action: 'snapshot' },
+        env,
+        dir,
+        undefined,
+        { requestId, trigger: 'manual-refresh' }
+      )
+      expect(result.status).toBe('ok')
+    }
+
+    const sink = path.join(dir, 'logs', 'auto-evolve-center.ndjson')
+    const records = (await readFile(sink, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line): Record<string, unknown> => JSON.parse(line))
+    const requestRecords = records.filter((r) => r.type === 'auto-evolve-center.request')
+    expect(requestRecords.every((r) => r.transport === 'one-shot')).toBe(true)
+    // The legacy script has no sidecar channel; pythonRecords stays absent.
+    expect(records.some((r) => r.source === 'python')).toBe(false)
+  })
+
+  it('honors ORCA_AUTO_EVOLVE_CENTER_WORKER=0 as a one-shot pin', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-pin-'))
+    cleanup.push(dir)
+    const script = path.join(__dirname, '__fixtures__', 'fake-center.py')
+    const env = {
+      ORCA_AUTO_EVOLVE_CENTER: script,
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+      ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
+    }
+    const result = await executeAutoEvolveCenterRequest(
+      { action: 'snapshot' },
+      env,
+      dir,
+      undefined,
+      { requestId: 'req-pin-0001', trigger: 'manual-refresh' }
+    )
+    expect(result.status).toBe('ok')
+    const sink = path.join(dir, 'logs', 'auto-evolve-center.ndjson')
+    const records = (await readFile(sink, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line): Record<string, unknown> => JSON.parse(line))
+    expect(records.find((r) => r.type === 'auto-evolve-center.request')?.transport).toBe(
+      'one-shot'
+    )
+  })
 })

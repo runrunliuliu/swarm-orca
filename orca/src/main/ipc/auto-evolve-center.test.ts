@@ -29,12 +29,13 @@ vi.mock('electron', () => ({
       ipc.handle.set(channel, listener),
     removeHandler: (channel: string) => ipc.handle.delete(channel)
   },
-  app: { getPath: () => '/tmp/auto-evolve-userdata' },
+  app: { getPath: () => '/tmp/auto-evolve-userdata', once: vi.fn() },
   BrowserWindow: { getAllWindows: () => [] }
 }))
 
 vi.mock('../auto-evolve-center/service', () => ({
   executeAutoEvolveCenterRequest: service.execute,
+  disposeAutoEvolveCenterWorker: vi.fn(),
   parseAutoEvolveCenterRequest: service.parse,
   resolveAutoEvolveCenterConfig: service.resolveConfig
 }))
@@ -110,7 +111,8 @@ describe('autoEvolveCenter feed IPC', () => {
       { action: 'snapshot' },
       process.env,
       '/tmp/auto-evolve-userdata',
-      undefined
+      undefined,
+      expect.objectContaining({ trigger: 'feed-poll' })
     )
 
     await vi.advanceTimersByTimeAsync(0)
