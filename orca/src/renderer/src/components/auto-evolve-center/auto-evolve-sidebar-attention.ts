@@ -1,6 +1,8 @@
-import type {
-  AutoEvolveCenterSnapshot,
-  AutoEvolveItem
+import {
+  isCircuitBreakAutoEvolveStop,
+  type AutoEvolveCenterSnapshot,
+  type AutoEvolveItem,
+  type AutoEvolveStop
 } from '../../../../shared/auto-evolve-center-types'
 import type { Worktree } from '../../../../shared/worktree/types'
 import type { TaskListRow } from '@/lib/task-workbench/task-list'
@@ -8,6 +10,8 @@ import { sameAutoEvolveRepo } from './auto-evolve-goals-index'
 import {
   centerRunState,
   decisionGroupSignature,
+  partitionCenterItems,
+  uniqueStops,
   evaluateRequestedDecision,
   type CenterRunState,
   type DecisionGroup,
@@ -30,6 +34,10 @@ export type AutoEvolveAttentionSummary = {
   nearestRemainingMs: number | null
   /** Independent count of pending reviews (never merged into decisionCount). */
   reviewCount: number
+  /** Guardrail stops that need a human (quota waits and manual pauses excluded). */
+  circuitBreakStops: AutoEvolveStop[]
+  /** Accepted deliveries still owed a merge/delivery record. */
+  pendingDeliveryCount: number
   hasPending: boolean
 }
 
@@ -44,10 +52,18 @@ export function summarizeAutoEvolveAttention(
   now: number
 ): AutoEvolveAttentionSummary {
   const attention = centerAttention(snapshot, now)
+  const streams = partitionCenterItems(snapshot)
   const decisionGroups = attention.decisions
     .filter((entry) => entry.state !== 'expired')
     .map((entry) => entry.group)
   const nearestDeadlineAt = attention.nearestValidUntil
+  const circuitBreakStops = uniqueStops(snapshot.stops).filter(isCircuitBreakAutoEvolveStop)
+  // A delivery leaves the pending set once its merge outcome is recorded:
+  // merged === true (already excluded by the stream) or merged === false with
+  // a PR url awaiting merge confirmation.
+  const pendingDeliveryCount = streams.deliveries.filter(
+    (item) => !(item.merged === false && Boolean(item.mergePrUrl))
+  ).length
   return {
     now,
     runState: centerRunState(snapshot.runs, snapshot.stops, now),
@@ -57,7 +73,13 @@ export function summarizeAutoEvolveAttention(
     nearestDeadlineAt,
     nearestRemainingMs: nearestDeadlineAt === null ? null : nearestDeadlineAt - now,
     reviewCount: attention.reviewCount,
-    hasPending: decisionGroups.length > 0 || attention.reviewCount > 0
+    circuitBreakStops,
+    pendingDeliveryCount,
+    hasPending:
+      decisionGroups.length > 0 ||
+      attention.reviewCount > 0 ||
+      circuitBreakStops.length > 0 ||
+      pendingDeliveryCount > 0
   }
 }
 

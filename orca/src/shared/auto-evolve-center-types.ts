@@ -232,6 +232,29 @@ export type AutoEvolveStop = {
   resumable?: boolean
 }
 
+/** Quota-wait and manual-pause stop codes stay in the activity feed and never
+ *  count as a guardrail circuit-break alert. Shared by the main-process
+ *  attention coordinator and the renderer sidebar summary (#692). */
+const NON_ALERT_AUTO_EVOLVE_STOP_CODES = new Set([
+  'pool_cooldown',
+  'window_below_reserve',
+  'quota_skip',
+  'pool_held',
+  'pool_snapshot_missing',
+  'pool_snapshot_stale',
+  'pool_snapshot_expired',
+  'pool_snapshot_from_future',
+  'quota_candidate_ineligible',
+  'admission_unverified',
+  'window_missing',
+  'window_unknown',
+  'user_pause'
+])
+
+export function isCircuitBreakAutoEvolveStop(stop: Pick<AutoEvolveStop, 'code'>): boolean {
+  return Boolean(stop.code) && !NON_ALERT_AUTO_EVOLVE_STOP_CODES.has(stop.code)
+}
+
 export type AutoEvolveTickAction =
   | 'launched'
   | 'reconciled'

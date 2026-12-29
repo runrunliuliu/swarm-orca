@@ -8,6 +8,7 @@ import {
   createAutoEvolveCenterDiagnosticsContext,
   reportAutoEvolveCenterDiagnostics
 } from './auto-evolve-center-diagnostics'
+import { navigateToAutoEvolveCenter } from './auto-evolve-navigation'
 
 /**
  * Renderer-side resident feed store (#392). The main-process feed is already
@@ -84,6 +85,16 @@ export function useAutoEvolveCenterFeedMessage(): AutoEvolveCenterFeedMessage | 
  */
 export function useAutoEvolveCenterFeedResident(): void {
   useAutoEvolveCenterFeedMessage()
+  // OS notification clicks route through the same resident layer the removed
+  // attention overlay owned (#692): one subscription for the app's lifetime.
+  useEffect(() => {
+    return centerApi()?.onNavigate?.((target) => {
+      navigateToAutoEvolveCenter({
+        view: target.view,
+        decisionKey: target.decisionKey
+      })
+    })
+  }, [])
   useEffect(() => {
     if (centerApi()?.refreshFeed === undefined) {
       return

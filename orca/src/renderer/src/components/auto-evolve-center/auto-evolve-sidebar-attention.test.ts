@@ -145,6 +145,58 @@ describe('sidebar attention', () => {
     expect(summary.hasPending).toBe(true)
   })
 
+  it('counts guardrail stops and pending deliveries independently of decisions (#692)', () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([]),
+      stops: [
+        {
+          repo: 'id:repo-swarm',
+          project: 'runrunliuliu/swarm-orca',
+          code: 'runtime_mismatch',
+          scope: 'global',
+          triggeredAt: NOW
+        },
+        // Quota waits and manual pauses never count as circuit breaks.
+        { repo: 'id:repo-swarm', code: 'user_pause', scope: 'user' },
+        { repo: 'id:repo-swarm', code: 'quota_skip' }
+      ],
+      items: [
+        makeItem('dl-pending', { kind: 'delivery', decision: undefined }),
+        makeItem('dl-recorded', {
+          kind: 'delivery',
+          decision: undefined,
+          merged: false,
+          mergePrUrl: 'https://example.test/pr/1'
+        }),
+        makeItem('dl-merged', {
+          kind: 'delivery',
+          decision: undefined,
+          merged: true
+        }),
+        makeItem('dl-flow-merged', {
+          kind: 'delivery',
+          decision: undefined,
+          taskFlow: { state: 'merged' }
+        }),
+        makeItem('rv1', { kind: 'review', decision: undefined })
+      ]
+    }
+
+    const summary = summarizeAutoEvolveAttention(snapshot, NOW)
+    expect(summary.decisionCount).toBe(0)
+    expect(summary.circuitBreakStops.map((stop) => stop.code)).toEqual(['runtime_mismatch'])
+    expect(summary.pendingDeliveryCount).toBe(1)
+    expect(summary.reviewCount).toBe(1)
+    expect(summary.hasPending).toBe(true)
+  })
+
+  it('marks hasPending false when no decisions, stops, reviews, or deliveries exist', () => {
+    const summary = summarizeAutoEvolveAttention(makeSnapshot([]), NOW)
+    expect(summary.hasPending).toBe(false)
+    expect(summary.circuitBreakStops).toEqual([])
+    expect(summary.pendingDeliveryCount).toBe(0)
+  })
+
   it('marks repos, worktrees, and task rows only on verified association', () => {
     const snapshot = makeSnapshot([
       makeItem('d1', { repo: 'id:repo-swarm', issue: 272 }),

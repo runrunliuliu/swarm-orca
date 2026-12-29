@@ -1,5 +1,5 @@
 import React from 'react'
-import { Activity, Bell, FileText } from 'lucide-react'
+import { Activity, Bell } from 'lucide-react'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import { useSidebarAttention } from './auto-evolve-center-store'
@@ -54,6 +54,24 @@ export const CollapsedSidebarAutoEvolveBadge = React.memo(
         )
       }
     }
+    if (summary.circuitBreakStops.length > 0) {
+      parts.push(
+        translate(
+          'auto.components.auto-evolve-center.popover.guardrailStops',
+          '{{count}} guardrail stops',
+          { count: summary.circuitBreakStops.length }
+        )
+      )
+    }
+    if (summary.pendingDeliveryCount > 0) {
+      parts.push(
+        translate(
+          'auto.components.auto-evolve-center.popover.pendingDeliveries',
+          '{{count}} awaiting delivery',
+          { count: summary.pendingDeliveryCount }
+        )
+      )
+    }
     if (summary.reviewCount > 0) {
       parts.push(
         translate(
@@ -65,7 +83,11 @@ export const CollapsedSidebarAutoEvolveBadge = React.memo(
     }
     const accessibleLabel = parts.join(', ')
 
-    if (summary.decisionCount > 0) {
+    if (summary.hasPending) {
+      const otherCount =
+        summary.circuitBreakStops.length + summary.pendingDeliveryCount + summary.reviewCount
+      const badgeCount = summary.decisionCount > 0 ? summary.decisionCount : otherCount
+      const urgent = summary.decisionCount > 0 || summary.circuitBreakStops.length > 0
       return (
         <AutoEvolveQuickDecisionsPopover
           summary={summary}
@@ -77,31 +99,19 @@ export const CollapsedSidebarAutoEvolveBadge = React.memo(
               type="button"
               data-testid="collapsed-sidebar-auto-evolve-badge"
               aria-label={accessibleLabel}
-              className="ae-scope ae-pill ae-pill--warning ml-1 cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cn(
+                'ae-scope ae-pill ml-1 cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                urgent ? 'ae-pill--warning' : 'ae-pill--info'
+              )}
             >
               <Bell className="size-3 shrink-0" aria-hidden />
-              <span>{summary.decisionCount}</span>
-              {summary.reviewCount > 0 ? (
-                <span className="opacity-75">· {summary.reviewCount}</span>
+              <span>{badgeCount}</span>
+              {summary.decisionCount > 0 && otherCount > 0 ? (
+                <span className="opacity-75">· {otherCount}</span>
               ) : null}
             </button>
           }
         />
-      )
-    }
-
-    if (summary.reviewCount > 0) {
-      return (
-        <button
-          type="button"
-          data-testid="collapsed-sidebar-auto-evolve-badge"
-          aria-label={accessibleLabel}
-          onClick={() => navigateToAutoEvolveCenter({ view: 'reviews' })}
-          className="ae-scope ae-pill ae-pill--info ml-1 cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <FileText className="size-3 shrink-0" aria-hidden />
-          <span>{summary.reviewCount}</span>
-        </button>
       )
     }
 

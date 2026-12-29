@@ -348,6 +348,116 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
     expect(mocks.request).not.toHaveBeenCalled()
   })
 
+  it('opens the same popover for guardrail stops and pending deliveries without decisions (#692)', async () => {
+    setCenterApi({
+      runs: [
+        {
+          repo: 'id:repo-swarm',
+          project: 'swarm-orca',
+          startsUsed: 0,
+          maxStarts: 5,
+          deadlineAt: NOW + 3_600_000,
+          paused: false
+        }
+      ],
+      stops: [
+        {
+          repo: 'id:repo-swarm',
+          project: 'swarm-orca',
+          code: 'runtime_mismatch',
+          scope: 'global',
+          triggeredAt: NOW
+        }
+      ],
+      items: [
+        {
+          id: 'dl1',
+          repo: 'id:repo-swarm',
+          project: 'swarm-orca',
+          issue: 700,
+          title: 'Accepted delivery',
+          state: 'accepted',
+          kind: 'delivery',
+          reason: 'accepted',
+          head: 'abc',
+          baselineOk: true,
+          authorizationOk: true,
+          budgetOk: true
+        }
+      ],
+      policies: []
+    })
+    render(<SidebarAutoEvolveAttention />)
+
+    const trigger = await screen.findByTestId('sidebar-auto-evolve-decisions-trigger')
+    expect(trigger).toHaveTextContent(/guardrail stop/)
+    expect(trigger).toHaveTextContent(/awaiting delivery/)
+
+    fireEvent.click(trigger)
+    const popover = await screen.findByTestId('auto-evolve-quick-decisions-popover')
+    expect(popover).toHaveTextContent('Auto Evolve needs attention')
+    expect(popover).toHaveTextContent('runtime mismatch · swarm-orca')
+
+    // Guardrail stop deep-links into the activity view.
+    fireEvent.click(screen.getByTestId('auto-evolve-popover-circuit-break'))
+    expect(mocks.openTaskPage).toHaveBeenCalledWith({
+      autoEvolveNavigation: expect.objectContaining({
+        view: 'activity',
+        returnLocation: expect.objectContaining({ worktreeId: 'wt-fix-list-focus' })
+      })
+    })
+
+    // Re-open: the pending delivery row deep-links into reviews.
+    mocks.openTaskPage.mockClear()
+    fireEvent.click(trigger)
+    await screen.findByTestId('auto-evolve-quick-decisions-popover')
+    fireEvent.click(screen.getByTestId('auto-evolve-popover-pending-deliveries'))
+    expect(mocks.openTaskPage).toHaveBeenCalledWith({
+      autoEvolveNavigation: expect.objectContaining({
+        view: 'reviews',
+        returnLocation: expect.objectContaining({ worktreeId: 'wt-fix-list-focus' })
+      })
+    })
+  })
+
+  it('opens the unified popover from the collapsed badge for non-decision pending items (#692)', async () => {
+    setCenterApi({
+      runs: [],
+      stops: [
+        {
+          repo: 'id:repo-swarm',
+          project: 'swarm-orca',
+          code: 'runtime_mismatch',
+          scope: 'global',
+          triggeredAt: NOW
+        }
+      ],
+      items: [],
+      policies: []
+    })
+    render(<CollapsedSidebarAutoEvolveBadge />)
+
+    const badge = await screen.findByTestId('collapsed-sidebar-auto-evolve-badge')
+    expect(badge).toHaveAccessibleName(/1 guardrail stop/i)
+    fireEvent.click(badge)
+    const popover = await screen.findByTestId('auto-evolve-quick-decisions-popover')
+    expect(popover).toHaveTextContent('runtime mismatch · swarm-orca')
+  })
+
+  it('renders a single review-only count on the collapsed badge without a duplicated suffix (#692)', async () => {
+    const snapshot = makeAttentionSnapshot()
+    setCenterApi({
+      ...snapshot,
+      items: snapshot.items.filter((item) => item.kind === 'review'),
+      stops: []
+    })
+    render(<CollapsedSidebarAutoEvolveBadge />)
+
+    const badge = await screen.findByTestId('collapsed-sidebar-auto-evolve-badge')
+    expect(badge).toHaveAccessibleName(/6 pending reviews/i)
+    expect(badge).toHaveTextContent(/^6$/)
+  })
+
   it('collapses to a single compact row when there are zero pending decisions and zero reviews', async () => {
     setCenterApi({
       runs: [

@@ -1,12 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type {
-  AutoEvolveAttentionAlert,
-  AutoEvolveAttentionPhase,
-  AutoEvolveAttentionState,
-  AutoEvolveAttentionTarget,
-  AutoEvolveCenterSnapshot,
-  AutoEvolveStop
+import {
+  isCircuitBreakAutoEvolveStop,
+  type AutoEvolveAttentionAlert,
+  type AutoEvolveAttentionPhase,
+  type AutoEvolveAttentionState,
+  type AutoEvolveAttentionTarget,
+  type AutoEvolveCenterSnapshot
 } from '../../shared/auto-evolve-center-types'
 
 export const AUTO_EVOLVE_ATTENTION_FILENAME = 'auto-evolve-attention.json'
@@ -14,23 +14,7 @@ export const DEFAULT_EXPIRING_WINDOW_MS = 15 * 60_000
 export const MIN_SNOOZE_DELAY_MS = 60_000
 export const MAX_SNOOZE_DELAY_MS = 24 * 60 * 60_000
 
-/** Quota-wait and manual-pause stop codes stay in the activity feed and never
- *  pop up blocking/circuit-break notifications. */
-const NON_ALERT_STOP_CODES = new Set([
-  'pool_cooldown',
-  'window_below_reserve',
-  'quota_skip',
-  'pool_held',
-  'pool_snapshot_missing',
-  'pool_snapshot_stale',
-  'pool_snapshot_expired',
-  'pool_snapshot_from_future',
-  'quota_candidate_ineligible',
-  'admission_unverified',
-  'window_missing',
-  'window_unknown',
-  'user_pause'
-])
+export const isCircuitBreakStop = isCircuitBreakAutoEvolveStop
 
 type PersistedSnooze = {
   key: string
@@ -73,10 +57,6 @@ export type AutoEvolveAttentionDependencies = {
 
 type CandidateAlert = Omit<AutoEvolveAttentionAlert, 'phase' | 'snoozedUntil' | 'firstSeenAt'> & {
   expiring: boolean
-}
-
-export function isCircuitBreakStop(stop: AutoEvolveStop): boolean {
-  return Boolean(stop.code) && !NON_ALERT_STOP_CODES.has(stop.code)
 }
 
 function sanitizeSystemNotification(alert: AutoEvolveAttentionAlert): {
