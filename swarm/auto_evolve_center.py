@@ -1000,10 +1000,12 @@ def _item(root, entry, status, revision, at, *, policy=None, retry=None):
             and event.get('reason') == 'decision_requested':
         options = detail.get('options') or []
         deadline = detail.get('validUntil') or auth.get('deadlineAt', 0)
+        card = detail.get('card') or {}
+        # Leaving a Mentor escalation unanswered keeps the pair paused.
+        mentor_continue = card.get('type') == 'mentor_escalate' and options == ['continue']
         if deadline <= at:
             item['reason'] = 'decision_expired'
-        elif len(set(options)) >= 2 and detail.get('question'):
-            card = detail.get('card') or {}
+        elif detail.get('question') and (mentor_continue or len(set(options)) >= 2):
             item['kind'] = 'decision'
             decision = {
                 **{name: card.get(name, '') for name in (
@@ -1721,6 +1723,7 @@ def _apply(roots, request, history, now, *, runtime_id=None,
                 and len({item['decision']['key'] for item in selected}) == 1,
                 'stale_decision')
         card = selected[0]['decision']
+        require(card['type'] != 'mentor_escalate' or scope == 'once', 'confirmation_required')
         require(choice in card['options'] and any(map(_ready, selected)), 'decision_not_ready')
         repos = {item['repo'] for item in selected}
         require(scope != 'project' or len(repos) == 1, 'project_scope_mismatch')
@@ -1740,8 +1743,9 @@ def _apply(roots, request, history, now, *, runtime_id=None,
                             for p in _matching(policies, card['key'], grant, at)), 'policy_denied')
     else:
         require(action == 'recheck', 'unknown_action')
-        selected = [i for i in decisions if _matching(
-            policies, i['decision']['key'], targets[i['id']][2], at)]
+        # A stored policy cannot authorize another Mentor cycle.
+        selected = [i for i in decisions if i['decision']['type'] != 'mentor_escalate'
+                    and _matching(policies, i['decision']['key'], targets[i['id']][2], at)]
 
     applied = []
     # Per-item verdict for the decide receipt (#394): every submitted id maps
