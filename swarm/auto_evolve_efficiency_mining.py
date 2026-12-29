@@ -39,7 +39,10 @@ _CHECKPOINT = re.compile(r'checkpoint[-:_\s]+(plan-gate|milestone|stuck-scope|pr
 _ABS_PATH = re.compile(r'(?P<lead>^|[\s"\'=(])/(?P<rest>[^\s"\'|;&<>)]+)')
 _LOG_REDIRECT = re.compile(r'\s(?:\d?>>?|&>)\s*\S+')
 _LOG_FLAG = re.compile(r'\s--log(?:=|\s+)\S+')
-_MODULES_FLAG = re.compile(r'(?:^|\s)--modules(?=\s|$)((?:\s+[^\s-]\S*)*)')
+_MODULE = r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?=$|[\s;&|<>()])'
+_MODULES_FLAG = re.compile(r'(?:^|\s)--modules(?=\s|$)((?:[ \t]+' + _MODULE + r')*)')
+_RANGE = re.compile(r'(--range(?:\s+|=))(?:[0-9a-fA-F]{40}|HEAD~\d+)(?=$|[\s;&|<>])')
+_TEST_RUNNER = re.compile(r'(?:^|[\s/;&|])run_(?:offline|blast)\.sh(?=$|[\s;&|<>])')
 
 
 def _positive_int(value):
@@ -56,7 +59,7 @@ def sanitize_command(command):
     return re.sub(r'\s+', ' ', text).strip()[:MAX_COMMAND]
 
 
-def command_family(command):
+def command_family(command, *, normalize_range=True):
     """Grouping key: sanitized command minus output plumbing.
 
     Two runs of the same suite differ by their log redirection or ``--log``
@@ -66,6 +69,8 @@ def command_family(command):
     text = sanitize_command(command)
     if text is None:
         return None
+    if normalize_range:
+        text = _RANGE.sub(r'\g<1><ref>', text)
     text = _LOG_REDIRECT.sub('', text)
     text = _LOG_FLAG.sub('', text)
 
@@ -79,10 +84,9 @@ def command_family(command):
 
 def module_selection(command):
     """Modules named by ``--modules`` in this command, as written (sanitized)."""
-    text = sanitize_command(command)
-    if text is None:
+    if not isinstance(command, str):
         return []
-    match = _MODULES_FLAG.search(text)
+    match = _MODULES_FLAG.search(command, 0, MAX_COMMAND)
     return sorted(match.group(1).split()) if match else []
 
 
@@ -133,7 +137,8 @@ def _occurrences(doc):
             scope = detail.get('testScope')
             if scope not in ('full', 'targeted'):
                 continue
-            family = command_family(command)
+            # Distinct baselines within a task need not select the same tests.
+            family = command_family(command, normalize_range=False)
             if family is None:
                 continue
             call_basis = ('explicit' if marker is not None
@@ -154,6 +159,8 @@ def _occurrences(doc):
                 'seq': step.get('seq'),
                 'at': call_at,
                 'command': sanitize_command(command),
+                # Absolute executable paths become <path> during sanitization.
+                'testRunner': bool(_TEST_RUNNER.search(command)),
                 'family': family,
                 'scope': scope,
                 'modules': module_selection(command),
@@ -180,6 +187,7 @@ def _group_facts(calls, *, task_blast, task_modules):
     phases = sorted({item['phase'] for item in ordered})
     return {
         'command': ordered[0]['command'],
+        'testRunner': all(item['testRunner'] for item in ordered),
         'family': ordered[0]['family'],
         'scope': ordered[0]['scope'],
         'count': len(ordered),
@@ -316,12 +324,19 @@ def leaks_absolute_path(payload):
     return False
 
 
+def _cluster_family(site):
+    family = site.get('commandFamily') or ''
+    if site.get('testRunner') or _TEST_RUNNER.search(family):
+        return 'swarm_test_runner'
+    return None
+
+
 def finding_signature(finding):
     site = finding.get('site') or {}
-    payload = json.dumps([MECHANISM,
-                          [site.get('commandFamily') or ''],
-                          sorted(site.get('modules') or [])],
-                         ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    runner = _cluster_family(site)
+    key = [MECHANISM, runner] if runner else [
+        MECHANISM, [site.get('commandFamily') or ''], sorted(site.get('modules') or [])]
+    payload = json.dumps(key, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
 
@@ -379,13 +394,17 @@ def validate_findings(reply, briefs, trace_ids):
         if not isinstance(rationale, str) or not rationale.strip():
             rejected.append({'position': position, 'reason': 'rationale_missing'})
             continue
+        site = {'commandFamily': command_family(group['command']),
+                'command': group['family'],
+                'testRunner': group['testRunner'],
+                'modules': list(group.get('overlapModules') or [])}
+        runner = _cluster_family(site)
         finding = {
             'taskKey': task_key,
             'issue': brief.get('issue'),
             'mechanism': MECHANISM,
-            'location': 'auto-evolve.%s' % MECHANISM,
-            'site': {'commandFamily': group['family'],
-                     'modules': list(group.get('overlapModules') or [])},
+            'location': 'auto-evolve.%s' % MECHANISM + ('.' + runner if runner else ''),
+            'site': site,
             'wasteMsLow': group['duplicateMeasuredMs'],
             'wasteMsHigh': (group['duplicateMeasuredMs']
                             + group['duplicateEstimatedMs']),
@@ -403,6 +422,7 @@ def validate_findings(reply, briefs, trace_ids):
 def candidate_from_finding(finding, brief, row, meta):
     """One validated finding -> one existing-pipeline candidate (no gate bypass)."""
     task = (row or {}).get('task') or {}
+    meta = meta or {}
     candidate = {
         'kind': 'efficiency',
         'outcome': (row or {}).get('outcome'),
@@ -414,16 +434,17 @@ def candidate_from_finding(finding, brief, row, meta):
         'detectorVersion': MINING_SCHEMA_VERSION,
         'location': finding['location'],
         'signature': finding['signature'],
-        'repo': task.get('repo') or brief.get('repo'),
-        'observedBaselineSha': task.get('baselineSha') or brief.get('baselineSha'),
+        'repo': meta.get('repo') or task.get('repo') or brief.get('repo'),
+        'observedBaselineSha': (meta.get('observedBaselineSha') or task.get('baselineSha')
+                                or brief.get('baselineSha')),
         'reproducibleOnBaseline': None,
-        'origin': (meta or {}).get('origin'),
+        'origin': meta.get('origin'),
         'sourceIssueAutoDiscovered': False,
         'avoidableMs': finding['wasteMsLow'],
         'observedAt': brief.get('observedAt'),
         'observationGap': bool((brief.get('coverage') or {}).get('missing')),
         'evidenceRefs': list(finding['evidenceRefs']),
-        'mining': {'schemaVersion': MINING_SCHEMA_VERSION,
+        'mining': {'schemaVersion': MINING_SCHEMA_VERSION, 'site': finding['site'],
                    'wasteMsLow': finding['wasteMsLow'],
                    'wasteMsHigh': finding['wasteMsHigh'],
                    'confidence': finding['confidence'],
