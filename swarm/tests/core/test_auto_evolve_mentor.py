@@ -493,8 +493,23 @@ class MentoredTickTests(MentoredTickCase):
         self.set_mentor_inbox(escalate)
         self.run_tick('--execute')
         self.assertEqual(self.entry()['schedulerState'], 'NeedsDecision')
-        tick.ops.decide(self.state, aid, choice='continue',
-                        decided_by='operator', at=self.at)
+
+        def call(action, **request):
+            return center.execute([self.state], dict(request, action=action), now=lambda: self.at)
+
+        item, = call('snapshot')['items']
+        self.assertEqual(item['kind'], 'decision')
+        self.assertEqual(item['decision']['options'], ['continue'])
+        self.assertIn('needs a human decision', item['decision']['evidence'])
+        request = dict(ids=[item['id']], choice='continue', confirmed=True)
+        with self.assertRaisesRegex(tick.ops.OpsError, 'confirmation_required'):
+            call('decide', scope='project', **request)
+        with patch.object(center, '_matching', return_value=[
+                {'scope': 'all', 'choice': 'continue', 'id': 'prior'}]):
+            self.assertEqual(call('recheck')['items'][0]['state'], 'NeedsDecision')
+        result = call('decide', scope='once', **request)
+        self.assertEqual(result['decisionResult']['applied'], [item['id']])
+        self.assertEqual(self.entry()['scheduler']['attemptId'], aid)
         self.assertEqual(self.entry()['schedulerState'], 'Running')
         # The same escalate message must not re-open the card after resume.
         self.pair_calls.clear()

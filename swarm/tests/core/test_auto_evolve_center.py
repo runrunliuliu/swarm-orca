@@ -200,6 +200,12 @@ class CenterTests(OpsCase):
         # A later snapshot carries no receipt: it is a decide-only field.
         self.assertNotIn('decisionResult', self.call())
 
+    def test_generic_single_option_stays_notification(self):
+        self.paired()
+        ops.request_decision(self.root, 'attempt-1', question='Proceed?',
+                             options=['continue'], valid_until=NOW + 1000, at=self.at)
+        self.assertEqual(self.call()['items'][0]['kind'], 'notification')
+
     def test_project_policy_applies_only_until_revoked(self):
         self.paired()
         self.pending()
