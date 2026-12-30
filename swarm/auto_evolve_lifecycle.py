@@ -1424,8 +1424,11 @@ DELIVERY_QUEUE_TERMINAL = frozenset(
     {'delivered', 'failed', 'cancelled', 'superseded'})
 # Post-merge, pre-delivery: the merge fact is proven but closeout is unfinished.
 DELIVERY_QUEUE_POST_MERGE = frozenset({'merged', 'closing'})
+# ``pending_merge`` (issue #703 AD8) is deliberately absent: the request waits
+# on the Merge Train, holds no agent slot, is never claimable and can never
+# self-report a terminal outcome — only the fenced train write-back moves it.
 DELIVERY_QUEUE_ACTIVE = frozenset(
-    {'claimed', 'launching', 'running', 'verifying', 'pending_merge', 'closing'})
+    {'claimed', 'launching', 'running', 'verifying', 'closing'})
 
 
 def _empty_delivery_queue():

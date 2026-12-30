@@ -198,6 +198,72 @@ describe('buildTaskWorkbenchDeliverInstruction — no-PR scoped reporting (issue
   })
 })
 
+describe('buildTaskWorkbenchDeliverInstruction — merge-train staging (issue #703)', () => {
+  it('hands merge, close, receipt and archive to the train and closeout', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        mergeTrain: true,
+        deliveryReceipt: {
+          taskKey: 'repo-1:381',
+          attemptId: 'att-1',
+          reviewedHead: 'aaaa111122223333444455556666777788889999'
+        },
+        archiveAfter: true
+      })
+    )
+    expect(text).toContain('the peer merge train owns the merge')
+    expect(text).toContain('pending merge train')
+    expect(text).not.toContain('`gh pr merge')
+    expect(text).not.toContain('record-merge')
+    expect(text).not.toContain('gh issue close')
+    expect(text).not.toContain('--workspace-status completed')
+    expect(text).not.toContain('worktree archive --worktree')
+    expect(text).not.toContain('delivery_archive.py create')
+    expect(text).toContain('do NOT mark this workspace completed')
+    expect(text).toContain('Do not close the issue: the merge is still pending')
+  })
+
+  it('keeps mergePullRequest=false irrelevant: the train owns the merge either way', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({ mergeTrain: true, mergePullRequest: false, closeIssue: false })
+    )
+    expect(text).toContain('the peer merge train owns the merge')
+    expect(text).toContain('pending merge train')
+    expect(text).not.toContain('merging was not authorized')
+  })
+
+  it('names a reconciled existing pull request without merging it', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        mergeTrain: true,
+        existingPullRequest: { number: 42, url: 'https://example.test/pull/42' }
+      })
+    )
+    expect(text).toContain('Do not merge the existing pull request #42')
+    expect(text).toContain('https://example.test/pull/42')
+    expect(text).not.toContain('`gh pr merge 42')
+  })
+
+  it('accepts the flag through the RPC params contract', () => {
+    const params = {
+      worktree: 'repo-1::/work/issue-381',
+      targetBranch: 'main',
+      integrationMode: 'pr',
+      mergePullRequest: true,
+      closeIssue: true,
+      issueNumber: 381,
+      archiveAfter: false,
+      grant: { commit: true, pushSource: true, createPr: true },
+      mergeTrain: true
+    }
+    expect(TaskWorkbenchDeliverInstructionParams.safeParse(params).success).toBe(true)
+    expect(
+      TaskWorkbenchDeliverInstructionParams.safeParse({ ...params, mergeTrain: 'yes' })
+        .success
+    ).toBe(false)
+  })
+})
+
 describe('buildTaskWorkbenchDeliverInstruction — archived verification gate (issue #699)', () => {
   it('requires the closeout check and rerun before integration when archiveDir is known', () => {
     const text = buildTaskWorkbenchDeliverInstruction(

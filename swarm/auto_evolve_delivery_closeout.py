@@ -168,6 +168,41 @@ def _pr_url(record, events, attempt_id, state):
         url = launch['existingPullRequest'].get('url')
         if isinstance(url, str) and url:
             return url
+    # Issue #703 (AD8): a merge-train staged delivery records the PR at
+    # enqueue time; the journal write-back probe intentionally carries only
+    # the merge commit, so the closeout falls back to the staged PR URL.
+    train = detail.get('mergeTrain') if isinstance(detail, dict) else None
+    if isinstance(train, dict):
+        url = train.get('prUrl')
+        if isinstance(url, str) and url:
+            return url
+    # Queue `advance` write-backs replace the folded `detail`, so by closeout
+    # time neither `launch` nor `mergeTrain` survives the fold. Recover the
+    # newest advance that carried either fact instead of trusting the fold.
+    request_key = state.get('requestKey')
+    for event in reversed(events):
+        if event.get('kind') != 'delivery-queue' \
+                or event.get('op') != 'advance':
+            continue
+        # A superseded request's PR must never leak into the new one's
+        # closeout: only advances of the live requestKey carry its facts.
+        if request_key is not None \
+                and event.get('requestKey') != request_key:
+            continue
+        carried = event.get('detail')
+        if not isinstance(carried, dict):
+            continue
+        staged = carried.get('mergeTrain')
+        if isinstance(staged, dict):
+            url = staged.get('prUrl')
+            if isinstance(url, str) and url:
+                return url
+        staged_launch = carried.get('launch')
+        if isinstance(staged_launch, dict) \
+                and isinstance(staged_launch.get('existingPullRequest'), dict):
+            url = staged_launch['existingPullRequest'].get('url')
+            if isinstance(url, str) and url:
+                return url
     return None
 
 

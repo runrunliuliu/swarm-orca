@@ -155,6 +155,17 @@ For submodules, verify the submodule commit is remotely available before pushing
 Landing on the submodule default branch is required only when the repository's delivery policy says
 so; remote availability and merge completion are different checks.
 
+### Merge-train staged delivery (Auto Evolve `mergeTrain` policy)
+
+When the delivery instruction says the **peer merge train owns the merge**, this flow ends at an
+open, verified pull request: create or update the PR so its head is the reviewed HEAD, confirm it
+is open and mergeable, report the merge as pending the merge train, and stop. Do **not** run
+`gh pr merge`, do not close the issue, do not run `record-merge`, do not mark the workspace
+completed and do not archive or register the evidence archive — the train merges the PR on the
+hosted platform, writes the real merge SHA back, and the post-merge closeout performs every
+remaining step. A merge-train delivery that merged, closed or archived by hand has written around
+the queue's fencing; report it instead of repeating it.
+
 ## 4. Deploy only if authorized
 
 Read the target deployment runbook. Inventory live terminals, Workers, pending operations and jobs;

@@ -62,6 +62,7 @@ def default_policy():
         'allow': {key: False for key in ALLOW_KEYS},
         'maxConcurrent': 1,
         'maxRetries': 2,
+        'mergeTrain': None,
         'source': SOURCE_DEFAULT,
     }
 
@@ -115,6 +116,31 @@ def normalize_policy(value, source=SOURCE_PROJECT):
     resolved_source = value.get('source', source)
     _require(isinstance(resolved_source, str) and resolved_source.strip(),
              'delivery_policy_invalid', 'source')
+    # Issue #703 (AD8): an optional Merge Train block hands the merge step to
+    # the peer train. It is only coherent under `pr` integration with both the
+    # merge and PR-creation grants — anything else would strand a request the
+    # train can never publish or an agent that was never allowed to merge.
+    merge_train = value.get('mergeTrain')
+    if merge_train is not None:
+        _require(isinstance(merge_train, dict),
+                 'delivery_policy_invalid', 'mergeTrain')
+        merge_train = {
+            'plan': _text(merge_train.get('plan'),
+                          'delivery_policy_invalid', 'mergeTrain.plan'),
+            'stateDir': _text(merge_train.get('stateDir'),
+                              'delivery_policy_invalid', 'mergeTrain.stateDir'),
+        }
+        for optional in ('bearerFile', 'scopePolicy'):
+            member = value.get('mergeTrain', {}).get(optional)
+            if member is not None:
+                merge_train[optional] = _text(
+                    member, 'delivery_policy_invalid',
+                    'mergeTrain.' + optional)
+        _require(integration == 'pr', 'delivery_policy_invalid',
+                 'mergeTrain requires pr integration')
+        _require(allow.get('merge') is True and allow.get('createPr') is True,
+                 'delivery_policy_invalid',
+                 'mergeTrain requires allow.merge and allow.createPr')
     return {
         'schemaVersion': SCHEMA_VERSION,
         'revision': revision,
@@ -126,8 +152,32 @@ def normalize_policy(value, source=SOURCE_PROJECT):
         'allow': allow,
         'maxConcurrent': max_concurrent,
         'maxRetries': max_retries,
+        'mergeTrain': merge_train,
         'source': resolved_source,
     }
+
+
+def merge_train_block(policy):
+    """The normalized ``mergeTrain`` block, or None when not configured."""
+    block = (policy or {}).get('mergeTrain')
+    return block if isinstance(block, dict) else None
+
+
+def merge_train_staged(policy, request):
+    """True when this request's merge is owned by the configured Merge Train.
+
+    The enqueue, the launch instruction and the publish guard all read this
+    one predicate so they can never disagree about which deliveries stage.
+    """
+    if merge_train_block(policy) is None:
+        return False
+    if (policy or {}).get('integration') != 'pr':
+        return False
+    allow = (policy or {}).get('allow') or {}
+    if not (allow.get('merge') is True and allow.get('createPr') is True):
+        return False
+    actions = (request or {}).get('actions')
+    return isinstance(actions, list) and 'merge' in actions
 
 
 def from_document(document):

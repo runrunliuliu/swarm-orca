@@ -29,6 +29,7 @@ import auto_evolve_settlement as settlement
 import auto_evolve_delivery_queue as delivery_queue
 import auto_evolve_delivery_launch as delivery_launch
 import auto_evolve_delivery_closeout as delivery_closeout
+import auto_evolve_merge_train as merge_train_sync
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as ledger
@@ -974,6 +975,21 @@ class Round:
             except Exception:
                 pass
             return
+        # Issue #703 AD8: when the policy carries a mergeTrain block, stage
+        # proven PR deliveries through the peer Merge Train first — enqueue,
+        # one train tick, then journal write-back — so a merge_ok settled
+        # this sweep is already `merged` and claimable for closeout below.
+        # Failure-isolated like every other post-round side path.
+        merge_train_outcome = None
+        try:
+            merge_train_outcome = merge_train_sync.sync(
+                self.root, policy=policy, at=self.clock(),
+                launch_file=getattr(self.args, 'launch_file', None),
+                host_config=getattr(self.args, 'host_config', None))
+        except Exception as error:
+            merge_train_outcome = {'enabled': True,
+                                   'error': getattr(error, 'code', None)
+                                   or type(error).__name__}
         try:
             outcome = delivery_queue.sync_pending(
                 self.root, policy=policy, at=self.clock(),
@@ -1022,9 +1038,16 @@ class Round:
             outcome['launches'] = launches
         if closeouts:
             outcome['closeouts'] = closeouts
+        if merge_train_outcome is not None \
+                and merge_train_outcome.get('enabled'):
+            outcome['mergeTrain'] = {
+                key: merge_train_outcome[key]
+                for key in ('enqueued', 'settled', 'blocked', 'train',
+                            'settleError', 'error')
+                if merge_train_outcome.get(key) not in (None, [], {})}
         if outcome.get('queued') or outcome.get('claimed') \
                 or outcome.get('resolved') or outcome.get('pending') \
-                or launches or closeouts:
+                or launches or closeouts or outcome.get('mergeTrain'):
             self.report['deliveryQueueSync'] = outcome
 
     def run(self):

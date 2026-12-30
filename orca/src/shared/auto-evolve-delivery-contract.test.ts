@@ -136,6 +136,70 @@ describe('delivery policy normalization', () => {
       )
     }
   })
+
+  // Mirrors MergeTrainPolicyTests in swarm/tests/core/test_auto_evolve_delivery_policy.py.
+  const MERGE_POLICY = {
+    schemaVersion: 1,
+    enabled: true,
+    target: { repo: 'example/project', remote: 'origin', branch: 'main' },
+    integration: 'pr',
+    allow: { merge: true, createPr: true },
+    mergeTrain: {
+      plan: '/etc/peer-plan.json',
+      stateDir: '/var/lib/merge-train',
+      bearerFile: '/run/secrets/forgejo.token',
+      scopePolicy: '/etc/scope.json'
+    }
+  }
+
+  it('defaults mergeTrain to null and round-trips a valid block', () => {
+    expect(normalizeAutoEvolveDeliveryPolicy(ENABLED_POLICY).mergeTrain).toBeNull()
+    expect(normalizeAutoEvolveDeliveryPolicy(null).mergeTrain).toBeNull()
+    const policy = normalizeAutoEvolveDeliveryPolicy(MERGE_POLICY)
+    expect(policy.mergeTrain).toEqual(MERGE_POLICY.mergeTrain)
+    expect(
+      normalizeAutoEvolveDeliveryPolicy({
+        ...MERGE_POLICY,
+        mergeTrain: { plan: '/p.json', stateDir: '/s' }
+      }).mergeTrain
+    ).toEqual({ plan: '/p.json', stateDir: '/s' })
+  })
+
+  it('refuses a mergeTrain block without pr integration and both grants', () => {
+    for (const mutate of [
+      (p: Record<string, unknown>) => ({ ...p, integration: 'local-merge' }),
+      (p: Record<string, unknown>) => ({
+        ...p,
+        allow: { ...(p.allow as object), merge: false }
+      }),
+      (p: Record<string, unknown>) => ({
+        ...p,
+        allow: { ...(p.allow as object), createPr: false }
+      }),
+      (p: Record<string, unknown>) => ({ ...p, allow: {} })
+    ]) {
+      expect(
+        refusal(() =>
+          normalizeAutoEvolveDeliveryPolicy(mutate({ ...MERGE_POLICY }))
+        )
+      ).toBe('delivery_policy_invalid')
+    }
+  })
+
+  it('refuses a malformed mergeTrain block', () => {
+    for (const block of [
+      '/etc/peer-plan.json',
+      {},
+      { plan: '/p.json' },
+      { plan: '', stateDir: '/s' }
+    ]) {
+      expect(
+        refusal(() =>
+          normalizeAutoEvolveDeliveryPolicy({ ...MERGE_POLICY, mergeTrain: block })
+        )
+      ).toBe('delivery_policy_invalid')
+    }
+  })
 })
 
 describe('delivery request evaluation', () => {
