@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os'
 import path from 'node:path'
 import type { Page, TestInfo } from '@stablyai/playwright-test'
+import { openCenter } from './helpers/auto-evolve-sidebar'
 import { expect, test } from './helpers/orca-app'
 
 // AE-14 goals e2e: the stub center serves a snapshot carrying one configured
@@ -211,16 +212,6 @@ async function screenshot(
   const screenshotPath = testInfo.outputPath(name)
   writeFileSync(screenshotPath, Buffer.from(data, 'base64'))
   await testInfo.attach(name, { path: screenshotPath, contentType: 'image/png' })
-}
-
-async function openCenter(orcaPage: Page): Promise<void> {
-  await orcaPage.evaluate(() => window.__store?.getState().setActiveView('tasks'))
-  await expect(orcaPage.getByTestId('auto-evolve-entry-bar')).toBeVisible()
-  await orcaPage
-    .getByTestId('auto-evolve-entry-bar')
-    .getByRole('button', { name: /Auto Evolve/ })
-    .click()
-  await expect(orcaPage.getByTestId('auto-evolve-overview')).toBeVisible()
 }
 
 test('auto evolve goals view, editor and sidebar deep link', async ({

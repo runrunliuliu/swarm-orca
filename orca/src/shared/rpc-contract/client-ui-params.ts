@@ -114,6 +114,7 @@ export const TopLevelViewSchema = z.enum([
   'terminal',
   'settings',
   'tasks',
+  'auto-evolve',
   'activity',
   'automations',
   'space',

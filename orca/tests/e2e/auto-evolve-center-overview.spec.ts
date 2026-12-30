@@ -9,6 +9,7 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import type { Page, TestInfo } from '@stablyai/playwright-test'
+import { openCenter, openTasks } from './helpers/auto-evolve-sidebar'
 import { expect, test } from './helpers/orca-app'
 import { getGoldenStubAgentLaunchEnv } from './helpers/golden-stub-agent'
 import { startRecording } from './helpers/sim-remote/recorder'
@@ -348,16 +349,6 @@ async function screenshot(
   await testInfo.attach(name, { path: screenshotPath, contentType: 'image/png' })
 }
 
-async function openCenter(orcaPage: Page): Promise<void> {
-  await orcaPage.evaluate(() => window.__store?.getState().setActiveView('tasks'))
-  await expect(orcaPage.getByTestId('auto-evolve-entry-bar')).toBeVisible()
-  await orcaPage
-    .getByTestId('auto-evolve-entry-bar')
-    .getByRole('button', { name: /Auto Evolve/ })
-    .click()
-  await expect(orcaPage.getByTestId('auto-evolve-overview')).toBeVisible()
-}
-
 test('auto evolve center overview colors', async ({ orcaPage }, testInfo) => {
   // Pin English so text assertions do not depend on the host locale.
   await orcaPage.evaluate(() =>
@@ -455,12 +446,10 @@ test('auto evolve center overview colors', async ({ orcaPage }, testInfo) => {
   ).toBeVisible()
   await screenshot(orcaPage, testInfo, 'overview-empty.png')
 
-  // Entry bar on the tasks tab with the run strip and pending badge.
   setMode('mixed')
   await orcaPage.reload()
-  await orcaPage.evaluate(() => window.__store?.getState().setActiveView('tasks'))
-  await expect(orcaPage.getByTestId('auto-evolve-entry-bar')).toBeVisible()
-  await screenshot(orcaPage, testInfo, 'entry-bar-tasks.png')
+  await openTasks(orcaPage)
+  await screenshot(orcaPage, testInfo, 'tasks-without-center.png')
 
   // Sanity: back on the center the mixed snapshot rendered its rows (DOM).
   await openCenter(orcaPage)
@@ -509,16 +498,9 @@ test('auto evolve renew authorization banner', async ({ orcaPage }, testInfo) =>
   await expect(orcaPage.getByText(/maxStarts 5/)).toBeVisible()
   await screenshot(orcaPage, testInfo, 'overview-renew-confirm.png')
 
-  // Back on the tasks tab the entry-bar strip keeps its own banners (not suppressed).
-  await orcaPage
-    .getByTestId('auto-evolve-entry-bar')
-    .getByRole('button', { name: 'All tasks' })
-    .click()
-  await expect(orcaPage.getByTestId('auto-evolve-entry-bar')).toBeVisible()
-  await expect(
-    orcaPage.getByRole('button', { name: 'Renew authorization' })
-  ).toHaveCount(2)
-  await screenshot(orcaPage, testInfo, 'entry-bar-renew-banners.png')
+  await openTasks(orcaPage)
+  await expect(orcaPage.getByRole('button', { name: 'Renew authorization' })).toHaveCount(0)
+  await screenshot(orcaPage, testInfo, 'tasks-without-renew-banners.png')
 })
 
 type StubAgentReport = {

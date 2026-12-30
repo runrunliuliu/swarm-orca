@@ -3,6 +3,22 @@ import { rewindHistoryIndexPastView } from '../worktree-nav-history'
 
 export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<UISlice> {
   return {
+    previousViewBeforeAutoEvolve: 'terminal',
+    autoEvolveNavigation: { view: 'overview', nonce: 0 },
+    openAutoEvolvePage: (navigation = { view: 'overview' }) => {
+      get().recordViewVisit('auto-evolve')
+      set((state) => ({
+        activeView: 'auto-evolve',
+        previousViewBeforeAutoEvolve:
+          state.activeView === 'auto-evolve' ? state.previousViewBeforeAutoEvolve : state.activeView,
+        autoEvolveNavigation: { ...navigation, nonce: state.autoEvolveNavigation.nonce + 1 }
+      }))
+    },
+    closeAutoEvolvePage: (view) =>
+      set((state) => ({
+        activeView: view ?? state.previousViewBeforeAutoEvolve,
+        worktreeNavHistoryIndex: rewindHistoryIndexPastView(state, 'auto-evolve')
+      })),
     openActivityPage: () => {
       set((state) => ({
         activeView: 'activity',

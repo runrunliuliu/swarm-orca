@@ -4,7 +4,7 @@ import { focusTerminalTabSurface } from '@/lib/focus-terminal-tab-surface'
 import { activateAndRevealWorktree } from '@/lib/worktree-activation'
 import type {
   AutoEvolveReturnLocation,
-  AutoEvolveTaskPageNavigation
+  AutoEvolveNavigation
 } from '@/store/slices/ui/ui-slice-contract-core'
 import { parseRemoteRuntimePtyId } from '../../../../shared/remote-runtime-pty-id'
 import { parseAppSshPtyId } from '../../../../shared/ssh-pty-id'
@@ -29,8 +29,11 @@ function findWorktreeLabel(worktreeId: string | null): string | null {
 /** Captures the caller's active view and terminal split pane without mutating workspace selection. */
 export function captureAutoEvolveReturnLocation(): AutoEvolveReturnLocation {
   const state = useAppStore.getState()
+  if (state.activeView === 'auto-evolve' && state.autoEvolveNavigation.returnLocation) {
+    return state.autoEvolveNavigation.returnLocation
+  }
   const view =
-    state.activeView === 'tasks' ? state.previousViewBeforeTasks : state.activeView
+    state.activeView === 'auto-evolve' ? state.previousViewBeforeAutoEvolve : state.activeView
   const worktreeId = state.activeWorktreeId ?? null
   const tabType = state.activeTabType
   const terminalTabId =
@@ -46,20 +49,18 @@ export function captureAutoEvolveReturnLocation(): AutoEvolveReturnLocation {
     tabType,
     terminalTabId,
     terminalLeafId,
-    label: findWorktreeLabel(worktreeId)
+    label: view === 'terminal' ? findWorktreeLabel(worktreeId) : null
   }
 }
 
-/** Navigates into Tasks → Auto Evolve without switching the active worktree. */
+/** Navigates into Auto Evolve without switching the active worktree. */
 export function navigateToAutoEvolveCenter(
-  target: Omit<AutoEvolveTaskPageNavigation, 'returnLocation'> & {
-    group?: DecisionGroup
-    returnLocation?: AutoEvolveReturnLocation
-  }
+  target: AutoEvolveNavigation & { group?: DecisionGroup }
 ): void {
   const returnLocation = target.returnLocation ?? captureAutoEvolveReturnLocation()
-  const navigation: AutoEvolveTaskPageNavigation = {
+  const navigation: AutoEvolveNavigation = {
     view: target.view,
+    goalsRepoId: target.goalsRepoId,
     decisionKey: target.group?.key ?? target.decisionKey,
     decisionSignature: target.group
       ? decisionGroupSignature(target.group)
@@ -69,17 +70,13 @@ export function navigateToAutoEvolveCenter(
     activityStop: target.activityStop,
     returnLocation
   }
-  useAppStore.getState().openTaskPage({ autoEvolveNavigation: navigation })
+  useAppStore.getState().openAutoEvolvePage(navigation)
 }
 
 /** Restores the original view and terminal split-pane focus captured before entering Auto Evolve. */
 export function returnToAutoEvolveOrigin(location: AutoEvolveReturnLocation): void {
   const state = useAppStore.getState()
-  if (typeof state.closeTaskPage === 'function') {
-    state.closeTaskPage()
-  } else {
-    state.setActiveView(location.view)
-  }
+  state.closeAutoEvolvePage(location.view)
   if (location.view === 'terminal' && location.tabType === 'terminal' && location.terminalTabId) {
     focusTerminalTabSurface(location.terminalTabId, location.terminalLeafId)
   }

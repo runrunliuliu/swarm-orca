@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { Page, TestInfo } from '@stablyai/playwright-test'
+import { openCenter } from './helpers/auto-evolve-sidebar'
 import { expect, test } from './helpers/orca-app'
 
 // Issue #499 E2E: a resumable global stop card offers Resume, a non-resumable
@@ -157,13 +158,7 @@ async function screenshot(
 }
 
 async function openTickActivity(orcaPage: Page): Promise<void> {
-  await orcaPage.evaluate(() => window.__store?.getState().setActiveView('tasks'))
-  await expect(orcaPage.getByTestId('auto-evolve-entry-bar')).toBeVisible()
-  await orcaPage
-    .getByTestId('auto-evolve-entry-bar')
-    .getByRole('button', { name: /Auto Evolve/ })
-    .click()
-  await expect(orcaPage.getByTestId('auto-evolve-center')).toBeVisible()
+  await openCenter(orcaPage)
   await orcaPage.getByRole('button', { name: 'Tick activity' }).click()
   await expect(orcaPage.getByTestId('auto-evolve-tick-activity')).toBeVisible()
 }

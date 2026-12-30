@@ -227,6 +227,33 @@ describe('SidebarNav', () => {
     setSidebarState()
   })
 
+  it.each([
+    ['tasks', true],
+    ['auto-evolve', true],
+    ['auto-evolve', false]
+  ] as const)('marks only %s current with showTasksButton=%s', async (activeView, showTasksButton) => {
+    setSidebarState({ settings: { ...getDefaultSettings('/tmp'), showTasksButton } })
+    mocks.state.activeView = activeView
+    Object.assign(window, {
+      api: {
+        autoEvolveCenter: {
+          subscribeFeed(listener: (message: unknown) => void) {
+            listener({ version: 1, snapshot: { runs: [], items: [], policies: [] } })
+            return vi.fn()
+          }
+        }
+      }
+    })
+    const container = await renderSidebarNav()
+    const tasks = queryButtonByText(container, 'Tasks')
+    const center = container.querySelector('[data-testid="sidebar-auto-evolve-compact-row"]')
+    expect(Boolean(tasks)).toBe(showTasksButton)
+    expect(center).not.toBeNull()
+    expect([...container.querySelectorAll('button[aria-current="page"]')]).toEqual([
+      activeView === 'tasks' ? tasks : center
+    ])
+  })
+
   it('keeps the Agent Dashboard row unmounted while its experiment is off', async () => {
     const container = await renderSidebarNav()
 

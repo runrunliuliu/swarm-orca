@@ -149,6 +149,26 @@ describe('createUISlice settings navigation', () => {
     expect(store.getState().settingsNavigationTarget).toBeNull()
   })
 
+  it('keeps repeated Auto Evolve visits separate from Tasks data and rewinds to Tasks', () => {
+    const store = createUIStore()
+    store.getState().openTaskPage({ preselectedRepoId: 'repo-1' })
+    const taskData = store.getState().taskPageData
+    const target = { view: 'goals', goalsRepoId: 'repo-2' } as const
+    store.getState().openAutoEvolvePage(target)
+    const first = store.getState().autoEvolveNavigation
+    store.getState().openAutoEvolvePage(target)
+    expect(store.getState()).toMatchObject({
+      activeView: 'auto-evolve',
+      previousViewBeforeAutoEvolve: 'tasks',
+      autoEvolveNavigation: target,
+      worktreeNavHistory: ['tasks', 'auto-evolve']
+    })
+    expect(store.getState().autoEvolveNavigation.nonce).not.toBe(first.nonce)
+    store.getState().closeAutoEvolvePage()
+    expect(store.getState()).toMatchObject({ activeView: 'tasks', worktreeNavHistoryIndex: 0 })
+    expect(store.getState().taskPageData).toBe(taskData)
+  })
+
   it('prefetches the restored default task source when provider settings drifted', () => {
     const store = createUIStore()
     const prefetchWorkItems = vi.fn()

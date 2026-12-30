@@ -1,6 +1,7 @@
 import React from 'react'
 import { Activity, Bell, ChevronRight } from 'lucide-react'
 import { translate } from '@/i18n/i18n'
+import { useAppStore } from '@/store'
 import { cn } from '@/lib/utils'
 import { useSidebarAttention } from './auto-evolve-center-store'
 import { formatCenterRemaining, type CenterRunState } from './auto-evolve-center-model'
@@ -38,6 +39,7 @@ export function sidebarRunDotClass(kind: CenterRunState['kind']): string {
  * Collapses to one compact row when there are zero pending decisions and zero reviews.
  */
 export const SidebarAutoEvolveAttention = React.memo(function SidebarAutoEvolveAttention() {
+  const active = useAppStore((state) => state.activeView === 'auto-evolve')
   const summary = useSidebarAttention()
   if (!summary) {
     return null
@@ -47,27 +49,39 @@ export const SidebarAutoEvolveAttention = React.memo(function SidebarAutoEvolveA
   const runLabel = sidebarRunStateLabel(summary.runState.kind)
   const dotClass = sidebarRunDotClass(summary.runState.kind)
 
+  const row = (
+    <button
+      type="button"
+      onClick={() => navigateToAutoEvolveCenter({ view: 'overview' })}
+      aria-current={active ? 'page' : undefined}
+      data-current={active || undefined}
+      data-testid={summary.hasPending ? undefined : 'sidebar-auto-evolve-compact-row'}
+      className={cn(
+        'flex w-full items-center gap-2 rounded-md px-2 text-left text-[13px] font-medium tracking-tight transition-colors',
+        summary.hasPending ? 'py-1' : 'py-1.5',
+        active
+          ? 'bg-worktree-sidebar-accent text-worktree-sidebar-accent-foreground'
+          : 'text-worktree-sidebar-foreground/70 hover:bg-worktree-sidebar-foreground/8'
+      )}
+    >
+      <Activity
+        className={cn('size-4 shrink-0', !active && 'text-worktree-sidebar-foreground/40')}
+        strokeWidth={active ? 2.25 : 1.75}
+      />
+      <span className="min-w-0 flex-1 truncate">
+        {translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
+      </span>
+      <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-normal text-worktree-sidebar-foreground/60">
+        <span className={cn('size-1.5 rounded-full', dotClass)} aria-hidden />
+        {runLabel}
+      </span>
+    </button>
+  )
+
   if (!summary.hasPending) {
     return (
       <div className="ae-scope pt-1" data-testid="sidebar-auto-evolve-attention">
-        <button
-          type="button"
-          onClick={() => navigateToAutoEvolveCenter({ view: 'overview' })}
-          data-testid="sidebar-auto-evolve-compact-row"
-          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] font-medium tracking-tight text-worktree-sidebar-foreground/70 transition-colors hover:bg-worktree-sidebar-foreground/8"
-        >
-          <Activity
-            className="size-4 shrink-0 text-worktree-sidebar-foreground/40"
-            strokeWidth={1.75}
-          />
-          <span className="min-w-0 flex-1 truncate">
-            {translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
-          </span>
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-normal text-worktree-sidebar-foreground/60">
-            <span className={cn('size-1.5 rounded-full', dotClass)} aria-hidden />
-            {runLabel}
-          </span>
-        </button>
+        {row}
       </div>
     )
   }
@@ -154,24 +168,7 @@ export const SidebarAutoEvolveAttention = React.memo(function SidebarAutoEvolveA
 
   return (
     <div className="ae-scope flex flex-col gap-1 pt-1" data-testid="sidebar-auto-evolve-attention">
-      <button
-        type="button"
-        onClick={() => navigateToAutoEvolveCenter({ view: 'overview' })}
-        className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] font-medium tracking-tight text-worktree-sidebar-foreground/85 transition-colors hover:bg-worktree-sidebar-foreground/8"
-      >
-        <Activity
-          className="size-4 shrink-0 text-worktree-sidebar-foreground/45"
-          strokeWidth={1.75}
-        />
-        <span className="min-w-0 flex-1 truncate">
-          {translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
-        </span>
-        <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-normal text-worktree-sidebar-foreground/65">
-          <span className={cn('size-1.5 rounded-full', dotClass)} aria-hidden />
-          {runLabel}
-        </span>
-      </button>
-
+      {row}
       <AutoEvolveQuickDecisionsPopover
         summary={summary}
         now={now}
