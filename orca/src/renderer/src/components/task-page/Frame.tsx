@@ -2,7 +2,10 @@ import type { TaskPageComposerActionsModel } from '@/components/use-task-page-co
 import { useEffect, useState } from 'react'
 import { translate } from '@/i18n/i18n'
 import { Button } from '@/components/ui/button'
-import type { AutoEvolveReturnLocation } from '@/store/slices/ui/ui-slice-contract-core'
+import type {
+  AutoEvolveReturnLocation,
+  AutoEvolveTaskPageNavigation
+} from '@/store/slices/ui/ui-slice-contract-core'
 import { TaskListView } from './TaskListView'
 import { TaskPageListChrome } from './ListChrome'
 import { TaskPageContent } from './Content'
@@ -50,6 +53,9 @@ export function TaskPageFrame({
   const [consumedViewPageData, setConsumedViewPageData] = useState<unknown>(null)
   const [consumedNavigationPageData, setConsumedNavigationPageData] = useState<unknown>(null)
   const [requestedDecision, setRequestedDecision] = useState<RequestedDecisionTarget | null>(null)
+  const [activityStop, setActivityStop] = useState<
+    AutoEvolveTaskPageNavigation['activityStop'] | null
+  >(null)
   const [returnLocation, setReturnLocation] = useState<AutoEvolveReturnLocation | null>(null)
   const [navigationRefreshNonce, setNavigationRefreshNonce] = useState(0)
   const goalsRepoRequest = model.pageData?.autoEvolveGoalsRepoId
@@ -68,6 +74,7 @@ export function TaskPageFrame({
     setAutoEvolveTab('evolve')
     setEvolveView('goals')
     setGoalsFocusRepoId(goalsRepoRequest)
+    setActivityStop(null)
   }
   if (
     viewRequest &&
@@ -77,6 +84,7 @@ export function TaskPageFrame({
     setConsumedViewPageData(model.pageData)
     setAutoEvolveTab('evolve')
     setEvolveView(viewRequest)
+    setActivityStop(null)
   }
   if (
     autoEvolveNavigation &&
@@ -87,6 +95,7 @@ export function TaskPageFrame({
     setConsumedNavigationPageData(model.pageData)
     setAutoEvolveTab('evolve')
     setEvolveView(autoEvolveNavigation.view)
+    setActivityStop(autoEvolveNavigation.activityStop ?? null)
     setReturnLocation(autoEvolveNavigation.returnLocation ?? null)
     setNavigationRefreshNonce(nextNonce)
     setRequestedDecision(
@@ -168,6 +177,7 @@ export function TaskPageFrame({
               }
             }}
             goalsFocusRepoId={goalsFocusRepoId}
+            activityStop={activityStop}
             requestedDecision={requestedDecision}
             onDismissRequestedDecision={() => setRequestedDecision(null)}
             returnLocation={returnLocation}

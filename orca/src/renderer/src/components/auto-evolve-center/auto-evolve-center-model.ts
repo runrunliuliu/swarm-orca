@@ -393,15 +393,23 @@ export function renewableCenterRuns(
 }
 
 /** One row per distinct (scope, target, code): several state dirs can report
- *  the same pool stop and the rail must not show identical duplicate lines. */
+ *  the same pool stop and the rail must not show identical duplicate lines.
+ *  When duplicates disagree on admission, keep the admitted observation so the
+ *  manual resume action stays reachable (#712). */
 export function uniqueStops(stops: readonly AutoEvolveStop[] | undefined): AutoEvolveStop[] {
-  const seen = new Set<string>()
+  const indexByKey = new Map<string, number>()
   const unique: AutoEvolveStop[] = []
   for (const stop of stops ?? []) {
     const key = [stop.scope ?? '', stop.target ?? '', stop.code, stop.repo].join('|')
-    if (!seen.has(key)) {
-      seen.add(key)
+    const existingIndex = indexByKey.get(key)
+    if (existingIndex === undefined) {
+      indexByKey.set(key, unique.length)
       unique.push(stop)
+      continue
+    }
+    const existing = unique[existingIndex]
+    if (existing.poolAdmitted !== true && stop.poolAdmitted === true) {
+      unique[existingIndex] = stop
     }
   }
   return unique

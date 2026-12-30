@@ -95,6 +95,16 @@ export const SidebarAutoEvolveAttention = React.memo(function SidebarAutoEvolveA
             )
           }
         : null,
+      summary.resumablePoolStops.length > 0
+        ? {
+            kind: 'pools',
+            text: translate(
+              'auto.components.auto-evolve-center.popover.poolResume',
+              '{{count}} pools ready to resume',
+              { count: summary.resumablePoolStops.length }
+            )
+          }
+        : null,
       summary.pendingDeliveryCount > 0
         ? {
             kind: 'deliveries',
@@ -123,9 +133,11 @@ export const SidebarAutoEvolveAttention = React.memo(function SidebarAutoEvolveA
       ? 'decisions'
       : summary.circuitBreakStops.length > 0
         ? 'stops'
-        : summary.pendingDeliveryCount > 0
-          ? 'deliveries'
-          : 'reviews'
+        : summary.resumablePoolStops.length > 0
+          ? 'pools'
+          : summary.pendingDeliveryCount > 0
+            ? 'deliveries'
+            : 'reviews'
   const primaryLabel =
     primaryKind === 'decisions'
       ? translate(

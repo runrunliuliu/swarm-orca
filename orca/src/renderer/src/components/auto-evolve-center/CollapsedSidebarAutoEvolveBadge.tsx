@@ -63,6 +63,15 @@ export const CollapsedSidebarAutoEvolveBadge = React.memo(
         )
       )
     }
+    if (summary.resumablePoolStops.length > 0) {
+      parts.push(
+        translate(
+          'auto.components.auto-evolve-center.popover.poolResume',
+          '{{count}} pools ready to resume',
+          { count: summary.resumablePoolStops.length }
+        )
+      )
+    }
     if (summary.pendingDeliveryCount > 0) {
       parts.push(
         translate(
@@ -85,7 +94,10 @@ export const CollapsedSidebarAutoEvolveBadge = React.memo(
 
     if (summary.hasPending) {
       const otherCount =
-        summary.circuitBreakStops.length + summary.pendingDeliveryCount + summary.reviewCount
+        summary.circuitBreakStops.length +
+        summary.resumablePoolStops.length +
+        summary.pendingDeliveryCount +
+        summary.reviewCount
       const badgeCount = summary.decisionCount > 0 ? summary.decisionCount : otherCount
       const urgent = summary.decisionCount > 0 || summary.circuitBreakStops.length > 0
       return (

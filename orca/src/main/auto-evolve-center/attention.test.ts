@@ -2,7 +2,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AutoEvolveCenterSnapshot } from '../../shared/auto-evolve-center-types'
+import type {
+  AutoEvolveCenterSnapshot,
+  AutoEvolveStop
+} from '../../shared/auto-evolve-center-types'
 import {
   AUTO_EVOLVE_ATTENTION_FILENAME,
   AutoEvolveAttentionCoordinator,
@@ -21,13 +24,15 @@ function makeSnapshot(overrides: Partial<AutoEvolveCenterSnapshot> = {}): AutoEv
   }
 }
 
-function decisionItem(overrides: {
-  id?: string
-  key?: string
-  issue?: number
-  validUntil?: number
-  question?: string
-} = {}) {
+function decisionItem(
+  overrides: {
+    id?: string
+    key?: string
+    issue?: number
+    validUntil?: number
+    question?: string
+  } = {}
+) {
   return {
     id: overrides.id ?? 'item-1',
     repo: 'id:repo-1',
@@ -72,6 +77,21 @@ function reviewItem(id: string, issue: number) {
     baselineOk: true,
     authorizationOk: true,
     budgetOk: true
+  }
+}
+
+function poolStop(overrides: Partial<AutoEvolveStop> = {}): AutoEvolveStop {
+  return {
+    repo: 'id:repo-1',
+    project: 'acme/app',
+    scope: 'pool',
+    target: 'pool-a',
+    code: 'pool_cooldown',
+    reason: 'cooldown active',
+    triggeredAt: BASE_TIME + 1_000,
+    poolAdmitted: true,
+    poolObservedAt: BASE_TIME + 2_000,
+    ...overrides
   }
 }
 
@@ -143,8 +163,20 @@ describe('AutoEvolveAttentionCoordinator', () => {
     const quotaState = coordinator.ingestSnapshot(
       makeSnapshot({
         stops: [
-          { repo: 'id:repo-1', project: 'acme/app', scope: 'pool', target: 'p1', code: 'pool_cooldown' },
-          { repo: 'id:repo-1', project: 'acme/app', scope: 'pool', target: 'p2', code: 'window_below_reserve' },
+          {
+            repo: 'id:repo-1',
+            project: 'acme/app',
+            scope: 'pool',
+            target: 'p1',
+            code: 'pool_cooldown'
+          },
+          {
+            repo: 'id:repo-1',
+            project: 'acme/app',
+            scope: 'pool',
+            target: 'p2',
+            code: 'window_below_reserve'
+          },
           { repo: 'id:repo-1', project: 'acme/app', scope: 'global', code: 'user_pause' }
         ]
       })
@@ -170,6 +202,177 @@ describe('AutoEvolveAttentionCoordinator', () => {
     expect(nextState.alerts.map((a) => a.kind).sort()).toEqual(['circuit_break', 'review_batch'])
     expect(nextState.alerts.find((a) => a.kind === 'review_batch')?.count).toBe(3)
     expect(sent).toHaveLength(2)
+    coordinator.dispose()
+  })
+
+  it('notifies once per admitted pool resume state and again after admission loss', () => {
+    const sent: SystemNotificationPayload[] = []
+    const coordinator = new AutoEvolveAttentionCoordinator({
+      now: () => BASE_TIME,
+      deliverSystemNotification: (payload) => {
+        sent.push(payload)
+        return { delivered: true }
+      }
+    })
+
+    coordinator.ingestSnapshot(makeSnapshot())
+    const cooldown = poolStop()
+    const held = poolStop({
+      code: 'pool_held',
+      reason: 'quota held',
+      triggeredAt: BASE_TIME + 1_500,
+      poolObservedAt: BASE_TIME + 2_500
+    })
+    const admitted = makeSnapshot({ stops: [cooldown, held] })
+    const first = coordinator.ingestSnapshot(admitted)
+    expect(first.alerts).toHaveLength(1)
+    expect(first.alerts[0].kind).toBe('pool_resume')
+    expect(first.alerts[0].target).toEqual({
+      view: 'activity',
+      repo: 'id:repo-1',
+      poolId: 'pool-a'
+    })
+    expect(sent).toHaveLength(1)
+    expect(sent[0].title).toBe('Auto Evolve: Pool resume ready')
+
+    // Representative churn (order/reason/poolObservedAt) must not re-notify while continuously admitted.
+    coordinator.ingestSnapshot(makeSnapshot({ stops: [held, cooldown] }))
+    coordinator.ingestSnapshot(
+      makeSnapshot({
+        stops: [
+          poolStop({ reason: 'cooldown refreshed', poolObservedAt: BASE_TIME + 9_000 }),
+          poolStop({
+            code: 'pool_held',
+            reason: 'held refreshed',
+            triggeredAt: BASE_TIME + 1_600,
+            poolObservedAt: BASE_TIME + 2_600
+          })
+        ]
+      })
+    )
+    expect(sent).toHaveLength(1)
+
+    const notAdmitted = coordinator.ingestSnapshot(
+      makeSnapshot({
+        stops: [
+          poolStop({ poolAdmitted: false }),
+          poolStop({ code: 'pool_held', poolAdmitted: false, triggeredAt: BASE_TIME + 1_500 })
+        ]
+      })
+    )
+    expect(notAdmitted.alerts).toHaveLength(0)
+    expect(sent).toHaveLength(1)
+
+    const removed = coordinator.ingestSnapshot(makeSnapshot())
+    expect(removed.alerts).toHaveLength(0)
+    expect(sent).toHaveLength(1)
+
+    const readmitted = coordinator.ingestSnapshot(admitted)
+    expect(readmitted.alerts).toHaveLength(1)
+    expect(sent).toHaveLength(2)
+    coordinator.dispose()
+  })
+
+  it('keeps one combined guardrail+resume candidate when an admitted pool is also circuit-broken', () => {
+    const sent: SystemNotificationPayload[] = []
+    const coordinator = new AutoEvolveAttentionCoordinator({
+      now: () => BASE_TIME,
+      deliverSystemNotification: (payload) => {
+        sent.push(payload)
+        return { delivered: true }
+      }
+    })
+
+    coordinator.ingestSnapshot(makeSnapshot())
+    const guardrail = poolStop({
+      code: 'consecutive_failures',
+      reason: 'guardrail reason',
+      poolAdmitted: false,
+      poolObservedAt: null
+    })
+    const paused = coordinator.ingestSnapshot(makeSnapshot({ stops: [guardrail] }))
+    expect(paused.alerts).toHaveLength(1)
+    expect(paused.alerts[0].kind).toBe('circuit_break')
+    expect(paused.alerts[0].target.poolId).toBeUndefined()
+    expect(sent).toHaveLength(1)
+    expect(sent[0].title).toBe('Auto Evolve: Guardrail stop triggered')
+
+    // Same unchanged guardrail code flips admitted: one combined row/notification, no duplicate.
+    const admitted = makeSnapshot({
+      stops: [
+        { ...guardrail, poolAdmitted: true, poolObservedAt: BASE_TIME + 5_000 },
+        poolStop({ code: 'window_below_reserve', poolObservedAt: BASE_TIME + 5_000 })
+      ]
+    })
+    const ready = coordinator.ingestSnapshot(admitted)
+    expect(ready.alerts).toHaveLength(1)
+    expect(ready.alerts[0].kind).toBe('circuit_break')
+    expect(ready.alerts[0].target).toEqual({
+      view: 'activity',
+      repo: 'id:repo-1',
+      poolId: 'pool-a'
+    })
+    expect(sent).toHaveLength(2)
+    expect(sent[1].title).toBe('Auto Evolve: Guardrail pool resume ready')
+    expect(sent[1].body).toContain('guardrail-stopped pool')
+
+    coordinator.ingestSnapshot(
+      makeSnapshot({
+        stops: [
+          { ...guardrail, poolAdmitted: true, poolObservedAt: BASE_TIME + 8_000 },
+          poolStop({ code: 'window_below_reserve', poolObservedAt: BASE_TIME + 8_000 })
+        ]
+      })
+    )
+    expect(sent).toHaveLength(2)
+
+    coordinator.ingestSnapshot(makeSnapshot({ stops: [guardrail] }))
+    expect(sent).toHaveLength(2)
+    const readmitted = coordinator.ingestSnapshot(admitted)
+    expect(readmitted.alerts).toHaveLength(1)
+    expect(sent).toHaveLength(3)
+    coordinator.dispose()
+  })
+
+  it('combines a non-admitted guardrail stop with an admitted quota stop for the same pool', () => {
+    const sent: SystemNotificationPayload[] = []
+    const coordinator = new AutoEvolveAttentionCoordinator({
+      now: () => BASE_TIME,
+      deliverSystemNotification: (payload) => {
+        sent.push(payload)
+        return { delivered: true }
+      }
+    })
+
+    coordinator.ingestSnapshot(makeSnapshot())
+    const state = coordinator.ingestSnapshot(
+      makeSnapshot({
+        stops: [
+          poolStop({
+            code: 'consecutive_failures',
+            reason: 'guardrail hold',
+            poolAdmitted: false,
+            poolObservedAt: null
+          }),
+          poolStop({
+            code: 'pool_held',
+            reason: 'quota held',
+            triggeredAt: BASE_TIME + 3_000,
+            poolObservedAt: BASE_TIME + 4_000
+          })
+        ]
+      })
+    )
+
+    expect(state.alerts).toHaveLength(1)
+    expect(state.alerts[0].kind).toBe('circuit_break')
+    expect(state.alerts[0].target).toEqual({
+      view: 'activity',
+      repo: 'id:repo-1',
+      poolId: 'pool-a'
+    })
+    expect(sent).toHaveLength(1)
+    expect(sent[0].title).toBe('Auto Evolve: Guardrail pool resume ready')
     coordinator.dispose()
   })
 

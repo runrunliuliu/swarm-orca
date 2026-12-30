@@ -1,4 +1,6 @@
 import {
+  autoEvolvePoolResumeCandidates,
+  autoEvolvePoolResumeKey,
   isCircuitBreakAutoEvolveStop,
   type AutoEvolveCenterSnapshot,
   type AutoEvolveItem,
@@ -36,6 +38,8 @@ export type AutoEvolveAttentionSummary = {
   reviewCount: number
   /** Guardrail stops that need a human (quota waits and manual pauses excluded). */
   circuitBreakStops: AutoEvolveStop[]
+  /** Admitted quota-wait pools awaiting the manual Activity resume flow (#712). */
+  resumablePoolStops: AutoEvolveStop[]
   /** Accepted deliveries still owed a merge/delivery record. */
   pendingDeliveryCount: number
   hasPending: boolean
@@ -57,7 +61,28 @@ export function summarizeAutoEvolveAttention(
     .filter((entry) => entry.state !== 'expired')
     .map((entry) => entry.group)
   const nearestDeadlineAt = attention.nearestValidUntil
-  const circuitBreakStops = uniqueStops(snapshot.stops).filter(isCircuitBreakAutoEvolveStop)
+  const poolResumeCandidates = autoEvolvePoolResumeCandidates(snapshot.stops)
+  const poolCandidateByKey = new Map(
+    poolResumeCandidates.map((candidate) => [candidate.key, candidate])
+  )
+  const resumePoolKeys = new Set(poolResumeCandidates.map((candidate) => candidate.key))
+  const emittedPoolCircuitKeys = new Set<string>()
+  const circuitBreakStops = uniqueStops(snapshot.stops)
+    .filter(isCircuitBreakAutoEvolveStop)
+    .flatMap((stop): AutoEvolveStop[] => {
+      const poolKey = autoEvolvePoolResumeKey(stop)
+      if (poolKey !== null && resumePoolKeys.has(poolKey)) {
+        if (emittedPoolCircuitKeys.has(poolKey)) {
+          return []
+        }
+        emittedPoolCircuitKeys.add(poolKey)
+        return [poolCandidateByKey.get(poolKey)?.stop ?? stop]
+      }
+      return [stop]
+    })
+  const resumablePoolStops = poolResumeCandidates
+    .filter((candidate) => !candidate.circuitBreak)
+    .map((candidate) => candidate.stop)
   // A delivery leaves the pending set once its merge outcome is recorded:
   // merged === true (already excluded by the stream) or merged === false with
   // a PR url awaiting merge confirmation.
@@ -74,11 +99,13 @@ export function summarizeAutoEvolveAttention(
     nearestRemainingMs: nearestDeadlineAt === null ? null : nearestDeadlineAt - now,
     reviewCount: attention.reviewCount,
     circuitBreakStops,
+    resumablePoolStops,
     pendingDeliveryCount,
     hasPending:
       decisionGroups.length > 0 ||
       attention.reviewCount > 0 ||
       circuitBreakStops.length > 0 ||
+      resumablePoolStops.length > 0 ||
       pendingDeliveryCount > 0
   }
 }

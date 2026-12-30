@@ -190,6 +190,134 @@ describe('sidebar attention', () => {
     expect(summary.hasPending).toBe(true)
   })
 
+  it('counts admitted pool resumes once per repo+pool and keeps circuit-break pools on the guardrail row (#712)', () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([]),
+      stops: [
+        {
+          repo: 'id:repo-swarm',
+          project: 'runrunliuliu/swarm-orca',
+          scope: 'pool',
+          target: 'pool-a',
+          code: 'pool_cooldown',
+          triggeredAt: NOW,
+          poolAdmitted: true
+        },
+        {
+          repo: 'id:repo-web',
+          project: 'org/orca-web',
+          scope: 'pool',
+          target: 'pool-a',
+          code: 'pool_held',
+          triggeredAt: NOW,
+          poolAdmitted: true
+        },
+        // Same pool id in another repo still counts as its own repo+pool candidate.
+        {
+          repo: 'id:repo-web',
+          project: 'org/orca-web',
+          scope: 'pool',
+          target: 'pool-a',
+          code: 'window_below_reserve',
+          triggeredAt: NOW,
+          poolAdmitted: true
+        },
+        {
+          repo: 'id:repo-swarm',
+          project: 'runrunliuliu/swarm-orca',
+          scope: 'pool',
+          target: 'pool-c',
+          code: 'consecutive_failures',
+          triggeredAt: NOW,
+          poolAdmitted: true
+        },
+        {
+          repo: 'id:repo-swarm',
+          project: 'runrunliuliu/swarm-orca',
+          scope: 'pool',
+          target: 'pool-c',
+          code: 'window_below_reserve',
+          triggeredAt: NOW,
+          poolAdmitted: true
+        },
+        // Not admitted yet: no resume reminder.
+        {
+          repo: 'id:repo-swarm',
+          project: 'runrunliuliu/swarm-orca',
+          scope: 'pool',
+          target: 'pool-d',
+          code: 'pool_cooldown',
+          triggeredAt: NOW,
+          poolAdmitted: false
+        },
+        // Missing target / unknown scope never become resume candidates.
+        {
+          repo: 'id:repo-swarm',
+          project: 'runrunliuliu/swarm-orca',
+          scope: 'pool',
+          code: 'pool_cooldown',
+          triggeredAt: NOW,
+          poolAdmitted: true
+        },
+        {
+          repo: 'id:repo-web',
+          project: 'org/orca-web',
+          target: 'pool-unknown',
+          code: 'pool_held',
+          triggeredAt: NOW,
+          poolAdmitted: true
+        }
+      ]
+    }
+
+    const summary = summarizeAutoEvolveAttention(snapshot, NOW)
+    expect(summary.resumablePoolStops.map((stop) => `${stop.repo}|${stop.target}`).sort()).toEqual([
+      'id:repo-swarm|pool-a',
+      'id:repo-web|pool-a'
+    ])
+    expect(summary.circuitBreakStops).toHaveLength(1)
+    expect(summary.circuitBreakStops[0].code).toBe('consecutive_failures')
+    expect(summary.circuitBreakStops[0].target).toBe('pool-c')
+    expect(summary.hasPending).toBe(true)
+  })
+
+  it('keeps a mixed pool on the guardrail row while carrying the admitted observation (#712)', () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([]),
+      stops: [
+        {
+          repo: 'id:repo-swarm',
+          project: 'runrunliuliu/swarm-orca',
+          scope: 'pool',
+          target: 'pool-mixed',
+          code: 'consecutive_failures',
+          triggeredAt: NOW,
+          poolAdmitted: false
+        },
+        {
+          repo: 'id:repo-swarm',
+          project: 'runrunliuliu/swarm-orca',
+          scope: 'pool',
+          target: 'pool-mixed',
+          code: 'pool_cooldown',
+          triggeredAt: NOW,
+          poolAdmitted: true,
+          poolObservedAt: NOW + 1_000
+        }
+      ]
+    }
+
+    const summary = summarizeAutoEvolveAttention(snapshot, NOW)
+    expect(summary.resumablePoolStops).toEqual([])
+    expect(summary.circuitBreakStops).toHaveLength(1)
+    expect(summary.circuitBreakStops[0]).toMatchObject({
+      code: 'consecutive_failures',
+      target: 'pool-mixed',
+      poolAdmitted: true,
+      poolObservedAt: NOW + 1_000
+    })
+  })
+
   it('marks hasPending false when no decisions, stops, reviews, or deliveries exist', () => {
     const summary = summarizeAutoEvolveAttention(makeSnapshot([]), NOW)
     expect(summary.hasPending).toBe(false)

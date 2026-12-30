@@ -66,6 +66,11 @@ export type AutoEvolveTaskPageNavigation = {
   decisionSignature?: string
   decisionQuestion?: string
   openEvidence?: boolean
+  /** Activity deep-link focus target for a resumable pool stop (#712). */
+  activityStop?: {
+    repo: string
+    poolId?: string
+  }
   returnLocation?: AutoEvolveReturnLocation
 }
 

@@ -216,7 +216,19 @@ describe('TickActivityView', () => {
       truncated: false,
       entries: []
     })
-    render(<TickActivityView model={model} snapshot={snapshot} />)
+    render(
+      <TickActivityView
+        model={model}
+        snapshot={snapshot}
+        focusStop={{ repo: 'id:repo-1', poolId: 'pool-admitted' }}
+      />
+    )
+
+    expect(screen.getByTestId('active-stop-pool-pool-admitted')).toHaveAttribute(
+      'data-focused',
+      'true'
+    )
+    expect(screen.getByTestId('active-stop-pool-pool-blocked')).not.toHaveAttribute('data-focused')
 
     // Only the admitted pool stop gets a Resume pool button
     const resumeButtons = screen.getAllByRole('button', { name: 'Resume pool' })
@@ -238,6 +250,169 @@ describe('TickActivityView', () => {
         'Quota recovered after window reset'
       )
     })
+  })
+
+  it('focuses the admitted stop when one pool carries both guardrail and quota stops (#712)', () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      runs: [],
+      items: [],
+      policies: [],
+      stops: [
+        {
+          repo: 'id:repo-1',
+          project: 'example/project',
+          scope: 'pool',
+          target: 'pool-mixed',
+          code: 'consecutive_failures',
+          reason: 'guardrail hold',
+          triggeredAt: NOW - 180_000,
+          poolAdmitted: false
+        },
+        {
+          repo: 'id:repo-1',
+          project: 'example/project',
+          scope: 'pool',
+          target: 'pool-mixed',
+          code: 'pool_cooldown',
+          reason: 'cooldown active',
+          triggeredAt: NOW - 120_000,
+          poolAdmitted: true,
+          poolObservedAt: NOW - 5_000
+        }
+      ],
+      ticks: []
+    }
+    const model = makeModel(snapshot, {
+      configured: false,
+      available: false,
+      truncated: false,
+      entries: []
+    })
+    render(
+      <TickActivityView
+        model={model}
+        snapshot={snapshot}
+        focusStop={{ repo: 'id:repo-1', poolId: 'pool-mixed' }}
+      />
+    )
+
+    const cards = screen.getAllByTestId('active-stop-pool-pool-mixed')
+    expect(cards).toHaveLength(2)
+    const focused = cards.filter((card) => card.getAttribute('data-focused') === 'true')
+    expect(focused).toHaveLength(1)
+    expect(focused[0]).toHaveTextContent('Pool cooldown')
+    expect(focused[0]).toHaveTextContent('cooldown active')
+  })
+
+  it('keeps the actionable admitted row when state dirs disagree on the same pool stop (#712)', async () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      runs: [],
+      items: [],
+      policies: [],
+      stops: [
+        {
+          repo: 'id:repo-1',
+          project: 'example/project',
+          scope: 'pool',
+          target: 'pool-dupe',
+          code: 'pool_cooldown',
+          reason: 'stale observation',
+          triggeredAt: NOW - 180_000,
+          poolAdmitted: false
+        },
+        {
+          repo: 'id:repo-1',
+          project: 'example/project',
+          scope: 'pool',
+          target: 'pool-dupe',
+          code: 'pool_cooldown',
+          reason: 'cooldown active',
+          triggeredAt: NOW - 120_000,
+          poolAdmitted: true,
+          poolObservedAt: NOW - 5_000
+        }
+      ],
+      ticks: []
+    }
+    const model = makeModel(snapshot, {
+      configured: false,
+      available: false,
+      truncated: false,
+      entries: []
+    })
+    render(
+      <TickActivityView
+        model={model}
+        snapshot={snapshot}
+        focusStop={{ repo: 'id:repo-1', poolId: 'pool-dupe' }}
+      />
+    )
+
+    const cards = screen.getAllByTestId('active-stop-pool-pool-dupe')
+    expect(cards).toHaveLength(1)
+    expect(cards[0]).toHaveAttribute('data-focused', 'true')
+    expect(cards[0]).toHaveTextContent('cooldown active')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume pool' }))
+    fireEvent.change(screen.getByLabelText('Resume reason'), {
+      target: { value: 'Quota recovered' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm resume' }))
+    await waitFor(() => {
+      expect(model.resumePool).toHaveBeenCalledWith('id:repo-1', 'pool-dupe', 'Quota recovered')
+    })
+  })
+
+  it('keeps the resume confirmation open on failure and closes on cancel or success (#712)', async () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      runs: [],
+      items: [],
+      policies: [],
+      stops: [
+        {
+          repo: 'id:repo-1',
+          project: 'example/project',
+          scope: 'pool',
+          target: 'pool-confirm',
+          code: 'pool_held',
+          reason: 'quota held',
+          triggeredAt: NOW - 120_000,
+          poolAdmitted: true,
+          poolObservedAt: NOW - 5_000
+        }
+      ],
+      ticks: []
+    }
+    const resumePool = vi.fn(async () => true)
+    const model = makeModel(snapshot, {
+      configured: false,
+      available: false,
+      truncated: false,
+      entries: []
+    })
+    model.resumePool = resumePool
+    render(<TickActivityView model={model} snapshot={snapshot} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume pool' }))
+    expect(screen.getByLabelText('Resume reason')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByLabelText('Resume reason')).not.toBeInTheDocument()
+    expect(resumePool).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume pool' }))
+    fireEvent.change(screen.getByLabelText('Resume reason'), { target: { value: 'try again' } })
+    resumePool.mockResolvedValueOnce(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm resume' }))
+    await waitFor(() => {
+      expect(resumePool).toHaveBeenCalledWith('id:repo-1', 'pool-confirm', 'try again')
+    })
+    expect(screen.getByLabelText('Resume reason')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm resume' }))
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Resume reason')).not.toBeInTheDocument()
+    })
+    expect(resumePool).toHaveBeenCalledTimes(2)
   })
 
   it('offers Resume only on resumable global stops and confirms via resumeGlobal', async () => {
@@ -618,7 +793,9 @@ describe('TickActivityView', () => {
       ]
     }
     const onOpenPlan = vi.fn()
-    render(<TickActivityView model={makeModel(snapshot)} snapshot={snapshot} onOpenPlan={onOpenPlan} />)
+    render(
+      <TickActivityView model={makeModel(snapshot)} snapshot={snapshot} onOpenPlan={onOpenPlan} />
+    )
 
     expect(screen.getByTestId('decision-record-plan_recommended')).toBeInTheDocument()
     expect(screen.getByTestId('decision-record-launched')).toBeInTheDocument()
