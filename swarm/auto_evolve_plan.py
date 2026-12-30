@@ -50,9 +50,14 @@ RESOLVED_DEPENDENCY_STATES = frozenset({'closed', 'merged'})
 CANDIDATE_FIELDS = lifecycle.LAUNCH_IDENTITY_FIELDS
 CANDIDATE_KEYS = frozenset(CANDIDATE_FIELDS)
 
+_ISSUE_REF_PATTERN = r'(?:(?:[A-Za-z0-9_.-]+)/(?:[A-Za-z0-9_.-]+))?#\d+'
+DEPENDENCY_REF = re.compile(
+    r'(?:(?:[A-Za-z0-9_.-]+)/(?:[A-Za-z0-9_.-]+))?#(\d+)')
 DEPENDENCY = re.compile(
-    r'(?:depends\s+on|blocked\s+by|requires|after|依赖(?:于)?)\s*:?\s*'
-    r'(?:(?:[A-Za-z0-9_.-]+)/(?:[A-Za-z0-9_.-]+))?#(\d+)', re.IGNORECASE)
+    r'(?:\b(?:depends\s+on|blocked\s+by|requires|after)|依赖(?:于)?)\s*[:：]?\s*'
+    r'(' + _ISSUE_REF_PATTERN +
+    r'(?:[ \t]*[,，、][ \t]*' + _ISSUE_REF_PATTERN + r')*)',
+    re.IGNORECASE)
 # Issue #525: the only launch shapes the read-only plan may name. `swarm` and
 # `blocked` stay launch_mode.py's entry decision; the scheduler still accepts
 # `single` authorizations only — mentored is a plan annotation, not an
@@ -167,7 +172,11 @@ def parse_dependencies(body):
     """Issue numbers named as prerequisites; `Fixes #N` is not a dependency."""
     if not isinstance(body, str):
         return []
-    return sorted({int(match.group(1)) for match in DEPENDENCY.finditer(body)})
+    return sorted({
+        int(ref.group(1))
+        for match in DEPENDENCY.finditer(body)
+        for ref in DEPENDENCY_REF.finditer(match.group(1))
+    })
 
 
 def has_acceptance(value):
