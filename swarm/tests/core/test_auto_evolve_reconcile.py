@@ -27,6 +27,27 @@ from auto_evolve_tick_fixture import TickCase
 
 class ReconcileTests(TickCase):
 
+    def test_trae_requires_worker_event_before_assessment(self):
+        self.authorize(starts=1)
+        self.config['startupAgent'] = 'trae'
+        self.fake.quota['rankedCandidates'][0]['agent'] = 'trae'
+        self.fake.quota['traeHookReady'] = True
+        self.bind_launch('trae')
+        self.run_tick('--execute')
+        self.assertEqual(self.launched_agent(), 'trae')
+        self.turn_evidence = None
+        for self.status in (None, 'idle'):
+            facts = self.run_tick('--execute')['reconciliation'][0]
+            self.assertEqual(facts['traeHook']['reason'], 'no_hook_record')
+            self.assertTrue(facts['traeHook']['nextAction'])
+            self.assertNotIn('completion', facts)
+            self.check_state('Running')
+        self.stale_done('trae')
+        facts = self.run_tick('--execute')['reconciliation'][0]
+        self.assertTrue(facts['turnEvidence']['ended'])
+        self.assertIn('completion', facts)
+        self.assertEqual(len(self.creates), 1)
+
     def test_timeout_reconciliation_never_resends(self):
         self.authorize()
         self.lost = True

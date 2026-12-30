@@ -195,6 +195,34 @@ describe('WorktreeCardDetailsHover', () => {
     expect(openInOrcaIndex).toBeLessThan(viewOnGitHubIndex)
   })
 
+  it('renders Gitea / Forgejo external label and Open in Orca action for Gitea issues', () => {
+    const markup = renderToStaticMarkup(
+      <WorktreeCardDetailsHover
+        issue={{
+          provider: 'gitea',
+          number: 12,
+          title: 'Forgejo sidebar badge support',
+          state: 'open',
+          url: 'http://127.0.0.1:3000/owner/repo/issues/12',
+          labels: ['enhancement']
+        }}
+        linearIssue={null}
+        review={null}
+        comment={null}
+        onEditIssue={vi.fn()}
+        onOpenIssueInOrca={vi.fn()}
+      >
+        <span>Linked Gitea issue</span>
+      </WorktreeCardDetailsHover>
+    )
+
+    expect(markup).toContain('Issue #12')
+    expect(markup).toContain('Forgejo sidebar badge support')
+    expect(markup).toContain('aria-label="Open in Orca"')
+    expect(markup).toContain('aria-label="View on Gitea / Forgejo"')
+    expect(markup).not.toContain('aria-label="View on GitHub"')
+  })
+
   it('labels GitLab unlink actions with MR terminology', () => {
     const markup = renderToStaticMarkup(
       <WorktreeCardDetailsHover

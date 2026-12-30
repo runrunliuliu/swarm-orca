@@ -2,6 +2,7 @@ import React from 'react'
 
 import { translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store'
+import type { GiteaIssueDetail } from '../../../../shared/gitea-types'
 import type { IssueInfo } from '../../../../shared/github/pull-request-types'
 import type { LinearIssue } from '../../../../shared/linear/issue-types'
 import { getWorktreeCardJiraIssueDisplay } from './worktree-card-jira-issue-display'
@@ -11,7 +12,7 @@ import {
   getWorktreeCardTitleDisplay
 } from './worktree-card-title-display'
 import { useWorkspaceDeleteModifierPressed } from './workspace-delete-quick-action'
-import type { WorktreeCardProps } from './worktree-card-model'
+import { isWebClient, type WorktreeCardProps } from './worktree-card-model'
 import type { useWorktreeCardFoundation } from './use-worktree-card-foundation'
 import type { useWorktreeCardReviewDetails } from './use-worktree-card-review-details'
 
@@ -20,6 +21,8 @@ type ReviewDetails = ReturnType<typeof useWorktreeCardReviewDetails>
 
 export function useWorktreeCardLinkedDetails({
   worktree,
+  repo,
+  hoverDetailsOpen = false,
   newCardStyle,
   deleteState,
   branch,
@@ -27,12 +30,63 @@ export function useWorktreeCardLinkedDetails({
   linearIssueEntry,
   linearIssueFallbackEntry,
   prDisplay
-}: Pick<WorktreeCardProps, 'worktree'> &
+}: Pick<WorktreeCardProps, 'worktree' | 'repo'> &
   Pick<Foundation, 'newCardStyle' | 'deleteState'> &
   Pick<
     ReviewDetails,
     'branch' | 'issueEntry' | 'linearIssueEntry' | 'linearIssueFallbackEntry' | 'prDisplay'
-  >) {
+  > & {
+    hoverDetailsOpen?: boolean
+  }) {
+  const linkedGiteaIssue =
+    !worktree.linkedIssue &&
+    worktree.linkedWorkItem?.provider === 'gitea' &&
+    worktree.linkedWorkItem.type === 'issue'
+      ? worktree.linkedWorkItem
+      : null
+  const [giteaDetailState, setGiteaDetailState] = React.useState<{
+    key: string
+    detail: GiteaIssueDetail
+  } | null>(null)
+  const giteaDetailKey =
+    repo && linkedGiteaIssue ? `${repo.id}:${linkedGiteaIssue.number}` : null
+
+  React.useEffect(() => {
+    // Why: refresh Gitea issue state/labels lazily when the hover card opens,
+    // avoiding per-card startup fan-out requests across the sidebar list.
+    if (
+      !hoverDetailsOpen ||
+      !linkedGiteaIssue ||
+      !repo ||
+      !giteaDetailKey ||
+      isWebClient() ||
+      typeof window.api?.gitea?.issueDetails !== 'function'
+    ) {
+      return
+    }
+    let cancelled = false
+    void window.api.gitea
+      .issueDetails({
+        repoPath: repo.path,
+        repoId: repo.id,
+        issueNumber: linkedGiteaIssue.number
+      })
+      .then((detail) => {
+        if (!cancelled && detail) {
+          setGiteaDetailState({ key: giteaDetailKey, detail })
+        }
+      })
+      .catch(() => {
+        // Keep the persisted linkedWorkItem summary when refresh fails.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [hoverDetailsOpen, linkedGiteaIssue, repo, giteaDetailKey])
+
+  const giteaDetail =
+    giteaDetailState && giteaDetailState.key === giteaDetailKey ? giteaDetailState.detail : null
+
   const issue: IssueInfo | null | undefined = worktree.linkedIssue
     ? issueEntry !== undefined
       ? issueEntry.data
@@ -42,11 +96,28 @@ export function useWorktreeCardLinkedDetails({
     issue ??
     (worktree.linkedIssue
       ? {
+          provider: 'github',
           number: worktree.linkedIssue,
           // Why: linked metadata persists immediately but GitHub details arrive async; show the link number so it doesn't look unlinked.
           title: issue === null ? 'Issue details unavailable' : 'Loading issue...'
         }
-      : null)
+      : linkedGiteaIssue
+        ? {
+            provider: 'gitea',
+            number: linkedGiteaIssue.number,
+            title:
+              giteaDetail?.title ||
+              linkedGiteaIssue.title ||
+              `Issue #${linkedGiteaIssue.number}`,
+            ...(giteaDetail?.url || linkedGiteaIssue.url
+              ? { url: giteaDetail?.url || linkedGiteaIssue.url }
+              : {}),
+            ...(giteaDetail?.state ? { state: giteaDetail.state } : {}),
+            ...(giteaDetail?.labels
+              ? { labels: giteaDetail.labels.map((label) => label.name) }
+              : {})
+          }
+        : null)
   const linearStatus = useAppStore((s) => s.linearStatus)
   const linearIssue: LinearIssue | null | undefined = worktree.linkedLinearIssue
     ? (linearIssueEntry?.data ?? linearIssueFallbackEntry?.data)

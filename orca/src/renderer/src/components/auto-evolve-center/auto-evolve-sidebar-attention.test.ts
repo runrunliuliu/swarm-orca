@@ -348,21 +348,22 @@ describe('sidebar attention', () => {
     expect(blockedDecisionsForWorktree(decisionGroups, linkedWorktree).blockedTaskCount).toBe(1)
     expect(blockedDecisionsForWorktree(decisionGroups, unlinkedSameBranch).blockedTaskCount).toBe(0)
 
+    const linkedTracker = {
+      provider: 'github' as const,
+      repoId: 'repo-swarm',
+      type: 'issue' as const,
+      number: 272,
+      context: null,
+      title: 'Lifecycle',
+      closed: false,
+      open: () => {},
+      create: () => {}
+    }
     const baseRow: TaskListRow = {
       key: 'github:issue:272',
       title: 'Lifecycle',
       source: 'swarm-orca#272',
-      tracker: {
-        provider: 'github',
-        repoId: 'repo-swarm',
-        type: 'issue',
-        number: 272,
-        context: null,
-        title: 'Lifecycle',
-        closed: false,
-        open: () => {},
-        create: () => {}
-      },
+      tracker: linkedTracker,
       linked: true,
       workspaces: [],
       archived: false,
@@ -378,7 +379,13 @@ describe('sidebar attention', () => {
       isMainWorktree: false,
       summary: null
     }
+    const giteaRow: TaskListRow = {
+      ...baseRow,
+      key: 'gitea:issue:272',
+      tracker: { ...linkedTracker, provider: 'gitea' }
+    }
     expect(blockedDecisionsForTaskRow(decisionGroups, baseRow).blockedTaskCount).toBe(1)
+    expect(blockedDecisionsForTaskRow(decisionGroups, giteaRow).blockedTaskCount).toBe(1)
     expect(
       blockedDecisionsForTaskRow(decisionGroups, {
         ...baseRow,

@@ -541,6 +541,7 @@ class _RoundMethods:
                     'attemptId': item.get('attemptId'),
                     'error': item.get('error'),
                     'actions': item.get('actions'),
+                    **({'traeHook': item['traeHook']} if 'traeHook' in item else {}),
                     'recovery': ({
                         key: recovery[key]
                         for key in ('verdict', 'reason', 'runtimeId',
@@ -558,6 +559,8 @@ class _RoundMethods:
                 for item in reconcile_rows[:10] if isinstance(item, dict)
             ],
         }
+        if 'traeHook' in plan:
+            detail['traeHook'] = plan['traeHook']
         if result.get('candidateSupply') is not None:
             detail['candidateSupply'] = result['candidateSupply']
         # Issue #566 §4: fields the independent watchdog consumes. ``repo``
@@ -780,6 +783,8 @@ class _RoundMethods:
             category = classify_candidate_failure(code, stop=stop)
             if category == 'transient':
                 record_skip(issue, task_key, 'transient', code)
+                if code in planner.TRAE_HOOK_SKIPS:
+                    checks[-1]['nextAction'] = planner.TRAE_HOOK_REPAIR
                 return 'continue'
             if category == 'local':
                 record_skip(issue, task_key, 'local', code, consumed=consumed)
@@ -1077,6 +1082,8 @@ class _RoundMethods:
                     'attemptId': attempt_id, 'state': final['state'],
                     'refunded': final.get('refunded', False),
                     'occupancy': final.get('occupancy'), 'launch': normalized,
+                    **({'nextAction': planner.TRAE_HOOK_REVIEW}
+                       if request['agent'] == 'trae' and final['state'] == 'Unconfirmed' else {}),
                     'candidateChecks': checks,
                     'expectedPeriodMs': expected_period_ms,
                     'plan': _plan_summary(current), 'settled': settled,

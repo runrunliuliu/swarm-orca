@@ -510,6 +510,9 @@ export class AutoEvolveLaunches {
       }
     })
     if (verdict.status === 'verified') {
+      if (pending.agent === 'trae' && !row?.providerSessionId) {
+        return { status: 'pending' } as const
+      }
       const remember = () => {
         this.pendingAutoLaunches.delete(params.terminalHandle)
         this.verifiedAutoLaunches.set(params.terminalHandle, {

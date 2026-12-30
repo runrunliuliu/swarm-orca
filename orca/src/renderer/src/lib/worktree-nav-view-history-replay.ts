@@ -26,6 +26,8 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
         openGitHubInitialTab: undefined,
         openGitLabWorkItem: undefined,
         openGitLabSourceContext: undefined,
+        openGiteaIssue: undefined,
+        openGiteaSourceContext: undefined,
         openLinearIssue: undefined,
         openLinearSourceContext: undefined,
         openJiraIssue: undefined,
@@ -46,6 +48,8 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
         openGitHubInitialTab: entry.initialTab,
         openGitLabWorkItem: undefined,
         openGitLabSourceContext: undefined,
+        openGiteaIssue: undefined,
+        openGiteaSourceContext: undefined,
         openLinearIssue: undefined,
         openLinearSourceContext: undefined,
         openJiraIssue: undefined,
@@ -67,6 +71,31 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
         openGitHubInitialTab: undefined,
         openGitLabWorkItem: entry.workItem,
         openGitLabSourceContext: entry.sourceContext,
+        openGiteaIssue: undefined,
+        openGiteaSourceContext: undefined,
+        openLinearIssue: undefined,
+        openLinearSourceContext: undefined,
+        openJiraIssue: undefined,
+        openJiraSourceContext: undefined
+      }
+    }))
+    return
+  }
+  if (entry.source === 'gitea') {
+    useAppStore.setState((state) => ({
+      activeView: 'tasks',
+      githubTaskDrawerWorkItem: null,
+      taskPageData: {
+        ...state.taskPageData,
+        taskSource: 'gitea',
+        preselectedRepoId: entry.issue.repoId,
+        openGitHubWorkItem: undefined,
+        openGitHubSourceContext: undefined,
+        openGitHubInitialTab: undefined,
+        openGitLabWorkItem: undefined,
+        openGitLabSourceContext: undefined,
+        openGiteaIssue: entry.issue,
+        openGiteaSourceContext: entry.sourceContext,
         openLinearIssue: undefined,
         openLinearSourceContext: undefined,
         openJiraIssue: undefined,
@@ -87,6 +116,8 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
         openGitHubInitialTab: undefined,
         openGitLabWorkItem: undefined,
         openGitLabSourceContext: undefined,
+        openGiteaIssue: undefined,
+        openGiteaSourceContext: undefined,
         openLinearIssue: undefined,
         openLinearSourceContext: undefined,
         openJiraIssue: entry.issue,

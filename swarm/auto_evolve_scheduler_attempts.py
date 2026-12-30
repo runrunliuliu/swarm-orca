@@ -724,6 +724,7 @@ class _AttemptMethods:
                 (terminal.get('gone') is True or terminal.get('exited') is True)
                 and completed and not running and not identity_conflict
                 and row['identity_status'] != 'mismatch'
+                and request.get('agent') != 'trae'
                 and not request.get('autoEvolveCandidate'))
             started = (row['ever_started'] or running or delivered or completed
                        or identity_verified or bool(known)

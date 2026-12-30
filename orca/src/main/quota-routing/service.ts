@@ -1,3 +1,4 @@
+import type { AgentHookInstallStatus } from '../../shared/agent-hook-types'
 import { randomUUID } from 'node:crypto'
 import { rankCandidates } from '../../shared/agent-quota-ranker'
 import type {
@@ -30,6 +31,11 @@ import {
 
 export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentModelResolver'> & {
   userDataDir: string
+  readTraeHookStatus?: () =>
+    | (Pick<AgentHookInstallStatus, 'state' | 'managedHooksPresent'> & {
+        agent: string
+      })
+    | null
   agentModelResolver?: AgentModelResolver
   /** Online rows (every state, including `done`) whose models feed
    *  pool-activity attribution — wider than `getActiveAgentTerminals`, which
@@ -129,9 +135,11 @@ export class AgentQuotaRoutingService {
   private cachedConfig: AgentQuotaRoutingConfig | null = null
   private configError: string | null = null
   private configLoaded = false
+  private readonly readTraeHookStatus: AgentQuotaRoutingServiceDeps['readTraeHookStatus']
   readonly autoEvolve: AutoEvolveLaunches
   constructor(deps: AgentQuotaRoutingServiceDeps) {
     this.userDataDir = deps.userDataDir
+    this.readTraeHookStatus = deps.readTraeHookStatus
     this.getActiveAgentTerminals = deps.getActiveAgentTerminals
     this.getModelResolverTerminals = deps.getModelResolverTerminals
     this.modelResolver = deps.agentModelResolver
@@ -307,6 +315,23 @@ export class AgentQuotaRoutingService {
     return this.rankPrepared(options, now ?? Date.now())
   }
 
+  private traeHookGate() {
+    try {
+      const status = this.readTraeHookStatus?.()
+      if (status?.agent === 'trae') {
+        if (status.state === 'installed' && status.managedHooksPresent === true) {
+          return null
+        }
+        if (status.state === 'not_installed') {
+          return 'trae_hook_missing'
+        }
+      }
+    } catch {
+      // A failed host read must not block unrelated candidates.
+    }
+    return 'trae_hook_unverified'
+  }
+
   private rankPrepared(
     options: QuotaRoutingRecommendOptions,
     now: number
@@ -338,6 +363,19 @@ export class AgentQuotaRoutingService {
         ? this.autoEvolve.launchGateSkipReasons(options.autoEvolveCandidate)
         : undefined
     )
+    // One fresh host read per auto decision, including the final pre-reservation recheck.
+    let traeHookReady: boolean | undefined
+    if (mode === 'auto' && config.candidates.some((row) => row.agent === 'trae')) {
+      const reason = this.traeHookGate()
+      traeHookReady = reason === null
+      if (reason) {
+        for (const row of config.candidates) {
+          if (row.agent === 'trae') {
+            launchGates.set(row.candidateId, reason)
+          }
+        }
+      }
+    }
     if (constraint) {
       for (const candidate of config.candidates) {
         if (candidate.poolId !== constraint.poolId) {
@@ -360,6 +398,9 @@ export class AgentQuotaRoutingService {
       now,
       decisionId: `dec_${randomUUID()}`
     })
+    if (traeHookReady !== undefined) {
+      decision.traeHookReady = traeHookReady
+    }
     this.autoEvolve.bind(options, decision, now)
     return decision
   }

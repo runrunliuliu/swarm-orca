@@ -1,5 +1,6 @@
 import type { StateCreator } from 'zustand'
 import type { AppState } from '../../types'
+import type { GiteaIssueItem } from '../../../../../shared/gitea-types'
 import type { GitHubWorkItem } from '../../../../../shared/github/work-item-types'
 import type { GitLabWorkItem } from '../../../../../shared/gitlab-types'
 import type { JiraIssue } from '../../../../../shared/jira-types'
@@ -83,6 +84,8 @@ export type TaskPageData = {
   openGitHubInitialTab?: 'conversation' | 'checks' | 'files' | 'orca'
   openGitLabWorkItem?: GitLabWorkItem
   openGitLabSourceContext?: TaskSourceContext | null
+  openGiteaIssue?: GiteaIssueItem
+  openGiteaSourceContext?: TaskSourceContext | null
   openLinearIssue?: LinearIssue
   openLinearSourceContext?: TaskSourceContext | null
   openJiraIssue?: JiraIssue

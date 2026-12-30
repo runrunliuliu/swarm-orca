@@ -1,10 +1,12 @@
 import { parseGitHubIssueOrPRLink, parseGitHubIssueOrPRNumber } from '@/lib/github-links'
+import { buildGiteaIssueUrlFromRemote } from '../../../../shared/gitea-links'
 import {
   buildLinearIssueLinkUpdates,
   LINEAR_ISSUE_LINK_CLEARED
 } from '../../../../shared/linear/links'
 import { parseIssueLinkInput, type IssueLinkProvider } from '../../../../shared/issue-link-input'
 import type { WorkspaceSourceProvider } from '../../../../shared/new-workspace/workspace-source'
+import type { TaskSourceContext } from '../../../../shared/task-source-context'
 import type { WorktreeMeta } from '../../../../shared/worktree/meta-types'
 import type { WorkspaceLinkedItem } from '../../../../shared/worktree/types'
 import { parseGitLabIssueOrMRLink } from '../../../../shared/new-workspace/gitlab-links'
@@ -47,6 +49,12 @@ export type WorktreeMetaSnapshot = {
 export type WorktreeMetaLiveLinks = {
   linkedPR?: number | null
   linkedIssue?: number | null
+  linkedGiteaIssue?: number | null
+  linkedGiteaIssueTitle?: string | null
+  linkedGiteaIssueUrl?: string | null
+  giteaRepoId?: string | null
+  giteaRemoteUrl?: string | null
+  giteaTaskSourceContext?: TaskSourceContext | null
   linkedLinearIssue?: string | null
   linkedLinearIssueOrganizationUrlKey?: string | null
   linkedWorkItemProvider?: WorkspaceSourceProvider | null
@@ -145,6 +153,9 @@ function issueLinkIdentity(
   if (parsed.provider === 'github') {
     return `github:${parsed.number}`
   }
+  if (parsed.provider === 'gitea') {
+    return `gitea:${parsed.number}`
+  }
   const organizationUrlKey = parsed.organizationUrlKey ?? storedLinearOrganizationUrlKey ?? ''
   return `linear:${parsed.identifier}:${organizationUrlKey.trim().toLowerCase()}`
 }
@@ -180,6 +191,9 @@ function keepsLinkedWorkItem(
   }
   if (parsed.provider === 'github') {
     return live.linkedWorkItemProvider === 'github' && parsed.number === live.linkedIssue
+  }
+  if (parsed.provider === 'gitea') {
+    return live.linkedWorkItemProvider === 'gitea' && parsed.number === live.linkedGiteaIssue
   }
   if (
     live.linkedWorkItemProvider !== 'linear' ||
@@ -221,7 +235,9 @@ function buildIssueLinkUpdates(
   // other editor to restore it from.
   const displacedWorkItem: Partial<WorktreeMeta> =
     !keepsLinkedWorkItem(trimmed, draft.issueProvider, live) &&
-    (live.linkedWorkItemProvider === 'github' || live.linkedWorkItemProvider === 'linear') &&
+    (live.linkedWorkItemProvider === 'github' ||
+      live.linkedWorkItemProvider === 'gitea' ||
+      live.linkedWorkItemProvider === 'linear') &&
     live.linkedWorkItemType === 'issue'
       ? { linkedWorkItem: null, linkedTaskSourceContext: null }
       : {}
@@ -255,6 +271,33 @@ function buildIssueLinkUpdates(
       linkedIssue: parsed.number,
       ...displacedLinear,
       ...displacedWorkItem
+    }
+  }
+
+  if (parsed.provider === 'gitea') {
+    const preservedSameGiteaIssue =
+      live.linkedWorkItemProvider === 'gitea' &&
+      live.linkedWorkItemType === 'issue' &&
+      live.linkedGiteaIssue === parsed.number
+    const url =
+      parsed.url ??
+      (preservedSameGiteaIssue ? live.linkedGiteaIssueUrl : null) ??
+      buildGiteaIssueUrlFromRemote(live.giteaRemoteUrl, parsed.number) ??
+      ''
+    const title =
+      (preservedSameGiteaIssue && live.linkedGiteaIssueTitle) || `Issue #${parsed.number}`
+    return {
+      linkedIssue: null,
+      ...displacedLinear,
+      linkedWorkItem: {
+        provider: 'gitea',
+        type: 'issue',
+        number: parsed.number,
+        title,
+        url,
+        ...(live.giteaRepoId ? { repoId: live.giteaRepoId } : {})
+      },
+      linkedTaskSourceContext: live.giteaTaskSourceContext ?? null
     }
   }
 

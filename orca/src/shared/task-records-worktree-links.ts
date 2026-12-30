@@ -109,6 +109,7 @@ function isUsableLinkedItem(item: unknown): item is WorkspaceLinkedItem {
     'provider' in item &&
     (item.provider === 'github' ||
       item.provider === 'gitlab' ||
+      item.provider === 'gitea' ||
       item.provider === 'linear' ||
       item.provider === 'jira') &&
     'type' in item &&

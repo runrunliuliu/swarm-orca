@@ -5,6 +5,7 @@ import sqlite3
 import auto_evolve_lifecycle as ledger
 import auto_evolve_mentor_watch as mentor_watch
 import auto_evolve_ops as ops
+from auto_evolve_plan import TRAE_HOOK_REVIEW
 from auto_evolve_mentor import mentor_recycle_pending, recycle_mentored
 from auto_evolve_settlement import ACTIVE, observe_completion, settle_completion, is_terminal_gone
 from auto_evolve_tick_rpc import RpcError, complete, rpc
@@ -250,6 +251,12 @@ def reconcile(ctx):
                         facts.update(
                             error=str(error) if isinstance(error, RpcError)
                             else type(error).__name__)
+        if request.get('agent') == 'trae':
+            reason = (facts.get('turnEvidence') or {}).get('reason')
+            if not reason and (facts.get('identity') or {}).get('status') in ('pending', 'unverified'):
+                reason = 'identity_unverified'
+            if reason and reason not in ('turn_running', 'permission_wait'):
+                facts['traeHook'] = {'reason': reason, 'nextAction': TRAE_HOOK_REVIEW}
         ctx.report['reconciliation'].append(facts)
         if not ctx.store:
             facts['identityCheck'] = 'deferred'

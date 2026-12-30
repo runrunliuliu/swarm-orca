@@ -30,6 +30,7 @@ export function useTaskPageGitHubDetail(model: TaskPageGitHubListStateModel) {
     setGithubMode,
     gitlabDialogItem,
     setGitlabDialogItem,
+    setGiteaDialogItem,
     appliedTaskSearch,
     githubPerRepoPageLimit,
     githubResumeContextKey,
@@ -161,6 +162,9 @@ export function useTaskPageGitHubDetail(model: TaskPageGitHubListStateModel) {
   useEffect(() => {
     setGitlabDialogItem(pageData.openGitLabWorkItem ?? null)
   }, [pageData.openGitLabWorkItem, setGitlabDialogItem])
+  useEffect(() => {
+    setGiteaDialogItem(pageData.openGiteaIssue ?? null)
+  }, [pageData.openGiteaIssue, setGiteaDialogItem])
   const openGitHubDetailPage = useCallback(
     (item: GitHubWorkItem, initialTab: ItemDialogTab = 'conversation') => {
       const scrollTop = getTaskPageScrollTop(githubListScrollRef, githubListScrollTopRef.current)

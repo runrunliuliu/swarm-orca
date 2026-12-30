@@ -23,6 +23,7 @@ import { getDevinManagedCommand, getDevinRemoteManagedCommand } from '../devin/h
 import { getGrokManagedCommand } from '../grok/grok-hook-script'
 import { getMuseManagedCommand, getMuseRemoteManagedCommand } from '../muse/hook-settings'
 import { getDshManagedCommand, getDshRemoteManagedCommand } from '../dsh/hook-settings'
+import { getTraeManagedCommand, getTraeRemoteManagedCommand } from '../trae/hook-settings'
 import { getZCodeManagedCommand, getZCodeRemoteManagedCommand } from '../zcode/hook-settings'
 import {
   wrapPosixHookCommand,
@@ -188,6 +189,13 @@ const buildersByAgent = new Map<string, CommandBuilders>([
     {
       local: (path) => [getZCodeManagedCommand(path)],
       remote: (path) => [getZCodeRemoteManagedCommand(path)]
+    }
+  ],
+  [
+    'trae',
+    {
+      local: (path) => [getTraeManagedCommand(path)],
+      remote: (path) => [getTraeRemoteManagedCommand(path)]
     }
   ]
 ])

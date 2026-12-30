@@ -83,6 +83,38 @@ describe('task records from worktree metadata', () => {
     ])
   })
 
+  it('includes Gitea linkedWorkItem issues in task record links', () => {
+    const links = taskRecordLinksForWorktree(ID, {
+      linkedIssue: null,
+      linkedPR: null,
+      linkedWorkItem: {
+        provider: 'gitea',
+        type: 'issue',
+        number: 7,
+        title: 'Local Forgejo issue',
+        url: 'http://127.0.0.1:3000/owner/repo/issues/7',
+        repoId: 'repo-1'
+      },
+      linkedTaskSourceContext: null
+    })
+
+    expect(links).toEqual([
+      {
+        repoId: 'repo-1',
+        hostId: 'local',
+        path: '/repo/feature',
+        origin: {
+          kind: 'external',
+          provider: 'gitea',
+          itemType: 'issue',
+          number: 7,
+          url: 'http://127.0.0.1:3000/owner/repo/issues/7',
+          titleSnapshot: 'Local Forgejo issue'
+        }
+      }
+    ])
+  })
+
   it('ignores a non-positive or unknown link instead of inventing a task', () => {
     const links = taskRecordLinksForWorktree('repo-1::/repo/feature', {
       linkedIssue: 0,
