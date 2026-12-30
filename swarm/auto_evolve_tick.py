@@ -7,6 +7,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from argparse import Namespace
@@ -236,6 +237,64 @@ def project_policy_config(args):
             if candidate.is_file():
                 host_path = str(candidate)
     return project_policy.for_host(state_dir, host_path) or project_policy.default_policy()
+
+
+def _write_text_atomic(path, text):
+    """Replace one text file durably; the parent directory is fsynced too."""
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix='.' + path.name + '.', suffix='.tmp',
+                                    dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+        dir_fd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _delivery_report_text(task_key, state):
+    """The deterministic delivery report archived when no worker report exists."""
+    request = state.get('request') or {}
+    resolved = state.get('resolved') or {}
+    detail = state.get('detail') if isinstance(state.get('detail'), dict) else {}
+    launch = detail.get('launch') if isinstance(detail.get('launch'), dict) else {}
+    existing_pr = launch.get('existingPullRequest') \
+        if isinstance(launch.get('existingPullRequest'), dict) else {}
+    target = request.get('target') if isinstance(request.get('target'), dict) else {}
+    lines = [
+        '# Auto Evolve delivery report', '',
+        f"- taskKey: `{task_key}`",
+        f"- attemptId: `{request.get('attemptId')}`",
+        f"- requestKey: `{state.get('requestKey')}`",
+        f"- reviewedHead: `{request.get('reviewedHead')}`",
+        f"- target: `{target.get('remote')}` / `{target.get('branch')}`",
+        f"- integration: `{request.get('integration')}`",
+        f"- policyRevision: `{request.get('policyRevision') or 'unknown'}`",
+        '', '## Proven merge fact',
+        f"- merged: `{resolved.get('state') == 'merged'}`",
+        f"- commit: `{resolved.get('commit')}`",
+        f"- headSha: `{resolved.get('headSha')}`",
+        f"- targetBranch: `{resolved.get('targetBranch')}`",
+        f"- prUrl: `{resolved.get('prUrl') or existing_pr.get('url') or 'unknown'}`",
+        '', '## Evidence',
+        '- verification: the accepted attempt archive `verification.json`',
+        '- report: this file',
+        '- session: retained for closeout; no physical deletion',
+        '- workspace: archived only when the enqueued request and live policy both allow `archiveAfter`',
+    ]
+    return '\n'.join(lines) + '\n'
 
 
 class Round:
@@ -767,6 +826,121 @@ class Round:
         if result.get('merged') or result.get('pending'):
             self.report['taskDeliverySync'] = result
 
+    def _delivery_archive_root(self, request):
+        """The executing host's evidence archive root, or None when unproven."""
+        try:
+            frame = self.transport(self.args.metadata, self.args.runtime_id,
+                                   'taskWorkbench.deliverArchiveRoot',
+                                   {'worktree': request.get('worktree')},
+                                   delivery_launch.READ_TIMEOUT)
+        except Exception:
+            return None
+        if not isinstance(frame, dict) or frame.get('ok') is False:
+            return None
+        result = frame.get('result')
+        root = result.get('archiveRoot') if isinstance(result, dict) else None
+        return root if isinstance(root, str) and root.strip() else None
+
+    def _delivery_report(self, task_key, state, task_dir):
+        """Prefer the worker's report.md; otherwise write the ledger report."""
+        request = state.get('request') or {}
+        archive_dir = delivery_launch._attempt_archive_dir(
+            task_dir, request.get('attemptId'))
+        if isinstance(archive_dir, str) and archive_dir:
+            candidate = Path(archive_dir) / 'report.md'
+            if candidate.is_file():
+                return str(candidate)
+        path = (Path(self.root) / 'delivery-queue' / 'reports' /
+                ('%s-%s.md' % (task_key, state.get('requestKey') or 'request')))
+        _write_text_atomic(path, _delivery_report_text(task_key, state))
+        return str(path)
+
+    def _delivery_closeout_archive(self, task_key, request, task, verification,
+                                   archive_dir, evidence_box):
+        """Build the required evidence archive provider, or None when unset."""
+        archive_root = self._delivery_archive_root(request)
+        if archive_root is None:
+            return None
+        issue = task.get('issue')
+        title = task.get('title')
+        repo_path = delivery_launch._worktree_path(request.get('worktree'))
+
+        def archive(request_arg, record, report_path):
+            if not verification:
+                raise delivery_closeout.CloseoutError(
+                    'verification_missing', archive_dir)
+            if not (type(issue) is int and issue > 0
+                    and isinstance(title, str) and title.strip()
+                    and isinstance(repo_path, str) and repo_path):
+                raise delivery_closeout.CloseoutError(
+                    'delivery_archive_identity_missing', task_key)
+            provider = delivery_closeout.FileEvidenceArchive(
+                archive_root, issue, title.strip(), request_arg.get('worktree'),
+                repo_path, report_path, verification)
+            result = provider(request_arg, record, report_path)
+            evidence_box['result'] = result
+            return result
+
+        return archive
+
+    def _delivery_workspace_archive(self, task_key, evidence_box):
+        """Optional ``archiveAfter``: archive the row and declare the evidence."""
+        def workspace_archive(request, record):
+            evidence = evidence_box.get('result') or {}
+            if not evidence:
+                folded = delivery_closeout.closeout_state(self.root, task_key) \
+                    or {}
+                section = (folded.get('sections') or {}).get('evidence')
+                evidence = section if isinstance(section, dict) else {}
+            archive_path = evidence.get('path')
+            params = {'worktree': request.get('worktree'), 'isArchived': True}
+            if isinstance(archive_path, str) and archive_path:
+                params['evidenceArchive'] = {
+                    'state': 'directory', 'path': archive_path,
+                    'declaredAt': self.clock(), 'verifiedAt': None}
+            frame = self.transport(self.args.metadata, self.args.runtime_id,
+                                   'worktree.set', params,
+                                   delivery_launch.READ_TIMEOUT)
+            if not isinstance(frame, dict) or frame.get('ok') is False:
+                error = frame.get('error') if isinstance(frame, dict) else None
+                error = error if isinstance(error, dict) else {}
+                raise delivery_closeout.CloseoutError(
+                    error.get('code') or 'workspace_archive_failed',
+                    error.get('message'))
+            result = frame.get('result')
+            worktree = result.get('worktree') if isinstance(result, dict) else None
+            if not isinstance(worktree, dict) or worktree.get('isArchived') is not True:
+                raise delivery_closeout.CloseoutError(
+                    'workspace_archive_unverified', worktree)
+            return {'state': 'archived', 'isArchived': True,
+                    'path': archive_path, 'comment': evidence.get('comment')}
+
+        return workspace_archive
+
+    def _settle_delivery_closeout(self, entry, policy):
+        """Run one post-merge claim through AD5 with host-resolved providers."""
+        task_key = entry['taskKey']
+        state = delivery_queue.delivery_state(self.root, task_key) or {}
+        request = state.get('request') or {}
+        task_dir, _events = delivery_queue._task_state(self.root, task_key)
+        task = ledger._read(task_dir / 'task.json')
+        archive_dir = delivery_launch._attempt_archive_dir(
+            task_dir, request.get('attemptId'))
+        verification = []
+        if isinstance(archive_dir, str) and archive_dir:
+            candidate = Path(archive_dir) / 'verification.json'
+            if candidate.is_file():
+                verification = [str(candidate)]
+        report = self._delivery_report(task_key, state, task_dir)
+        evidence_box = {}
+        archive = self._delivery_closeout_archive(
+            task_key, request, task, verification, archive_dir, evidence_box)
+        return delivery_closeout.settle_claimed(
+            self.root, task_key, entry, policy=policy, at=self.clock(),
+            archive=archive, workspace_archive=self._delivery_workspace_archive(
+                task_key, evidence_box),
+            report=report)
+
     def _sync_delivery_queue(self):
         """Issue #698 AD3: delivery queue sync + mutex claims, execute only.
 
@@ -820,9 +994,7 @@ class Round:
                 continue
             if entry.get('postMerge'):
                 try:
-                    result = delivery_closeout.settle_claimed(
-                        self.root, entry['taskKey'], entry,
-                        policy=policy, at=self.clock())
+                    result = self._settle_delivery_closeout(entry, policy)
                 except Exception as error:
                     result = {'state': 'error',
                               'error': getattr(error, 'code', None)
