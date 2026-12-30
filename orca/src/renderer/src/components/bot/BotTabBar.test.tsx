@@ -73,4 +73,29 @@ describe('BotTabBar', () => {
     })
     expect(onCancelClose).toHaveBeenCalled()
   })
+
+  it('sizes the tab strip to its content while allowing horizontal overflow and keeping the + button pinned', () => {
+    const noop = vi.fn()
+    render({
+      tabs: [],
+      activeTabId: null,
+      lifecycleByTabId: {},
+      pendingCloseTabId: null,
+      onActivate: noop,
+      onNewTab: noop,
+      onRequestClose: noop,
+      onConfirmClose: noop,
+      onCancelClose: noop
+    })
+
+    const newTabButton = container!.querySelector<HTMLButtonElement>(
+      '[aria-label="New BOT session"]'
+    )!
+    const tabList = newTabButton.previousElementSibling as HTMLDivElement
+    expect(tabList.classList.contains('flex-[0_1_auto]')).toBe(true)
+    expect(tabList.classList.contains('flex-1')).toBe(false)
+    expect(tabList.classList.contains('min-w-0')).toBe(true)
+    expect(tabList.classList.contains('overflow-x-auto')).toBe(true)
+    expect(newTabButton.classList.contains('shrink-0')).toBe(true)
+  })
 })

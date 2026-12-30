@@ -49,7 +49,7 @@ export function BotTabBar({
       data-bot-tab-bar=""
     >
       <div className="flex h-9 min-w-0 items-center gap-1 px-2">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+        <div className="flex min-w-0 flex-[0_1_auto] items-center gap-1 overflow-x-auto">
           {tabs.map((tab) => {
             const active = tab.id === activeTabId
             const label = tab.customTitle ?? tab.title
