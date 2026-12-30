@@ -9,18 +9,20 @@ import type {
 } from '../../../../shared/auto-evolve-center-types'
 import { SidebarAutoEvolveAttention } from './SidebarAutoEvolveAttention'
 import { CollapsedSidebarAutoEvolveBadge } from './CollapsedSidebarAutoEvolveBadge'
-import { returnToAutoEvolveOrigin } from './auto-evolve-navigation'
+import type { AutoEvolveNavigation } from '@/store/slices/ui/ui-slice-contract-core'
+import { navigateToAutoEvolveCenter, returnToAutoEvolveOrigin } from './auto-evolve-navigation'
 
 const mocks = vi.hoisted(() => ({
   request: vi.fn(),
-  openTaskPage: vi.fn(),
-  closeTaskPage: vi.fn(),
+  openAutoEvolvePage: vi.fn<(navigation: AutoEvolveNavigation) => void>(),
+  closeAutoEvolvePage: vi.fn(),
   setActiveView: vi.fn(),
   setActiveWorktree: vi.fn(),
   focusTerminalTabSurface: vi.fn(),
   storeState: {
-    activeView: 'terminal' as const,
-    previousViewBeforeTasks: 'terminal' as const,
+    activeView: 'terminal',
+    autoEvolveNavigation: { returnLocation: undefined },
+    previousViewBeforeAutoEvolve: 'terminal' as const,
     activeWorktreeId: 'wt-fix-list-focus',
     activeTabType: 'terminal' as const,
     activeTabId: 'tab-1',
@@ -37,8 +39,8 @@ const mocks = vi.hoisted(() => ({
         }
       ]
     },
-    openTaskPage: (...args: unknown[]) => mocks.openTaskPage(...args),
-    closeTaskPage: (...args: unknown[]) => mocks.closeTaskPage(...args),
+    openAutoEvolvePage: (navigation: AutoEvolveNavigation) => mocks.openAutoEvolvePage(navigation),
+    closeAutoEvolvePage: (...args: unknown[]) => mocks.closeAutoEvolvePage(...args),
     setActiveView: (...args: unknown[]) => mocks.setActiveView(...args),
     setActiveWorktree: (...args: unknown[]) => mocks.setActiveWorktree(...args)
   }
@@ -217,9 +219,11 @@ function setCenterApi(snapshot?: AutoEvolveCenterSnapshot): void {
 }
 
 beforeEach(() => {
+  mocks.storeState.activeView = 'terminal'
+  mocks.storeState.autoEvolveNavigation = { returnLocation: undefined }
   mocks.request.mockReset()
-  mocks.openTaskPage.mockReset()
-  mocks.closeTaskPage.mockReset()
+  mocks.openAutoEvolvePage.mockReset()
+  mocks.closeAutoEvolvePage.mockReset()
   mocks.setActiveView.mockReset()
   mocks.setActiveWorktree.mockReset()
   mocks.focusTerminalTabSurface.mockReset()
@@ -231,6 +235,23 @@ afterEach(() => {
 })
 
 describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
+  it('preserves Tasks as the origin when a second link opens inside the center', () => {
+    mocks.storeState.activeView = 'tasks'
+    navigateToAutoEvolveCenter({ view: 'goals', goalsRepoId: 'repo-swarm' })
+    const first = mocks.openAutoEvolvePage.mock.calls[0][0]
+    expect(first).toMatchObject({ goalsRepoId: 'repo-swarm', returnLocation: { view: 'tasks' } })
+    mocks.storeState.activeView = 'auto-evolve'
+    Object.assign(mocks.storeState.autoEvolveNavigation, first)
+    navigateToAutoEvolveCenter({ view: 'reviews' })
+    expect(mocks.openAutoEvolvePage.mock.calls[1][0].returnLocation).toBe(first.returnLocation)
+  })
+
+  it('hides the entry without a configured feed', () => {
+    setCenterApi()
+    render(<SidebarAutoEvolveAttention />)
+    expect(screen.queryByTestId('sidebar-auto-evolve-attention')).toBeNull()
+  })
+
   it('shows running status, 2 decisions, 5 blocked tasks, nearest 38m deadline, and 6 pending reviews once in the unified card (#710)', async () => {
     setCenterApi(makeAttentionSnapshot())
     render(<SidebarAutoEvolveAttention />)
@@ -247,8 +268,8 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
     fireEvent.click(trigger)
     await screen.findByTestId('auto-evolve-quick-decisions-popover')
     fireEvent.click(screen.getByTestId('auto-evolve-popover-pending-reviews'))
-    expect(mocks.openTaskPage).toHaveBeenCalledWith({
-      autoEvolveNavigation: expect.objectContaining({
+    expect(mocks.openAutoEvolvePage).toHaveBeenCalledWith(
+      expect.objectContaining({
         view: 'reviews',
         returnLocation: expect.objectContaining({
           view: 'terminal',
@@ -258,7 +279,7 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
           label: 'fix-list-focus'
         })
       })
-    })
+    )
     expect(mocks.setActiveWorktree).not.toHaveBeenCalled()
   })
 
@@ -280,8 +301,8 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
     const popover = await screen.findByTestId('auto-evolve-quick-decisions-popover')
     expect(popover).toHaveTextContent('Auto Evolve needs attention')
     fireEvent.click(screen.getByTestId('auto-evolve-popover-pending-reviews'))
-    expect(mocks.openTaskPage).toHaveBeenCalledWith({
-      autoEvolveNavigation: expect.objectContaining({
+    expect(mocks.openAutoEvolvePage).toHaveBeenCalledWith(
+      expect.objectContaining({
         view: 'reviews',
         returnLocation: expect.objectContaining({
           view: 'terminal',
@@ -291,7 +312,7 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
           label: 'fix-list-focus'
         })
       })
-    })
+    )
     expect(mocks.setActiveWorktree).not.toHaveBeenCalled()
   })
 
@@ -322,7 +343,7 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
     expect(details).toHaveTextContent('trace.log')
     fireEvent.click(details!.querySelector('summary')!)
     expect(details).toHaveAttribute('open')
-    expect(mocks.openTaskPage).not.toHaveBeenCalled()
+    expect(mocks.openAutoEvolvePage).not.toHaveBeenCalled()
   })
 
   it('opens a strictly read-only popover, restores terminal split focus on close, and deep-links without switching worktree', async () => {
@@ -366,8 +387,8 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
     const evidenceButtons = screen.getAllByRole('button', { name: /Compare options & evidence/i })
     fireEvent.click(evidenceButtons[1])
 
-    expect(mocks.openTaskPage).toHaveBeenCalledWith({
-      autoEvolveNavigation: expect.objectContaining({
+    expect(mocks.openAutoEvolvePage).toHaveBeenCalledWith(
+      expect.objectContaining({
         view: 'decisions',
         decisionKey: 'shared-component-scope',
         openEvidence: true,
@@ -377,7 +398,7 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
           terminalLeafId: 'leaf-right-split'
         })
       })
-    })
+    )
     expect(mocks.setActiveWorktree).not.toHaveBeenCalled()
     expect(mocks.focusTerminalTabSurface).not.toHaveBeenCalled()
     expect(mocks.request).not.toHaveBeenCalled()
@@ -435,24 +456,24 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
 
     // Guardrail stop deep-links into the activity view.
     fireEvent.click(screen.getByTestId('auto-evolve-popover-circuit-break'))
-    expect(mocks.openTaskPage).toHaveBeenCalledWith({
-      autoEvolveNavigation: expect.objectContaining({
+    expect(mocks.openAutoEvolvePage).toHaveBeenCalledWith(
+      expect.objectContaining({
         view: 'activity',
         returnLocation: expect.objectContaining({ worktreeId: 'wt-fix-list-focus' })
       })
-    })
+    )
 
     // Re-open: the pending delivery row deep-links into reviews.
-    mocks.openTaskPage.mockClear()
+    mocks.openAutoEvolvePage.mockClear()
     fireEvent.click(trigger)
     await screen.findByTestId('auto-evolve-quick-decisions-popover')
     fireEvent.click(screen.getByTestId('auto-evolve-popover-pending-deliveries'))
-    expect(mocks.openTaskPage).toHaveBeenCalledWith({
-      autoEvolveNavigation: expect.objectContaining({
+    expect(mocks.openAutoEvolvePage).toHaveBeenCalledWith(
+      expect.objectContaining({
         view: 'reviews',
         returnLocation: expect.objectContaining({ worktreeId: 'wt-fix-list-focus' })
       })
-    })
+    )
   })
 
   it('opens the unified popover from the collapsed badge for non-decision pending items (#692)', async () => {
@@ -564,24 +585,24 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
     )
 
     fireEvent.click(screen.getAllByTestId('auto-evolve-popover-pool-resume')[0])
-    expect(mocks.openTaskPage).toHaveBeenLastCalledWith({
-      autoEvolveNavigation: expect.objectContaining({
+    expect(mocks.openAutoEvolvePage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
         view: 'activity',
         activityStop: { repo: 'id:repo-swarm', poolId: 'pool-a' },
         returnLocation: expect.objectContaining({ worktreeId: 'wt-fix-list-focus' })
       })
-    })
+    )
 
-    mocks.openTaskPage.mockClear()
+    mocks.openAutoEvolvePage.mockClear()
     fireEvent.click(trigger)
     await screen.findByTestId('auto-evolve-quick-decisions-popover')
     fireEvent.click(screen.getByTestId('auto-evolve-popover-circuit-break'))
-    expect(mocks.openTaskPage).toHaveBeenLastCalledWith({
-      autoEvolveNavigation: expect.objectContaining({
+    expect(mocks.openAutoEvolvePage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
         view: 'activity',
         activityStop: { repo: 'id:repo-swarm', poolId: 'pool-c' }
       })
-    })
+    )
   })
 
   it('collapses to a single compact row when there are zero pending decisions and zero reviews', async () => {
@@ -622,7 +643,7 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
       terminalLeafId: 'leaf-right-split',
       label: 'fix-list-focus'
     })
-    expect(mocks.closeTaskPage).toHaveBeenCalledTimes(1)
+    expect(mocks.closeAutoEvolvePage).toHaveBeenCalledWith('terminal')
     expect(mocks.focusTerminalTabSurface).toHaveBeenCalledWith('tab-1', 'leaf-right-split')
   })
 })

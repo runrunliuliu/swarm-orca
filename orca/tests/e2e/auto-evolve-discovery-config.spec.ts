@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { Page, TestInfo } from '@stablyai/playwright-test'
+import { openCenter } from './helpers/auto-evolve-sidebar'
 import { expect, test } from './helpers/orca-app'
 import { getGoldenStubAgentLaunchEnv } from './helpers/golden-stub-agent'
 
@@ -293,13 +294,7 @@ async function screenshot(
 }
 
 async function openDiscovery(orcaPage: Page): Promise<void> {
-  await orcaPage.evaluate(() => window.__store?.getState().setActiveView('tasks'))
-  await expect(orcaPage.getByTestId('auto-evolve-entry-bar')).toBeVisible()
-  await orcaPage
-    .getByTestId('auto-evolve-entry-bar')
-    .getByRole('button', { name: /Auto Evolve/ })
-    .click()
-  await expect(orcaPage.getByTestId('auto-evolve-center')).toBeVisible()
+  await openCenter(orcaPage)
   // #718: low-frequency configuration moved under the Settings menu.
   const centerNav = orcaPage.getByRole('navigation', { name: 'Auto Evolve' })
   await centerNav.getByRole('button', { name: 'Settings' }).click()

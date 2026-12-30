@@ -18,17 +18,17 @@ const mocks = vi.hoisted(() => ({
   refreshFeed: vi.fn<() => Promise<void>>(),
   request: vi.fn(),
   onNavigate: vi.fn(),
-  openTaskPage: vi.fn(),
+  openAutoEvolvePage: vi.fn(),
   storeState: {
     activeView: 'terminal' as const,
-    previousViewBeforeTasks: 'terminal' as const,
+    previousViewBeforeAutoEvolve: 'terminal' as const,
     activeWorktreeId: 'wt-1',
     activeTabType: 'terminal' as const,
     activeTabId: 'tab-1',
     activeTabIdByWorktree: {},
     terminalLayoutsByTabId: {},
     worktreesByRepo: {},
-    openTaskPage: (...args: unknown[]) => mocks.openTaskPage(...args)
+    openAutoEvolvePage: (...args: unknown[]) => mocks.openAutoEvolvePage(...args)
   }
 }))
 
@@ -84,7 +84,7 @@ beforeEach(() => {
   mocks.refreshFeed.mockReset().mockResolvedValue(undefined)
   mocks.request.mockReset()
   mocks.onNavigate.mockReset()
-  mocks.openTaskPage.mockReset()
+  mocks.openAutoEvolvePage.mockReset()
   navigateListener = null
   mocks.onNavigate.mockImplementation((listener) => {
     navigateListener = listener
@@ -106,7 +106,7 @@ afterEach(() => {
 })
 
 describe('auto-evolve-center feed store (#392)', () => {
-  it('subscribes at the resident layer before any Tasks consumer mounts', () => {
+  it('subscribes at the resident layer before any Auto Evolve consumer mounts', () => {
     renderHook(() => useAutoEvolveCenterFeedResident())
     expect(mocks.subscribeFeed).toHaveBeenCalledTimes(1)
 
@@ -122,14 +122,14 @@ describe('auto-evolve-center feed store (#392)', () => {
     act(() => emit())
     expect(consumer.result.current.status).toBe('ready')
 
-    // Leaving Tasks unmounts the consumer; the resident subscription — and
+    // Leaving Auto Evolve unmounts the consumer; the resident subscription — and
     // the shared message — must survive untouched.
     consumer.unmount()
     expect(mocks.subscribeFeed).toHaveBeenCalledTimes(1)
     expect(preloadUnsubscribe).not.toHaveBeenCalled()
     expect(getAutoEvolveCenterFeedMessage()?.status).toBe('ok')
 
-    // Re-entering Tasks remounts the consumer against the same feed state.
+    // Re-entering Auto Evolve remounts the consumer against the same feed state.
     const again = renderHook(() => useAutoEvolveCenter())
     expect(again.result.current.status).toBe('ready')
     expect(again.result.current.snapshot).not.toBeNull()
@@ -166,22 +166,22 @@ describe('auto-evolve-center feed store (#392)', () => {
     act(() => {
       navigateListener?.({ view: 'activity', decisionKey: undefined })
     })
-    expect(mocks.openTaskPage).toHaveBeenCalledWith({
-      autoEvolveNavigation: expect.objectContaining({
+    expect(mocks.openAutoEvolvePage).toHaveBeenCalledWith(
+      expect.objectContaining({
         view: 'activity',
         returnLocation: expect.objectContaining({ view: 'terminal' })
       })
-    })
+    )
 
     act(() => {
       navigateListener?.({ view: 'decisions', decisionKey: 'dec-1' })
     })
-    expect(mocks.openTaskPage).toHaveBeenLastCalledWith({
-      autoEvolveNavigation: expect.objectContaining({
+    expect(mocks.openAutoEvolvePage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
         view: 'decisions',
         decisionKey: 'dec-1'
       })
-    })
+    )
 
     act(() => {
       navigateListener?.({
@@ -190,12 +190,12 @@ describe('auto-evolve-center feed store (#392)', () => {
         poolId: 'pool-a'
       })
     })
-    expect(mocks.openTaskPage).toHaveBeenLastCalledWith({
-      autoEvolveNavigation: expect.objectContaining({
+    expect(mocks.openAutoEvolvePage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
         view: 'activity',
         activityStop: { repo: 'id:repo-1', poolId: 'pool-a' }
       })
-    })
+    )
   })
 
   it('refreshes through the coalesced channel when the window becomes visible', () => {

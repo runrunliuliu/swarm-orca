@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '@/store'
 import { translate } from '@/i18n/i18n'
 import type { Repo } from '../../../../../../shared/repo-types'
+import { navigateToAutoEvolveCenter } from '../../../auto-evolve-center/auto-evolve-navigation'
 import { useAutoEvolveGoalsIndex } from '../../../auto-evolve-center/auto-evolve-goals-index'
 import { WorktreeListScrollToTopButton } from '../../WorktreeListScrollToTopButton'
 import { renderWorktreeSidebarDropIndicators } from './drop-indicators'
@@ -60,15 +61,11 @@ export const VirtualizedWorktreeViewport = React.memo(function VirtualizedWorktr
   const settings = useAppStore((s) => s.settings)
   const worktreeVisibilityDefaultsByHost = useAppStore((s) => s.worktreeVisibilityDefaultsByHost)
   const sshConnectionStates = useAppStore((s) => s.sshConnectionStates)
-  const openTaskPage = useAppStore((s) => s.openTaskPage)
   const autoEvolveGoals = useAutoEvolveGoalsIndex()
   // AE-14: the repo-header Target icon deep-links into Auto Evolve → Goals.
-  const handleOpenAutoEvolveGoals = useCallback(
-    (repo: Repo) => {
-      openTaskPage({ autoEvolveGoalsRepoId: repo.id })
-    },
-    [openTaskPage]
-  )
+  const handleOpenAutoEvolveGoals = useCallback((repo: Repo) => {
+    navigateToAutoEvolveCenter({ view: 'goals', goalsRepoId: repo.id })
+  }, [])
   const newCardStyle = settings?.experimentalNewWorktreeCardStyle === true
 
   const reveal = useSidebarRevealHighlight()

@@ -64,7 +64,7 @@ function viewLabel(view: AutoEvolveCenterView): string {
  * Auto Evolve center (design §8.1 fig.2/3/4): an Overview landing view plus
  * Decisions / Reviews / Notifications streams over the live snapshot, with the
  * guardrail + policy rail. `view`/`onViewChange` are controlled so the
- * tasks-page entry bar can deep-link straight into a stream.
+ * sidebar can deep-link straight into a stream.
  */
 export function AutoEvolveCenterPage({
   model,

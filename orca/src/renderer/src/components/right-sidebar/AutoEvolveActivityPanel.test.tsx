@@ -6,18 +6,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
 import { AutoEvolveActivityPanel } from './AutoEvolveActivityPanel'
 
-const openTaskPageMock = vi.fn()
+const navigateMock = vi.hoisted(() => vi.fn())
 
-vi.mock('@/store', () => ({
-  useAppStore: (selector: (s: { openTaskPage: typeof openTaskPageMock }) => unknown) =>
-    selector({ openTaskPage: openTaskPageMock })
+vi.mock('../auto-evolve-center/auto-evolve-navigation', () => ({
+  navigateToAutoEvolveCenter: navigateMock
 }))
 
 const NOW = Date.now()
 
 afterEach(() => {
   cleanup()
-  openTaskPageMock.mockReset()
+  navigateMock.mockReset()
 })
 
 describe('AutoEvolveActivityPanel', () => {
@@ -132,6 +131,6 @@ describe('AutoEvolveActivityPanel', () => {
     expect(screen.getByTestId('right-sidebar-permission-notice')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Full records' }))
-    expect(openTaskPageMock).toHaveBeenCalledWith({ autoEvolveView: 'activity' })
+    expect(navigateMock).toHaveBeenCalledWith({ view: 'activity' })
   })
 })

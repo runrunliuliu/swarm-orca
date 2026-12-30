@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { BellOff, ExternalLink, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
-import { useAppStore } from '@/store'
+import { navigateToAutoEvolveCenter } from '../auto-evolve-center/auto-evolve-navigation'
 import type { AutoEvolveAttentionState } from '../../../../shared/auto-evolve-center-types'
 import { useAutoEvolveCenter } from '../auto-evolve-center/use-auto-evolve-center'
 import {
@@ -33,7 +33,6 @@ export function AutoEvolveActivityPanel({
 }: {
   isVisible: boolean
 }): React.JSX.Element {
-  const openTaskPage = useAppStore((s) => s.openTaskPage)
   const model = useAutoEvolveCenter()
   const [attention, setAttention] = useState<AutoEvolveAttentionState | null>(null)
 
@@ -116,7 +115,7 @@ export function AutoEvolveActivityPanel({
           <Button
             size="xs"
             variant="outline"
-            onClick={() => openTaskPage({ autoEvolveView: 'activity' })}
+            onClick={() => navigateToAutoEvolveCenter({ view: 'activity' })}
           >
             {translate('auto.components.right.sidebar.autoEvolve.fullRecords', 'Full records')}
             <ExternalLink className="ml-1 size-3" />
@@ -179,8 +178,8 @@ export function AutoEvolveActivityPanel({
                     key={item.id}
                     type="button"
                     onClick={() =>
-                      openTaskPage({
-                        autoEvolveView:
+                      navigateToAutoEvolveCenter({
+                        view:
                           item.kind === 'decision'
                             ? 'decisions'
                             : item.kind === 'review'

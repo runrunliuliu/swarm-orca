@@ -16,6 +16,7 @@ const Landing = lazy(() => import('../components/Landing'))
 const WorktreeCreationPanel = lazy(
   () => import('../components/worktree-creation/WorktreeCreationPanel')
 )
+const AutoEvolvePage = lazy(() => import('../components/auto-evolve-center/AutoEvolvePage'))
 const TaskPage = lazy(() => import('../components/task-page/TaskPage'))
 const AutomationsPage = lazy(() => import('../components/automations/AutomationsPage'))
 const ActivityPrototypePage = lazy(() => import('../components/activity/ActivityPrototypePage'))
@@ -78,6 +79,7 @@ function ActivePage({ layout }: { layout: AppChromeLayout }): React.JSX.Element 
       {activeView === 'runs' ? <RunsPage /> : null}
       {activeView === 'stats' ? <StatsPage /> : null}
       {activeView === 'quota-routing' ? <QuotaRoutingPage /> : null}
+      {activeView === 'auto-evolve' ? <AutoEvolvePage /> : null}
       {activeView === 'tasks' ? <TaskPage /> : null}
       {activeView === 'automations' ? <AutomationsPage /> : null}
       {activeView === 'activity' ? <ActivityPrototypePage /> : null}

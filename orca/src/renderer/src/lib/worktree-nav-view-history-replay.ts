@@ -7,6 +7,7 @@ export function applyWorktreeNavViewEntry(entry: WorktreeNavHistoryViewEntry): v
     entry === 'automations' ||
     entry === 'artifacts' ||
     entry === 'skills' ||
+    entry === 'auto-evolve' ||
     entry === 'runs' ||
     entry === 'stats' ||
     entry === 'quota-routing' ||

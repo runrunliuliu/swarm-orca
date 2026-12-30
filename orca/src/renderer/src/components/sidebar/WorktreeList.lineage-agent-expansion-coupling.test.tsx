@@ -369,6 +369,8 @@ function setAgentLineageState(options: {
     // ── agent-list specific state (real WorktreeCardAgents deps) ──
     agentActivityDisplayMode: options.agentActivityDisplayMode,
     agentSendPopoverTargetMode: null,
+    activeGroupIdByWorktree: {},
+    groupsByWorktree: {},
     acknowledgedAgentsByPaneKey: {},
     dropAgentStatus: vi.fn(),
     dismissRetainedAgent: vi.fn(),

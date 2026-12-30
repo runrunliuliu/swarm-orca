@@ -1,3 +1,4 @@
+import type { AutoEvolveCenterView } from '@/components/auto-evolve-center/auto-evolve-center-tabs'
 import type { StateCreator } from 'zustand'
 import type { AppState } from '../../types'
 import type { GiteaIssueItem } from '../../../../../shared/gitea-types'
@@ -53,7 +54,7 @@ export type OpenAgentSendPopoverTargetModeArgs = {
 }
 
 export type AutoEvolveReturnLocation = {
-  view: Exclude<UiViewHistory, 'tasks'>
+  view: Exclude<UiViewHistory, 'auto-evolve'>
   worktreeId: string | null
   tabType: AppState['activeTabType']
   terminalTabId: string | null
@@ -61,8 +62,9 @@ export type AutoEvolveReturnLocation = {
   label: string | null
 }
 
-export type AutoEvolveTaskPageNavigation = {
-  view: 'overview' | 'decisions' | 'reviews' | 'goals' | 'activity'
+export type AutoEvolveNavigation = {
+  view: AutoEvolveCenterView
+  goalsRepoId?: string
   decisionKey?: string
   decisionSignature?: string
   decisionQuestion?: string
@@ -90,13 +92,6 @@ export type TaskPageData = {
   openLinearSourceContext?: TaskSourceContext | null
   openJiraIssue?: JiraIssue
   openJiraSourceContext?: TaskSourceContext | null
-  /** AE-14: sidebar Target icon deep-link — open Auto Evolve → Goals with
-   *  this repo preselected. One-shot request carried on taskPageData. */
-  autoEvolveGoalsRepoId?: string
-  /** Deep-link directly to an Auto Evolve Center subview (e.g. from attention overlay or sidebar). */
-  autoEvolveView?: 'overview' | 'goals' | 'delivery' | 'decisions' | 'reviews' | 'notifications' | 'activity' | 'discovery'
-  /** Issue #393: deep-link into Tasks → Auto Evolve with target decision key and return location. */
-  autoEvolveNavigation?: AutoEvolveTaskPageNavigation
 }
 
 export type NewWorkspaceDraft = {
@@ -139,20 +134,7 @@ export type NewWorkspaceDraft = {
   compareBaseRef?: string
 }
 
-export type UiViewHistory =
-  | 'terminal'
-  | 'settings'
-  | 'tasks'
-  | 'activity'
-  | 'automations'
-  | 'space'
-  | 'skills'
-  | 'artifacts'
-  | 'mobile'
-  | 'runs'
-  | 'stats'
-  | 'quota-routing'
-  | 'bot'
+export type UiViewHistory = TopLevelView
 
 export type UISliceCore = {
   sidebarOpen: boolean
@@ -180,6 +162,10 @@ export type UISliceCore = {
   manuallyUnreadTurnsByPaneKey: Record<string, number>
   clearManuallyUnreadTurns: (paneKeys: string[]) => void
   activeView: TopLevelView
+  previousViewBeforeAutoEvolve: AutoEvolveReturnLocation['view']
+  autoEvolveNavigation: AutoEvolveNavigation & { nonce: number }
+  openAutoEvolvePage: (navigation?: AutoEvolveNavigation) => void
+  closeAutoEvolvePage: (view?: AutoEvolveReturnLocation['view']) => void
   previousViewBeforeTasks: Exclude<UiViewHistory, 'tasks'>
   previousViewBeforeSettings: Exclude<UiViewHistory, 'settings'>
   previousViewBeforeActivity: Exclude<UiViewHistory, 'activity'>

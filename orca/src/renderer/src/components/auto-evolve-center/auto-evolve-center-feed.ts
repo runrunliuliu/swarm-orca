@@ -14,7 +14,7 @@ import { navigateToAutoEvolveCenter } from './auto-evolve-navigation'
  * Renderer-side resident feed store (#392). The main-process feed is already
  * app-resident; this store makes the subscription app-resident *within* the
  * renderer too: the first subscriber (the shell-level resident hook) opens
- * the preload channel, every consumer — Tasks page today, sidebar/overlay
+ * the preload channel, every consumer — Auto Evolve page today, sidebar/overlay
  * later — reads the same latest message, and the last unsubscribe releases
  * it. Page switches never restart the subscription because consumers only
  * attach to the store.
@@ -78,7 +78,7 @@ export function useAutoEvolveCenterFeedMessage(): AutoEvolveCenterFeedMessage | 
 
 /**
  * App-resident subscription (#392): mounted once at the shell root so the
- * snapshot feed is live before Tasks is ever opened, survives view switches
+ * snapshot feed is live before Auto Evolve is ever opened, survives view switches
  * without restarting, and releases only when the shell itself unmounts.
  * Also owns the visibility-return refresh so a hidden-then-visible window
  * re-reads through the same coalesced channel.
