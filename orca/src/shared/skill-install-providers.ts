@@ -68,7 +68,7 @@ export const SKILL_INSTALL_PROVIDERS: readonly SkillInstallProviderDefinition[] 
   {
     id: 'trae',
     displayName: 'Trae',
-    globalSegments: ['.trae-cn', 'skills'],
+    globalSegments: ['.trae', 'skills'],
     workspaceSegments: ['.trae', 'skills']
   },
   {

@@ -9,16 +9,18 @@ import {
 } from './skill-provider-runtime-roots'
 
 describe('skill provider runtime roots', () => {
-  it('maps Claude and Grok config homes to their global skill roots', () => {
+  it('maps Claude, Trae and Grok config homes to their global skill roots', () => {
     const claudeRoot = resolve('/srv/claude')
     const grokRoot = resolve('/srv/grok')
     expect(
       resolveEnvironmentSkillProviderRoots({
         CLAUDE_CONFIG_DIR: claudeRoot,
+        TRAE_HOME: resolve('/srv/trae'),
         GROK_HOME: grokRoot
       })
     ).toEqual({
       claude: join(claudeRoot, 'skills'),
+      trae: resolve('/srv/trae/skills'),
       grok: join(grokRoot, 'skills')
     })
   })

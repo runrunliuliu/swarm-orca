@@ -20,9 +20,11 @@ from pathlib import Path
 from deploy.publish_control_plane import (IDENTITY, MANIFEST, MARKDOWN_LINK, REFERENCE_LINK,
                                           Failure, inspect_artifact, without_code)
 
+from deploy import sync_skills
+
 EXIT_BLOCKED = 78
 
-REQUIRED_SKILLS = ("orca-cli", "orchestration", "swarm-orchestration", "worktree-delivery")
+REQUIRED_SKILLS = sync_skills.required(sync_skills.manifest())
 
 # The two upstream skills whose bodies are private: `code/skills/<name>` stays a discovery stub and
 # the readable body ships as `overlay/<name>/SKILL.md`. They are the private-policy entries a session
@@ -34,13 +36,7 @@ REQUIRED_CONFIG = ("coordinator-model.json", "worker-model-profiles.json")
 ADAPTER_CONFIG = ("coordinator-runtime.json", "trae-coordinator-tui-runtime.json",
                   "trae-coordinator-runtime.json")
 
-AGENT_SKILL_DIRS = {
-    "agents": ("~/.agents/skills",),
-    "pi": ("~/.agents/skills",),
-    "claude": ("~/.claude/skills", "~/.agents/skills"),
-    "codex": ("~/.codex/skills",),
-    "trae": ("~/.trae/skills",),
-}
+AGENTS = ("agents", "pi", *sync_skills.AGENTS)
 
 PROJECT_ROLE_SKILL_DIRS = (".agents/skills", ".trae/skills", ".claude/skills", ".codex/skills")
 
@@ -75,13 +71,12 @@ def default_pointer_path():
 
 def skill_block(agent, override=None):
     env_skills = os.environ.get("SWARM_SKILLS_DIR") if agent in ("agents", "pi") else None
-    if override:
-        candidates = [Path(override).expanduser()]
-    elif env_skills:
-        candidates = [Path(env_skills).expanduser()]
+    if override or env_skills:
+        candidates = [Path(override or env_skills).expanduser()]
+    elif agent in sync_skills.AGENTS:
+        candidates = [sync_skills.agent_paths(agent)[0]]
     else:
-        candidates = [Path(item).expanduser()
-                      for item in AGENT_SKILL_DIRS.get(agent, AGENT_SKILL_DIRS["agents"])]
+        candidates = [Path.home() / ".agents/skills"]
     directory = next((path for path in candidates if path.is_dir()), None)
     block = {"agent": agent, "directory": str(directory) if directory else None,
              "required": {}, "missing": [], "mismatched": []}
@@ -99,6 +94,33 @@ def skill_block(agent, override=None):
             block["mismatched"].append({"name": name, "declared": declared})
         block["required"][name] = {"path": resolved, "declared": declared}
     return block
+
+
+def check_installed_skills(skills, code):
+    problems = []
+    baseline_code = Path(code) if code else sync_skills.CODE
+    checks = {skills["agent"]: skills}
+    installed = skills["installed"] = {}
+    for agent, directory, rules in sync_skills.installed_agents():
+        if skills["agent"] not in ("agents", agent):
+            continue
+        if agent not in checks:
+            check = installed[agent] = checks[agent] = skill_block(agent, str(directory))
+            for name in check["missing"] + [item["name"] for item in check["mismatched"]]:
+                problems.append(f"skills-invalid: {agent}/{name}")
+        try:
+            text = rules.read_bytes().decode()
+            if rules.is_symlink() or sync_skills.policy(text, baseline_code) != text:
+                problems.append(f"policy-drift: {rules}")
+        except (OSError, ValueError):
+            problems.append(f"policy-invalid: {rules}")
+    if code and Path(code).name == "code":
+        for agent, check in checks.items():
+            for name, item in check["required"].items():
+                expected = Path(code) / "skills" / name / "SKILL.md"
+                if Path(item["path"]) != expected.resolve():
+                    problems.append(f"skills-wrong-target: {agent}/{name}")
+    return problems
 
 
 def project_block(project):
@@ -486,6 +508,10 @@ def report(args):
     overlay = overlay_block(plane)
     reasons = blocking_reasons(plane, skills, project_info, config, args.require_pin,
                                expected_config_hashes(args.expect_config), overlay)
+    custom = os.environ.get("SWARM_SKILLS_DIR") if args.agent in ("agents", "pi") else None
+    canonical = (Path.home() / ".agents/skills").resolve()
+    if not args.skills_dir and (not custom or Path(custom).expanduser().resolve() == canonical):
+        reasons.extend(check_installed_skills(skills, config["codeRoot"]))
     # An explicitly requested override is fail-closed; an implicit one is only reported, so a
     # generic project can still be planned without any host-local values.
     if args.host_override or args.require_host_override:
@@ -533,7 +559,7 @@ def main(argv=None):
                              "$SWARM_ARTIFACT_ROOT/current or /opt/swarm/current)")
     parser.add_argument("--control-plane", default=None,
                         help="explicit artifact directory or dev source root; skips the pointer")
-    parser.add_argument("--agent", default="agents", choices=sorted(AGENT_SKILL_DIRS),
+    parser.add_argument("--agent", default="agents", choices=sorted(AGENTS),
                         help="which agent's skill installation to report")
     parser.add_argument("--skills-dir", default=None, help="override the skill directory (tests, audits)")
     parser.add_argument("--artifacts", default=None, help="artifact/evidence root that must exist")

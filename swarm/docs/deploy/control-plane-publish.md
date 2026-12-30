@@ -32,7 +32,7 @@
 ├── MANIFEST.sha256        # 逐文件摘要（§3.2）
 ├── code/                  # = swarm-orca/swarm/（保内部相对结构）
 │                          #   入口文档 code/AGENTS.md 也在这一层（= swarm-orca/swarm/AGENTS.md）
-│                          #   code/skills/ = 三个业务技能 + orca-cli/orchestration 两个发现桩
+│                          #   code/skills/ = 清单、项目技能 + orca-cli/orchestration 两个发现桩
 ├── private/               # = 私有 swarm/ 的政策、acceptance、配置 JSON
 ├── overlay/               # = 私有根 skills/ 的入口材料
 ├── workspace/             # = 源码根 AGENTS.md、索引与目录策略
@@ -60,7 +60,7 @@
 | `swarm-orca/ARTIFACT.md` | 小 | ✅ `README.md` | 产物形态的 README（§2.3） |
 | `swarm-orca/swarm/AGENTS.md` | 小 | ✅ `code/AGENTS.md` | 代码层入口文档，按产物布局书写（§2.3） |
 | `swarm-orca/{AGENTS.md,README.md}` | 小 | ❌ | 仓库文档：描述 `orca/`、`swarm/` 两个产物里不存在的目录（§2.3） |
-| `swarm-orca/orca/skills/{orca-cli,orchestration}/` | ~8K | ✅ `code/skills/` | 两个发现桩；正文仍由选定的二进制用 `orca skills get` 提供，进产物只为让五个技能都能仅从产物解析 |
+| `swarm-orca/orca/skills/{orca-cli,orchestration}/` | ~8K | ✅ `code/skills/` | 两个发现桩；正文仍由选定的二进制用 `orca skills get` 提供，进产物只为让全部技能都能仅从产物解析 |
 | `swarm-orca/orca/` 其余部分 | 2.5G | ❌ | CLI 开发检出，与产物无关 |
 | `.git/`（含子模块 git） | 241M | ❌ | 身份改由 `.swarm-build.json` 记录 commit |
 | `remote-server/`、`pi-extensions/`、`training-monitor/`、`retrospective/`、根 `docs/` | 约 1.5M | ❌ | 与本产物无关 |
@@ -282,10 +282,21 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 
 | 模式 | 行为 | 退出码 |
 | --- | --- | --- |
-| 默认 / `--check` | 只读，打印同一份计划：buildId、是否已发布、四个技能链接现状、Peer 策略检查和将做的变更 | `0` 已收敛 / `3` 有变更待执行 / `78` 前置失败 |
+| 默认 / `--check` | 只读，打印同一份计划：buildId、是否已发布、技能链接和规则区块现状、Peer 策略检查和将做的变更 | `0` 已收敛 / `3` 有变更待执行 / `78` 前置失败 |
 | `--apply` | 执行变更；已收敛时仍退出 `0` 且不写 | 同上 |
 | `--provision` | 缺失 `--artifact-root`（或 `--skills-dir`）时自动创建：父目录当前用户可写时直接 `mkdir -p`（无需 `sudo`），仅对 `/opt/swarm` 这类系统目录调用 `sudo install -d` | — |
 | `--enable-peer` | 要求可用的 [Peer 主机策略](peer-compose-host-policy.md)。已有策略原样保留。缺失时根据获批输入生成，并在 `--apply` 的安装自检通过后写入。 | 同上 |
+
+`code/skills/manifest.json` 的 core 与 general 默认启用。domain 与 host 按名称重复传
+`--enable-skill <name>` 启用。下次省略会撤下对应的受管链接，包括旧版默认的本机重部署技能。
+默认同步到 `~/.agents/skills`，以及已存在的 Trae、Codex、Claude 用户目录中的 `skills/`。
+用户目录分别取 `TRAE_HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`，默认是 `~/.trae`、`~/.codex`、`~/.claude`。
+Trae 与 Codex 使用 `AGENTS.md`（Codex 已有 `AGENTS.override.md` 时优先），Claude 使用 `CLAUDE.md`。
+只更新 `code/policy/platform-baseline.md` 对应的 ORCA-PLATFORM-POLICY 区块。
+指定非默认技能目录时仅管理该目录，`--skip-skills` 同时跳过链接与规则。
+新启动的本机和 SSH 原生终端按启动目录探测 `ORCA_CHECKOUT_KIND`，从工作树标识提取 `ORCA_REPO_ID`。
+POSIX 托管 Hook 在 primary 的 SessionStart 用 Python 3 解析事件并补充提醒。
+探测失败时不推断身份，Windows 原生 Hook 与 WSL 依赖用户规则。规则是提示，未拦截写操作。
 
 执行分两段，坏产物不会成为 `current`：
 
@@ -293,7 +304,7 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
    先 `verify`，再用 `--control-plane <artifact>` 对新产物跑 readiness（含 host override 与产物自带技能）。
    失败即停，指针与技能链接零改动。
 2. **B 段（提交，带回滚）**：切指针 → 替换技能链接 → 用**安装后的路径**再跑一次 readiness。
-   任何一步失败都会回滚：恢复指针（首次安装则删除）、恢复被替换的链接、删除新建的链接。
+   任何一步失败都会回滚：恢复指针（首次安装则删除）、恢复被替换的链接、删除新建的链接，并还原用户规则文件。
 
 安全语义：
 
@@ -305,7 +316,7 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
   “仓库坏了”和“本来就没有仓库”必须分开。
 - 本机值文件缺失 → `workspace` 布局下打印模板并以 `78` 退出，**不猜路径**；`standalone` 布局下若未显式传 `--host-override` 则视为可选并记录为 `absent`，显式给出或文件已存在时仍按 fail-closed 校验。
 - 技能项：非符号链接 → 拒绝（`78`）；符号链接但指向**本安装器不管理的位置**（不在 `--artifact-root`
-  下）→ 拒绝，需显式 `--force-links`。
+  下）→ 拒绝。已移除覆盖外部链接的 `--force-links`。
 - 链接与指针都用唯一临时目录 + `ln -s`（不用 `ln -f`）+ Python `os.replace` 原子替换（跨 Linux 与 macOS/BSD，不依赖 GNU `mv -T`），临时目录在失败时清理。
 - 环境变量贯通：`install.sh`、`install-control-plane.sh` 与 `control_plane_readiness.py` 共享
   `SWARM_ARTIFACT_ROOT`（默认 `/opt/swarm`）、`SWARM_POINTER`（默认 `<artifact-root>/current`）、
@@ -339,8 +350,7 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
    可解析（例如从 `overlay/<name>/references/` 指向 `../../../code/...`），不能写成只在源码检出
    成立的 `../../../swarm-orca/swarm/...`。`private/`、`overlay/`、`workspace/` 在发布时按作者位置
    豁免，不代表安装后也可豁免；
-3. **能力安装**：本 agent 类型是否装到 `swarm-orchestration` / `worktree-delivery` /
-   `orca-cli` / `orchestration`，以及解析出的真实路径与 frontmatter 名称；
+3. **能力安装**：清单中的默认技能、已探测用户目录的规则区块，以及解析出的真实路径与 frontmatter 名称；
 4. **项目材料**：`AGENTS.md`（必需）、领域/角色技能与 binding 文件（**信息项**，只报告存在性）。
    无领域适配是受支持的形态，因此缺角色技能不阻断启动。
 5. **缺失项与计划**：缺失清单 + 将要使用的 argv 与环境，`max_workers` 一律标注“待用户确认”。

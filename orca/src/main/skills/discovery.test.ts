@@ -418,7 +418,7 @@ describe('skill discovery', () => {
         '/home/test/.cursor/skills',
         '/home/test/.factory/skills',
         '/home/test/.continue/skills',
-        '/home/test/.trae-cn/skills',
+        '/home/test/.trae/skills',
         '/home/test/.augment/skills',
         '/workspace/current/.factory/skills',
         '/workspace/current/.continue/skills',

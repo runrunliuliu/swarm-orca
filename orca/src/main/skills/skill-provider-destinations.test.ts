@@ -55,7 +55,7 @@ describe('resolveSkillProviderDestinations', () => {
       join(HOME, '.claude', 'skills'),
       join(HOME, '.factory', 'skills'),
       join(HOME, '.continue', 'skills'),
-      join(HOME, '.trae-cn', 'skills'),
+      join(HOME, '.trae', 'skills'),
       join(HOME, '.grok', 'skills'),
       join(HOME, '.augment', 'skills')
     ])
