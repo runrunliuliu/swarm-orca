@@ -17522,6 +17522,7 @@
         "disabledWorking": "A working agent already owns this workspace; delivery waits for one writer.",
         "disabledMentorReviewing": "只读辅导者仍在审查此工作区；请等待其完成，或先释放辅导者再交付。",
         "mentorAutoRelease": "交付启动前将自动释放只读辅导者。",
+        "terminalMissing": "交付未能启动，也未找到现有的交付终端。请检查交付队列。",
         "mentorReleaseFailed": "无法释放只读辅导者；交付未启动。",
         "confirmHeading": "交付 {{value0}}",
         "close": "关闭",

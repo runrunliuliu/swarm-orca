@@ -10,7 +10,11 @@ import {
   TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE,
   revealTaskWorkbenchDeliverTab
 } from '@/lib/task-workbench/task-workbench-deliver-launch'
-import { submitTaskWorkbenchDeliver } from '@/lib/task-workbench/task-workbench-deliver-submit'
+import {
+  DELIVERY_TERMINAL_MISSING_NOTICE,
+  MENTOR_RELEASE_FAILED_NOTICE,
+  submitTaskWorkbenchDeliver
+} from '@/lib/task-workbench/task-workbench-deliver-submit'
 import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
 import { useAutoEvolveDeliveryReceipt } from '../auto-evolve-center/use-auto-evolve-delivery-receipt'
 import { TaskWorkbenchPendingAction } from './task-workbench-pending-action'
@@ -307,12 +311,8 @@ export function TaskWorkbenchDelivery({
         // the Mentor may still be live, so nothing was launched and the panel
         // stays open for a retry.
         setSubmitting(false)
-        toast.error(
-          translate(
-            'auto.components.TaskWorkbenchDeliver.mentorReleaseFailed',
-            'The read-only Mentor could not be released; delivery was not started.'
-          )
-        )
+        const notice = MENTOR_RELEASE_FAILED_NOTICE
+        toast.error(translate(notice.key, notice.fallback))
         return
       }
       if (result.reason === 'agent-unavailable' || result.reason === 'no-agent') {
@@ -329,9 +329,10 @@ export function TaskWorkbenchDelivery({
         toast.error(translate(copy.key, copy.fallback))
         return
       }
-      // A DELIVER session appeared between render and click (the documented
-      // reopen case): point at it instead of starting another one.
-      revealTaskWorkbenchDeliverTab(workspaceId)
+      if (!revealTaskWorkbenchDeliverTab(workspaceId)) {
+        const notice = DELIVERY_TERMINAL_MISSING_NOTICE
+        toast.error(translate(notice.key, notice.fallback))
+      }
       closeConfirm()
     })
   }
