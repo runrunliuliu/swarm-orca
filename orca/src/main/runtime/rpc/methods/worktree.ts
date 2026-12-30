@@ -28,6 +28,8 @@ import {
 } from './worktree-schemas'
 import { WORKTREE_CATALOG_METHODS } from './worktree-catalog-methods'
 import { admitAutoEvolve } from './worktree-auto-evolve'
+import { resolveGiteaIssueBindingForRepo } from './worktree-gitea-issue'
+import { getGiteaRepoRef } from '../../../gitea/repository-ref'
 
 export const WORKTREE_METHODS = [
   ...WORKTREE_CATALOG_METHODS,
@@ -107,8 +109,24 @@ export const WORKTREE_METHODS = [
         try {
           const admission =
             params.launchSource === 'auto_evolve' ? await admitAutoEvolve(params, repo) : null
+          const giteaIssueBinding =
+            typeof params.linkedIssue === 'number' && !params.linkedWorkItem
+              ? await resolveGiteaIssueBindingForRepo(
+                  repo,
+                  params.linkedIssue,
+                  params.linkedTaskSourceContext
+                )
+              : null
+          const effectiveParams = giteaIssueBinding
+            ? {
+                ...params,
+                linkedIssue: undefined,
+                linkedWorkItem: giteaIssueBinding.linkedWorkItem,
+                linkedTaskSourceContext: giteaIssueBinding.linkedTaskSourceContext
+              }
+            : params
           const args = buildManagedWorktreeCreateArgs(
-            params,
+            effectiveParams,
             {
               automationProvenance,
               cliProvenance: buildCliWorkspaceProvenance(params.cliProvenanceRequest, {
@@ -160,51 +178,96 @@ export const WORKTREE_METHODS = [
   defineMethod({
     name: 'worktree.set',
     params: WorktreeSet,
-    handler: async (params, { runtime }) => ({
-      worktree: await runtime.updateManagedWorktreeMeta(params.worktree, {
-        displayName: params.displayName,
-        ...(params.displayName !== undefined
-          ? { displayNameIsPinned: displayNameUpdatePinsLabel(params.displayName) }
-          : {}),
-        linkedIssue: params.linkedIssue,
-        linkedPR: params.linkedPR,
-        suppressedGitHubPR: params.suppressedGitHubPR,
-        linkedLinearIssue: params.linkedLinearIssue,
-        linkedLinearIssueWorkspaceId: params.linkedLinearIssueWorkspaceId,
-        linkedLinearIssueOrganizationUrlKey: params.linkedLinearIssueOrganizationUrlKey,
-        linkedGitLabMR: params.linkedGitLabMR,
-        linkedGitLabIssue: params.linkedGitLabIssue,
-        linkedBitbucketPR: params.linkedBitbucketPR,
-        linkedAzureDevOpsPR: params.linkedAzureDevOpsPR,
-        linkedGiteaPR: params.linkedGiteaPR,
-        linkedWorkItem: params.linkedWorkItem,
-        linkedTaskSourceContext: params.linkedTaskSourceContext,
-        comment: params.comment,
-        evidenceArchive: params.evidenceArchive,
-        isArchived: params.isArchived,
-        isUnread: params.isUnread,
-        isPinned: params.isPinned,
-        sortOrder: params.sortOrder,
-        manualOrder: params.manualOrder,
-        lastActivityAt: params.lastActivityAt,
-        createdAt: params.createdAt,
-        sparseDirectories: params.sparseDirectories,
-        sparseBaseRef: params.sparseBaseRef,
-        sparsePresetId: params.sparsePresetId,
-        baseRef: params.baseRef,
-        workspaceStatus: params.workspaceStatus,
-        pushTarget: params.pushTarget,
-        diffComments: params.diffComments,
-        mobileDiffReview: params.mobileDiffReview,
-        lineage:
-          params.parentWorktree || params.noParent === true
-            ? {
-                parentWorktree: params.parentWorktree,
-                noParent: params.noParent === true
-              }
-            : undefined
-      } as Parameters<typeof runtime.updateManagedWorktreeMeta>[1])
-    })
+    handler: async (params, { runtime }) => {
+      let linkedIssue = params.linkedIssue
+      let linkedWorkItem = params.linkedWorkItem
+      let linkedTaskSourceContext = params.linkedTaskSourceContext
+
+      if (
+        params.linkedIssue !== undefined &&
+        params.linkedWorkItem === undefined &&
+        typeof runtime.showManagedWorktree === 'function' &&
+        typeof runtime.showRepo === 'function'
+      ) {
+        try {
+          const existing = await runtime.showManagedWorktree(params.worktree)
+          const repo = await runtime.showRepo(`id:${existing.repoId}`)
+          if (typeof params.linkedIssue === 'number') {
+            const giteaBinding = await resolveGiteaIssueBindingForRepo(
+              repo,
+              params.linkedIssue,
+              params.linkedTaskSourceContext
+            )
+            if (giteaBinding) {
+              linkedIssue = undefined
+              linkedWorkItem = giteaBinding.linkedWorkItem
+              linkedTaskSourceContext = giteaBinding.linkedTaskSourceContext
+            }
+          } else if (params.linkedIssue === null) {
+            const giteaRef = repo?.path
+              ? await getGiteaRepoRef(repo.path, repo.connectionId ?? null).catch(() => null)
+              : null
+            if (
+              giteaRef ||
+              (existing.linkedWorkItem?.provider === 'gitea' &&
+                existing.linkedWorkItem.type === 'issue')
+            ) {
+              linkedWorkItem = null
+              linkedTaskSourceContext = null
+            }
+          }
+        } catch {
+          // Preserve raw params if the worktree/repo lookup cannot resolve a Gitea remote.
+        }
+      }
+
+      return {
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: pre-existing shape cast onto the runtime's own update parameter; the field set is unchanged by this edit.
+        worktree: await runtime.updateManagedWorktreeMeta(params.worktree, {
+          displayName: params.displayName,
+          ...(params.displayName !== undefined
+            ? { displayNameIsPinned: displayNameUpdatePinsLabel(params.displayName) }
+            : {}),
+          linkedIssue,
+          linkedPR: params.linkedPR,
+          suppressedGitHubPR: params.suppressedGitHubPR,
+          linkedLinearIssue: params.linkedLinearIssue,
+          linkedLinearIssueWorkspaceId: params.linkedLinearIssueWorkspaceId,
+          linkedLinearIssueOrganizationUrlKey: params.linkedLinearIssueOrganizationUrlKey,
+          linkedGitLabMR: params.linkedGitLabMR,
+          linkedGitLabIssue: params.linkedGitLabIssue,
+          linkedBitbucketPR: params.linkedBitbucketPR,
+          linkedAzureDevOpsPR: params.linkedAzureDevOpsPR,
+          linkedGiteaPR: params.linkedGiteaPR,
+          linkedWorkItem,
+          linkedTaskSourceContext,
+          comment: params.comment,
+          evidenceArchive: params.evidenceArchive,
+          isArchived: params.isArchived,
+          isUnread: params.isUnread,
+          isPinned: params.isPinned,
+          sortOrder: params.sortOrder,
+          manualOrder: params.manualOrder,
+          lastActivityAt: params.lastActivityAt,
+          createdAt: params.createdAt,
+          sparseDirectories: params.sparseDirectories,
+          sparseBaseRef: params.sparseBaseRef,
+          sparsePresetId: params.sparsePresetId,
+          baseRef: params.baseRef,
+          workspaceStatus: params.workspaceStatus,
+          pushTarget: params.pushTarget,
+          diffComments: params.diffComments,
+          mobileDiffReview: params.mobileDiffReview,
+          lineage:
+            params.parentWorktree || params.noParent === true
+              ? {
+                  parentWorktree: params.parentWorktree,
+                  noParent: params.noParent === true
+                }
+              : undefined
+        } as Parameters<typeof runtime.updateManagedWorktreeMeta>[1])
+      }
+    }
   }),
   defineMethod({
     name: 'worktree.persistSortOrder',

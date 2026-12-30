@@ -4,8 +4,12 @@ import { parseGitHubIssueOrPRNumber } from '@/lib/github-links'
 import { issueCacheKey as getIssueCacheKey } from '@/store/github/cache-identity'
 import { useMountedRef } from '@/hooks/useMountedRef'
 import { findIndexedWorktreeOwner } from '@/lib/worktree-runtime-owner-index'
+import {
+  buildGiteaIssueUrlFromRemote,
+  parseGiteaIssueUrl
+} from '../../../../shared/gitea-links'
 import { buildLinearIssueUrl, parseLinearIssueInput } from '../../../../shared/linear/links'
-import type { IssueLinkProvider } from '../../../../shared/issue-link-input'
+import { parseIssueLinkInput, type IssueLinkProvider } from '../../../../shared/issue-link-input'
 import type { TaskSourceContext } from '../../../../shared/task-source-context'
 import { parseExplicitGitHubIssueUrl } from './worktree-meta-updates'
 import { isWorkItemLinkQueryTooLarge } from '../../../../shared/new-workspace/work-item-link-query-bounds'
@@ -70,6 +74,7 @@ export function useWorktreeIssueLink(args: {
     linearSourceContext
   } = args
   const isLinear = issueProvider === 'linear'
+  const isGitea = issueProvider === 'gitea'
   const fetchIssue = useAppStore((s) => s.fetchIssue)
   const fetchLinearIssue = useAppStore((s) => s.fetchLinearIssue)
   const [openingIssue, setOpeningIssue] = useState(false)
@@ -92,12 +97,23 @@ export function useWorktreeIssueLink(args: {
   )
 
   const issueNumber = useMemo(
-    () => (isLinear ? null : parseGitHubIssueOrPRNumber(boundedInput)),
-    [isLinear, boundedInput]
+    () => (isLinear || isGitea ? null : parseGitHubIssueOrPRNumber(boundedInput)),
+    [isLinear, isGitea, boundedInput]
   )
   const issueUrlFromInput = useMemo(
-    () => (isLinear ? null : parseExplicitGitHubIssueUrl(boundedInput)),
-    [isLinear, boundedInput]
+    () => (isLinear || isGitea ? null : parseExplicitGitHubIssueUrl(boundedInput)),
+    [isLinear, isGitea, boundedInput]
+  )
+  const parsedGiteaIssue = useMemo(() => {
+    if (!isGitea) {
+      return null
+    }
+    const parsed = parseIssueLinkInput(boundedInput, 'gitea')
+    return parsed?.provider === 'gitea' ? parsed : null
+  }, [isGitea, boundedInput])
+  const giteaUrlFromInput = useMemo(
+    () => (isGitea ? (parseGiteaIssueUrl(boundedInput)?.url ?? null) : null),
+    [isGitea, boundedInput]
   )
   const issueInputLooksLikeUrl = useMemo(
     () => /^https?:\/\//i.test(boundedInput.trim()),
@@ -149,11 +165,26 @@ export function useWorktreeIssueLink(args: {
       ]?.data?.url ?? null
     )
   })
+  const derivedGiteaIssueUrl = useMemo(
+    () =>
+      parsedGiteaIssue
+        ? (giteaUrlFromInput ??
+          buildGiteaIssueUrlFromRemote(
+            issueRepo?.gitRemoteIdentity?.remoteUrl,
+            parsedGiteaIssue.number
+          ))
+        : null,
+    [giteaUrlFromInput, issueRepo?.gitRemoteIdentity?.remoteUrl, parsedGiteaIssue]
+  )
   const canOpenIssue = isLinear
     ? Boolean(parsedLinearIssue)
-    : issueInputLooksLikeUrl
-      ? Boolean(issueUrlFromInput)
-      : Boolean(cachedIssueUrl || (issueRepo && issueNumber))
+    : isGitea
+      ? issueInputLooksLikeUrl
+        ? Boolean(giteaUrlFromInput)
+        : Boolean(derivedGiteaIssueUrl || (issueRepo && parsedGiteaIssue))
+      : issueInputLooksLikeUrl
+        ? Boolean(issueUrlFromInput)
+        : Boolean(cachedIssueUrl || (issueRepo && issueNumber))
 
   const handleOpenIssue = useCallback(async () => {
     if (openingIssue) {
@@ -206,6 +237,42 @@ export function useWorktreeIssueLink(args: {
       return
     }
 
+    if (isGitea) {
+      if (!parsedGiteaIssue) {
+        return
+      }
+      if (derivedGiteaIssueUrl) {
+        void window.api.shell.openUrl(derivedGiteaIssueUrl)
+        return
+      }
+      if (issueInputLooksLikeUrl || !issueRepo || typeof window.api?.gitea?.issueDetails !== 'function') {
+        return
+      }
+      setOpeningIssue(true)
+      try {
+        const url = await resolveIssueUrlWithinTimeout(
+          window.api.gitea.issueDetails({
+            repoPath: issueRepo.path,
+            repoId: issueRepo.id,
+            issueNumber: parsedGiteaIssue.number
+          })
+        )
+        if (!isCurrentRequest()) {
+          return
+        }
+        if (url) {
+          void window.api.shell.openUrl(url)
+        } else {
+          setFailedIssueInput(issueInput)
+        }
+      } finally {
+        if (mountedRef.current) {
+          setOpeningIssue(false)
+        }
+      }
+      return
+    }
+
     if (issueUrlFromInput) {
       void window.api.shell.openUrl(issueUrlFromInput)
       return
@@ -244,8 +311,10 @@ export function useWorktreeIssueLink(args: {
     }
   }, [
     cachedIssueUrl,
+    derivedGiteaIssueUrl,
     fetchIssue,
     fetchLinearIssue,
+    isGitea,
     isLinear,
     issueInput,
     issueInputLooksLikeUrl,
@@ -256,6 +325,7 @@ export function useWorktreeIssueLink(args: {
     linearSourceContext,
     mountedRef,
     openingIssue,
+    parsedGiteaIssue,
     parsedLinearIssue
   ])
 

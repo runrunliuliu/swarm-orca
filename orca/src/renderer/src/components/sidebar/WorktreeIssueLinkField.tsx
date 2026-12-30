@@ -10,7 +10,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { LinearIcon } from '@/components/icons/LinearIcon'
-import { ChevronDown, ExternalLink, Github, LoaderCircle } from 'lucide-react'
+import { ChevronDown, ExternalLink, Github, GitPullRequestArrow, LoaderCircle } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
 import {
@@ -32,9 +32,13 @@ export function issueAdornmentReserve(providerLabel: string): string {
 }
 
 function providerLabel(provider: IssueLinkProvider): string {
-  return provider === 'linear'
-    ? translate('auto.components.sidebar.WorktreeIssueLinkField.25852bfc59', 'Linear')
-    : translate('auto.components.sidebar.WorktreeIssueLinkField.5b440069e6', 'GitHub')
+  if (provider === 'linear') {
+    return translate('auto.components.sidebar.WorktreeIssueLinkField.25852bfc59', 'Linear')
+  }
+  if (provider === 'gitea') {
+    return translate('auto.components.sidebar.WorktreeIssueLinkField.gitea', 'Gitea')
+  }
+  return translate('auto.components.sidebar.WorktreeIssueLinkField.5b440069e6', 'GitHub')
 }
 
 function ProviderIcon({
@@ -44,11 +48,13 @@ function ProviderIcon({
   provider: IssueLinkProvider
   className?: string
 }): React.JSX.Element {
-  return provider === 'linear' ? (
-    <LinearIcon className={className} />
-  ) : (
-    <Github className={className} />
-  )
+  if (provider === 'linear') {
+    return <LinearIcon className={className} />
+  }
+  if (provider === 'gitea') {
+    return <GitPullRequestArrow className={className} />
+  }
+  return <Github className={className} />
 }
 
 export type WorktreeIssueLinkFieldProps = {
@@ -115,28 +121,42 @@ export function WorktreeIssueLinkField(props: WorktreeIssueLinkFieldProps): Reac
       )
     }
     if (isInvalid) {
-      return provider === 'linear'
-        ? translate(
-            'auto.components.sidebar.WorktreeIssueLinkField.964d9bc00a',
-            'Not a Linear issue key or linear.app issue URL.'
-          )
-        : translate(
-            'auto.components.sidebar.WorktreeIssueLinkField.0a7a2c6efd',
-            'Not a GitHub issue number or issue URL.'
-          )
+      if (provider === 'linear') {
+        return translate(
+          'auto.components.sidebar.WorktreeIssueLinkField.964d9bc00a',
+          'Not a Linear issue key or linear.app issue URL.'
+        )
+      }
+      if (provider === 'gitea') {
+        return translate(
+          'auto.components.sidebar.WorktreeIssueLinkField.invalidGitea',
+          'Not a Gitea / Forgejo issue number or issue URL.'
+        )
+      }
+      return translate(
+        'auto.components.sidebar.WorktreeIssueLinkField.0a7a2c6efd',
+        'Not a GitHub issue number or issue URL.'
+      )
     }
     // Why: ranked above displacement because it answers the click the user just
     // made, and it clears as soon as they edit the value that caused it.
     if (openIssueFailed) {
-      return provider === 'linear'
-        ? translate(
-            'auto.components.sidebar.WorktreeIssueLinkField.d8c8a30d1f',
-            "Couldn't open that issue. Check the identifier and your Linear connection."
-          )
-        : translate(
-            'auto.components.sidebar.WorktreeIssueLinkField.269198eeda',
-            "Couldn't open that issue. Check the number and your GitHub connection."
-          )
+      if (provider === 'linear') {
+        return translate(
+          'auto.components.sidebar.WorktreeIssueLinkField.d8c8a30d1f',
+          "Couldn't open that issue. Check the identifier and your Linear connection."
+        )
+      }
+      if (provider === 'gitea') {
+        return translate(
+          'auto.components.sidebar.WorktreeIssueLinkField.openFailedGitea',
+          "Couldn't open that issue. Check the number and your Gitea / Forgejo connection."
+        )
+      }
+      return translate(
+        'auto.components.sidebar.WorktreeIssueLinkField.269198eeda',
+        "Couldn't open that issue. Check the number and your GitHub connection."
+      )
     }
     // Whole sentences per arity rather than a joined list: a translated " and "
     // fragment would not survive languages that order or punctuate lists differently.

@@ -393,6 +393,56 @@ describe('buildWorktreeMetaUpdates', () => {
     expect(updates.linkedIssue).toBe(12)
   })
 
+  it('writes linkedWorkItem and linkedTaskSourceContext for Gitea issues without setting GitHub linkedIssue', () => {
+    const giteaTaskSourceContext = {
+      kind: 'task-source' as const,
+      provider: 'gitea' as const,
+      projectId: 'repo-gitea',
+      hostId: 'local' as const,
+      repoId: 'repo-gitea'
+    }
+    const updates = buildUpdates(
+      { issueInput: '#12', issueProvider: 'gitea' },
+      { issueInput: '', issueProvider: 'gitea' },
+      {
+        giteaRepoId: 'repo-gitea',
+        giteaRemoteUrl: 'http://127.0.0.1:3000/owner/repo.git',
+        giteaTaskSourceContext
+      }
+    )
+
+    expect(updates).toEqual({
+      linkedIssue: null,
+      linkedWorkItem: {
+        provider: 'gitea',
+        type: 'issue',
+        number: 12,
+        title: 'Issue #12',
+        url: 'http://127.0.0.1:3000/owner/repo/issues/12',
+        repoId: 'repo-gitea'
+      },
+      linkedTaskSourceContext: giteaTaskSourceContext
+    })
+  })
+
+  it('clears Gitea linkedWorkItem and source context when the issue input is emptied', () => {
+    const updates = buildUpdates(
+      { issueInput: '', issueProvider: 'gitea' },
+      { issueInput: '12', issueProvider: 'gitea' },
+      {
+        linkedGiteaIssue: 12,
+        linkedWorkItemProvider: 'gitea',
+        linkedWorkItemType: 'issue'
+      }
+    )
+
+    expect(updates).toEqual({
+      linkedIssue: null,
+      linkedWorkItem: null,
+      linkedTaskSourceContext: null
+    })
+  })
+
   it('clears a comment with empty string, never a present-undefined key', () => {
     expect(buildUpdates({ commentInput: '  ' }, { comment: 'old note' }).comment).toBe('')
   })

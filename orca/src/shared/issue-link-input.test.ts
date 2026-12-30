@@ -7,6 +7,19 @@ describe('getIssueLinkProviderFromUrl', () => {
     expect(getIssueLinkProviderFromUrl('https://github.com/o/r/issues/12')).toBe('github')
   })
 
+  it('detects Gitea / Forgejo issue URLs on loopback, subpath, or when preferred', () => {
+    expect(getIssueLinkProviderFromUrl('http://127.0.0.1:3000/owner/repo/issues/12')).toBe('gitea')
+    expect(
+      getIssueLinkProviderFromUrl('https://forgejo.example.com/subpath/owner/repo/issues/12')
+    ).toBe('gitea')
+    expect(
+      getIssueLinkProviderFromUrl('https://forgejo.example.com/owner/repo/issues/12', {
+        preferredProvider: 'gitea'
+      })
+    ).toBe('gitea')
+    expect(getIssueLinkProviderFromUrl('http://127.0.0.1:3000/owner/repo/pulls/12')).toBeNull()
+  })
+
   it('does not flip the provider for a GitHub pull URL', () => {
     expect(getIssueLinkProviderFromUrl('https://github.com/o/r/pull/12')).toBeNull()
   })
@@ -77,6 +90,40 @@ describe('parseIssueLinkInput', () => {
     // so an unbounded parse would link an arbitrary issue number.
     it('rejects numbers beyond the safe-integer range', () => {
       expect(parseIssueLinkInput('9'.repeat(400), 'github')).toBeNull()
+    })
+  })
+
+  describe('gitea provider', () => {
+    it('accepts bare and hash-prefixed numbers', () => {
+      expect(parseIssueLinkInput('12', 'gitea')).toEqual({ provider: 'gitea', number: 12 })
+      expect(parseIssueLinkInput('#12', 'gitea')).toEqual({ provider: 'gitea', number: 12 })
+    })
+
+    it('accepts Gitea / Forgejo issue URLs including subpaths', () => {
+      expect(
+        parseIssueLinkInput('http://127.0.0.1:3000/owner/repo/issues/12', 'gitea')
+      ).toEqual({
+        provider: 'gitea',
+        number: 12,
+        url: 'http://127.0.0.1:3000/owner/repo/issues/12'
+      })
+      expect(
+        parseIssueLinkInput('https://forgejo.example.com/git/owner/repo/issues/42', 'gitea')
+      ).toEqual({
+        provider: 'gitea',
+        number: 42,
+        url: 'https://forgejo.example.com/git/owner/repo/issues/42'
+      })
+    })
+
+    it('rejects pull URLs, GitHub/GitLab URLs, and invalid numbers', () => {
+      expect(
+        parseIssueLinkInput('http://127.0.0.1:3000/owner/repo/pulls/12', 'gitea')
+      ).toBeNull()
+      expect(parseIssueLinkInput('https://github.com/o/r/issues/12', 'gitea')).toBeNull()
+      expect(parseIssueLinkInput('https://git.corp.local/g/p/-/issues/12', 'gitea')).toBeNull()
+      expect(parseIssueLinkInput('0', 'gitea')).toBeNull()
+      expect(parseIssueLinkInput('9'.repeat(400), 'gitea')).toBeNull()
     })
   })
 

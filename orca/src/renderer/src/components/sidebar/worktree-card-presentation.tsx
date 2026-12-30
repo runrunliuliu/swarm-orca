@@ -164,8 +164,9 @@ export function buildWorktreeCardPresentation(card: WorktreeCardController) {
             // plug force-open the wider title card and race it closed (#9304), so let this title hover own its state.
             onEditIssue={affiliateListMode ? undefined : handleEditIssue}
             onEditComment={affiliateListMode ? undefined : handleEditComment}
-            onOpenGitHubIssueInOrca={
-              metaIssue && 'url' in metaIssue && metaIssue.url
+            onOpenIssueInOrca={
+              metaIssue &&
+              (('url' in metaIssue && metaIssue.url) || metaIssue.provider === 'gitea')
                 ? handleOpenGitHubIssueInOrca
                 : undefined
             }
@@ -234,8 +235,10 @@ export function buildWorktreeCardPresentation(card: WorktreeCardController) {
         hoverControl={detailsHoverControl}
         onEditIssue={affiliateListMode ? undefined : handleEditIssue}
         onEditComment={affiliateListMode ? undefined : handleEditComment}
-        onOpenGitHubIssueInOrca={
-          metaIssue && 'url' in metaIssue && metaIssue.url ? handleOpenGitHubIssueInOrca : undefined
+        onOpenIssueInOrca={
+          metaIssue && (('url' in metaIssue && metaIssue.url) || metaIssue.provider === 'gitea')
+            ? handleOpenGitHubIssueInOrca
+            : undefined
         }
         onOpenIssueInBrowser={
           metaIssue && 'url' in metaIssue && metaIssue.url ? handleOpenIssueInBrowser : undefined

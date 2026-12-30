@@ -1,6 +1,10 @@
 import { useMemo } from 'react'
 import { useAppStore } from '@/store'
 import { findIndexedWorktreeOwner } from '@/lib/worktree-runtime-owner-index'
+import { getRepoExecutionHostId } from '../../../../shared/execution-host'
+import { isGiteaRemoteUrl } from '../../../../shared/gitea-links'
+import type { Repo } from '../../../../shared/repo-types'
+import { normalizeTaskSourceContext } from '../../../../shared/task-source-context'
 import type { Worktree } from '../../../../shared/worktree/types'
 import { parseWorkspaceKey } from '../../../../shared/workspace-scope'
 import { folderWorkspaceToWorktree } from '../../../../shared/folder-workspace-worktree'
@@ -18,7 +22,9 @@ export function useWorktreeMetaWorkspace(args: {
   executionHostId?: string
 }): {
   worktree: Worktree | undefined
+  repo: Repo | undefined
   linkedIssue: number | null
+  linkedGiteaIssue: number | null
   linkedLinearIssue: string | null
   /** The persisted value and its provider, from one source so they cannot drift. */
   currentIssue: string
@@ -60,18 +66,57 @@ export function useWorktreeMetaWorkspace(args: {
     () => (folderWorkspace ? folderWorkspaceToWorktree(folderWorkspace) : indexedWorktree),
     [folderWorkspace, indexedWorktree]
   )
+  const resolvedRepoId = ownerRepoId ?? worktree?.repoId ?? null
+  const repo = useAppStore((s) =>
+    resolvedRepoId ? s.repos.find((item) => item.id === resolvedRepoId) : undefined
+  )
   const linkedIssue = worktree?.linkedIssue ?? null
+  const linkedGiteaWorkItem =
+    worktree?.linkedWorkItem?.provider === 'gitea' && worktree.linkedWorkItem.type === 'issue'
+      ? worktree.linkedWorkItem
+      : null
+  const linkedGiteaIssue = linkedGiteaWorkItem?.number ?? null
   const linkedLinearIssue = worktree?.linkedLinearIssue ?? null
+  const isGiteaRepo =
+    isGiteaRemoteUrl(repo?.gitRemoteIdentity?.remoteUrl) ||
+    worktree?.linkedGiteaPR != null ||
+    worktree?.linkedTaskSourceContext?.provider === 'gitea'
   // Why: `typeof` rather than a null check — an unhydrated projection can leave
   // linkedIssue undefined, which `!== null` would read as a GitHub link.
   const currentProvider: IssueLinkProvider =
-    typeof linkedIssue === 'number' ? 'github' : linkedLinearIssue ? 'linear' : 'github'
+    typeof linkedIssue === 'number'
+      ? 'github'
+      : linkedGiteaIssue !== null
+        ? 'gitea'
+        : linkedLinearIssue
+          ? 'linear'
+          : isGiteaRepo
+            ? 'gitea'
+            : 'github'
   const currentIssue =
     currentProvider === 'linear'
       ? (linkedLinearIssue ?? '')
-      : typeof linkedIssue === 'number'
-        ? String(linkedIssue)
-        : ''
+      : currentProvider === 'gitea'
+        ? linkedGiteaIssue !== null
+          ? String(linkedGiteaIssue)
+          : ''
+        : typeof linkedIssue === 'number'
+          ? String(linkedIssue)
+          : ''
+  const giteaTaskSourceContext = useMemo(() => {
+    if (worktree?.linkedTaskSourceContext?.provider === 'gitea') {
+      return worktree.linkedTaskSourceContext
+    }
+    if (!repo) {
+      return null
+    }
+    return normalizeTaskSourceContext({
+      provider: 'gitea',
+      projectId: repo.id,
+      hostId: getRepoExecutionHostId(repo),
+      repoId: repo.id
+    })
+  }, [repo, worktree?.linkedTaskSourceContext])
   // Why: displacement is decided against live state, not the frozen snapshot —
   // the dialog's warning reads the same values, so a link added by the CLI while
   // the dialog was open cannot outlive a save that promised to displace it.
@@ -79,6 +124,12 @@ export function useWorktreeMetaWorkspace(args: {
     () => ({
       linkedPR: worktree?.linkedPR ?? null,
       linkedIssue,
+      linkedGiteaIssue,
+      linkedGiteaIssueTitle: linkedGiteaWorkItem?.title ?? null,
+      linkedGiteaIssueUrl: linkedGiteaWorkItem?.url ?? null,
+      giteaRepoId: repo?.id ?? worktree?.repoId ?? null,
+      giteaRemoteUrl: repo?.gitRemoteIdentity?.remoteUrl ?? null,
+      giteaTaskSourceContext,
       linkedLinearIssue,
       linkedLinearIssueOrganizationUrlKey: worktree?.linkedLinearIssueOrganizationUrlKey ?? null,
       linkedWorkItemProvider: worktree?.linkedWorkItem?.provider ?? null,
@@ -86,6 +137,13 @@ export function useWorktreeMetaWorkspace(args: {
     }),
     [
       linkedIssue,
+      linkedGiteaIssue,
+      linkedGiteaWorkItem?.title,
+      linkedGiteaWorkItem?.url,
+      repo?.id,
+      repo?.gitRemoteIdentity?.remoteUrl,
+      worktree?.repoId,
+      giteaTaskSourceContext,
       linkedLinearIssue,
       worktree?.linkedPR,
       worktree?.linkedLinearIssueOrganizationUrlKey,
@@ -95,7 +153,9 @@ export function useWorktreeMetaWorkspace(args: {
 
   return {
     worktree,
+    repo,
     linkedIssue,
+    linkedGiteaIssue,
     linkedLinearIssue,
     currentIssue,
     currentProvider,

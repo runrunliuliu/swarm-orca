@@ -82,7 +82,9 @@ const WorktreeMetaDialog = React.memo(function WorktreeMetaDialog() {
   const ownerRepoId = typeof modalData.repoId === 'string' ? modalData.repoId : null
   const {
     worktree,
+    repo,
     linkedIssue,
+    linkedGiteaIssue,
     linkedLinearIssue,
     currentIssue,
     currentProvider,
@@ -159,15 +161,20 @@ const WorktreeMetaDialog = React.memo(function WorktreeMetaDialog() {
 
   // Why: a URL names its provider unambiguously. A bare key does not — Linear
   // and Jira identifiers are the same shape — so typing never steers the chip.
-  const handleIssueInputChange = useCallback((next: string) => {
-    setIssueInput(next)
-    // Why: the same bound the save gate applies. Detection parses on every
-    // keystroke, and the field accepts pasted URLs of any length.
-    const detected = isWorkItemLinkQueryTooLarge(next) ? null : getIssueLinkProviderFromUrl(next)
-    if (detected) {
-      setIssueProvider(detected)
-    }
-  }, [])
+  const handleIssueInputChange = useCallback(
+    (next: string) => {
+      setIssueInput(next)
+      // Why: the same bound the save gate applies. Detection parses on every
+      // keystroke, and the field accepts pasted URLs of any length.
+      const detected = isWorkItemLinkQueryTooLarge(next)
+        ? null
+        : getIssueLinkProviderFromUrl(next, { preferredProvider: issueProvider })
+      if (detected) {
+        setIssueProvider(detected)
+      }
+    },
+    [issueProvider]
+  )
 
   const setCommentTextareaRef = useCallback(
     (textarea: HTMLTextAreaElement | null) => {
@@ -219,9 +226,10 @@ const WorktreeMetaDialog = React.memo(function WorktreeMetaDialog() {
         snapshot,
         isFolderWorkspace,
         linkedIssue,
+        linkedGiteaIssue,
         linkedLinearIssue
       }),
-    [draft, snapshot, isFolderWorkspace, linkedIssue, linkedLinearIssue]
+    [draft, snapshot, isFolderWorkspace, linkedIssue, linkedGiteaIssue, linkedLinearIssue]
   )
 
   const handleOpenChange = useCallback(
@@ -242,7 +250,33 @@ const WorktreeMetaDialog = React.memo(function WorktreeMetaDialog() {
     // spinner for the whole in-flight save.
     setSaveError(null)
     try {
-      const updates = buildWorktreeMetaUpdates(draft, snapshot, liveLinks, reviewProvider)
+      let updates = buildWorktreeMetaUpdates(draft, snapshot, liveLinks, reviewProvider)
+
+      if (
+        updates.linkedWorkItem?.provider === 'gitea' &&
+        updates.linkedWorkItem.type === 'issue' &&
+        repo &&
+        typeof window.api?.gitea?.issueDetails === 'function'
+      ) {
+        const giteaIssueNumber = updates.linkedWorkItem.number
+        const detail = await window.api.gitea
+          .issueDetails({
+            repoPath: repo.path,
+            repoId: repo.id,
+            issueNumber: giteaIssueNumber
+          })
+          .catch(() => null)
+        if (detail) {
+          updates = {
+            ...updates,
+            linkedWorkItem: {
+              ...updates.linkedWorkItem,
+              title: detail.title || updates.linkedWorkItem.title,
+              url: detail.url || updates.linkedWorkItem.url
+            }
+          }
+        }
+      }
 
       const result =
         executionHostId || suppressHostedReviewRefresh
@@ -275,6 +309,7 @@ const WorktreeMetaDialog = React.memo(function WorktreeMetaDialog() {
     }
   }, [
     worktreeId,
+    repo,
     executionHostId,
     suppressHostedReviewRefresh,
     canSave,

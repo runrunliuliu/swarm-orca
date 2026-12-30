@@ -6,9 +6,14 @@ import type {
 import type { WorktreeCardPrDisplay } from './worktree-card-pr-display'
 import type { WorktreeCardDetailsHoverControl } from './worktree-card-details-hover-state'
 
+export type WorktreeCardIssueProvider = 'github' | 'gitea' | 'gitlab'
+
 export type WorktreeCardIssueDisplay =
-  | IssueInfo
+  | (IssueInfo & {
+      provider?: WorktreeCardIssueProvider
+    })
   | {
+      provider?: WorktreeCardIssueProvider
       number: number
       title: string
       state?: IssueInfo['state']
@@ -56,6 +61,7 @@ export type WorktreeCardDetailsHoverProps = WorktreeCardMetaBadgesProps & {
   onWorkspaceTitleEditingChange?: (editing: boolean) => void
   onEditIssue?: (event: React.MouseEvent) => void
   onEditComment?: (event: React.MouseEvent) => void
+  onOpenIssueInOrca?: (event: React.MouseEvent) => void
   onOpenGitHubIssueInOrca?: (event: React.MouseEvent) => void
   onOpenIssueInBrowser?: (url: string) => void
   onOpenLinearIssueInOrca?: (event: React.MouseEvent) => void

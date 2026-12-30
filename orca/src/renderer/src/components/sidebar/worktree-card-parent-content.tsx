@@ -95,8 +95,9 @@ export function WorktreeCardParentContent({
         onRenameWorkspaceTitle={affiliateListMode ? undefined : handleRenameTitle}
         onEditIssue={affiliateListMode ? undefined : handleEditIssue}
         onEditComment={affiliateListMode ? undefined : handleEditComment}
-        onOpenGitHubIssueInOrca={
-          hoverIssue && 'url' in hoverIssue && hoverIssue.url
+        onOpenIssueInOrca={
+          hoverIssue &&
+          (('url' in hoverIssue && hoverIssue.url) || hoverIssue.provider === 'gitea')
             ? handleOpenGitHubIssueInOrca
             : undefined
         }
