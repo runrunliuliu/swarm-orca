@@ -69,6 +69,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+from auto_evolve_headless_env import scrub_orca_hook_env
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_recovery as recovery
 import auto_evolve_scheduler as scheduler
@@ -1450,6 +1451,7 @@ def _agent_text(args, prompt, cwd, runner=None):
         run = runner or subprocess.run
         try:
             proc = run(argv, input=prompt, text=True, cwd=cwd or folder,
+                       env=scrub_orca_hook_env(),
                        capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             return None, 'timeout'

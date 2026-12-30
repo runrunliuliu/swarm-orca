@@ -36,6 +36,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+from auto_evolve_headless_env import scrub_orca_hook_env  # noqa: E402
+
 # task_tier lives in the auto-evolve skill scripts — one level below this
 # module's directory in both the source checkout and the published artifact.
 # The tier whitelist and the tier meanings text are reused, never copied.
@@ -309,6 +311,7 @@ def _agent_text(args, prompt):
             return None, 'agent_unsupported'
         try:
             proc = subprocess.run(argv, input=stdin, text=True, cwd=folder,
+                                  env=scrub_orca_hook_env(),
                                   capture_output=True, timeout=args.timeout_seconds,
                                   check=True)
         except subprocess.TimeoutExpired:

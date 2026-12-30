@@ -33,6 +33,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import auto_evolve_efficiency_mining as mining  # noqa: E402
+from auto_evolve_headless_env import scrub_orca_hook_env  # noqa: E402
 
 UNKNOWN_PREFIX = 'UNKNOWN:'
 DEFAULT_REASONING_EFFORT = 'low'
@@ -159,6 +160,7 @@ def _agent_text(args, prompt):
             return None, 'agent_unsupported'
         try:
             proc = subprocess.run(argv, input=stdin, text=True, cwd=folder,
+                                  env=scrub_orca_hook_env(),
                                   capture_output=True, timeout=args.timeout_seconds,
                                   check=True)
         except subprocess.TimeoutExpired:
