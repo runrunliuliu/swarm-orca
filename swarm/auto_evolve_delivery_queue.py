@@ -609,9 +609,11 @@ def claim_delivery(root, task_key, *, holder, lease_ms=DEFAULT_LEASE_MS,
             detail = state.get('detail')
             launch = detail.get('launch') \
                 if isinstance(detail, dict) else None
-            if isinstance(launch, dict) and (
-                    stage in lifecycle.DELIVERY_QUEUE_ACTIVE
-                    or stage == 'blocked'):
+            # ``pending`` counts too (issue #701): an operator retry can
+            # requeue a blocked request that still carries its launch intent,
+            # and the manual entry must not claim around that reconcile.
+            if isinstance(launch, dict) and stage not in (
+                    lifecycle.DELIVERY_QUEUE_TERMINAL | {'backlog'}):
                 raise DeliveryQueueError('delivery_launch_unresolved', stage)
         require(stage not in lifecycle.DELIVERY_QUEUE_TERMINAL,
                 'delivery_resolved', stage)
@@ -704,7 +706,21 @@ def claim_for_launch(root, task_key, *, holder, at=None, policy=None,
     return claim
 
 
-def promote_delivery(root, task_key, *, at=None):
+def _check_expect(state, expect):
+    """Fence a queue op to the requestKey the caller displayed (issue #701).
+
+    The Center item id does not hash delivery-queue ops, so a stale click
+    could otherwise promote or retry a request that was replaced since the
+    snapshot was taken.
+    """
+    if expect is None:
+        return
+    request_key = expect.get('requestKey')
+    if request_key is not None and request_key != state.get('requestKey'):
+        raise DeliveryQueueError('delivery_request_mismatch', 'requestKey')
+
+
+def promote_delivery(root, task_key, *, at=None, expect=None):
     """Explicit per-item resend: ``backlog`` -> ``pending`` (never automatic)."""
     at = lifecycle._at(at)
     task_dir, events = _task_state(root, task_key)
@@ -713,11 +729,41 @@ def promote_delivery(root, task_key, *, at=None):
         state = lifecycle._fold_delivery_queue(events)
         require(state is not None and state.get('request') is not None,
                 'delivery_request_absent')
+        _check_expect(state, expect)
         require(state['stage'] == 'backlog', 'delivery_not_backlog',
                 state['stage'])
         _append_queue(task_dir, 'promote', {
             'at': at, 'requestKey': state['requestKey']})
         return {'promoted': True, 'stage': 'pending',
+                'requestKey': state['requestKey']}
+
+
+def retry_delivery(root, task_key, *, at=None, max_retries=None, expect=None):
+    """Operator retry of a blocked request: ``blocked`` -> ``pending``.
+
+    The SAME requestKey is requeued — no new request is minted and the
+    claims budget is unchanged, so ``maxRetries`` still bounds total attempts.
+    A request whose ``detail.launch`` intent is unresolved stays retryable:
+    the next claim reconciles it (``launch_claimed``), while the manual entry
+    refuses through ``refuse_unresolved`` — the tick path owns the intent.
+    """
+    at = lifecycle._at(at)
+    task_dir, events = _task_state(root, task_key)
+    with lifecycle._lock(task_dir):
+        events = lifecycle._events(task_dir)
+        state = lifecycle._fold_delivery_queue(events)
+        require(state is not None and state.get('request') is not None,
+                'delivery_request_absent')
+        _check_expect(state, expect)
+        require(state['stage'] == 'blocked', 'delivery_not_blocked',
+                state['stage'])
+        retries = delivery_policy.default_policy()['maxRetries'] \
+            if max_retries is None else max_retries
+        require(state['claims'] < retries + 1, 'delivery_retries_exhausted',
+                state['claims'])
+        _append_queue(task_dir, 'retry', {
+            'at': at, 'requestKey': state['requestKey']})
+        return {'retried': True, 'stage': 'pending',
                 'requestKey': state['requestKey']}
 
 
@@ -790,3 +836,138 @@ def delivery_state(root, task_key):
     except (lifecycle.LifecycleError, OSError, ValueError):
         return None
     return lifecycle._fold_delivery_queue(events)
+
+
+# ------------------------------------------------- wire projection (AD6, #701)
+#
+# ``delivery_view`` is the sanitized read model the Auto Evolve Center renders:
+# stage buckets the UI groups by, the request's agent/model/actions/target,
+# PR and last-error facts, the lease liveness, the operations the server will
+# actually accept right now, and whether the block needs a human. The raw
+# ``request.worktree`` selector (an absolute host path) never leaves the
+# process — the renderer already resolves worktrees by ``delivery.worktreeId``.
+
+DELIVERY_STAGE_BUCKETS = {
+    'pending': 'queued',
+    'backlog': 'queued',
+    'claimed': 'executing',
+    'launching': 'executing',
+    'running': 'executing',
+    'verifying': 'executing',
+    'pending_merge': 'pending_merge',
+    'closing': 'closing',
+    'merged': 'delivered',
+    'delivered': 'delivered',
+    'blocked': 'blocked',
+    'failed': 'blocked',
+    'cancelled': 'blocked',
+    'superseded': 'blocked',
+}
+
+# Blocked reasons a retry cannot fix by itself: policy/credential drift,
+# agent or model the host no longer offers, and archive/verification facts
+# the operator must locate. Everything else (head drift, preflight, send or
+# session uncertainty, PR unverifiable) stays an auto-retry backoff.
+HUMAN_DELIVERY_CODES = frozenset({
+    'delivery_disabled',
+    'delivery_policy_invalid',
+    'delivery_policy_unreadable',
+    'delivery_policy_unknown_version',
+    'delivery_target_missing',
+    'delivery_target_mismatch',
+    'delivery_repo_mismatch',
+    'delivery_worktree_mismatch',
+    'delivery_worktree_invalid',
+    'delivery_worktree_selector_invalid',
+    'delivery_agent_mismatch',
+    'delivery_model_mismatch',
+    'delivery_model_agent_mismatch',
+    'delivery_not_authorized',
+    'delivery_request_invalid',
+    'delivery_unknown_version',
+    'delivery_agent_unconfigured',
+    'delivery_archive_dir_missing',
+    'delivery_verification_unverifiable',
+})
+
+
+def _view_launch(detail):
+    launch = detail.get('launch') if isinstance(detail, dict) else None
+    if not isinstance(launch, dict):
+        return None
+    pr = launch.get('existingPullRequest')
+    view = {'phase': launch.get('phase'),
+            'manual': launch.get('manual') is True}
+    if isinstance(pr, dict):
+        view['existingPullRequest'] = {
+            'number': pr.get('number'), 'url': pr.get('url')}
+    return view
+
+
+def delivery_view(state, *, at=None, max_retries=None):
+    """Sanitized projection of one task's delivery queue state, or None.
+
+    ``operations`` names only what the server accepts right now: ``promote``
+    for backlog, ``retry`` for a blocked request with claim budget left.
+    ``humanNeeded``/``attention`` mark blocked reasons only a human can fix;
+    transient backoff never alerts.
+    """
+    if not isinstance(state, dict) or state.get('request') is None:
+        return None
+    at = lifecycle._at(at)
+    stage = state.get('stage')
+    request = state.get('request') or {}
+    lease = state.get('lease') or {}
+    lease_live = type(lease.get('expiresAt')) is int \
+        and lease['expiresAt'] > at
+    target = request.get('target') or {}
+    resolved = state.get('resolved') or {}
+    last_error = state.get('lastError') or {}
+    attention = last_error.get('code') \
+        if stage == 'blocked' and last_error.get('code') in HUMAN_DELIVERY_CODES \
+        else None
+    retries = delivery_policy.default_policy()['maxRetries'] \
+        if max_retries is None else max_retries
+    operations = []
+    if stage == 'backlog':
+        operations.append('promote')
+    if stage == 'blocked' and state.get('claims', 0) < retries + 1:
+        operations.append('retry')
+    return {
+        'requestKey': state.get('requestKey'),
+        'stage': stage,
+        'bucket': DELIVERY_STAGE_BUCKETS.get(stage, 'blocked'),
+        'origin': state.get('origin'),
+        'acceptedAt': state.get('acceptedAt'),
+        'attemptId': request.get('attemptId'),
+        'reviewedHead': request.get('reviewedHead'),
+        'repo': request.get('repo'),
+        'agent': request.get('agent'),
+        'model': request.get('model'),
+        'actions': list(request.get('actions') or []),
+        'target': {'remote': target.get('remote'),
+                   'branch': target.get('branch')},
+        'claims': state.get('claims', 0),
+        'lease': ({'holder': lease.get('holder'),
+                   'claimedAt': lease.get('claimedAt'),
+                   'expiresAt': lease.get('expiresAt'),
+                   'live': lease_live}
+                  if lease else None),
+        'nextCheckAt': state.get('nextCheckAt'),
+        'lastError': ({'code': last_error.get('code'),
+                       'at': last_error.get('at')}
+                      if last_error.get('code') else None),
+        'lastStage': state.get('lastStage'),
+        'stageAt': state.get('stageAt'),
+        'launch': _view_launch(state.get('detail')),
+        'resolved': ({'state': resolved.get('state'),
+                      'reason': resolved.get('reason'),
+                      'headSha': resolved.get('headSha'),
+                      'commit': resolved.get('commit'),
+                      'prUrl': resolved.get('prUrl'),
+                      'at': resolved.get('at')}
+                     if resolved else None),
+        'operations': operations,
+        'humanNeeded': attention is not None,
+        'attention': attention,
+    }

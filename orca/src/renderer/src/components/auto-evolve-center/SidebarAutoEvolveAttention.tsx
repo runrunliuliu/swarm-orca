@@ -1,5 +1,5 @@
 import React from 'react'
-import { Activity, Bell, ChevronRight, FileText } from 'lucide-react'
+import { Activity, Bell, ChevronRight } from 'lucide-react'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import { useSidebarAttention } from './auto-evolve-center-store'
@@ -217,26 +217,6 @@ export const SidebarAutoEvolveAttention = React.memo(function SidebarAutoEvolveA
           </button>
         }
       />
-
-      {summary.reviewCount > 0 ? (
-        <button
-          type="button"
-          data-testid="sidebar-auto-evolve-reviews-link"
-          onClick={() => navigateToAutoEvolveCenter({ view: 'reviews' })}
-          className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs font-medium text-worktree-sidebar-foreground/70 transition-colors hover:bg-worktree-sidebar-foreground/8 hover:text-worktree-sidebar-foreground"
-        >
-          <FileText
-            className="size-3.5 shrink-0 text-worktree-sidebar-foreground/40"
-            strokeWidth={1.75}
-          />
-          <span className="min-w-0 flex-1 truncate">
-            {translate('auto.components.auto-evolve-center.stream.reviews', 'Reviews')}
-          </span>
-          <span className="ae-pill ae-pill--info ae-pill--xs tabular-nums">
-            {summary.reviewCount}
-          </span>
-        </button>
-      ) : null}
     </div>
   )
 })

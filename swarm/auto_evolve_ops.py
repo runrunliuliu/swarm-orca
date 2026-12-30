@@ -1161,6 +1161,9 @@ def collect_status(state_dir, *, policy=None, at=None):
         entries.append({
             'taskKey': key,
             'taskFlow': _task_flow(report, lattempt),
+            # AD6 (issue #701): the delivery-queue fold rides each entry so the
+            # Center can project one consistent stage across every entry point.
+            'deliveryQueue': report.get('deliveryQueue'),
             'issue': (srow or {}).get('issue', task.get('issue')),
             'repo': (srow or {}).get('repo', task.get('repo')),
             'title': task.get('title'),

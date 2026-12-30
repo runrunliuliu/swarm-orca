@@ -23,6 +23,10 @@ import {
   revealTaskWorkbenchDeliverTab
 } from '@/lib/task-workbench/task-workbench-deliver-launch'
 import { translate } from '@/i18n/i18n'
+import {
+  DeliveryQueueStageBadge,
+  deliveryQueueStageActive
+} from './DeliveryQueueStatus'
 import { useAllWorktrees, useRepoById, useWorktreeById } from '@/store/selectors'
 import { useAppStore } from '@/store'
 import { useWorktreeAgentRows } from '@/components/sidebar/useWorktreeAgentRows'
@@ -322,11 +326,18 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
   // to deliver — a second Deliver button would only re-offer a finished step.
   const outcomeRecorded =
     item.merged === true || (item.merged === false && Boolean(item.mergePrUrl))
+  // AD6 (issue #701): while the delivery queue owns an in-flight request
+  // (executing / pending_merge / closing) the manual entry must not offer a
+  // second launch — the stage badge names the live step instead. This guard
+  // lives here so every mount (stream row, overview row) shares it.
+  const queueActive = deliveryQueueStageActive(item.deliveryQueue)
 
   return (
     <span className="inline-flex shrink-0 items-center gap-2">
       <MergeState item={item} />
-      {outcomeRecorded ? null : (
+      {queueActive ? (
+        <DeliveryQueueStageBadge queue={item.deliveryQueue} />
+      ) : outcomeRecorded ? null : (
         <DeliverEntry
           action={projection.action}
           entryRef={entryRef}

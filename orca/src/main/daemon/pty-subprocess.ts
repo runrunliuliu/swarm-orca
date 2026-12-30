@@ -1,3 +1,5 @@
+import { parsePtySessionId } from '../../shared/pty-session-id-format'
+import { applyCheckoutEnv } from '../../shared/checkout-env'
 import type { SubprocessHandle } from './session-subprocess-handle'
 import { normalizePtySize } from './daemon-pty-size'
 import { TerminalAttachCanceledError } from './daemon-errors'
@@ -78,6 +80,8 @@ export async function createPtySubprocess(opts: PtySubprocessOptions): Promise<S
     sessionId: opts.sessionId,
     ...(opts.cancelSignal ? { signal: opts.cancelSignal } : {})
   })
+  const worktreeId = env.ORCA_WORKTREE_ID ?? parsePtySessionId(opts.sessionId).worktreeId
+  await applyCheckoutEnv(env, launch.spawnCwd, worktreeId ?? undefined, launch.shellPath)
   if (opts.isCanceled?.()) {
     throw new TerminalAttachCanceledError(opts.sessionId)
   }

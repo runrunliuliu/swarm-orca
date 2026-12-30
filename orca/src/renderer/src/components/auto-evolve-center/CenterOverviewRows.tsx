@@ -9,7 +9,11 @@ import {
   itemProject,
   itemTaskFlowMerged
 } from './auto-evolve-center-model'
-import { itemStatusLabel, taskFlowReasonLabel } from './auto-evolve-center-labels'
+import {
+  deliveryQueueBucketLabel,
+  itemStatusLabel,
+  taskFlowReasonLabel
+} from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 
 /** Quiet status dot + label for recent rows (#718): one hue per outcome, no
@@ -75,10 +79,14 @@ export function CenterRunRow({
           <span className="inline-flex items-center gap-1.5">
             <span className={cn('size-1.5 rounded-full', statusDotClass(item))} aria-hidden />
             {item.kind === 'delivery' && item.merged == null && !taskFlowMerged
-              ? translate(
-                  'auto.components.auto-evolve-center.delivery.acceptedPending',
-                  'Accepted · awaiting delivery'
-                )
+              ? item.deliveryQueue
+                ? // AD6 (issue #701): the queue bucket names the live stage so
+                  // Overview agrees with the DeliveryStream projection.
+                  deliveryQueueBucketLabel(item.deliveryQueue.bucket)
+                : translate(
+                    'auto.components.auto-evolve-center.delivery.acceptedPending',
+                    'Accepted · awaiting delivery'
+                  )
               : itemStatusLabel(item)}
           </span>
           <span className="truncate">

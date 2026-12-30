@@ -16,6 +16,7 @@ import type {
   AutoEvolveDeliveryReceipt,
   PendingAutoEvolveDeliveryLookup
 } from '@/components/auto-evolve-center/use-auto-evolve-delivery-receipt'
+import type { AutoEvolveDeliveryQueue } from '../../../../shared/auto-evolve-center-types'
 
 /**
  * The Delivery fact row's delivery entry (README §7.11.3 rules 1, 2, 4, 8,
@@ -665,7 +666,8 @@ describe('task-workbench deliver entry — Auto Evolve receipt (issue #538)', ()
   const DRIFTED_HEAD = 'bbbb222233334444555566667777888899990000'
 
   function readyLookup(
-    headDrift?: { reviewedHead: string; liveHead: string }
+    headDrift?: { reviewedHead: string; liveHead: string },
+    deliveryQueue?: AutoEvolveDeliveryQueue
   ): PendingAutoEvolveDeliveryLookup {
     return {
       status: 'ready',
@@ -677,7 +679,8 @@ describe('task-workbench deliver entry — Auto Evolve receipt (issue #538)', ()
         reviewedHead: RECEIPT.reviewedHead
       },
       receipt: headDrift ? { ...RECEIPT, liveHead: headDrift.liveHead } : RECEIPT,
-      ...(headDrift === undefined ? {} : { headDrift })
+      ...(headDrift === undefined ? {} : { headDrift }),
+      ...(deliveryQueue === undefined ? {} : { deliveryQueue })
     }
   }
 
@@ -728,6 +731,35 @@ describe('task-workbench deliver entry — Auto Evolve receipt (issue #538)', ()
         deliveryReceipt: { ...RECEIPT, liveHead: DRIFTED_HEAD }
       })
     )
+  })
+
+  it('shows the queue stage and yields the entry while the queue owns the request (AD6)', () => {
+    aeReceiptModule.state.lookup = readyLookup(undefined, {
+      requestKey: 'req-1',
+      stage: 'running',
+      bucket: 'executing'
+    })
+    renderRow(makeView({ targetBranchDefault: 'main' }))
+
+    expect(screen.getByTestId('task-workbench-delivery-queue-stage')).toHaveTextContent(
+      'Delivering · Running'
+    )
+    expect(screen.getByTestId('delivery-queue-active-badge')).toBeInTheDocument()
+    expect(screen.queryByTestId('task-workbench-deliver-action')).toBeNull()
+  })
+
+  it('keeps the entry for an idle queue but still states its stage (AD6)', () => {
+    aeReceiptModule.state.lookup = readyLookup(undefined, {
+      requestKey: 'req-1',
+      stage: 'backlog',
+      bucket: 'queued'
+    })
+    renderRow(makeView({ targetBranchDefault: 'main' }))
+
+    expect(screen.getByTestId('task-workbench-delivery-queue-stage')).toHaveTextContent(
+      'Queued · Waiting'
+    )
+    expect(screen.getByTestId('task-workbench-deliver-action')).toBeEnabled()
   })
 
   it('refuses when the HEAD drifts again after the confirm opened', async () => {

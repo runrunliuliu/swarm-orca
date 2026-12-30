@@ -101,6 +101,11 @@ function sanitizeSystemNotification(alert: AutoEvolveAttentionAlert): {
         body: `${count} completed ${count === 1 ? 'task is' : 'tasks are'} ready for review.`
       }
     }
+    case 'delivery_blocked':
+      return {
+        title: 'Auto Evolve: Delivery needs attention',
+        body: `A delivery${projectSuffix} is blocked and needs a human. Click to inspect.`
+      }
   }
 }
 
@@ -263,6 +268,45 @@ function extractCandidates(
       count: reviews.length,
       target: {
         view: 'reviews'
+      },
+      expiring: false
+    })
+  }
+
+  // 4. AD6 (issue #701): human-needed delivery blocks. Only codes the backend
+  // marks `humanNeeded` alert — transient backoff stays silent. The version
+  // carries requestKey+reason+stageAt so a NEW blocked request re-alerts while
+  // the same block keeps one row.
+  const seenDeliveryEntities = new Set<string>()
+  for (const item of snapshot.items) {
+    const queue = item.deliveryQueue
+    if (!queue || queue.humanNeeded !== true) {
+      continue
+    }
+    const entityId =
+      item.taskKey || item.delivery?.taskKey || queue.requestKey || item.id
+    if (seenDeliveryEntities.has(entityId)) {
+      continue
+    }
+    seenDeliveryEntities.add(entityId)
+    const reason = (queue.attention ?? 'blocked').replace(/_/g, ' ')
+    candidates.push({
+      key: `delivery:${entityId}`,
+      source: 'delivery',
+      entityId,
+      version: `${queue.requestKey ?? ''}:${queue.attention ?? ''}:${queue.stageAt ?? 0}`,
+      kind: 'delivery_blocked',
+      title: 'Delivery needs attention',
+      summary: `#${item.issue}${item.project ? ` · ${item.project}` : ''} · ${reason}`,
+      repo: item.repo,
+      project: item.project,
+      issue: item.issue,
+      deadlineAt: null,
+      target: {
+        view: 'reviews',
+        repo: item.repo,
+        issue: item.issue,
+        itemId: item.id
       },
       expiring: false
     })

@@ -274,7 +274,7 @@ describe('ClaudeHookService.install', () => {
       expect(managedScript).toMatch(
         process.platform === 'win32'
           ? /^@echo off\r\nsetlocal\r\necho \{\}\r\n/
-          : /^#!\/bin\/sh\nprintf "\{\}\\n"\n/
+          : /printf "\{\}\\n"/
       )
     } finally {
       vi.unstubAllEnvs()
@@ -766,9 +766,7 @@ describe('ClaudeHookService.installRemote', () => {
     expect(script).toContain('DEVIN_PROJECT_DIR')
     expect(script).toContain('GROK_HOOK_EVENT')
     // Why: remote guard paths must still return neutral JSON (#14818).
-    expect(script!.indexOf('printf "{}\\n"')).toBe(
-      script!.indexOf('#!/bin/sh') + '#!/bin/sh\n'.length
-    )
+    expect(script!.indexOf('printf "{}\\n"')).toBeLessThan(script!.indexOf('DEVIN_PROJECT_DIR'))
     // Why: payload stays on stdin, while metadata headers avoid URL-encoded IDS signatures.
     expect(script).toContain('printf \'%s\' "$payload" | curl')
     expect(script).toContain('-H "Content-Type: application/json"')

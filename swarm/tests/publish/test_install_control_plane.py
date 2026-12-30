@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from deploy.publish_control_plane import ARTIFACT
+from deploy.sync_skills import CODE, manifest, required
 from test_peer_compose_policy_init import Fixture as PeerPolicyFixture
 
 SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "install-control-plane.sh"
@@ -28,6 +29,18 @@ def write(path, text="x\n"):
     return path
 
 
+DEFAULTS = required(manifest())
+
+
+def platform_fixture(code):
+    for path in ("skills/manifest.json", "policy/platform-baseline.md", "deploy/sync_skills.py"):
+        (code / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(CODE / path, code / path)
+    for name in sum(manifest().values(), []):
+        if (CODE / "skills" / name).is_dir():
+            write(code / "skills" / name / "SKILL.md", f"---\nname: {name}\n---\n")
+
+
 class InstallerTests(unittest.TestCase):
     def setUp(self):
         self.directories = []
@@ -43,9 +56,7 @@ class InstallerTests(unittest.TestCase):
         write(self.source / "swarm-orca" / "orca" / "LICENSE")
         write(self.source / "swarm-orca" / "swarm" / "AGENTS.md")
         write(self.source / "swarm-orca" / "swarm" / "coordinator_launch.py")
-        for skill in ("swarm-orchestration", "worktree-delivery", "orca-local-redeploy"):
-            write(self.source / "swarm-orca" / "swarm" / "skills" / skill / "SKILL.md",
-                  "---\nname: %s\n---\n" % skill)
+        platform_fixture(self.source / "swarm-orca" / "swarm")
         # The artifact carries the real tools, so the installer's probes validate for real. Tests
         # that need a specific exit code replace readiness with the stub below.
         repo_swarm = Path(__file__).resolve().parents[2]
@@ -116,6 +127,8 @@ class InstallerTests(unittest.TestCase):
                    "--allow-unpinned-source"] + list(extra)
         environment = dict(os.environ)
         environment.pop("SWARM_INSTALL_PROBE", None)
+        for key in ("CODEX_HOME", "TRAE_HOME", "CLAUDE_CONFIG_DIR", "SWARM_SKILLS_DIR"):
+            environment.pop(key, None)
         environment.update(HOME=str(self.home), PEER_COMPOSE_HOST_POLICY=policy_override,
                            XDG_CONFIG_HOME=str(self.root / "service-config"))
         return subprocess.run(command, capture_output=True, text=True, env=environment,
@@ -195,7 +208,7 @@ class InstallerTests(unittest.TestCase):
         names = self.artifact_names()
         self.assertEqual(len(names), 1)
         self.assertEqual(self.pointer.resolve().name, names[0])
-        for skill in ("orca-cli", "orchestration", "swarm-orchestration", "worktree-delivery", "orca-local-redeploy"):
+        for skill in DEFAULTS:
             self.assertEqual(self.link_targets()[skill], "%s/code/skills/%s" % (self.pointer, skill))
 
     def test_apply_reports_the_private_overlay_resolution(self):
@@ -216,11 +229,19 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.link_targets(), {})
 
     def test_a_second_apply_is_idempotent(self):
+        self.skills = self.home / ".agents/skills"
+        self.skills.mkdir(parents=True)
+        (self.home / ".trae").mkdir()
         self.assertEqual(self.run_installer("--apply").returncode, 0)
         again = self.run_installer("--apply")
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(len(self.artifact_names()), 1)
         self.assertIn("converged", again.stdout)
+        rules = self.home / ".trae/AGENTS.md"
+        rules.write_text("user update")
+        self.assertEqual(self.run_installer().returncode, 3)
+        self.assertEqual(self.run_installer("--apply").returncode, 0)
+        self.assertTrue(rules.read_text().startswith("user update"))
 
     def test_a_missing_host_override_stops_with_a_template(self):
         self.override.unlink()
@@ -311,7 +332,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("refusing to replace", result.stderr)
         self.assertEqual(self.artifact_names(), [])
 
-    def test_an_unmanaged_symlink_is_refused_unless_forced(self):
+    def test_an_unmanaged_symlink_is_refused_even_when_forced(self):
         local = self.root / "my-own-skill"
         local.mkdir()
         (self.skills / "orca-cli").symlink_to(local)
@@ -320,9 +341,8 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("does not manage", refused.stderr)
         self.assertEqual(self.artifact_names(), [])
         forced = self.run_installer("--apply", "--force-links")
-        self.assertEqual(forced.returncode, 0, forced.stderr)
-        self.assertEqual(self.link_targets()["orca-cli"],
-                         "%s/code/skills/orca-cli" % self.pointer)
+        self.assertEqual(forced.returncode, 78)
+        self.assertEqual((self.skills / "orca-cli").resolve(), local.resolve())
 
     def test_a_failed_artifact_probe_never_touches_the_pointer(self):
         self.probe_stub(pre=1, post=0)
@@ -333,10 +353,17 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.link_targets(), {})
 
     def test_a_failed_post_switch_probe_removes_a_new_pointer(self):
+        self.skills = self.home / ".agents/skills"
+        self.skills.mkdir(parents=True)
+        rules = write(self.home / ".claude/CLAUDE.md", "private notes")
+        (self.home / ".trae").mkdir()
         self.probe_stub(pre=0, post=1)
         result = self.run_installer("--apply")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("rolling back", result.stderr)
+        self.assertEqual(rules.read_bytes(), b"private notes")
+        self.assertFalse((self.home / ".trae/AGENTS.md").exists())
+        self.assertEqual(list((self.home / ".trae/skills").iterdir()), [])
         self.assertFalse(self.pointer.exists(), "a first install must not keep a failed pointer")
         self.assertEqual(self.link_targets(), {})
 
@@ -366,7 +393,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.run_installer("--apply").returncode, 0)
         first = os.readlink(self.pointer)
         manual = self.artifacts / "manual" / "code" / "skills"
-        for skill in ("orca-cli", "orchestration", "swarm-orchestration", "worktree-delivery", "orca-local-redeploy"):
+        for skill in DEFAULTS:
             write(manual / skill / "SKILL.md", "---\nname: %s\n---\n" % skill)
             entry = self.skills / skill
             entry.unlink()
@@ -398,8 +425,7 @@ class InstallerTests(unittest.TestCase):
         write(root / "swarm" / "coordinator_launch.py")
         write(root / "swarm" / "coordinator-model.json", "{}\n")
         write(root / "swarm" / "worker-model-profiles.json", "{}\n")
-        for skill in ("swarm-orchestration", "worktree-delivery", "orca-local-redeploy"):
-            write(root / "swarm" / "skills" / skill / "SKILL.md", "---\nname: %s\n---\n" % skill)
+        platform_fixture(root / "swarm")
         repo_swarm = Path(__file__).resolve().parents[2]
         shutil.copyfile(repo_swarm / "control_plane_readiness.py",
                         root / "swarm" / "control_plane_readiness.py")
@@ -441,7 +467,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertTrue(artifacts.is_dir())
         self.assertTrue(skills.is_dir())
-        self.assertEqual(len(list(skills.iterdir())), 5)
+        self.assertEqual(len(list(skills.iterdir())), len(DEFAULTS))
 
     def test_standalone_layout_installs_without_host_override_and_converges(self):
         standalone = self.standalone_checkout(git_init=True)

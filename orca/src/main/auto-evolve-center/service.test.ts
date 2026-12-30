@@ -824,6 +824,79 @@ describe('executeAutoEvolveCenterRequest', () => {
     }
   )
 
+  // AD6 (issue #701): the queue projection and the op receipts must survive
+  // the snapshot schema — a stripped `deliveryQueueResult` would read as a
+  // silent no-op, and a stripped `deliveryQueue` would hide the stage.
+  const queueSnapshot = {
+    runs: [],
+    items: [
+      {
+        id: 'item-q1',
+        repo: 'id:repo-1',
+        issue: 701,
+        title: 'Queued delivery',
+        state: 'Accepted',
+        kind: 'delivery',
+        reason: 'accepted_pending_delivery',
+        head: 'feedface',
+        baselineOk: true,
+        authorizationOk: true,
+        budgetOk: true,
+        deliveryQueue: {
+          requestKey: 'req-1',
+          stage: 'blocked',
+          bucket: 'blocked',
+          agent: 'claude',
+          model: 'opus',
+          operations: ['retry'],
+          humanNeeded: true,
+          attention: 'delivery_model_mismatch',
+          claims: 1,
+          stageAt: 123_456
+        }
+      }
+    ],
+    policies: [],
+    deliveryQueueResult: {
+      action: 'delivery-retry',
+      taskKey: 'task-1',
+      retried: true,
+      stage: 'pending',
+      requestKey: 'req-1'
+    },
+    deliveryClaimResult: {
+      claimed: false,
+      reason: 'no_request'
+    }
+  }
+  const queueActions: AutoEvolveCenterRequest[] = [
+    { action: 'delivery-promote', id: 'item-q1', requestKey: 'req-1' },
+    { action: 'delivery-retry', id: 'item-q1', requestKey: 'req-1' }
+  ]
+  it.each(queueActions)(
+    'preserves item.deliveryQueue and forwards $action to the backend',
+    async (request) => {
+      const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-queue-'))
+      cleanup.push(dir)
+      const script = path.join(dir, 'center.py')
+      await writeFile(
+        script,
+        [
+          'import json, sys',
+          'req = json.loads(sys.argv[sys.argv.index("--request") + 1])',
+          `assert req == ${JSON.stringify(request)}, req`,
+          `print(${JSON.stringify(JSON.stringify(queueSnapshot))})`
+        ].join('\n')
+      )
+      const result = await executeAutoEvolveCenterRequest(request, {
+        ORCA_AUTO_EVOLVE_CENTER: script,
+        ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+        ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
+      })
+      expect(result).toEqual({ status: 'ok', snapshot: queueSnapshot })
+    }
+  )
+
   it('correlates renderer context to python sidecar records in the NDJSON sink', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-diag-'))
     cleanup.push(dir)

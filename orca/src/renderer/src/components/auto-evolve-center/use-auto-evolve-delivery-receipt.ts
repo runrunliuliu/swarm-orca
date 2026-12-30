@@ -3,7 +3,8 @@ import type { ExecutionHostId } from '../../../../shared/execution-host'
 import type {
   AutoEvolveCenterFeedMessage,
   AutoEvolveCenterSnapshot,
-  AutoEvolveDelivery
+  AutoEvolveDelivery,
+  AutoEvolveDeliveryQueue
 } from '../../../../shared/auto-evolve-center-types'
 import { useAppStore } from '@/store'
 import {
@@ -52,7 +53,13 @@ export type PendingAutoEvolveDeliveryLookup =
   | { status: 'none' }
   /** A pending delivery exists but the live HEAD is unreadable, so drift
    *  cannot be ruled out — the entry refuses like `AutoEvolveDeliverEntry`. */
-  | { status: 'head-unknown'; delivery: AutoEvolveDelivery; itemId: string }
+  | {
+      status: 'head-unknown'
+      delivery: AutoEvolveDelivery
+      itemId: string
+      /** AD6 (issue #701): the item's queue projection, when the backend sent one. */
+      deliveryQueue?: AutoEvolveDeliveryQueue
+    }
   | {
       status: 'ready'
       delivery: AutoEvolveDelivery
@@ -60,6 +67,8 @@ export type PendingAutoEvolveDeliveryLookup =
       itemId: string
       receipt: AutoEvolveDeliveryReceipt
       headDrift?: AutoEvolveDeliveryHeadDrift
+      /** AD6 (issue #701): the item's queue projection, when the backend sent one. */
+      deliveryQueue?: AutoEvolveDeliveryQueue
     }
 
 /** Only a good, current snapshot may pin a receipt: `stale` marks a snapshot
@@ -91,11 +100,13 @@ export function lookupPendingAutoEvolveDelivery(args: {
     return { status: 'none' }
   }
   const { item, delivery } = matches[0]
+  const queueFields =
+    item.deliveryQueue === undefined ? {} : { deliveryQueue: item.deliveryQueue }
   const liveHeadRaw = (liveHead ?? '').trim()
   const liveHeadNormalized = liveHeadRaw.toLowerCase()
   const reviewedHeadNormalized = delivery.reviewedHead.trim().toLowerCase()
   if (liveHeadNormalized === '') {
-    return { status: 'head-unknown', delivery, itemId: item.id }
+    return { status: 'head-unknown', delivery, itemId: item.id, ...queueFields }
   }
   const headDrift =
     liveHeadNormalized === reviewedHeadNormalized
@@ -111,7 +122,8 @@ export function lookupPendingAutoEvolveDelivery(args: {
       reviewedHead: delivery.reviewedHead,
       ...(headDrift === undefined ? {} : { liveHead: liveHeadRaw })
     },
-    ...(headDrift === undefined ? {} : { headDrift })
+    ...(headDrift === undefined ? {} : { headDrift }),
+    ...queueFields
   }
 }
 

@@ -1,4 +1,5 @@
 /* oxlint-disable max-lines */
+import { applyCheckoutEnv } from '../shared/checkout-env'
 import { resolveSynchronizedOutputSafeSplit } from '../shared/terminal-synchronized-output-scan'
 import { FreebuffStatusProjection } from './freebuff-status-projection'
 import { applyRelayAgentWorkspaceTrust } from './agent-workspace-trust-spawn'
@@ -1947,6 +1948,7 @@ export class PtyHandler {
     })
     const worktreeId =
       typeof params.worktreeId === 'string' ? params.worktreeId : env?.ORCA_WORKTREE_ID
+    await applyCheckoutEnv(spawnEnv, cwd, worktreeId, shell)
     const historyIsolationEnabled = params.historyIsolationEnabled === true
     // Deliberately not reached by wsl.exe: a guest fish writes its history file
     // inside the distro, where relay deletion cannot reach it (STA-4682).
@@ -3102,6 +3104,7 @@ export class PtyHandler {
       { id: entry.id, paneKey: entry.paneKey, shell },
       envToDelete
     )
+    await applyCheckoutEnv(spawnEnv, entry.cwd, entry.worktreeId, shell)
     if (
       historyIsolationEnabled &&
       entry.worktreeId &&

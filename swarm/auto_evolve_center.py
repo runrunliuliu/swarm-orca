@@ -937,7 +937,8 @@ def _root_delivery_repo(root, auth_repo):
         return ''
 
 
-def _item(root, entry, status, revision, at, *, policy=None, retry=None, runtime_id=None, history_size=0):
+def _item(root, entry, status, revision, at, *, policy=None, retry=None, runtime_id=None, history_size=0,
+          delivery_max_retries=None):
     attempt = entry['ledger'] or {}
     row = entry['scheduler'] or {}
     auth = status.get('authorization') or {}
@@ -998,6 +999,15 @@ def _item(root, entry, status, revision, at, *, policy=None, retry=None, runtime
         # Task-level recovery/delivery state (issue #623) rides on the item so
         # the renderer can offer 重新验收 / 审查 / 同步交付状态 without a second read.
         item['taskFlow'] = flow
+    queue = entry.get('deliveryQueue')
+    if isinstance(queue, dict):
+        # AD6 (issue #701): the sanitized queue projection rides every kind so
+        # the Delivery stream, Reviews rows, Overview and the task entry all
+        # read one consistent stage for the same request.
+        view = delivery_queue.delivery_view(
+            queue, at=at, max_retries=delivery_max_retries)
+        if view is not None:
+            item['deliveryQueue'] = view
     if retry is not None:
         # Operator retry approval state (#592): eligible/authorized plus the
         # first blocking reason (missing isolation proof, stale attempt, ...)
@@ -1173,6 +1183,7 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
                roots=len(roots), events=len(ticks))
     runs, items, targets, grants = [], [], {}, {}
     stops, health_projects, delivery_entries = [], [], []
+    delivery_max_retries = {}
     file_counts = {'filesScanned': 0, 'filesRead': 0}
     stage = time.perf_counter()
     for root, source in sources:
@@ -1233,6 +1244,8 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
             'error': delivery_error,
             'maxActive': health.get('maxActive'),
         })
+        delivery_max_retries[root] = (delivery_policy_value or {}).get(
+            'maxRetries')
     _diag_mark(_diag, 'snapshot.projects', stage,
                projects=len(health_projects), stops=len(stops), runs=len(runs),
                **file_counts)
@@ -1273,7 +1286,8 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
         for entry in source['tasks']:
             item = _item(root, entry, source['scheduler']['status'] or {},
                          revision, at, policy=policies_by_root[root], runtime_id=runtime_id,
-                         history_size=len(history), retry=retry_by_task.get(entry.get('taskKey')))
+                         history_size=len(history), retry=retry_by_task.get(entry.get('taskKey')),
+                         delivery_max_retries=delivery_max_retries.get(root))
             row = entry['scheduler'] or {}
             attempt = entry['ledger'] or {}
             targets[item['id']] = (root, row.get('attemptId') or attempt.get('attemptId'),
@@ -1981,6 +1995,44 @@ def _apply(roots, request, history, now, *, runtime_id=None,
                                getattr(error, 'detail', None)) from error
         return {'deliveryReport': {'taskKey': task_key, 'state': state}}
 
+    if action in ('delivery-promote', 'delivery-retry'):
+        # AD6 (issue #701): operator queue ops on the displayed request. The
+        # item id does not hash delivery-queue ops, so the request must carry
+        # the requestKey the snapshot showed; the queue re-validates stage,
+        # requestKey, retry budget and launch intent under the task lock.
+        item = items.get(request['id'])
+        require(item is not None, 'stale_item')
+        delivery = item.get('delivery') \
+            if isinstance(item.get('delivery'), dict) else {}
+        task_key = delivery.get('taskKey') or item.get('taskKey')
+        require(isinstance(task_key, str) and task_key,
+                'task_flow_unavailable')
+        root, _, _ = targets[item['id']]
+        request_key = request.get('requestKey')
+        require(isinstance(request_key, str) and request_key,
+                'delivery_request_mismatch')
+        expect = {'requestKey': request_key}
+        delivery_cfg, _, cfg_error = _delivery_policy_for_root(
+            root, launch_file_path=launch_file_path,
+            host_config_path=host_config_path, single_root=single_root)
+        require(cfg_error is None, cfg_error or 'delivery_policy_invalid')
+        try:
+            if action == 'delivery-promote':
+                result = delivery_queue.promote_delivery(
+                    root, task_key, at=at, expect=expect)
+            else:
+                result = delivery_queue.retry_delivery(
+                    root, task_key, at=at,
+                    max_retries=(delivery_cfg or {}).get('maxRetries'),
+                    expect=expect)
+        except (delivery_queue.DeliveryQueueError,
+                lifecycle.LifecycleError) as error:
+            raise ops.OpsError(getattr(error, 'code', None)
+                               or 'delivery_queue_op_failed',
+                               getattr(error, 'detail', None)) from error
+        return {'deliveryQueueResult': {
+            'action': action, 'taskKey': task_key, **result}}
+
     decisions = [item for item in items.values() if item['kind'] == 'decision']
     event = None
     if action == 'decide':
@@ -2323,6 +2375,10 @@ def _execute_impl(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_pat
         # AD4 (issue #699): the manual submit needs the claim coordinates to
         # write its settlement back; refusals never reach this field.
         snapshot['deliveryClaimResult'] = event['deliveryClaim']
+    if isinstance(event, dict) and isinstance(event.get('deliveryQueueResult'), dict):
+        # AD6 (issue #701): promote/retry receipts let the renderer confirm the
+        # queue op landed instead of guessing from the post-submit snapshot.
+        snapshot['deliveryQueueResult'] = event['deliveryQueueResult']
     return snapshot
 
 

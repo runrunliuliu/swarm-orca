@@ -34,6 +34,8 @@ function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCe
     taskReverify: vi.fn(async () => true),
     taskReview: vi.fn(async () => true),
     taskSyncDelivery: vi.fn(async () => true),
+    deliveryPromote: vi.fn(async () => true),
+    deliveryRetry: vi.fn(async () => true),
     loadTickLog: vi.fn(async () => null),
     ...overrides
   }
@@ -201,6 +203,73 @@ describe('DeliveryStream', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: 'Sync delivery' }))
     expect(model.taskSyncDelivery).toHaveBeenCalledWith('flow-merge', 'main')
+  })
+
+  it('renders the queue projection and fires the requestKey-fenced retry', async () => {
+    const model = makeModel()
+    render(
+      <DeliveryStream
+        model={model}
+        items={[
+          makeReviewItem({
+            id: 'queue-1',
+            kind: 'delivery',
+            deliveryQueue: {
+              requestKey: 'req-1',
+              stage: 'blocked',
+              bucket: 'blocked',
+              agent: 'claude',
+              model: 'opus',
+              operations: ['retry'],
+              humanNeeded: true,
+              attention: 'delivery_model_mismatch',
+              claims: 1,
+              stageAt: 123_000,
+              resolved: { prUrl: 'https://github.com/acme/demo/pull/9' }
+            }
+          })
+        ]}
+      />
+    )
+    const status = screen.getByTestId('delivery-queue-status')
+    expect(status).toHaveTextContent('Blocked')
+    expect(status).toHaveTextContent('claude:opus')
+    expect(status).toHaveTextContent('Needs attention: Model unavailable')
+    expect(screen.getByRole('link', { name: 'PR' })).toHaveAttribute(
+      'href',
+      'https://github.com/acme/demo/pull/9'
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await vi.waitFor(() =>
+      expect(model.deliveryRetry).toHaveBeenCalledWith('queue-1', 'req-1')
+    )
+    expect(model.deliveryPromote).not.toHaveBeenCalled()
+  })
+
+  it('offers Send now for a queued request and fires the fenced promote', async () => {
+    const model = makeModel()
+    render(
+      <DeliveryStream
+        model={model}
+        items={[
+          makeReviewItem({
+            id: 'queue-2',
+            kind: 'delivery',
+            deliveryQueue: {
+              requestKey: 'req-2',
+              stage: 'backlog',
+              bucket: 'queued',
+              operations: ['promote']
+            }
+          })
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Send now' }))
+    await vi.waitFor(() =>
+      expect(model.deliveryPromote).toHaveBeenCalledWith('queue-2', 'req-2')
+    )
+    expect(model.deliveryRetry).not.toHaveBeenCalled()
   })
 })
 

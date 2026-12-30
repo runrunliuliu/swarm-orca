@@ -53,7 +53,7 @@ Usage: install.sh [--source-root <dir>] [--layout <workspace|standalone>] [insta
     --artifact-root <dir> --pointer <path> --skills-dir <dir> --host-override <path>
     --apply --check --provision --allow-dirty --allow-unpinned-source
     --source-superproject <auto|none>
-    --skip-skills --force-links
+    --skip-skills --enable-skill <name>
     --enable-peer [--peer-* inputs] (see install-control-plane.sh --help)
 USAGE
       exit 0 ;;

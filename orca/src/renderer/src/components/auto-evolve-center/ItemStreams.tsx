@@ -11,6 +11,7 @@ import {
 } from './auto-evolve-center-labels'
 import { itemProject, itemTaskFlowMerged } from './auto-evolve-center-model'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
+import { DeliveryQueueStatus } from './DeliveryQueueStatus'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 export function DeliveryHint({ item }: { item: AutoEvolveItem }): React.JSX.Element | null {
@@ -205,6 +206,7 @@ export function DeliveryStream({
         >
           <ItemTitle item={item} />
           <DeliveryHint item={item} />
+          <DeliveryQueueStatus model={model} item={item} />
           <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-2">
             <ItemChecks item={item} />
             <span className="min-w-0 flex-1" />
