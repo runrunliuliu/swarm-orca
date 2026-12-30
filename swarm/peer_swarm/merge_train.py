@@ -53,7 +53,7 @@ from . import plan as plan_module
 from . import runner
 from .board_client import board_client_for
 from .errors import refuse
-from .forgejo import read_token_file
+from .forgejo import ForgejoClient, ForgejoError, read_token_file
 from .integrator import (
     DEFAULT_MAX_PAGES,
     DEFAULT_PAGE_LIMIT,
@@ -67,12 +67,15 @@ from .integrator import (
     VERIFY_OUTPUT_BYTES,
     VERIFY_THREADS,
     WORKTREE_DIR,
+    _GIT_SHA,
     _commit_source_sha,
     _duration_ms,
+    _find_merge_commit,
     _git,
     _git_env,
     _git_out,
     _open_state_dir,
+    _pull_request_merged,
     _rewrite_with_trailer,
     _scan_main_trailers,
     parse_patch_summary,
@@ -86,6 +89,28 @@ DEFAULT_MAX_SPECULATIVE = 0
 DEFAULT_VERIFIER_CONCURRENCY = 4
 AUTH_DIR = "auth"
 VERIFIERS_DIR = "verifiers"
+# PR publish attempts per drain round when `origin/<main>` keeps advancing
+# between verification and the hosted merge call.
+PR_PUBLISH_ATTEMPTS = 2
+
+
+def _is_pr_candidate(record):
+    """True for journal candidates that publish through the hosted PR merge API."""
+    index = record.get("prIndex")
+    return isinstance(index, int) and not isinstance(index, bool)
+
+
+def _pr_identity_fields(record):
+    """Optional PR identity carried onto outcome records (issue #703 AD8)."""
+    fields = {}
+    for key in ("prIndex", "prUrl", "taskKey"):
+        value = record.get(key)
+        if value is not None:
+            fields[key] = value
+    via = record.get("via")
+    if via is not None:
+        fields["sourceVia"] = via
+    return fields
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +515,8 @@ class MergeTrain:
                  usage_snapshot=None, clock=None, verify_threads=VERIFY_THREADS,
                  verify_output_bytes=VERIFY_OUTPUT_BYTES, bearer_file=None,
                  allowed_scopes=None, protected_paths=None, verifier_pool=None,
-                 hooks=None):
+                 hooks=None, pr_source=None, publish_guard=None,
+                 forgejo_client=None):
         integration = (plan or {}).get("integration") or {}
         if integration.get("enabled") is not True:
             refuse("peer_integration_disabled", reason="plan_integration_not_enabled")
@@ -522,10 +548,18 @@ class MergeTrain:
         self.native = native
         self.board = board_client_for(plan, native)
         self.run_ids = [run_ids] if isinstance(run_ids, str) else list(run_ids or [])
-        if not self.run_ids:
+        self._pr_source = pr_source if callable(pr_source) else None
+        self._publish_guard = publish_guard if callable(publish_guard) else None
+        self._bearer_token = read_token_file(bearer_file) if bearer_file is not None else None
+        forgejo_cfg = integration.get("forgejo")
+        self._forgejo_api = forgejo_client
+        if self._forgejo_api is None and isinstance(forgejo_cfg, dict) \
+                and self._bearer_token:
+            self._forgejo_api = ForgejoClient(
+                forgejo_cfg["apiUrl"], forgejo_cfg["repository"], self._bearer_token)
+        if not self.run_ids and self._pr_source is None and self._forgejo_api is None:
             refuse("peer_integration_invalid", field="run_ids", reason="empty")
 
-        self._bearer_token = read_token_file(bearer_file) if bearer_file is not None else None
         self.git = git
         self._usage_snapshot = usage_snapshot
         self._clock = clock or now
@@ -771,6 +805,169 @@ class MergeTrain:
         outcomes["enqueued"] += 1
         return "enqueued"
 
+    # -- PR sources (issue #703 AD8) -------------------------------------------------
+    #
+    # Two feeds produce PR candidates: `pr_source`, an injected callable (the
+    # Auto Evolve bridge) returning candidate dicts, and `integration.forgejo`
+    # open-PR polling. Both journal the same `patch_summary_enqueued` record
+    # shape with `prIndex`/`via` set; publish goes through the hosted PR merge
+    # API, never a direct push.
+
+    def _discover_pr_sources(self, outcomes):
+        self._discover_hook_prs(outcomes)
+        self._discover_forgejo_pulls(outcomes)
+
+    def _discover_hook_prs(self, outcomes):
+        if self._pr_source is None:
+            return
+        try:
+            items = self._pr_source()
+        except Exception as error:  # noqa: BLE001 - a source gap stalls, never kills
+            outcomes["gaps"].append({"code": "pr_source_failed",
+                                     "detail": str(error)[:300]})
+            return
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            self._enqueue_pr_candidate(item, outcomes, run_id=item.get("runId"),
+                                       seq=item.get("seq"),
+                                       post_id=item.get("postId"))
+
+    def _discover_forgejo_pulls(self, outcomes):
+        if self._forgejo_api is None:
+            return
+        journaled = self._journaled_post_ids()
+        pending, _, merged = self._queue()
+        pending_shas = {rec.get("sourceSha") for rec in pending}
+        queue_depth = len(pending)
+        max_depth = int(self.integration.get("maxQueueDepth") or 0)
+        for page in range(1, DEFAULT_MAX_PAGES + 1):
+            try:
+                pulls = self._forgejo_api.list_open_pulls(
+                    page=page, limit=DEFAULT_PAGE_LIMIT)
+            except ForgejoError as error:
+                outcomes["gaps"].append({"code": "forgejo_poll_failed",
+                                         "detail": str(error)[:300]})
+                return
+            if not pulls:
+                return
+            for pull in pulls:
+                queue_depth = self._handle_forgejo_pull(
+                    pull, journaled=journaled, pending_shas=pending_shas,
+                    merged=merged, queue_depth=queue_depth,
+                    max_depth=max_depth, outcomes=outcomes)
+            if len(pulls) < DEFAULT_PAGE_LIMIT:
+                return
+
+    def _handle_forgejo_pull(self, pull, *, journaled, pending_shas, merged,
+                             queue_depth, max_depth, outcomes):
+        index = pull.get("index") if isinstance(pull, dict) else None
+        if not isinstance(index, int) or isinstance(index, bool):
+            self._append("rejected_invalid_patch_summary", reason="malformed_pull",
+                         runId="forgejo", seq=None, postId=None)
+            return queue_depth
+        base = {"runId": "forgejo", "seq": index, "via": "forgejo_pr",
+                "prIndex": index, "title": pull.get("title"),
+                "prUrl": pull.get("html_url")}
+        head = pull.get("head") or {}
+        base_ref = (pull.get("base") or {}).get("ref")
+        if base_ref != self.integration.get("mainBranch"):
+            return queue_depth
+        ref = head.get("ref")
+        prefix = self.integration.get("branchPrefix") or ""
+        if not isinstance(ref, str) or not ref.startswith(prefix):
+            return queue_depth
+        repo = (head.get("repo") or {}).get("full_name")
+        if repo is not None and self._forgejo_repository() \
+                and repo != self._forgejo_repository():
+            self._append(SKIPPED_TYPE, reason="cross_repository_head",
+                         sourceBranch=ref, sourceSha=head.get("sha"),
+                         postId="forgejo:pr:%d" % index, **base)
+            return queue_depth
+        sha = head.get("sha")
+        post_id = "forgejo:pr:%d:%s" % (index, sha if isinstance(sha, str) else "invalid")
+        base["postId"] = post_id
+        if not isinstance(sha, str) or not _GIT_SHA.match(sha):
+            self._append("rejected_invalid_patch_summary", reason="invalid_head_sha",
+                         problems=["malformed_pull"], **base)
+            return queue_depth
+        if post_id in journaled:
+            return queue_depth
+        journaled.add(post_id)
+        if sha in merged:
+            self._append(SKIPPED_TYPE, reason="source_sha_already_merged",
+                         sourceBranch=ref, sourceSha=sha, **base)
+            return queue_depth
+        if sha in pending_shas:
+            self._append(SKIPPED_TYPE, reason="source_sha_pending",
+                         sourceBranch=ref, sourceSha=sha, **base)
+            return queue_depth
+        if max_depth and queue_depth >= max_depth:
+            self._append("rejected_queue_full", reason="max_queue_depth",
+                         sourceBranch=ref, sourceSha=sha, **base)
+            outcomes["rejected"] += 1
+            return queue_depth
+        self._append(ENQUEUED_TYPE, sourceBranch=ref, sourceSha=sha,
+                     authorDispatchId=None, **base)
+        pending_shas.add(sha)
+        outcomes["enqueued"] += 1
+        return queue_depth + 1
+
+    def _forgejo_repository(self):
+        cfg = self.integration.get("forgejo") or {}
+        repo = cfg.get("repository")
+        return repo if isinstance(repo, str) else None
+
+    def _enqueue_pr_candidate(self, item, outcomes, *, run_id=None, seq=None,
+                              post_id=None):
+        """Journal one PR candidate from `pr_source`; malformed items are skipped."""
+        post_id = post_id if isinstance(post_id, str) and post_id else None
+        source_sha = item.get("sourceSha")
+        source_branch = item.get("sourceBranch")
+        pr_index = item.get("prIndex")
+        if not post_id or not isinstance(source_sha, str) \
+                or not _GIT_SHA.match(source_sha) \
+                or not isinstance(source_branch, str) or not source_branch \
+                or not isinstance(pr_index, int) or isinstance(pr_index, bool):
+            return
+        base_ref = item.get("baseRef")
+        if base_ref is not None and base_ref != self.integration.get("mainBranch"):
+            return
+        journaled = self._journaled_post_ids()
+        if post_id in journaled:
+            return
+        pending, _, merged = self._queue()
+        pending_shas = {rec.get("sourceSha") for rec in pending}
+        if source_sha in merged:
+            self._append(SKIPPED_TYPE, reason="source_sha_already_merged",
+                         sourceBranch=source_branch, sourceSha=source_sha,
+                         postId=post_id, runId=run_id, seq=seq)
+            return
+        if source_sha in pending_shas:
+            self._append(SKIPPED_TYPE, reason="source_sha_pending",
+                         sourceBranch=source_branch, sourceSha=source_sha,
+                         postId=post_id, runId=run_id, seq=seq)
+            return
+        max_depth = int(self.integration.get("maxQueueDepth") or 0)
+        if max_depth and len(pending) >= max_depth:
+            self._append("rejected_queue_full", reason="max_queue_depth",
+                         sourceBranch=source_branch, sourceSha=source_sha,
+                         postId=post_id, runId=run_id, seq=seq)
+            outcomes["rejected"] += 1
+            return
+        record = {
+            "postId": post_id, "runId": run_id, "seq": seq,
+            "via": item.get("via") or "auto_evolve_pr",
+            "prIndex": pr_index, "sourceBranch": source_branch,
+            "sourceSha": source_sha,
+            "authorDispatchId": item.get("authorDispatchId"),
+        }
+        for key in ("prUrl", "declaredScope", "taskKey", "title"):
+            if item.get(key) is not None:
+                record[key] = item[key]
+        self._append(ENQUEUED_TYPE, **record)
+        outcomes["enqueued"] += 1
+
     # -- crash reconciliation (Peer-Source-Sha trailer scan) -------------------------
 
     def _reconcile(self, root, outcomes):
@@ -784,9 +981,16 @@ class MergeTrain:
         if _git(root, "rev-parse", "--verify", "--quiet", ref).returncode != 0:
             outcomes["gaps"].append({"code": "main_ref_missing", "ref": ref})
             return False
-        trailers = _scan_main_trailers(root, ref, merges_only=False)
+        # Scan both merge and single-parent commits. With a Forgejo API
+        # configured, PR head commits carry candidate-controlled messages that
+        # could forge a `Peer-Source-Sha` trailer, so below a trailer hit for a
+        # PR candidate only counts when the landing commit is a merge commit —
+        # the shape the hosted merge produces. Board CAS pushes stay
+        # single-parent and keep their trailer proof.
+        trailers = _scan_main_trailers(root, ref)
         pending, _, merged = self._queue()
         pending_by_sha = {rec.get("sourceSha"): rec for rec in pending}
+        resolved = set()
         for source_sha in sorted(trailers):
             if source_sha in merged:
                 continue
@@ -805,6 +1009,14 @@ class MergeTrain:
                                          "commitSha": commit_sha})
                 continue
             candidate = pending_by_sha.get(source_sha) or {}
+            if self._forgejo_api is not None and _is_pr_candidate(candidate):
+                parents = _git_out(root, "rev-list", "--parents", "-n", "1",
+                                   commit_sha).split()
+                if len(parents) < 3:
+                    outcomes["gaps"].append({"code": "trailer_unverified",
+                                             "sourceSha": source_sha,
+                                             "commitSha": commit_sha})
+                    continue
             self._append(
                 "merge_ok", newMainSha=commit_sha, sourceSha=source_sha,
                 sourceBranch=candidate.get("sourceBranch"),
@@ -812,9 +1024,59 @@ class MergeTrain:
                 runId=candidate.get("runId"), seq=candidate.get("seq"),
                 verifyDurationMs=None, reconciled=True, via="trailer_scan",
                 observedAt=self._clock(),
-                cumulativeUsageSnapshot=self._usage())
+                cumulativeUsageSnapshot=self._usage(),
+                **_pr_identity_fields(candidate))
+            resolved.add(source_sha)
             outcomes["reconciled"] += 1
+        if self._forgejo_api is not None:
+            return self._reconcile_forgejo_pulls(
+                root, outcomes, pending_by_sha, merged, resolved)
         return True
+
+    def _reconcile_forgejo_pulls(self, root, outcomes, pending_by_sha, merged,
+                                 resolved):
+        """Write `merge_ok` for pending PR candidates the API reports merged.
+
+        Covers the crash window between the hosted merge call and the journal
+        write, plus merges whose commit carried no usable trailer: the PR state
+        plus the merge-commit parent scan is the proof, never the API alone.
+        """
+        complete = True
+        for source_sha in sorted(pending_by_sha):
+            if source_sha in merged or source_sha in resolved:
+                continue
+            candidate = pending_by_sha[source_sha]
+            index = candidate.get("prIndex")
+            if not isinstance(index, int) or isinstance(index, bool):
+                continue
+            try:
+                pull = self._forgejo_api.get_pull(index)
+            except ForgejoError as error:
+                outcomes["gaps"].append({"code": "forgejo_pr_read_failed",
+                                         "prIndex": index,
+                                         "detail": str(error)[:300]})
+                complete = False
+                continue
+            if not _pull_request_merged(pull):
+                continue
+            commit_sha = _find_merge_commit(root, self._main_ref(), source_sha)
+            if commit_sha is None:
+                outcomes["gaps"].append({"code": "merge_commit_unresolved",
+                                         "sourceSha": source_sha, "prIndex": index})
+                complete = False
+                continue
+            self._append(
+                "merge_ok", newMainSha=commit_sha, sourceSha=source_sha,
+                sourceBranch=candidate.get("sourceBranch"),
+                postId=candidate.get("postId"),
+                runId=candidate.get("runId"), seq=candidate.get("seq"),
+                verifyDurationMs=None, reconciled=True,
+                via="forgejo_pr_state", observedAt=self._clock(),
+                cumulativeUsageSnapshot=self._usage(),
+                **_pr_identity_fields(candidate))
+            resolved.add(source_sha)
+            outcomes["reconciled"] += 1
+        return complete
 
     # -- pre-screen & disjoint batching ----------------------------------------------
 
@@ -959,6 +1221,7 @@ class MergeTrain:
                 postId=cand.get("postId"),
                 sourceBranch=cand.get("sourceBranch"),
                 sourceSha=cand.get("sourceSha"),
+                **_pr_identity_fields(cand),
             )
             outcomes["conflicts"] += 1
 
@@ -973,6 +1236,7 @@ class MergeTrain:
                 postId=cand.get("postId"),
                 sourceBranch=cand.get("sourceBranch"),
                 sourceSha=cand.get("sourceSha"),
+                **_pr_identity_fields(cand),
             )
             outcomes["rejected"] += 1
 
@@ -1191,6 +1455,201 @@ class MergeTrain:
         applied_cands = [e["candidate"] for e in batch["applied"]]
         return self._bisect_candidates(root, applied_cands, outcomes)
 
+    # -- PR publish (hosted platform merge, serialized per repo+target ref) ---------
+
+    def _pr_common(self, candidate):
+        return {"postId": candidate.get("postId"),
+                "runId": candidate.get("runId"),
+                "seq": candidate.get("seq"),
+                "sourceVia": candidate.get("via"),
+                "prIndex": candidate.get("prIndex"),
+                "prUrl": candidate.get("prUrl"),
+                "sourceBranch": candidate.get("sourceBranch"),
+                "sourceSha": candidate.get("sourceSha"),
+                "taskKey": candidate.get("taskKey")}
+
+    def _drain_pr_candidates(self, root, outcomes):
+        """Publish every pending PR candidate serially; each re-reads `origin/<main>`."""
+        pending, _, _ = self._queue()
+        for candidate in pending:
+            if not _is_pr_candidate(candidate):
+                continue
+            base_ref = candidate.get("baseRef")
+            if base_ref is not None \
+                    and base_ref != self.integration.get("mainBranch"):
+                continue
+            self._publish_pr_candidate(root, candidate, outcomes)
+
+    def _publish_pr_candidate(self, root, candidate, outcomes):
+        """Verify one PR candidate against current `main`, then merge via the API.
+
+        The local rebase exists to prove applicability and feed `verifyCommand`;
+        nothing is pushed. `merge_ok` additionally requires the landed merge
+        commit's tree to equal the verified tip's tree — when that cannot be
+        proven the item is a `merge_fail`, never a silent success.
+        """
+        common = self._pr_common(candidate)
+        source_sha = candidate["sourceSha"]
+        source_branch = candidate.get("sourceBranch")
+        try:
+            self._fetch_main(root)
+        except RuntimeError as error:
+            self._append("merge_fail", stage="fetch", reason="origin_fetch_failed",
+                         detail=str(error)[:300], **common)
+            outcomes["failed"] += 1
+            return
+        # Fetch the head branch first: the ancestor check and the rebase both
+        # need the source objects locally.
+        fetched = self._git_remote(root, "fetch", "origin",
+                                   "refs/heads/" + str(source_branch))
+        if fetched.returncode != 0:
+            self._append("merge_fail", stage="fetch", reason="branch_fetch_failed",
+                         detail=fetched.stderr.decode("utf-8", "replace")
+                         .strip()[:300], **common)
+            outcomes["failed"] += 1
+            return
+        ancestor = _git(root, "merge-base", "--is-ancestor",
+                        source_sha, self._main_ref())
+        if ancestor.returncode == 0:
+            new_main = _find_merge_commit(root, self._main_ref(), source_sha)
+            if new_main is None:
+                new_main = self._main_sha(root)
+            self._append("merge_ok", newMainSha=new_main, **common,
+                         verifyDurationMs=None, alreadyMerged=True,
+                         via="forgejo_observed",
+                         cumulativeUsageSnapshot=self._usage())
+            outcomes["merged"] += 1
+            return
+        if ancestor.returncode != 1:
+            self._append("merge_fail", stage="merge_base",
+                         reason="ancestor_check_failed", **common)
+            outcomes["failed"] += 1
+            return
+        tip = _git_out(root, "rev-parse", "FETCH_HEAD").strip()
+        if tip != source_sha:
+            self._append("merge_fail", stage="fetch",
+                         reason="head_sha_not_branch_tip", branchTip=tip,
+                         **common)
+            outcomes["failed"] += 1
+            return
+        verified = None
+        for _attempt in range(PR_PUBLISH_ATTEMPTS):
+            base_sha = self._main_sha(root)
+            batch = self._assemble_batch(root, base_sha, [candidate],
+                                         speculative=False)
+            self._commit_assembly_rejections(batch, outcomes)
+            if not batch["applied"]:
+                return
+            verified_tip = batch["tipSha"]
+            verified_tree = _git_out(
+                root, "rev-parse", verified_tip + "^{tree}").strip()
+            results = self._verify_commits(root, [verified_tip])
+            result = results[0]
+            if result.get("infraError"):
+                outcomes["gaps"].append({"code": "verifier_infra_exhausted",
+                                         "reason": result.get("reason")})
+                return
+            if not result["ok"]:
+                self._append(
+                    "merge_fail", stage="verify",
+                    reason=result.get("reason") or "verify_failed",
+                    exitCode=result.get("exitCode"),
+                    timedOut=bool(result.get("timedOut")),
+                    verifyDurationMs=_duration_ms(result), **common)
+                outcomes["failed"] += 1
+                return
+            verified = (verified_tip, verified_tree, _duration_ms(result))
+            try:
+                self._fetch_main(root)
+            except RuntimeError as error:
+                outcomes["gaps"].append({"code": "drain_fetch_failed",
+                                         "detail": str(error)[:300]})
+                return
+            if self._main_sha(root) == base_sha:
+                break
+        else:
+            outcomes["gaps"].append({"code": "pr_baseline_advanced",
+                                     "sourceSha": source_sha})
+            return
+        if verified is None:
+            return
+        verified_tip, verified_tree, duration = verified
+        if self._forgejo_api is None:
+            self._append("merge_fail", stage="publish",
+                         reason="forgejo_api_unconfigured", **common)
+            outcomes["failed"] += 1
+            return
+        # Live guard immediately before the hosted merge: a revoked policy or
+        # disabled train must stop the write here, not at journal mapping.
+        if self._publish_guard is not None:
+            refusal = self._publish_guard(candidate)
+            if refusal:
+                self._append("merge_fail", stage="publish",
+                             reason=str(refusal)[:200], **common)
+                outcomes["failed"] += 1
+                return
+        message = "Peer Swarm merge train merge\n\n%s: %s\n" % (
+            TRAILER_KEY, source_sha)
+        api_merged = False
+        api_error = None
+        try:
+            self._forgejo_api.merge_pull_request(
+                candidate["prIndex"], head_sha=source_sha, message=message)
+            api_merged = True
+        except ForgejoError as error:
+            api_error = error
+        try:
+            self._fetch_main(root)
+        except RuntimeError as error:
+            self._append("merge_fail", stage="merge", reason="origin_fetch_failed",
+                         detail=str(error)[:300], **common)
+            outcomes["failed"] += 1
+            return
+        ancestor = _git(root, "merge-base", "--is-ancestor",
+                        source_sha, self._main_ref())
+        if ancestor.returncode == 0:
+            new_main = _find_merge_commit(root, self._main_ref(), source_sha)
+            if new_main is None:
+                trailers = _scan_main_trailers(root, self._main_ref(),
+                                               merges_only=True)
+                new_main = trailers.get(source_sha) or self._main_sha(root)
+            landed_tree = _git_out(
+                root, "rev-parse", new_main + "^{tree}").strip()
+            if landed_tree != verified_tree:
+                self._append(
+                    "merge_fail", stage="merge",
+                    reason="landing_tree_mismatch", newMainSha=new_main,
+                    verifiedTree=verified_tree, landedTree=landed_tree,
+                    verifyDurationMs=duration, **common)
+                outcomes["failed"] += 1
+                return
+            self._append(
+                "merge_ok", newMainSha=new_main, **common,
+                verifyDurationMs=duration, batchSize=1,
+                alreadyMerged=not api_merged,
+                via="forgejo_merge" if api_merged else "forgejo_observed",
+                cumulativeUsageSnapshot=self._usage())
+            outcomes["merged"] += 1
+            return
+        if ancestor.returncode != 1:
+            self._append("merge_fail", stage="merge",
+                         reason="ancestor_check_failed",
+                         verifyDurationMs=duration, **common)
+            outcomes["failed"] += 1
+            return
+        if api_merged:
+            self._append("merge_fail", stage="merge",
+                         reason="forgejo_merge_unverified",
+                         verifyDurationMs=duration, **common)
+            outcomes["failed"] += 1
+            return
+        detail = "%s %s" % (api_error.status, api_error.detail) \
+            if api_error is not None else "unknown"
+        self._append("merge_fail", stage="merge",
+                     reason="forgejo_merge_rejected", detail=detail[:300],
+                     verifyDurationMs=duration, **common)
+        outcomes["failed"] += 1
+
     # -- main drain cycle (batching + optional speculative pipeline) -----------------
 
     def _drain(self, root, outcomes):
@@ -1205,7 +1664,16 @@ class MergeTrain:
                 outcomes["gaps"].append({"code": "drain_fetch_failed",
                                          "detail": str(error)[:300]})
                 break
-            eligible = self._prescreen(root, pending, outcomes)
+            # PR candidates publish serially through the hosted merge API; they
+            # never enter the disjoint CAS batch. Board candidates below still
+            # see the post-merge `origin/<main>` on the next round.
+            self._drain_pr_candidates(root, outcomes)
+            pending, _, _ = self._queue()
+            board_pending = [rec for rec in pending
+                             if not _is_pr_candidate(rec)]
+            if not board_pending:
+                break
+            eligible = self._prescreen(root, board_pending, outcomes)
             if not eligible:
                 break
 
@@ -1338,6 +1806,7 @@ class MergeTrain:
                 root = self._ensure_worktree()
                 reconciled = self._reconcile(root, outcomes)
                 self._discover(outcomes)
+                self._discover_pr_sources(outcomes)
                 if reconciled:
                     self._drain(root, outcomes)
                 self._write_status(outcomes)
