@@ -231,7 +231,7 @@ afterEach(() => {
 })
 
 describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
-  it('shows running status, 2 decisions, 5 blocked tasks, nearest 38m deadline, and 6 independent reviews', async () => {
+  it('shows running status, 2 decisions, 5 blocked tasks, nearest 38m deadline, and 6 pending reviews once in the unified card (#710)', async () => {
     setCenterApi(makeAttentionSnapshot())
     render(<SidebarAutoEvolveAttention />)
 
@@ -239,12 +239,47 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
     expect(trigger).toHaveTextContent('2 decisions pending')
     expect(trigger).toHaveTextContent('Blocking 5 tasks')
     expect(trigger).toHaveTextContent('38m')
+    expect(trigger).toHaveTextContent('6 pending reviews')
+    expect(screen.queryByTestId('sidebar-auto-evolve-reviews-link')).toBeNull()
+    expect(screen.getAllByText(/6 pending reviews/)).toHaveLength(1)
 
-    const reviewsLink = screen.getByTestId('sidebar-auto-evolve-reviews-link')
-    expect(reviewsLink).toHaveTextContent('6')
+    // Popover review row navigates to reviews queue without switching worktree.
+    fireEvent.click(trigger)
+    await screen.findByTestId('auto-evolve-quick-decisions-popover')
+    fireEvent.click(screen.getByTestId('auto-evolve-popover-pending-reviews'))
+    expect(mocks.openTaskPage).toHaveBeenCalledWith({
+      autoEvolveNavigation: expect.objectContaining({
+        view: 'reviews',
+        returnLocation: expect.objectContaining({
+          view: 'terminal',
+          worktreeId: 'wt-fix-list-focus',
+          terminalTabId: 'tab-1',
+          terminalLeafId: 'leaf-right-split',
+          label: 'fix-list-focus'
+        })
+      })
+    })
+    expect(mocks.setActiveWorktree).not.toHaveBeenCalled()
+  })
 
-    // Independent reviews entry navigates directly to reviews queue without switching worktree.
-    fireEvent.click(reviewsLink)
+  it('shows review-only count once in the expanded unified card and jumps to reviews via popover (#710)', async () => {
+    const snapshot = makeAttentionSnapshot()
+    setCenterApi({
+      ...snapshot,
+      items: snapshot.items.filter((item) => item.kind === 'review'),
+      stops: []
+    })
+    render(<SidebarAutoEvolveAttention />)
+
+    const trigger = await screen.findByTestId('sidebar-auto-evolve-decisions-trigger')
+    expect(trigger).toHaveTextContent('6 pending reviews')
+    expect(screen.queryByTestId('sidebar-auto-evolve-reviews-link')).toBeNull()
+    expect(screen.getAllByText(/6 pending reviews/)).toHaveLength(1)
+
+    fireEvent.click(trigger)
+    const popover = await screen.findByTestId('auto-evolve-quick-decisions-popover')
+    expect(popover).toHaveTextContent('Auto Evolve needs attention')
+    fireEvent.click(screen.getByTestId('auto-evolve-popover-pending-reviews'))
     expect(mocks.openTaskPage).toHaveBeenCalledWith({
       autoEvolveNavigation: expect.objectContaining({
         view: 'reviews',
