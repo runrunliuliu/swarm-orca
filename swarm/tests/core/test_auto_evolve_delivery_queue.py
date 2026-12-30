@@ -128,10 +128,19 @@ class SyncTests(QueueCase):
         state = self.state(ref)
         self.assertEqual(state['stage'], 'merged')
         self.assertEqual(state['resolved']['commit'], 'd' * 40)
+        # Issue #700 AD5: a proven merge is no longer terminal — it is owed a
+        # closeout, so the claim succeeds as a post-merge claim rather than
+        # being refused as already resolved.
+        claim = delivery_queue.claim_delivery(self.root, ref['taskKey'],
+                                              holder='tick:rt', at=5000)
+        self.assertTrue(claim['claimed'])
+        self.assertTrue(claim['postMerge'])
+        self.assertEqual(claim['fromStage'], 'merged')
         with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
-            delivery_queue.claim_delivery(self.root, ref['taskKey'],
-                                          holder='tick:rt', at=5000)
-        self.assertEqual(ctx.exception.code, 'delivery_resolved')
+            delivery_queue.claim_for_launch(self.root, ref['taskKey'],
+                                            holder='manual:op', at=5001,
+                                            policy=POLICY)
+        self.assertEqual(ctx.exception.code, 'delivery_already_merged')
 
     def test_repo_mismatch_is_refused_without_request(self):
         ref = self.accepted(at=2000)

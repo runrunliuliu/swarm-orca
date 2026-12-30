@@ -27,6 +27,7 @@ import auto_evolve_reconcile as reconciliation
 import auto_evolve_settlement as settlement
 import auto_evolve_delivery_queue as delivery_queue
 import auto_evolve_delivery_launch as delivery_launch
+import auto_evolve_delivery_closeout as delivery_closeout
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as ledger
@@ -806,15 +807,27 @@ class Round:
                 holder='tick:%s' % getattr(self.args, 'runtime_id', 'unknown'))
         except Exception:
             return
-        # Issue #699 AD4: each fresh claim launches through the shared
-        # executor — pre-checks, persisted intent, idempotent create, scoped
-        # instruction, bounded turn observation. One item's failure never
-        # blocks the rest of the sweep.
+        # Issue #699 AD4: each fresh launch claim goes through the shared
+        # executor; Issue #700 AD5: a post-merge claim (including a
+        # blocked-after-merge reclaim) runs the closeout instead. One item's
+        # failure never blocks the rest of the sweep.
         launches = []
+        closeouts = []
         for entry in outcome.get('claimed') or []:
             # `already` is a same-holder re-entry: the lease is live and the
-            # original launch owns it — never a second launch.
+            # original launch/closeout owns it — never a second one.
             if entry.get('already'):
+                continue
+            if entry.get('postMerge'):
+                try:
+                    result = delivery_closeout.settle_claimed(
+                        self.root, entry['taskKey'], entry,
+                        policy=policy, at=self.clock())
+                except Exception as error:
+                    result = {'state': 'error',
+                              'error': getattr(error, 'code', None)
+                              or type(error).__name__}
+                closeouts.append({'taskKey': entry['taskKey'], **result})
                 continue
             try:
                 result = delivery_launch.launch_claimed(
@@ -835,9 +848,11 @@ class Round:
             launches.append({'taskKey': entry['taskKey'], **result})
         if launches:
             outcome['launches'] = launches
+        if closeouts:
+            outcome['closeouts'] = closeouts
         if outcome.get('queued') or outcome.get('claimed') \
                 or outcome.get('resolved') or outcome.get('pending') \
-                or launches:
+                or launches or closeouts:
             self.report['deliveryQueueSync'] = outcome
 
     def run(self):
