@@ -21,8 +21,10 @@ export function TaskPageGiteaIssueDialog({
   model: TaskPageComposerActionsModel
 }): React.JSX.Element {
   const {
+    pageData,
     giteaDialogItem,
     setGiteaDialogItem,
+    closeTaskDetailPage,
     repoMap,
     handleUseGiteaItem,
     setGiteaRefreshNonce
@@ -137,8 +139,15 @@ export function TaskPageGiteaIssueDialog({
     }
   }
 
+  const handleCloseDialog = useCallback(() => {
+    setGiteaDialogItem(null)
+    if (pageData.openGiteaIssue) {
+      closeTaskDetailPage()
+    }
+  }, [closeTaskDetailPage, pageData.openGiteaIssue, setGiteaDialogItem])
+
   return (
-    <Dialog open={giteaDialogItem !== null} onOpenChange={(open) => !open && setGiteaDialogItem(null)}>
+    <Dialog open={giteaDialogItem !== null} onOpenChange={(open) => !open && handleCloseDialog()}>
       <DialogContent className="sm:max-w-2xl max-h-[85vh] flex flex-col">
         {activeIssue ? (
           <>

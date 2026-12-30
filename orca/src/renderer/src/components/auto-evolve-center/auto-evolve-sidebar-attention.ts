@@ -185,7 +185,9 @@ export function blockedDecisionsForTaskRow(
       }
       if (
         tracker &&
-        (tracker.provider === 'github' || tracker.provider === 'gitlab') &&
+        (tracker.provider === 'github' ||
+          tracker.provider === 'gitlab' ||
+          tracker.provider === 'gitea') &&
         tracker.type === 'issue' &&
         item.issue === tracker.number &&
         sameAutoEvolveRepo(item.repo, tracker.repoId)

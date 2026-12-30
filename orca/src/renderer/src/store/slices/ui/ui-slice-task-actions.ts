@@ -77,21 +77,28 @@ export function createUiTaskActions(set: UISliceSet, get: UISliceGet): Partial<U
               workItem: data.openGitLabWorkItem,
               sourceContext: data.openGitLabSourceContext
             } as const)
-          : data.openLinearIssue
+          : data.openGiteaIssue
             ? ({
                 kind: 'task-detail',
-                source: 'linear',
-                issue: data.openLinearIssue,
-                sourceContext: data.openLinearSourceContext
+                source: 'gitea',
+                issue: data.openGiteaIssue,
+                sourceContext: data.openGiteaSourceContext
               } as const)
-            : data.openJiraIssue
+            : data.openLinearIssue
               ? ({
                   kind: 'task-detail',
-                  source: 'jira',
-                  issue: data.openJiraIssue,
-                  sourceContext: data.openJiraSourceContext
+                  source: 'linear',
+                  issue: data.openLinearIssue,
+                  sourceContext: data.openLinearSourceContext
                 } as const)
-              : null
+              : data.openJiraIssue
+                ? ({
+                    kind: 'task-detail',
+                    source: 'jira',
+                    issue: data.openJiraIssue,
+                    sourceContext: data.openJiraSourceContext
+                  } as const)
+                : null
       const currentEntry = get().worktreeNavHistory[get().worktreeNavHistoryIndex]
       const currentIsTaskStack =
         currentEntry === 'tasks' ||

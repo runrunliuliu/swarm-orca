@@ -462,6 +462,44 @@ describe('createUISlice page navigation history', () => {
     })
   })
 
+  it('preserves Gitea task detail source context in navigation history', () => {
+    const store = createUIStore()
+    const issue = {
+      id: 12,
+      number: 12,
+      title: 'Forgejo issue',
+      state: 'open' as const,
+      url: 'http://127.0.0.1:3000/owner/repo/issues/12',
+      updatedAt: '2026-12-30T00:00:00.000Z',
+      createdAt: '2026-12-30T00:00:00.000Z',
+      author: 'alice',
+      labels: [],
+      assignees: [],
+      repoId: 'repo-gitea'
+    }
+    const sourceContext: TaskSourceContext = {
+      kind: 'task-source',
+      provider: 'gitea',
+      projectId: 'repo-gitea',
+      hostId: 'local',
+      repoId: 'repo-gitea'
+    }
+
+    store.getState().openTaskPage({
+      taskSource: 'gitea',
+      preselectedRepoId: 'repo-gitea',
+      openGiteaIssue: issue,
+      openGiteaSourceContext: sourceContext
+    })
+
+    expect(store.getState().worktreeNavHistory.at(-1)).toEqual({
+      kind: 'task-detail',
+      source: 'gitea',
+      issue,
+      sourceContext
+    })
+  })
+
   it('preserves Jira task detail source context in navigation history', () => {
     const store = createUIStore()
     const issue = makeJiraIssue()

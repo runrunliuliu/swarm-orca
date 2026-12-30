@@ -92,6 +92,7 @@ function ActivityThreadHoverCardContent({
   })
   const linked = useWorktreeCardLinkedDetails({
     worktree,
+    repo: repo ?? undefined,
     newCardStyle: foundation.newCardStyle,
     deleteState: foundation.deleteState,
     branch: review.branch,

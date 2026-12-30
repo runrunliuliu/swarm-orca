@@ -1,6 +1,7 @@
 import type { StateCreator } from 'zustand'
 import type { AppState } from '../types'
 import { findWorktreeById } from './worktree-helpers'
+import type { GiteaIssueItem } from '../../../../shared/gitea-types'
 import type { GitHubWorkItem } from '../../../../shared/github/work-item-types'
 import type { JiraIssue } from '../../../../shared/jira-types'
 import type { LinearIssue } from '../../../../shared/linear/issue-types'
@@ -52,6 +53,12 @@ export type WorktreeNavHistoryTaskDetailEntry =
       kind: 'task-detail'
       source: 'gitlab'
       workItem: GitLabWorkItem
+      sourceContext?: TaskSourceContext | null
+    }
+  | {
+      kind: 'task-detail'
+      source: 'gitea'
+      issue: GiteaIssueItem
       sourceContext?: TaskSourceContext | null
     }
   | {
@@ -130,6 +137,13 @@ function getHistoryEntryKey(entry: WorktreeNavHistoryEntry): string {
         ? getTaskSourceCacheScope(entry.sourceContext)
         : 'legacy'
     return `view:task-detail:gitlab:${sourceScope}:${entry.workItem.repoId}:${entry.workItem.type}:${entry.workItem.number}`
+  }
+  if (entry.source === 'gitea') {
+    const sourceScope =
+      entry.sourceContext?.provider === 'gitea'
+        ? getTaskSourceCacheScope(entry.sourceContext)
+        : 'legacy'
+    return `view:task-detail:gitea:${sourceScope}:${entry.issue.repoId ?? 'selected'}:${entry.issue.number}`
   }
   if (entry.source === 'jira') {
     const sourceScope =

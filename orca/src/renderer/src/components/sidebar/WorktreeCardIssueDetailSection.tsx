@@ -24,7 +24,21 @@ type WorktreeCardIssueDetailSectionProps = {
   onCopyIssueLink?: () => void
   onOpenIssueInBrowser?: (url: string) => void
   onEditIssue?: (event: React.MouseEvent) => void
+  onOpenIssueInOrca?: (event: React.MouseEvent) => void
   onOpenGitHubIssueInOrca?: (event: React.MouseEvent) => void
+}
+
+function getExternalIssueLinkLabel(provider: WorktreeCardIssueDisplay['provider']): string {
+  if (provider === 'gitea') {
+    return translate(
+      'auto.components.sidebar.WorktreeCardMeta.viewOnGitea',
+      'View on Gitea / Forgejo'
+    )
+  }
+  if (provider === 'gitlab') {
+    return translate('auto.components.sidebar.WorktreeCardMeta.viewOnGitLab', 'View on GitLab')
+  }
+  return translate('auto.components.sidebar.WorktreeCardMeta.b22f058067', 'View on GitHub')
 }
 
 export function WorktreeCardIssueDetailSection({
@@ -34,12 +48,15 @@ export function WorktreeCardIssueDetailSection({
   onCopyIssueLink,
   onOpenIssueInBrowser,
   onEditIssue,
+  onOpenIssueInOrca,
   onOpenGitHubIssueInOrca
 }: WorktreeCardIssueDetailSectionProps): React.JSX.Element | null {
   if (!issue) {
     return null
   }
 
+  const openInOrcaHandler = onOpenIssueInOrca ?? onOpenGitHubIssueInOrca
+  const canOpenInOrca = Boolean(openInOrcaHandler && (issue.url || issue.provider === 'gitea'))
   const issueLabels = issue.labels ?? []
   const moreActionsLabel = translate(
     'auto.components.sidebar.WorktreeCardMeta.moreIssueActions',
@@ -119,25 +136,19 @@ export function WorktreeCardIssueDetailSection({
                 <Pencil className="size-3" />
               </MetadataActionIcon>
             )}
-            {issue.url && onOpenGitHubIssueInOrca && (
+            {canOpenInOrca && openInOrcaHandler && (
               <MetadataActionIcon
                 label={translate(
                   'auto.components.sidebar.WorktreeCardMeta.2c67730e07',
                   'Open in Orca'
                 )}
-                onClick={onOpenGitHubIssueInOrca}
+                onClick={openInOrcaHandler}
               >
                 <MonitorUp className="size-3" />
               </MetadataActionIcon>
             )}
             {issue.url && (
-              <MetadataActionIcon
-                label={translate(
-                  'auto.components.sidebar.WorktreeCardMeta.b22f058067',
-                  'View on GitHub'
-                )}
-                href={issue.url}
-              >
+              <MetadataActionIcon label={getExternalIssueLinkLabel(issue.provider)} href={issue.url}>
                 <ExternalLink className="size-3" />
               </MetadataActionIcon>
             )}

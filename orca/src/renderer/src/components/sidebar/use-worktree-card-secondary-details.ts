@@ -1,6 +1,7 @@
 import React, { useCallback } from 'react'
 import { toast } from 'sonner'
 
+import type { GiteaIssueItem } from '../../../../shared/gitea-types'
 import type { GitHubWorkItem } from '../../../../shared/github/work-item-types'
 import { translate } from '@/i18n/i18n'
 import { openWorkspaceBrowserTab } from '@/lib/workspace-browser-tab-open'
@@ -98,11 +99,42 @@ export function useWorktreeCardSecondaryDetails({
     agentActivityDisplayMode === 'compact' &&
     compactInlineAgentRows.length > 0
   const showAggregateCacheTimer = !compactCards && !compactInlineAgentRowsVisible
-  const handleOpenGitHubIssueInOrca = useCallback(
+  const handleOpenIssueInOrca = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation()
       const issueUrl = hoverIssue && 'url' in hoverIssue ? hoverIssue.url : undefined
-      if (!repo || !hoverIssue || !issueUrl) {
+      if (!repo || !hoverIssue) {
+        return
+      }
+      if (hoverIssue.provider === 'gitea') {
+        const giteaItem: GiteaIssueItem = {
+          id: hoverIssue.number,
+          number: hoverIssue.number,
+          title: hoverIssue.title,
+          state: 'state' in hoverIssue && hoverIssue.state === 'closed' ? 'closed' : 'open',
+          url: issueUrl ?? '',
+          updatedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+          author: '',
+          labels: ('labels' in hoverIssue ? (hoverIssue.labels ?? []) : []).map((name, index) => ({
+            id: index,
+            name,
+            color: ''
+          })),
+          assignees: [],
+          repoId: repo.id
+        }
+        openTaskPage({
+          taskSource: 'gitea',
+          preselectedRepoId: repo.id,
+          openGiteaIssue: giteaItem,
+          ...(worktree.linkedTaskSourceContext?.provider === 'gitea'
+            ? { openGiteaSourceContext: worktree.linkedTaskSourceContext }
+            : {})
+        })
+        return
+      }
+      if (!issueUrl) {
         return
       }
       const item: GitHubWorkItem = {
@@ -119,8 +151,9 @@ export function useWorktreeCardSecondaryDetails({
       }
       openTaskPage({ taskSource: 'github', preselectedRepoId: repo.id, openGitHubWorkItem: item })
     },
-    [hoverIssue, openTaskPage, repo]
+    [hoverIssue, openTaskPage, repo, worktree.linkedTaskSourceContext]
   )
+  const handleOpenGitHubIssueInOrca = handleOpenIssueInOrca
   const handleOpenReviewInOrca = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation()
@@ -259,6 +292,7 @@ export function useWorktreeCardSecondaryDetails({
     metaComment,
     showInlineAgentList,
     compactInlineAgentRows,
+    handleOpenIssueInOrca,
     handleOpenGitHubIssueInOrca,
     handleOpenIssueInBrowser,
     handleOpenReviewInOrca,

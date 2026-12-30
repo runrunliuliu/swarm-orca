@@ -72,6 +72,7 @@ export function WorktreeCardDetailsHover({
   onWorkspaceTitleEditingChange,
   onEditIssue,
   onEditComment,
+  onOpenIssueInOrca,
   onOpenGitHubIssueInOrca,
   onOpenIssueInBrowser,
   onOpenLinearIssueInOrca,
@@ -219,8 +220,10 @@ export function WorktreeCardDetailsHover({
             onIssueMenuOpenChange={handleIssueMenuOpenChange}
             onCopyIssueLink={issue?.url ? handleCopyIssueLink : undefined}
             onEditIssue={onEditIssue}
-            onOpenGitHubIssueInOrca={
-              onOpenGitHubIssueInOrca ? dismissAndRun(onOpenGitHubIssueInOrca) : undefined
+            onOpenIssueInOrca={
+              (onOpenIssueInOrca ?? onOpenGitHubIssueInOrca)
+                ? dismissAndRun(onOpenIssueInOrca ?? onOpenGitHubIssueInOrca)
+                : undefined
             }
             onOpenIssueInBrowser={
               onOpenIssueInBrowser && issue?.url
