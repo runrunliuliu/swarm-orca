@@ -13,7 +13,11 @@ import {
 } from '@/components/sidebar/worktree-context-menu-deliver'
 import { resolveDashboardCardContext } from '@/components/dashboard/dashboard-card-context'
 import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
-import { submitTaskWorkbenchDeliver } from '@/lib/task-workbench/task-workbench-deliver-submit'
+import {
+  DELIVERY_TERMINAL_MISSING_NOTICE,
+  MENTOR_RELEASE_FAILED_NOTICE,
+  submitTaskWorkbenchDeliver
+} from '@/lib/task-workbench/task-workbench-deliver-submit'
 import {
   TASK_WORKBENCH_DELIVER_NO_AGENT_NOTICE,
   revealTaskWorkbenchDeliverTab
@@ -241,6 +245,12 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
         toast.error(translate(MODEL_UNAVAILABLE_NOTICE.key, MODEL_UNAVAILABLE_NOTICE.fallback))
         return
       }
+      if (result.reason === 'mentor-release-failed') {
+        setSubmitting(false)
+        const notice = MENTOR_RELEASE_FAILED_NOTICE
+        toast.error(translate(notice.key, notice.fallback))
+        return
+      }
       if (result.reason === 'agent-unavailable' || result.reason === 'no-agent') {
         if (result.reason === 'agent-unavailable') {
           setSubmitting(false)
@@ -253,7 +263,10 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
         toast.error(translate(copy.key, copy.fallback))
         return
       }
-      revealTaskWorkbenchDeliverTab(targetId)
+      if (!revealTaskWorkbenchDeliverTab(targetId)) {
+        const notice = DELIVERY_TERMINAL_MISSING_NOTICE
+        toast.error(translate(notice.key, notice.fallback))
+      }
       closeConfirm()
     })
   }

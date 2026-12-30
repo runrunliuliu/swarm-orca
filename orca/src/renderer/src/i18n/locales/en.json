@@ -17950,6 +17950,7 @@
         "disabledWorking": "A working agent already owns this workspace; delivery waits for one writer.",
         "disabledMentorReviewing": "The read-only Mentor is still reviewing this workspace; wait for it to finish or release it before delivering.",
         "mentorAutoRelease": "The read-only Mentor will be released automatically when delivery starts.",
+        "terminalMissing": "Delivery could not start and no existing delivery terminal was found. Check the delivery queue.",
         "mentorReleaseFailed": "The read-only Mentor could not be released; delivery was not started.",
         "confirmHeading": "Deliver {{value0}}",
         "close": "Close",

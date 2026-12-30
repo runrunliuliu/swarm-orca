@@ -4,7 +4,11 @@ import type { Repo } from '../../../../shared/repo-types'
 import type { Worktree } from '../../../../shared/worktree/types'
 import type { TaskWorkbenchDeliverConfirmValue } from '@/components/task-workbench/task-workbench-deliver-confirm'
 import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
-import { submitTaskWorkbenchDeliver } from '@/lib/task-workbench/task-workbench-deliver-submit'
+import {
+  DELIVERY_TERMINAL_MISSING_NOTICE,
+  MENTOR_RELEASE_FAILED_NOTICE,
+  submitTaskWorkbenchDeliver
+} from '@/lib/task-workbench/task-workbench-deliver-submit'
 import { useAutoEvolveDeliveryReceipt } from '@/components/auto-evolve-center/use-auto-evolve-delivery-receipt'
 import { deliverConfirmPlacement } from './worktree-context-menu-deliver-placement'
 import {
@@ -312,12 +316,8 @@ export function useWorktreeContextMenuDeliver(
             // Issue #389: the auto-release is part of delivery; a failed one
             // means the Mentor may still be live, so nothing was launched.
             setSubmitting(false)
-            toast.error(
-              translate(
-                'auto.components.TaskWorkbenchDeliver.mentorReleaseFailed',
-                'The read-only Mentor could not be released; delivery was not started.'
-              )
-            )
+            const notice = MENTOR_RELEASE_FAILED_NOTICE
+            toast.error(translate(notice.key, notice.fallback))
             return
           }
           if (result.reason === 'no-agent') {
@@ -331,9 +331,10 @@ export function useWorktreeContextMenuDeliver(
             )
             return
           }
-          // A session appeared between render and click (the documented reopen
-          // case): point at it instead of starting another one.
-          revealTaskWorkbenchDeliverTab(worktree.id)
+          if (!revealTaskWorkbenchDeliverTab(worktree.id)) {
+            const notice = DELIVERY_TERMINAL_MISSING_NOTICE
+            toast.error(translate(notice.key, notice.fallback))
+          }
           handleDeliverCancel()
         }
       )

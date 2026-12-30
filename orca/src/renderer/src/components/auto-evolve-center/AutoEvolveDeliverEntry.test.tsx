@@ -46,7 +46,8 @@ vi.mock('sonner', () => ({
   toast: { error: mocks.toastError }
 }))
 
-vi.mock('@/lib/task-workbench/task-workbench-deliver-submit', () => ({
+vi.mock('@/lib/task-workbench/task-workbench-deliver-submit', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   submitTaskWorkbenchDeliver: mocks.submitTaskWorkbenchDeliver
 }))
 
@@ -78,13 +79,15 @@ vi.mock('@/components/dashboard/dashboard-card-context', () => ({
 vi.mock('@/store/selectors', () => ({
   useWorktreeById: (id: string | null) => (id && mocks.worktree?.id === id ? mocks.worktree : null),
   useRepoById: (id: string | null) => (id === mocks.repo.id ? mocks.repo : null),
-  useAllWorktrees: () => (mocks.worktree ? [mocks.mainWorktree, mocks.worktree] : [mocks.mainWorktree])
+  useAllWorktrees: () =>
+    mocks.worktree ? [mocks.mainWorktree, mocks.worktree] : [mocks.mainWorktree]
 }))
 
 vi.mock('@/store', () => ({
   useAppStore: (selector: (state: Record<string, unknown>) => unknown) => selector({})
 }))
 
+import { revealTaskWorkbenchDeliverTab } from '@/lib/task-workbench/task-workbench-deliver-launch'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 
 const REVIEWED_HEAD = 'aaaa111122223333444455556666777788889999'
@@ -129,6 +132,36 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('AutoEvolveDeliverEntry', () => {
+  it.each([false, true])(
+    'reports a refused delivery only if reveal fails (revealed=%s)',
+    async (revealed) => {
+      mocks.submitTaskWorkbenchDeliver.mockResolvedValue({
+        ok: false,
+        reason: 'already-delivering'
+      })
+      vi.mocked(revealTaskWorkbenchDeliverTab).mockReturnValueOnce(revealed)
+      render(<AutoEvolveDeliverEntry item={makeAcceptedItem()} />)
+      fireEvent.click(screen.getByTestId('task-workbench-deliver-action'))
+      fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+
+      await waitFor(() => expect(revealTaskWorkbenchDeliverTab).toHaveBeenCalledWith(WORKTREE_ID))
+      expect(mocks.toastError).toHaveBeenCalledTimes(revealed ? 0 : 1)
+    }
+  )
+
+  it('reports a failed Mentor release and allows retrying the confirmation', async () => {
+    mocks.submitTaskWorkbenchDeliver.mockResolvedValue({
+      ok: false,
+      reason: 'mentor-release-failed'
+    })
+    render(<AutoEvolveDeliverEntry item={makeAcceptedItem()} />)
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-action'))
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId('task-workbench-deliver-submit')).toBeEnabled()
+  })
+
   it('delivers without extra drift confirmation when live HEAD matches reviewedHead', async () => {
     render(<AutoEvolveDeliverEntry item={makeAcceptedItem()} />)
 

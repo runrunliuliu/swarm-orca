@@ -27,7 +27,8 @@ import type {
   AutoEvolveCenterDiagnosticsContext,
   AutoEvolveCenterRequest,
   AutoEvolveCenterResult,
-  AutoEvolveCenterSnapshot
+  AutoEvolveCenterSnapshot,
+  AutoEvolveDeliveryClaimResult
 } from '../../shared/auto-evolve-center-types'
 
 export { AUTO_EVOLVE_CENTER_CONFIG_FILENAME, resolveAutoEvolveCenterConfig }
@@ -684,6 +685,16 @@ const AutoEvolveDecisionResultSchema = z.object({
   outcomes: z.record(z.string(), z.string())
 })
 
+const AutoEvolveDeliveryClaimResultSchema = z.object({
+  claimed: z.boolean(),
+  taskKey: z.string().optional(),
+  generation: z.number().int().positive().optional(),
+  opKey: z.string().optional(),
+  stage: z.string().optional(),
+  reason: z.string().optional(),
+  archiveDir: z.string().optional()
+} satisfies Record<keyof AutoEvolveDeliveryClaimResult, z.ZodType>)
+
 const AutoEvolveCenterSnapshotSchema = z.object({
   runs: z.array(AutoEvolveRunSchema),
   stops: z.array(AutoEvolveStopSchema).optional(),
@@ -695,8 +706,9 @@ const AutoEvolveCenterSnapshotSchema = z.object({
   ticks: z.array(AutoEvolveTickEventSchema).optional(),
   decisionRecords: z.array(AutoEvolveDecisionRecordSchema).optional(),
   health: AutoEvolveCenterHealthSchema.optional(),
-  decisionResult: AutoEvolveDecisionResultSchema.optional()
-})
+  decisionResult: AutoEvolveDecisionResultSchema.optional(),
+  deliveryClaimResult: AutoEvolveDeliveryClaimResultSchema.optional()
+} satisfies Record<keyof AutoEvolveCenterSnapshot, z.ZodType>)
 
 function parseSnapshot(value: unknown): AutoEvolveCenterSnapshot | null {
   const parsed = AutoEvolveCenterSnapshotSchema.safeParse(value)
