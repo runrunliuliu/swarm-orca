@@ -368,6 +368,9 @@ def _normalize_tick_event(root, repo, project, row):
     elif kind == 'authorization_runtime_rebound':
         action = 'resumed'
         reason = 'runtime_rebound'
+    elif kind == 'authorization_superseded':
+        action = 'event'
+        reason = 'authorization_renewed'
     else:
         reason = str(detail.get('reason') or kind)
 
@@ -954,14 +957,26 @@ def _item(root, entry, status, revision, at, *, policy=None, retry=None, runtime
     # Once-only decisions do not depend on other projects' policy eligibility.
     if (detail.get('card') or {}).get('type') == 'mentor_escalate':
         revision = _digest(auth.get('authId'), auth.get('runtimeId'), history_size)
+    captured_auth_id = captured.get('authId')
+    strict_auth = bool(auth and auth.get('authId') and row
+                       and auth['authId'] == row.get('authId') == captured_auth_id)
+    if not strict_auth and auth and captured_auth_id and row.get('authId'):
+        # A smooth renewal supersedes the recorded grant: the attempt's authId
+        # and the decision-captured authId may both be older rows that resolve
+        # to the same active authorization through the audited chain (#719).
+        strict_auth = _authorization_chain_ok(
+            root, at, row.get('authId'), captured_auth_id,
+            active_auth_id=auth['authId'])
     item = {
         'id': _digest(str(root), entry['taskKey'], attempt.get('attemptId'),
                       len(attempt.get('transitions', [])), event, head, revision),
         'repo': entry['repo'] or '', 'issue': entry['issue'] or 0,
         'taskKey': entry.get('taskKey') or '',
+        'attemptId': row.get('attemptId') or attempt.get('attemptId') or '',
         'title': entry['title'] or '', 'state': entry['state'] or '',
         **_item_display(entry),
         **({'occupancy': entry['occupancy']} if entry.get('occupancy') else {}),
+        **({'requiresTakeover': True} if entry.get('requiresTakeover') else {}),
         'kind': 'notification', 'head': head,
         'reason': 'state_mismatch' if entry['stateMismatch'] else
                   row.get('lastReason') or event.get('reason') or entry['state'] or '',
@@ -971,7 +986,7 @@ def _item(root, entry, status, revision, at, *, policy=None, retry=None, runtime
         'authorizationOk': bool(paired and auth and auth['deadlineAt'] > at
                                 and auth['repo'] == entry['repo']
                                 and auth['runtimeId'] == attempt['runtimeId']
-                                and auth['authId'] == row['authId'] == captured.get('authId')
+                                and strict_auth
                                 and not status['stops']),
         # A resume consumes its original start; M2 has no meter for custom budgets.
         'budgetOk': bool(auth and auth['budget'] is None
@@ -1056,10 +1071,15 @@ def _item(root, entry, status, revision, at, *, policy=None, retry=None, runtime
             item['reason'] = 'decision_expired'
         elif detail.get('question') and (mentor_continue or len(set(options)) >= 2):
             if mentor_continue:
-                blockers = ops.mentor_resume_blockers(
-                    scheduler.SchedulerStore(root, read_only=True), row, attempt, detail,
+                blocker_details = ops.mentor_resume_blocker_details(
+                    scheduler.SchedulerStore(root, read_only=True,
+                                             clock=lambda: at), row, attempt, detail,
                     auth, status['stops'], at, runtime_id)
+                blockers = [blocker['message'] for blocker in blocker_details]
                 item['authorizationOk'] = not blockers
+                if any(blocker['code'] in ops.DECISION_BLOCKER_UNRECOVERABLE
+                       for blocker in blocker_details):
+                    item['requiresTakeover'] = True
                 if not item['baselineOk']:
                     blockers.append('Baseline or head changed. Revalidate the worktree before continuing.')
                 if not item['budgetOk']:
@@ -1139,7 +1159,7 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
             host_config_path=host_config_path, single_root=single_root)
         for root in roots
     }
-    sources = [(root, ops.collect_status(root, policy=policies_by_root[root]))
+    sources = [(root, ops.collect_status(root, policy=policies_by_root[root], at=at))
                for root in roots]
     _diag_mark(_diag, 'snapshot.collect-status', stage, roots=len(roots))
     auth_by_root = {}
@@ -1422,6 +1442,24 @@ def _host_authorization_document(host_config_path, root, repo):
 
 def _ready(item):
     return all(item[key] for key in ('baselineOk', 'authorizationOk', 'budgetOk'))
+
+
+def _authorization_chain_ok(root, at, *auth_ids, active_auth_id):
+    """Every recorded auth id resolves via audited superseded links to the
+    active authorization (#719); revoked, expired or boundary-widened grants
+    fail closed."""
+    database = root / scheduler.STORE_RELATIVE
+    if not database.is_file() or database.is_symlink():
+        return False
+    try:
+        store = scheduler.SchedulerStore(root, read_only=True, clock=lambda: at)
+        for auth_id in auth_ids:
+            resolved = store.resolve_authorization(auth_id)
+            if not resolved or resolved['authId'] != active_auth_id:
+                return False
+    except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+        return False
+    return True
 
 
 def _matching(policies, key, grant, at):
@@ -1996,7 +2034,7 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         policy = _policy_for_root(
             root, launch_file_path=launch_file_path,
             host_config_path=host_config_path, single_root=single_root)
-        source = ops.collect_status(root, policy=policy)
+        source = ops.collect_status(root, policy=policy, at=at)
         entry = next((e for e in source['tasks']
                       if (e['scheduler'] or {}).get('attemptId') == attempt), None)
         if not entry:

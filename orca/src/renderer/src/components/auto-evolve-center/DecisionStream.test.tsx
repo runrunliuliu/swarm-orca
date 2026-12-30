@@ -208,6 +208,75 @@ describe('DecisionStream drawer', () => {
     expect(model.decide).not.toHaveBeenCalled()
   })
 
+  it('lists resume blockers and offers takeover for an unrecoverable decision', async () => {
+    const model = makeModel()
+    render(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([
+          makeDecisionItem('i1', {
+            attemptId: 'attempt-1',
+            taskKey: 'task-key-1',
+            authorizationOk: false,
+            decision: makeDecision({ type: 'mentor_escalate' }),
+            decisionBlockers: [
+              'Authorization inactive or expired. Verify and renew the original grant.'
+            ],
+            requiresTakeover: true
+          })
+        ])}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Evidence & rollback' }))
+    const sheet = await screen.findByTestId('decision-detail-sheet')
+    expect(within(sheet).getByTestId('decision-blockers')).toHaveTextContent(
+      'Authorization inactive or expired'
+    )
+    // Confirm stays disabled — the blockers cannot be cleared by deciding.
+    expect(within(sheet).getByRole('button', { name: 'Confirm decision' })).toBeDisabled()
+
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Take over…' }))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Confirm takeover' }))
+    await waitFor(() => expect(model.takeover).toHaveBeenCalledTimes(1))
+    expect(model.takeover).toHaveBeenCalledWith(
+      'repo-a',
+      'attempt-1',
+      expect.objectContaining({ taskKey: 'task-key-1', process: 'unknown' })
+    )
+    expect(model.decide).not.toHaveBeenCalled()
+  })
+
+  it('offers takeover for a transiently blocked mentor escalation too', async () => {
+    const model = makeModel()
+    render(
+      <DecisionStream
+        model={model}
+        snapshot={makeSnapshot([
+          makeDecisionItem('i1', {
+            attemptId: 'attempt-1',
+            taskKey: 'task-key-1',
+            authorizationOk: false,
+            decision: makeDecision({ type: 'mentor_escalate' }),
+            decisionBlockers: ['Paused (pool pool, user_pause). Resolve the stop and resume scheduling.']
+          })
+        ])}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Evidence & rollback' }))
+    const sheet = await screen.findByTestId('decision-detail-sheet')
+    const blockers = within(sheet).getByTestId('decision-blockers')
+    expect(blockers).toHaveTextContent('Paused (pool pool, user_pause)')
+    expect(blockers).toHaveTextContent('take over the attempt')
+    fireEvent.click(within(blockers).getByRole('button', { name: 'Take over…' }))
+    fireEvent.click(within(blockers).getByRole('button', { name: 'Confirm takeover' }))
+    await waitFor(() => expect(model.takeover).toHaveBeenCalledTimes(1))
+    expect(model.takeover).toHaveBeenCalledWith(
+      'repo-a',
+      'attempt-1',
+      expect.objectContaining({ taskKey: 'task-key-1' })
+    )
+  })
+
   it('never preselects the recommendation; confirm waits for an explicit pick', async () => {
     const model = makeModel()
     render(

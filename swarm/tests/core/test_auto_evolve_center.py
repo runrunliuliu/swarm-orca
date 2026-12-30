@@ -1243,9 +1243,9 @@ class CenterTests(OpsCase):
                 (self.auth['authId'],)).fetchone()[0]
         finally:
             connection.close()
-        self.assertEqual(old_status, 'revoked')
+        self.assertEqual(old_status, 'superseded')
         kinds = [event['kind'] for event in self.store.events()]
-        self.assertIn('authorization_revoked', kinds)
+        self.assertIn('authorization_superseded', kinds)
         self.assertIn('authorized', kinds)
 
         document = json.loads(auth_file.read_text())

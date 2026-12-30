@@ -33,6 +33,142 @@ class _AuthorizationMethods:
             'SELECT * FROM authorizations WHERE status = ? ORDER BY granted_at DESC LIMIT 1',
             ('active',)).fetchone()
 
+    @staticmethod
+    def _authorization_by_id(connection, auth_id):
+        return connection.execute(
+            'SELECT * FROM authorizations WHERE auth_id = ?', (auth_id,)).fetchone()
+
+    @staticmethod
+    def _same_grant_boundary(row_a, row_b):
+        """repo/providerIdentity/writeScope/launchMode all equal.
+
+        A superseded link may change the clock, the start budget and the
+        scope/budget parameters — those are re-authorized explicitly and
+        audited on the renewal event, and live resume blockers re-check them.
+        The identity boundary must match exactly so a renewal can never
+        silently re-point the grant at another repo, provider, write scope
+        or launch shape.
+        """
+        return (row_a['repo'] == row_b['repo']
+                and _load(row_a['provider_identity']) == _load(row_b['provider_identity'])
+                and row_a['write_scope'] == row_b['write_scope']
+                and row_a['launch_mode'] == row_b['launch_mode'])
+
+    @staticmethod
+    def _superseded_link(connection, auth_id):
+        """Latest audited supersession event for ``auth_id`` -> detail or None."""
+        row = connection.execute(
+            """SELECT detail FROM events
+               WHERE kind = 'authorization_superseded'
+                 AND json_extract(detail, '$.authId') = ?
+               ORDER BY seq DESC LIMIT 1""",
+            (auth_id,)).fetchone()
+        if row is None:
+            return None
+        detail = _load(row['detail'])
+        return detail if isinstance(detail, dict) else None
+
+    def _authorization_chain_end(self, connection, auth_id):
+        """Terminal row reachable from ``auth_id`` via audited superseded
+        links, or ``None`` for unknown, tampered or boundary-broken ids."""
+        row = self._authorization_by_id(connection, auth_id)
+        if row is None:
+            return None
+        seen = set()
+        for _ in range(16):
+            if row['auth_id'] in seen:
+                return None
+            seen.add(row['auth_id'])
+            if row['status'] != 'superseded':
+                return row
+            link = self._superseded_link(connection, row['auth_id'])
+            successor_id = (link or {}).get('supersededBy')
+            successor = (self._authorization_by_id(connection, successor_id)
+                         if successor_id else None)
+            if successor is None or not self._same_grant_boundary(row, successor):
+                return None
+            if (link.get('repo') != successor['repo']
+                    or link.get('providerIdentity')
+                    != _load(successor['provider_identity'])
+                    or link.get('writeScope') != successor['write_scope']
+                    or link.get('launchMode') != successor['launch_mode']):
+                return None
+            row = successor
+        return None
+
+    def resolve_authorization(self, auth_id):
+        """Active, unexpired authorization reachable from ``auth_id``.
+
+        Follows ``authorization_superseded`` events from a ``superseded`` row
+        to its successor, requiring every hop to keep the grant boundary
+        (repo, provider identity, write scope, launch mode). Read-only
+        stores never run ``_expire_due``, so the terminal row's deadline is
+        checked against the store clock here. Returns the
+        ``_authorization_row`` of the reachable ``active`` row, or ``None``
+        for unknown, revoked, expired or boundary-widened ids.
+        """
+        if not auth_id:
+            return None
+        with self._transaction() as connection:
+            row = self._authorization_chain_end(connection, auth_id)
+            if (row is None or row['status'] != 'active'
+                    or row['deadline_at'] <= self.clock()):
+                return None
+            return _authorization_row(row)
+
+    def authorization_renewable(self, auth_id):
+        """True when ``auth_id``'s audited chain ends at a grant an operator
+        can still renew — ``active`` or ``expired``. Revoked, missing,
+        tampered or boundary-broken lineages are not renewable (#719)."""
+        if not auth_id:
+            return False
+        with self._transaction() as connection:
+            row = self._authorization_chain_end(connection, auth_id)
+        return row is not None and row['status'] in ('active', 'expired')
+
+    def authorization_runtime_ok(self, attempt_id, original_runtime_id,
+                                 from_auth_id, active_auth):
+        """Audited runtime lineage from the attempt's launch runtime to ``active_auth``.
+
+        Each hop is either the per-authorization ``authorization_runtime_rebound``
+        chain (``runtime_rebound``) or an ``authorization_superseded`` link whose
+        recorded ``previousRuntimeId``/``runtimeId`` transition the renewal
+        itself authorizes. Fails closed on any missing or inconsistent link.
+        """
+        if not from_auth_id or not isinstance(active_auth, dict):
+            return False
+        with self._transaction() as connection:
+            row = self._authorization_by_id(connection, from_auth_id)
+            if row is None:
+                return False
+            start_runtime = original_runtime_id
+            seen = set()
+            for _ in range(16):
+                if row['auth_id'] in seen:
+                    return False
+                seen.add(row['auth_id'])
+                if not self._runtime_rebound_locked(
+                        connection, attempt_id, start_runtime,
+                        _authorization_row(row)):
+                    return False
+                if (row['auth_id'] == active_auth.get('authId')
+                        and row['runtime_id'] == active_auth.get('runtimeId')):
+                    return True
+                if row['status'] != 'superseded':
+                    return False
+                link = self._superseded_link(connection, row['auth_id'])
+                successor_id = (link or {}).get('supersededBy')
+                successor = (self._authorization_by_id(connection, successor_id)
+                             if successor_id else None)
+                if (successor is None
+                        or not self._same_grant_boundary(row, successor)
+                        or link.get('previousRuntimeId') != row['runtime_id']
+                        or not link.get('runtimeId')):
+                    return False
+                start_runtime = link['runtimeId']
+                row = successor
+            return False
+
     def _expire_due(self, connection, at):
         row = self._active_authorization(connection)
         if row is not None and at >= row['deadline_at']:
@@ -120,10 +256,18 @@ class _AuthorizationMethods:
         """Replace a renewable authorization in one transaction.
 
         ``previous_auth_id`` must still be the active row, or none may be
-        active (the previous row expired). An optional ``before_commit``
-        callback runs inside the transaction; if it raises, the revoke and
-        insert roll back together so a failed side effect leaves the prior
-        authorization intact.
+        active (the previous row expired). The previous row is marked
+        ``superseded`` — not ``revoked`` — with an ``authorization_superseded``
+        audit event, so in-flight attempts can prove the renewal chain while
+        an explicit operator revoke stays fail-closed. The new grant must
+        keep the previous grant's boundary (repo, provider identity, write
+        scope, launch mode); the clock, start budget and scope/budget
+        parameters may change — they are re-authorized explicitly and the
+        live resume blockers re-check them. An optional ``before_commit``
+        callback runs inside the
+        transaction; if it raises, the supersede and insert roll back
+        together so a failed side effect leaves the prior authorization
+        intact.
         """
         at, value = self._prepare_authorization(
             repo=repo, provider_identity=provider_identity, runtime_id=runtime_id,
@@ -136,14 +280,28 @@ class _AuthorizationMethods:
             if row is not None:
                 require(row['auth_id'] == previous_auth_id,
                         'authorization_changed', row['auth_id'])
-                connection.execute(
-                    'UPDATE authorizations SET status = ?, updated_at = ? WHERE auth_id = ?',
-                    ('revoked', at, row['auth_id']))
-                self._event(
-                    connection, 'authorization_revoked', at=at,
-                    authId=row['auth_id'], repo=row['repo'],
-                    runtimeId=row['runtime_id'], actor='operator',
-                    reason='authorization renewal confirmed')
+            previous = self._authorization_by_id(connection, previous_auth_id)
+            require(previous is not None
+                    and previous['status'] in ('active', 'expired'),
+                    'authorization_not_renewable', previous_auth_id)
+            require(previous['repo'] == value['repo']
+                    and _load(previous['provider_identity']) == value['providerIdentity']
+                    and previous['write_scope'] == value['writeScope']
+                    and previous['launch_mode'] == value['launchMode'],
+                    'authorization_boundary_widened', previous_auth_id)
+            connection.execute(
+                'UPDATE authorizations SET status = ?, updated_at = ? WHERE auth_id = ?',
+                ('superseded', at, previous['auth_id']))
+            self._event(
+                connection, 'authorization_superseded', at=at,
+                authId=previous['auth_id'], supersededBy=value['authId'],
+                repo=previous['repo'],
+                providerIdentity=_load(previous['provider_identity']),
+                previousRuntimeId=previous['runtime_id'],
+                runtimeId=value['runtimeId'],
+                launchMode=previous['launch_mode'],
+                writeScope=previous['write_scope'],
+                actor='operator', reason='authorization renewal confirmed')
             self._insert_authorization(connection, value, at)
             if before_commit is not None:
                 before_commit(value)
@@ -301,28 +459,31 @@ class _AuthorizationMethods:
                 'stopCleared': stop_cleared,
             }
 
+    def _runtime_rebound_locked(self, connection, attempt_id, original, auth):
+        events = connection.execute("""
+            SELECT detail FROM events
+            WHERE kind = 'authorization_runtime_rebound' AND seq > (
+                SELECT seq FROM events WHERE kind = 'reserved' AND attempt_id = ?)
+            ORDER BY seq""", (attempt_id,))
+        current = original
+        for event in events:
+            detail = _load(event['detail'])
+            if not isinstance(detail, dict):
+                return False
+            if detail.get('authId') != auth['authId']:
+                continue
+            if (detail.get('previousRuntimeId') != current
+                    or not detail.get('runtimeId')
+                    or detail.get('repo') != auth['repo']
+                    or detail.get('providerIdentity') != auth['providerIdentity']):
+                return False
+            current = detail['runtimeId']
+        return current == auth['runtimeId']
+
     def runtime_rebound(self, attempt_id, original, auth):
         """Follow only this grant's audited rebinds since the attempt was reserved."""
         with self._transaction() as connection:
-            events = connection.execute("""
-                SELECT detail FROM events
-                WHERE kind = 'authorization_runtime_rebound' AND seq > (
-                    SELECT seq FROM events WHERE kind = 'reserved' AND attempt_id = ?)
-                ORDER BY seq""", (attempt_id,))
-            current = original
-            for event in events:
-                detail = _load(event['detail'])
-                if not isinstance(detail, dict):
-                    return False
-                if detail.get('authId') != auth['authId']:
-                    continue
-                if (detail.get('previousRuntimeId') != current
-                        or not detail.get('runtimeId')
-                        or detail.get('repo') != auth['repo']
-                        or detail.get('providerIdentity') != auth['providerIdentity']):
-                    return False
-                current = detail['runtimeId']
-            return current == auth['runtimeId']
+            return self._runtime_rebound_locked(connection, attempt_id, original, auth)
 
     def record_runtime_recovery(self, attempt_id, *, runtime_id,
                                 previous_runtime_id, evidence=None, at=None):

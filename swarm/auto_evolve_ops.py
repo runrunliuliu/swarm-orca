@@ -708,8 +708,17 @@ def _conditions_changed(root, ctx, conditions, at):
     if not conditions:
         return False
     current = _decision_conditions(root, ctx)
-    for key in ('changeHeadSha', 'worktreeHead', 'baselineSha', 'authId'):
+    for key in ('changeHeadSha', 'worktreeHead', 'baselineSha'):
         if current.get(key) != conditions.get(key):
+            return True
+    if current.get('authId') != conditions.get('authId'):
+        # A renewal supersedes the captured grant without changing the
+        # attempt's authority: the ids differ but resolve to the same active
+        # authorization through the audited superseded chain (#719).
+        store = ctx.get('store')
+        resolved = (store.resolve_authorization(conditions.get('authId'))
+                    if store is not None else None)
+        if resolved is None or resolved['authId'] != current.get('authId'):
             return True
     return False
 
@@ -821,8 +830,19 @@ def _facts_recheck(authorization, document, at):
             'factsDigest': digest_value}
 
 
-def mentor_resume_blockers(store, row, attempt, detail, auth, stops, at, runtime_id):
-    """Shared by the decision preview and the final ledger write."""
+# Blocker codes no resume path can clear for this attempt: the recorded grant
+# was revoked or lost, superseded by an incompatible grant, or its runtime
+# lineage cannot be audited. An expired grant is NOT here — it stays
+# renewable through ``renew_authorization``, so it blocks resume but never
+# justifies takeover. Transient codes (paused pools, runtime_changed)
+# stay recoverable and never suggest takeover.
+DECISION_BLOCKER_UNRECOVERABLE = frozenset({
+    'authorization_inactive', 'ownership_mismatch',
+    'runtime_rebind_unverified', 'pair_binding_mismatch', 'pool_identity'})
+
+
+def mentor_resume_blocker_details(store, row, attempt, detail, auth, stops, at, runtime_id):
+    """Coded resume blockers; ``mentor_resume_blockers`` keeps the messages."""
     from auto_evolve_tick_rpc import blocking_stops
 
     blockers = []
@@ -833,31 +853,70 @@ def mentor_resume_blockers(store, row, attempt, detail, auth, stops, at, runtime
     context = detail['card'].get('context') or {}
     captured = detail.get('conditions') or {}
     original = attempt.get('runtimeId')
+
+    def add(code, message):
+        blockers.append({'code': code, 'message': message})
+
     if not auth or auth.get('status') != 'active' or auth['deadlineAt'] <= at:
-        blockers.append('Authorization inactive or expired. Verify and renew the original grant.')
-    elif not (auth['authId'] == row.get('authId') == captured.get('authId')
-              and auth['repo'] == row.get('repo')
-              and auth.get('providerIdentity') == request.get('providerIdentity')
-              and auth.get('providerIdentity')
-              and all(request.get(k) == row.get(k) for k in
-                      ('authId', 'repo', 'taskKey', 'issue', 'attemptId'))
-              and row.get('attemptId') == attempt.get('attemptId')
-              and original and original == request.get('runtimeId')):
-        blockers.append('Attempt ownership mismatch. Verify the original grant, repo and provider.')
-    elif runtime_id is not None and auth['runtimeId'] != runtime_id:
-        blockers.append('Runtime changed. Verify the host and rebind the authorization.')
-    elif auth['runtimeId'] != original:
-        # NeedsDecision is outside active reconciliation, so a restart while
-        # paused can have an audited rebind but no per-attempt adoption yet.
-        recovery = known.get('runtimeRecovery') or {}
-        adopted = (isinstance(recovery, dict) and recovery.get('previousRuntimeId') == original
-                   and recovery.get('runtimeId') == auth['runtimeId'])
-        try:
-            verified = adopted or (store and store.runtime_rebound(row['attemptId'], original, auth))
-        except (ValueError, OSError, sqlite3.Error):
-            verified = False
-        if not verified:
-            blockers.append('Runtime rebind unverified. Check the rebind history or take over manually.')
+        # No usable active grant: an expired lineage can still be renewed
+        # (``renew_authorization`` supersedes it and the chain resolves), so
+        # only a revoked/missing/tampered recorded grant is unrecoverable.
+        recorded = [auth_id for auth_id in
+                    (row.get('authId'), captured.get('authId')) if auth_id]
+        renewable = False
+        if store is not None and recorded:
+            try:
+                renewable = all(store.authorization_renewable(auth_id)
+                                for auth_id in recorded)
+            except (ValueError, OSError, sqlite3.Error):
+                renewable = False
+        if renewable:
+            add('authorization_expired',
+                'Authorization expired. Renew the original grant to resume.')
+        else:
+            add('authorization_inactive',
+                'Authorization inactive or expired. Verify and renew the original grant.')
+    else:
+        # The attempt's grant and the grant captured at decision time may be
+        # older rows: both must resolve through audited superseded links to the
+        # active authorization, so a revoked/expired grant or a widened
+        # boundary still fails closed (#719).
+        resolved_row = (store.resolve_authorization(row.get('authId'))
+                        if store is not None else None)
+        resolved_captured = (store.resolve_authorization(captured.get('authId'))
+                             if store is not None else None)
+        if not (resolved_row is not None and resolved_captured is not None
+                and resolved_row['authId'] == auth['authId']
+                and resolved_captured['authId'] == auth['authId']
+                and auth['repo'] == row.get('repo')
+                and auth.get('providerIdentity') == request.get('providerIdentity')
+                and auth.get('providerIdentity')
+                and all(request.get(k) == row.get(k) for k in
+                        ('authId', 'repo', 'taskKey', 'issue', 'attemptId'))
+                and row.get('attemptId') == attempt.get('attemptId')
+                and original and original == request.get('runtimeId')):
+            add('ownership_mismatch',
+                'Attempt ownership mismatch. Verify the original grant, repo and provider.')
+        elif runtime_id is not None and auth['runtimeId'] != runtime_id:
+            add('runtime_changed',
+                'Runtime changed. Verify the host and rebind the authorization.')
+        elif auth['runtimeId'] != original:
+            # NeedsDecision is outside active reconciliation, so a restart while
+            # paused can have an audited rebind but no per-attempt adoption yet.
+            recovery = known.get('runtimeRecovery') or {}
+            adopted = (isinstance(recovery, dict)
+                       and recovery.get('previousRuntimeId') == original
+                       and recovery.get('runtimeId') == auth['runtimeId'])
+            try:
+                verified = adopted or (store is not None
+                                       and store.authorization_runtime_ok(
+                                           row['attemptId'], original,
+                                           row.get('authId'), auth))
+            except (ValueError, OSError, sqlite3.Error):
+                verified = False
+            if not verified:
+                add('runtime_rebind_unverified',
+                    'Runtime rebind unverified. Check the rebind history or take over manually.')
     if not (pair.get('status') == 'active' and request.get('launchMode') == 'mentored'
             and known.get('id') and known['id'] == binding.get('worktreeId') == context.get('worktreeId')
             and known.get('agentTerminalHandle') and known['agentTerminalHandle']
@@ -865,7 +924,8 @@ def mentor_resume_blockers(store, row, attempt, detail, auth, stops, at, runtime
             == pair.get('workerHandle') == context.get('terminalHandle')
             and pair.get('runId') and pair['runId'] == context.get('mentorRunId')
             and pair.get('mentorHandle') and pair['mentorHandle'] == context.get('mentorHandle')):
-        blockers.append('Pair binding mismatch. Verify the worktree, Run and both terminals before takeover.')
+        add('pair_binding_mismatch',
+            'Pair binding mismatch. Verify the worktree, Run and both terminals before takeover.')
     worker = request.get('poolId')
     candidate = request.get('mentor')
     mentor = candidate.get('poolId') if isinstance(candidate, dict) else None
@@ -873,14 +933,22 @@ def mentor_resume_blockers(store, row, attempt, detail, auth, stops, at, runtime
             and worker == row.get('poolId') == request.get('workerPool')
             and isinstance(mentor, str) and mentor.strip()
             and mentor == pair.get('mentorPoolId') == request.get('mentorPool')):
-        blockers.append('Pool identity missing or inconsistent. Verify both launch pools.')
+        add('pool_identity',
+            'Pool identity missing or inconsistent. Verify both launch pools.')
     else:
         for stop in blocking_stops(stops, request):
             scope = stop['scope']
             if scope == 'pool':
                 scope += ' ' + stop['target']
-            blockers.append(f"Paused ({scope}, {stop['code']}). Resolve the stop and resume scheduling.")
+            add('paused',
+                f"Paused ({scope}, {stop['code']}). Resolve the stop and resume scheduling.")
     return blockers
+
+
+def mentor_resume_blockers(store, row, attempt, detail, auth, stops, at, runtime_id):
+    """Shared by the decision preview and the final ledger write."""
+    return [blocker['message'] for blocker in mentor_resume_blocker_details(
+        store, row, attempt, detail, auth, stops, at, runtime_id)]
 
 
 def decide(state_dir, attempt_id, *, choice, decided_by, facts=None,
@@ -1050,13 +1118,16 @@ def collect_facts(state_dir, *, at=None, policy=None):
                        'tasks': _ledger_reports(root, policy)}}
 
 
-def collect_status(state_dir, *, policy=None):
+def collect_status(state_dir, *, policy=None, at=None):
     """Merge scheduler attempts and ledger tasks into one honest view.
 
     ``state`` prefers the scheduler row (the scheduling authority); when both
     stores know the attempt and disagree, ``stateMismatch`` is set and the
     divergence is listed in ``diagnostics`` instead of being papered over.
+    ``at`` is the caller's clock for takeover-required evaluation; it defaults
+    to the wall clock like every other read in this view.
     """
+    moment = _resolve_at(at)
     root = state_root(state_dir)
     scheduler_status = (scheduler.SchedulerStore(root, read_only=True).status()
                         if (root / scheduler.STORE_RELATIVE).is_file() else None)
@@ -1111,6 +1182,7 @@ def collect_status(state_dir, *, policy=None):
                if hint else {}),
         })
         entries[-1].update(launch_fields(entries[-1]))
+    _mark_takeover_required(root, entries, scheduler_status, at=moment)
     return {'schemaVersion': SCHEMA_VERSION, 'stateDir': str(root),
             'scheduler': {'present': scheduler_status is not None,
                           'status': scheduler_status},
@@ -1214,6 +1286,42 @@ def occupied_task_keys(status):
     return {entry['taskKey'] for entry in status['tasks']
             if any((entry['occupancy'] or {}).get(key) == 'held'
                    for key in ('executionSlot', 'reservation'))}
+
+
+def _mark_takeover_required(root, entries, scheduler_status, *, at):
+    """Flag NeedsDecision mentor escalations no resume path can clear (#719).
+
+    A held attempt whose recorded grant was revoked, superseded by an
+    incompatible grant or whose runtime lineage cannot be audited keeps its
+    slot forever; ``requiresTakeover`` names the unrecoverable blocker codes
+    so status readers see takeover/cancel is required instead of a silent
+    ``concurrency_full`` spin. Deliberately not a ``diagnostics`` entry:
+    diagnostics feed ``unattributed_occupancy``, and this occupancy is
+    attributed — it is stuck, not unaccounted for.
+    """
+    database = root / scheduler.STORE_RELATIVE
+    if not database.is_file() or database.is_symlink():
+        return
+    try:
+        store = scheduler.SchedulerStore(root, read_only=True, clock=lambda: at)
+    except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+        return
+    auth = (scheduler_status or {}).get('authorization')
+    stops = (scheduler_status or {}).get('stops') or []
+    for entry in entries:
+        if entry.get('state') != 'NeedsDecision':
+            continue
+        srow, lattempt = entry.get('scheduler'), entry.get('ledger')
+        if not srow or not lattempt:
+            continue
+        detail = (_last_transition(lattempt, 'NeedsDecision') or {}).get('detail') or {}
+        if (detail.get('card') or {}).get('type') != 'mentor_escalate':
+            continue
+        reasons = sorted({blocker['code'] for blocker in mentor_resume_blocker_details(
+            store, srow, lattempt, detail, auth, stops, at, None)
+            if blocker['code'] in DECISION_BLOCKER_UNRECOVERABLE})
+        if reasons:
+            entry['requiresTakeover'] = reasons
 
 
 def unattributed_occupancy(status):

@@ -37,6 +37,7 @@ import {
   RuntimeRebindConfirmForm,
   runtimeRestartedHintText
 } from './RuntimeRebindConfirm'
+import { TakeoverConfirm } from './TakeoverConfirm'
 import { AutonomousDecisionRecordsSection } from './AutonomousDecisionRecordsSection'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import { trackAutoEvolveCenterUiFeedback } from './auto-evolve-center-diagnostics'
@@ -44,7 +45,6 @@ import { trackAutoEvolveCenterUiFeedback } from './auto-evolve-center-diagnostic
 const LOG_POLL_INTERVAL_MS = 15_000
 const DEFAULT_RESUME_REASON = 'Pool quota recovered to admitted'
 const DEFAULT_RESUME_GLOBAL_REASON = 'Operator confirmed the global stop is cleared'
-const DEFAULT_TAKEOVER_REASON = 'Cross-restart reconcile stuck; releasing the slot manually'
 
 function actionPillClass(action: AutoEvolveTickAction): string {
   switch (action) {
@@ -527,108 +527,6 @@ function HealthBanner({
         />
       </div>
     </section>
-  )
-}
-
-function TakeoverConfirm({
-  repo,
-  attemptId,
-  taskKey,
-  pending,
-  onConfirm,
-  onCancel
-}: {
-  repo: string
-  attemptId: string
-  taskKey?: string
-  pending: boolean
-  onConfirm: (
-    repo: string,
-    attemptId: string,
-    options: {
-      taskKey?: string
-      process: 'running' | 'exited' | 'unknown'
-      reason: string
-    }
-  ) => Promise<boolean>
-  onCancel: () => void
-}): React.JSX.Element {
-  const [process, setProcess] = useState<'running' | 'exited' | 'unknown'>('unknown')
-  const [reason, setReason] = useState(DEFAULT_TAKEOVER_REASON)
-  return (
-    <div className="ae-inner mt-1 flex flex-col gap-2 rounded-md p-2.5">
-      <p className="text-[11px] text-muted-foreground">
-        {translate(
-          'auto.components.auto-evolve-center.activity.takeoverHint',
-          'Takeover settles the attempt as ManualTakeover on both stores: the workspace and archive are kept, the slot is released, and the issue is not re-dispatched. Choose whether the original agent process is still running.'
-        )}
-      </p>
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          {translate(
-            'auto.components.auto-evolve-center.activity.takeoverProcess',
-            'Original process'
-          )}
-          <select
-            value={process}
-            onChange={(event) => {
-              const value = event.target.value
-              if (value === 'running' || value === 'exited' || value === 'unknown') {
-                setProcess(value)
-              }
-            }}
-            className="h-7 rounded border border-border bg-background px-1.5 text-xs text-foreground"
-          >
-            <option value="unknown">
-              {translate(
-                'auto.components.auto-evolve-center.activity.takeoverProcessUnknown',
-                'unknown (pauses pool)'
-              )}
-            </option>
-            <option value="exited">
-              {translate(
-                'auto.components.auto-evolve-center.activity.takeoverProcessExited',
-                'exited'
-              )}
-            </option>
-            <option value="running">
-              {translate(
-                'auto.components.auto-evolve-center.activity.takeoverProcessRunning',
-                'still running'
-              )}
-            </option>
-          </select>
-        </label>
-        <input
-          type="text"
-          value={reason}
-          onChange={(event) => setReason(event.target.value)}
-          aria-label={translate(
-            'auto.components.auto-evolve-center.activity.takeoverReasonLabel',
-            'Takeover reason'
-          )}
-          className="h-7 min-w-0 flex-1 rounded border border-border bg-background px-2 text-xs text-foreground"
-        />
-      </div>
-      <div className="flex items-center gap-2">
-        <Button
-          size="xs"
-          variant="destructive"
-          disabled={pending || !reason.trim()}
-          onClick={() =>
-            void onConfirm(repo, attemptId, { taskKey, process, reason: reason.trim() })
-          }
-        >
-          {translate(
-            'auto.components.auto-evolve-center.activity.confirmTakeover',
-            'Confirm takeover'
-          )}
-        </Button>
-        <Button size="xs" variant="ghost" disabled={pending} onClick={onCancel}>
-          {translate('auto.components.auto-evolve-center.activity.cancel', 'Cancel')}
-        </Button>
-      </div>
-    </div>
   )
 }
 

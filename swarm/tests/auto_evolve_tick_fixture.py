@@ -177,7 +177,7 @@ class TickCase(LifecycleCase):
         self.at += int(seconds * 1000)
 
     def check_state(self, state):
-        entry, = tick.ops.collect_status(self.state)['tasks']
+        entry, = tick.ops.collect_status(self.state, at=self.at)['tasks']
         self.assertEqual((entry['schedulerState'], entry['ledgerState']), (state, state))
         self.assertEqual(entry['scheduler']['attemptId'], entry['ledger']['attemptId'])
         self.assertEqual(list(entry['occupancy'].values()), ['held'] * 3)
@@ -325,7 +325,7 @@ class TickCase(LifecycleCase):
         return wt, head
 
     def entry(self):
-        entry, = tick.ops.collect_status(self.state)['tasks']
+        entry, = tick.ops.collect_status(self.state, at=self.at)['tasks']
         return entry
 
     def turn_row(self, agent, state='working', turn_started=1_000, **overrides):

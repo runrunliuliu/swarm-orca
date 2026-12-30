@@ -1,4 +1,5 @@
 """SchedulerStore authorization, pause/resume, stop scopes and runtime rebind tests."""
+import json
 import sqlite3
 import auto_evolve_scheduler as scheduler
 from auto_evolve_plan_fixture import NOW, issue
@@ -276,4 +277,111 @@ class AuthorizationTests(SchedulerCase):
                 expected_provider_identity=self.grant['provider_identity'],
                 at=self.at + 12 * 3_600_000)
         self.assertEqual([s['code'] for s in store.active_stops()], ['user_pause'])
+
+    def test_renewal_supersedes_and_resolve_follows_the_audited_chain(self):
+        store = self.store()
+        first = store.authorization()
+        renewed = self.renew_authorization(store)
+        self.assertNotEqual(renewed['authId'], first['authId'])
+        self.assertEqual(store.resolve_authorization(first['authId'])['authId'],
+                         renewed['authId'])
+        self.assertEqual(store.resolve_authorization(renewed['authId'])['authId'],
+                         renewed['authId'])
+        # A second renewal extends the chain; every older id still resolves.
+        third = self.renew_authorization(store)
+        for auth_id in (first['authId'], renewed['authId'], third['authId']):
+            with self.subTest(auth_id=auth_id):
+                self.assertEqual(store.resolve_authorization(auth_id)['authId'],
+                                 third['authId'])
+        events = [e for e in store.events()
+                  if e['kind'] == 'authorization_superseded']
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[-1]['detail']['authId'], renewed['authId'])
+        self.assertEqual(events[-1]['detail']['supersededBy'], third['authId'])
+        self.assertEqual(events[-1]['detail']['previousRuntimeId'],
+                         renewed['runtimeId'])
+
+    def test_resolve_authorization_fails_closed_on_tamper_revoke_and_expiry(self):
+        store = self.store()
+        first = store.authorization()
+        renewed = self.renew_authorization(store)
+        self.assertIsNone(store.resolve_authorization('missing'))
+        self.assertIsNone(store.resolve_authorization(None))
+        # A superseded link that does not name a real successor fails closed.
+        with store._transaction(write=True) as db:
+            row = db.execute(
+                "SELECT seq, detail FROM events "
+                "WHERE kind = 'authorization_superseded'").fetchone()
+            broken = dict(json.loads(row['detail']), supersededBy='missing')
+            db.execute('UPDATE events SET detail = ? WHERE seq = ?',
+                       (json.dumps(broken), row['seq']))
+        self.assertIsNone(store.resolve_authorization(first['authId']))
+        self.assertEqual(store.resolve_authorization(renewed['authId'])['authId'],
+                         renewed['authId'])
+        # Revoking the active grant breaks the whole chain, including the
+        # superseded rows that pointed at it.
+        store.revoke_authorization(actor='operator', reason='stop', at=self.at)
+        self.assertIsNone(store.resolve_authorization(renewed['authId']))
+        self.assertIsNone(store.resolve_authorization(first['authId']))
+
+    def test_resolve_authorization_expired_grant_fails_closed(self):
+        store = self.store()
+        first = store.authorization()
+        renewed = self.renew_authorization(store)
+        self.at += 13 * 3_600_000
+        self.assertIsNone(store.authorization())
+        self.assertIsNone(store.resolve_authorization(first['authId']))
+        self.assertIsNone(store.resolve_authorization(renewed['authId']))
+
+    def test_renewal_refuses_boundary_widening(self):
+        store = self.store()
+        auth = store.authorization()
+        # single -> mentored widens the launch shape; scope/budget parameter
+        # changes are allowed (audited, re-checked live) but the identity
+        # boundary is not.
+        for kwargs in ({'launch_mode': 'mentored'},
+                       {'provider_identity': {**self.grant['provider_identity'],
+                                              'repo': 'other'}}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaisesRegex(scheduler.SchedulerError,
+                                            'authorization_boundary_widened'):
+                    store.renew_authorization(
+                        previous_auth_id=auth['authId'], repo=auth['repo'],
+                        provider_identity=kwargs.get(
+                            'provider_identity', auth['providerIdentity']),
+                        runtime_id='runtime-new',
+                        deadline_at=self.at + 3_600_000,
+                        max_starts=auth['maxStarts'],
+                        launch_mode=kwargs.get('launch_mode', auth['launchMode']),
+                        write_scope=auth['writeScope'],
+                        budget={'dailyTokens': 1}, scope=auth['scope'], at=self.at)
+        self.assertEqual(store.authorization()['authId'], auth['authId'])
+
+    def test_authorization_runtime_ok_follows_rebind_and_renewal_hops(self):
+        store = self.store()
+        attempt = self.pending(1)
+        first = store.authorization()
+        store.rebind_runtime(
+            runtime_id='rt2', actor='operator', reason='restart',
+            expected_repo=self.grant['repo'],
+            expected_provider_identity=self.grant['provider_identity'],
+            at=self.at)
+        store.renew_authorization(
+            previous_auth_id=first['authId'], repo=first['repo'],
+            provider_identity=first['providerIdentity'],
+            runtime_id='runtime-new',
+            deadline_at=self.at + 3_600_000, max_starts=first['maxStarts'],
+            launch_mode=first['launchMode'], write_scope=first['writeScope'],
+            budget=first['budget'], scope=first['scope'], at=self.at)
+        active = store.authorization()
+        self.assertEqual(active['runtimeId'], 'runtime-new')
+        self.assertTrue(store.authorization_runtime_ok(
+            attempt, 'runtime-test', first['authId'], active))
+        self.assertFalse(store.authorization_runtime_ok(
+            attempt, 'runtime-test', 'missing', active))
+        self.assertFalse(store.authorization_runtime_ok(
+            attempt, 'runtime-test', first['authId'], None))
+        store.revoke_authorization(actor='operator', reason='stop', at=self.at)
+        self.assertFalse(store.authorization_runtime_ok(
+            attempt, 'runtime-test', first['authId'], store.authorization()))
 

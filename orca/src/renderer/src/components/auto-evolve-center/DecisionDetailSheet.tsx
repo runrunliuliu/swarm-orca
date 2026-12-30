@@ -27,6 +27,7 @@ import { decisionTypeLabel } from './DecisionGroupCard'
 import { ItemChecks } from './ItemStreams'
 import { DecisionScopePicker } from './DecisionScopePicker'
 import { PermissionDecisionContextCard } from './PermissionDecisionContextCard'
+import { DecisionResumeBlockers } from './DecisionResumeBlockers'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 export type DecisionDrawerTarget = {
@@ -168,7 +169,7 @@ export function DecisionDetailSheet({
   const [choice, setChoice] = useState<string | null>(target?.initialChoice ?? null)
   const [scope, setScope] = useState<AutoEvolveDecisionScope>('once')
   const [result, setResult] = useState<DecisionSubmitResult | null>(null)
-  const { now, pending, decide } = model
+  const { now, pending, decide, takeover } = model
 
   const runs = snapshot.runs
   const availability = useMemo(
@@ -211,6 +212,9 @@ export function DecisionDetailSheet({
       (item) => item.kind === 'decision' && item.decision?.key === group.key
     )
   const frozenSomeReady = frozenPresent && frozenItems.some(itemReady)
+  // Frozen members carry the backend's resume blockers (#719); fall back to
+  // the live group only while the frozen set has not resolved yet.
+  const blockerSource = frozenItems.length > 0 ? frozenItems : group.items
   const blockReason: DecisionBlockReason | null = !foundGroup
     ? 'handled'
     : foundGroup.validUntil <= now
@@ -407,6 +411,15 @@ export function DecisionDetailSheet({
               </p>
             </div>
           </section>
+
+          <DecisionResumeBlockers
+            items={blockerSource}
+            pending={pending}
+            disabled={busy}
+            stale={model.stale}
+            takeover={takeover}
+            onClose={onClose}
+          />
 
           {result ? (
             <section className="flex flex-col gap-2" data-testid="decision-result">
