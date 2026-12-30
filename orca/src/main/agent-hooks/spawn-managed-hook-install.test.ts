@@ -38,7 +38,7 @@ function status(agent: 'codebuddy' | 'claude', state: 'installed' | 'not_install
 }
 
 const GATED: readonly [string, Partial<SpawnManagedHookRequest & { installEnabled: boolean }>][] = [
-  ['an agent with no managed hook installer', { launchAgent: 'trae' }],
+  ['an agent with no managed hook installer', { launchAgent: 'aider' }],
   ['a pane with no declared agent', { launchAgent: undefined }],
   ['a non-string agent from the spawn payload', { launchAgent: 42 }],
   ['an SSH pane', { connectionId: 'ssh-1' }],
@@ -52,6 +52,7 @@ const GATED: readonly [string, Partial<SpawnManagedHookRequest & { installEnable
 describe('a launch resolves the agent whose hooks it must have', () => {
   it('names the declared agent when it is a managed hook target', () => {
     expect(resolveSpawnManagedHookTarget(request())).toBe('codebuddy')
+    expect(resolveSpawnManagedHookTarget(request({ launchAgent: 'trae' }))).toBe('trae')
   })
 
   it.each(GATED)('resolves nothing for %s', (_label, overrides) => {
