@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+from auto_evolve_headless_env import scrub_orca_hook_env
 import auto_evolve_issue_review as review
 import auto_evolve_issue_draft as draft_policy
 
@@ -117,6 +118,7 @@ def _model_response(args, bundle, phase, refs):
         else:
             return _unknown('reviewer_agent_unsupported')
         proc = subprocess.run(argv, input=stdin, text=True, cwd=folder,
+                              env=scrub_orca_hook_env(),
                               capture_output=True, timeout=args.timeout_seconds, check=True)
         text = (Path(folder, 'verdict.json').read_text() if args.agent == 'codex'
                 else proc.stdout).strip()
