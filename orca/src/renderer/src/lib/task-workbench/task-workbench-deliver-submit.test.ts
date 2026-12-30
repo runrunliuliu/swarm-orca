@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Issue #289: the shared submit path both delivery hosts call. It owns the
 // submit-time model revalidation — a model disabled or Reloaded away while
@@ -255,3 +255,202 @@ function pairRecord(overrides: Partial<MentoredPairRecord> = {}): MentoredPairRe
     ...overrides
   }
 }
+
+describe('submitTaskWorkbenchDeliver — delivery queue claim (issue #699)', () => {
+  const RECEIPT = { taskKey: 'tk-1', attemptId: 'att-1', reviewedHead: 'a'.repeat(40) }
+  const CLAIM_RESULT = {
+    claimed: true,
+    taskKey: 'tk-1',
+    generation: 2,
+    opKey: 'dq-1',
+    stage: 'claimed',
+    archiveDir: '/archive/tk-1'
+  }
+
+  function stubCenter(request: ReturnType<typeof vi.fn>): void {
+    ;(globalThis as { window?: { api?: unknown } }).window = {
+      api: { autoEvolveCenter: { request } }
+    }
+  }
+
+  afterEach(() => {
+    delete (globalThis as { window?: unknown }).window
+  })
+
+  it('refuses before the mentor release when the queue claim is denied', async () => {
+    const request = vi.fn().mockRejectedValue(new Error('auto_evolve_center failed: delivery_lease_held'))
+    stubCenter(request)
+
+    const result = await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex' },
+      deliveryReceipt: RECEIPT,
+      deliveryClaimItemId: 'item-1'
+    })
+
+    expect(result).toEqual({ ok: false, reason: 'already-delivering' })
+    expect(request).toHaveBeenCalledWith({ action: 'delivery-claim', id: 'item-1' })
+    expect(mocks.launchTaskWorkbenchDeliver).not.toHaveBeenCalled()
+  })
+
+  it('proceeds unqueued when no delivery request exists', async () => {
+    const request = vi.fn().mockResolvedValue({
+      status: 'ok',
+      snapshot: { deliveryClaimResult: { claimed: false, reason: 'no_request' } }
+    })
+    stubCenter(request)
+
+    const result = await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex' },
+      deliveryReceipt: RECEIPT,
+      deliveryClaimItemId: 'item-1'
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(mocks.launchTaskWorkbenchDeliver).toHaveBeenCalledTimes(1)
+    const input = mocks.launchTaskWorkbenchDeliver.mock.calls[0][0]
+    expect(input.deliveryReceipt).toEqual(RECEIPT)
+    await Promise.resolve()
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('merges the claim archiveDir into the receipt and reports launched on settlement', async () => {
+    const request = vi.fn().mockImplementation((req: { action: string }) =>
+      Promise.resolve(
+        req.action === 'delivery-claim'
+          ? { status: 'ok', snapshot: { deliveryClaimResult: CLAIM_RESULT } }
+          : { status: 'ok', snapshot: {} }
+      )
+    )
+    stubCenter(request)
+    mocks.launchTaskWorkbenchDeliver.mockReturnValue({
+      ok: true,
+      tabId: 'tab-1',
+      settlement: Promise.resolve({ state: 'submitted' })
+    })
+
+    const result = await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex' },
+      deliveryReceipt: RECEIPT,
+      deliveryClaimItemId: 'item-1'
+    })
+
+    expect(result).toEqual({ ok: true })
+    const input = mocks.launchTaskWorkbenchDeliver.mock.calls[0][0]
+    expect(input.deliveryReceipt).toEqual({ ...RECEIPT, archiveDir: '/archive/tk-1' })
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith({
+        action: 'delivery-report',
+        taskKey: 'tk-1',
+        generation: 2,
+        opKey: 'dq-1',
+        outcome: { state: 'launched' }
+      })
+    )
+  })
+
+  it('reports failed when the settlement is not-delivered', async () => {
+    const request = vi.fn().mockImplementation((req: { action: string }) =>
+      Promise.resolve(
+        req.action === 'delivery-claim'
+          ? { status: 'ok', snapshot: { deliveryClaimResult: CLAIM_RESULT } }
+          : { status: 'ok', snapshot: {} }
+      )
+    )
+    stubCenter(request)
+    mocks.launchTaskWorkbenchDeliver.mockReturnValue({
+      ok: true,
+      tabId: 'tab-1',
+      settlement: Promise.resolve({
+        state: 'not-delivered',
+        reason: { reason: 'paste-timeout' },
+        alreadyNotified: false
+      })
+    })
+
+    await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex' },
+      deliveryReceipt: RECEIPT,
+      deliveryClaimItemId: 'item-1'
+    })
+
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith({
+        action: 'delivery-report',
+        taskKey: 'tk-1',
+        generation: 2,
+        opKey: 'dq-1',
+        outcome: { state: 'failed', reason: 'paste-timeout' }
+      })
+    )
+  })
+
+  it('reports uncertain when the settlement cannot prove a turn began', async () => {
+    const request = vi.fn().mockImplementation((req: { action: string }) =>
+      Promise.resolve(
+        req.action === 'delivery-claim'
+          ? { status: 'ok', snapshot: { deliveryClaimResult: CLAIM_RESULT } }
+          : { status: 'ok', snapshot: {} }
+      )
+    )
+    stubCenter(request)
+    mocks.launchTaskWorkbenchDeliver.mockReturnValue({
+      ok: true,
+      tabId: 'tab-1',
+      settlement: Promise.resolve({ state: 'unconfirmed', reason: { reason: 'observed-no-turn' } })
+    })
+
+    await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex' },
+      deliveryReceipt: RECEIPT,
+      deliveryClaimItemId: 'item-1'
+    })
+
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith({
+        action: 'delivery-report',
+        taskKey: 'tk-1',
+        generation: 2,
+        opKey: 'dq-1',
+        outcome: { state: 'uncertain' }
+      })
+    )
+  })
+
+  it('reports uncertain when the settlement rejects', async () => {
+    const request = vi.fn().mockImplementation((req: { action: string }) =>
+      Promise.resolve(
+        req.action === 'delivery-claim'
+          ? { status: 'ok', snapshot: { deliveryClaimResult: CLAIM_RESULT } }
+          : { status: 'ok', snapshot: {} }
+      )
+    )
+    stubCenter(request)
+    mocks.launchTaskWorkbenchDeliver.mockReturnValue({
+      ok: true,
+      tabId: 'tab-1',
+      settlement: Promise.reject(new Error('observer died'))
+    })
+
+    await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex' },
+      deliveryReceipt: RECEIPT,
+      deliveryClaimItemId: 'item-1'
+    })
+
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith({
+        action: 'delivery-report',
+        taskKey: 'tk-1',
+        generation: 2,
+        opKey: 'dq-1',
+        outcome: { state: 'uncertain' }
+      })
+    )
+  })
+})

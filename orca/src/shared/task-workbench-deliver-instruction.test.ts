@@ -1,0 +1,230 @@
+import { describe, expect, it } from 'vitest'
+import {
+  buildTaskWorkbenchDeliverInstruction,
+  TaskWorkbenchDeliverInstructionParams,
+  type TaskWorkbenchDeliverInput
+} from './task-workbench-deliver-instruction'
+
+function baseInput(overrides: Partial<TaskWorkbenchDeliverInput> = {}): TaskWorkbenchDeliverInput {
+  return {
+    worktreeId: 'repo-1::/work/issue-381',
+    targetBranch: 'main',
+    integrationMode: 'pr',
+    mergePullRequest: true,
+    closeIssue: true,
+    issueNumber: 381,
+    archiveAfter: false,
+    source: 'task_page',
+    ...overrides
+  }
+}
+
+describe('buildTaskWorkbenchDeliverInstruction — Auto Evolve HEAD drift (issue #381)', () => {
+  it('includes HEAD drift review guidance while preserving original reviewedHead for record-merge', () => {
+    const reviewedHead = 'aaaa111122223333444455556666777788889999'
+    const liveHead = 'bbbb222233334444555566667777888899990000'
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        deliveryReceipt: {
+          taskKey: 'repo-1:381',
+          attemptId: 'att-1',
+          reviewedHead,
+          liveHead
+        }
+      })
+    )
+
+    expect(text).toContain(`Reviewed HEAD: ${reviewedHead}`)
+    expect(text).toContain(`Current HEAD: ${liveHead}`)
+    expect(text).toContain(`\`${reviewedHead}..HEAD\``)
+    // Issue #519: drift scopes the review to the increment, not the whole change.
+    expect(text).toContain('independent review of that increment')
+    expect(text).toContain(
+      `record-merge --task-key "repo-1:381" --attempt-id "att-1" --reviewed-head "${reviewedHead}"`
+    )
+  })
+
+  it('omits HEAD drift note when liveHead matches reviewedHead or is absent', () => {
+    const reviewedHead = 'aaaa111122223333444455556666777788889999'
+    const sameHead = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        deliveryReceipt: {
+          taskKey: 'repo-1:381',
+          attemptId: 'att-1',
+          reviewedHead,
+          liveHead: reviewedHead
+        }
+      })
+    )
+    const noLiveHead = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        deliveryReceipt: {
+          taskKey: 'repo-1:381',
+          attemptId: 'att-1',
+          reviewedHead
+        }
+      })
+    )
+
+    for (const text of [sameHead, noLiveHead]) {
+      expect(text).not.toContain('Reviewed HEAD:')
+      expect(text).not.toContain('..HEAD')
+      // Issue #519: without drift there is no review requirement at all.
+      expect(text).not.toContain('independent review')
+      expect(text).toContain(`--reviewed-head "${reviewedHead}"`)
+    }
+  })
+})
+
+describe('buildTaskWorkbenchDeliverInstruction — write grant scoping (issue #699)', () => {
+  it('keeps the unrestricted PR mandate when no grant is supplied', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(baseInput())
+    expect(text).toContain(
+      '3. Integrate only through a pull request against the target branch.'
+    )
+    expect(text).not.toContain('Write authorization for this launch')
+  })
+
+  it('scopes a createPr=false grant to authorized writes only', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: true, pushSource: true, createPr: false },
+        mergePullRequest: false,
+        closeIssue: false
+      })
+    )
+    expect(text).toContain('create pull request NOT authorized')
+    expect(text).toContain('Do not create a pull request: creating one was not authorized')
+    expect(text).toContain('You may push the source branch')
+    expect(text).not.toContain('Integrate only through a pull request')
+    expect(text).toContain('the integration mode does not apply')
+  })
+
+  it('denies push and commit explicitly on a check-only grant', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: false, pushSource: false, createPr: false },
+        mergePullRequest: false,
+        closeIssue: false
+      })
+    )
+    expect(text).toContain('commit NOT authorized')
+    expect(text).toContain('push source branch NOT authorized')
+    expect(text).toContain('create pull request NOT authorized')
+    expect(text).toContain('do not push the source branch')
+    expect(text).toContain('Verify the change in place and report it')
+  })
+
+  it('names a reconciled existing pull request for merge reuse', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        existingPullRequest: { number: 42, url: 'https://example.test/pull/42' }
+      })
+    )
+    expect(text).toContain('Existing pull request: #42 — https://example.test/pull/42')
+    expect(text).toContain('Merge the existing pull request #42')
+    expect(text).toContain('`gh pr merge 42 --merge`')
+  })
+})
+
+describe('TaskWorkbenchDeliverInstructionParams — RPC grant boundary (issue #699)', () => {
+  const baseParams = {
+    worktree: 'repo-1::/work/issue-381',
+    targetBranch: 'main',
+    integrationMode: 'pr',
+    mergePullRequest: true,
+    closeIssue: true,
+    issueNumber: 381,
+    archiveAfter: false
+  }
+
+  it('rejects a missing grant instead of defaulting to unrestricted semantics', () => {
+    expect(TaskWorkbenchDeliverInstructionParams.safeParse(baseParams).success).toBe(false)
+  })
+
+  it('accepts a fully scoped grant', () => {
+    const parsed = TaskWorkbenchDeliverInstructionParams.safeParse({
+      ...baseParams,
+      grant: { commit: false, pushSource: false, createPr: false }
+    })
+    expect(parsed.success).toBe(true)
+  })
+})
+
+describe('buildTaskWorkbenchDeliverInstruction — no-PR scoped reporting (issue #699)', () => {
+  it('never claims a PR, a merge or an issue close when none was authorized', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: true, pushSource: false, createPr: false },
+        mergePullRequest: true,
+        closeIssue: true,
+        issueNumber: 381
+      })
+    )
+    expect(text).not.toContain('delivered: PR #<number>')
+    expect(text).toContain('integration pending (no pull request authorized)')
+    expect(text).toContain('No pull request exists to merge')
+    expect(text).toContain('Do not close the issue: with no pull request')
+    expect(text).not.toContain('gh issue close')
+    expect(text).not.toContain('issue #381 closed')
+    // Pending integration must not command the completion write (issue #699).
+    expect(text).not.toContain('--workspace-status completed')
+    expect(text).toContain('do NOT mark this workspace completed')
+  })
+
+  it('still closes truthfully when an existing PR may merge', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: true, pushSource: false, createPr: false },
+        mergePullRequest: true,
+        closeIssue: true,
+        issueNumber: 381,
+        existingPullRequest: { number: 42, url: 'https://example.test/pull/42' }
+      })
+    )
+    expect(text).toContain('Merge the existing pull request #42')
+    expect(text).toContain('gh issue close #381')
+    // The reconciled PR is the vehicle: step 3 must not contradict step 5.
+    expect(text).toContain('reconciled pull request already exists — #42')
+    expect(text).toContain('Reuse it; never open a duplicate')
+    expect(text).not.toContain('a human integrates it later')
+    expect(text).toContain('--workspace-status completed')
+  })
+
+  it('keeps the unrestricted completion command when no grant scopes the launch', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(baseInput())
+    expect(text).toContain('--workspace-status completed')
+    expect(text).toContain('delivered: PR #<number> merged as <sha>')
+  })
+})
+
+describe('buildTaskWorkbenchDeliverInstruction — archived verification gate (issue #699)', () => {
+  it('requires the closeout check and rerun before integration when archiveDir is known', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        deliveryReceipt: {
+          taskKey: 'repo-1:381',
+          attemptId: 'att-1',
+          reviewedHead: 'aaaa111122223333444455556666777788889999',
+          archiveDir: '/archive/issue-381-abc'
+        }
+      })
+    )
+    expect(text).toContain('swarm/delivery_closeout.py check')
+    expect(text).toContain('/archive/issue-381-abc/verification.json')
+    expect(text).toContain('never integrate on stale or failed verification')
+  })
+
+  it('omits the gate when the receipt carries no archiveDir', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        deliveryReceipt: {
+          taskKey: 'repo-1:381',
+          attemptId: 'att-1',
+          reviewedHead: 'aaaa111122223333444455556666777788889999'
+        }
+      })
+    )
+    expect(text).not.toContain('delivery_closeout.py check')
+  })
+})

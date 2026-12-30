@@ -132,6 +132,7 @@ describe('lookupPendingAutoEvolveDelivery', () => {
     })
     expect(lookup).toEqual({
       status: 'ready',
+      itemId: 'item-1',
       delivery: makeDeliveryItem().delivery,
       receipt: {
         taskKey: 'repo-1:538',
@@ -149,6 +150,7 @@ describe('lookupPendingAutoEvolveDelivery', () => {
     })
     expect(lookup).toEqual({
       status: 'ready',
+      itemId: 'item-1',
       delivery: makeDeliveryItem().delivery,
       receipt: {
         taskKey: 'repo-1:538',
@@ -168,7 +170,11 @@ describe('lookupPendingAutoEvolveDelivery', () => {
           worktreeId: WORKTREE_ID,
           liveHead
         })
-      ).toEqual({ status: 'head-unknown', delivery: makeDeliveryItem().delivery })
+      ).toEqual({
+        status: 'head-unknown',
+        itemId: 'item-1',
+        delivery: makeDeliveryItem().delivery
+      })
     }
   })
 })

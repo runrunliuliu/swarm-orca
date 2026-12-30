@@ -26,6 +26,7 @@ import auto_evolve_launch as launching
 import auto_evolve_reconcile as reconciliation
 import auto_evolve_settlement as settlement
 import auto_evolve_delivery_queue as delivery_queue
+import auto_evolve_delivery_launch as delivery_launch
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as ledger
@@ -805,8 +806,38 @@ class Round:
                 holder='tick:%s' % getattr(self.args, 'runtime_id', 'unknown'))
         except Exception:
             return
+        # Issue #699 AD4: each fresh claim launches through the shared
+        # executor — pre-checks, persisted intent, idempotent create, scoped
+        # instruction, bounded turn observation. One item's failure never
+        # blocks the rest of the sweep.
+        launches = []
+        for entry in outcome.get('claimed') or []:
+            # `already` is a same-holder re-entry: the lease is live and the
+            # original launch owns it — never a second launch.
+            if entry.get('already'):
+                continue
+            try:
+                result = delivery_launch.launch_claimed(
+                    self.root, entry['taskKey'], entry,
+                    policy_resolver=lambda: delivery_queue.resolve_policy(
+                        self.root,
+                        launch_file=getattr(self.args, 'launch_file', None),
+                        host_config=getattr(self.args, 'host_config', None)),
+                    store=self.store,
+                    transport=self.transport,
+                    metadata=self.args.metadata,
+                    runtime_id=self.args.runtime_id,
+                    at=self.clock())
+            except Exception as error:
+                result = {'launched': False,
+                          'error': getattr(error, 'code', None)
+                          or type(error).__name__}
+            launches.append({'taskKey': entry['taskKey'], **result})
+        if launches:
+            outcome['launches'] = launches
         if outcome.get('queued') or outcome.get('claimed') \
-                or outcome.get('resolved') or outcome.get('pending'):
+                or outcome.get('resolved') or outcome.get('pending') \
+                or launches:
             self.report['deliveryQueueSync'] = outcome
 
     def run(self):

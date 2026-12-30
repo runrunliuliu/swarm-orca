@@ -1427,7 +1427,8 @@ DELIVERY_QUEUE_ACTIVE = frozenset(
 def _empty_delivery_queue():
     return {'request': None, 'requestKey': None, 'stage': None, 'origin': None,
             'acceptedAt': None, 'generation': 0, 'claims': 0, 'lease': None,
-            'lastError': None, 'nextCheckAt': None, 'resolved': None, 'ops': 0}
+            'lastError': None, 'nextCheckAt': None, 'resolved': None, 'ops': 0,
+            'detail': None}
 
 
 def _fold_delivery_queue(events):
@@ -1457,7 +1458,7 @@ def _fold_delivery_queue(events):
                     stage='backlog' if origin == 'backlog' else 'pending',
                     origin=origin, acceptedAt=event.get('acceptedAt'),
                     generation=0, claims=0, lease=None, lastError=None,
-                    nextCheckAt=None, resolved=None)
+                    nextCheckAt=None, resolved=None, detail=None)
         elif op == 'claim':
             if key == state['requestKey'] and state['request'] is not None:
                 state.update(generation=event.get('generation'),
@@ -1471,6 +1472,10 @@ def _fold_delivery_queue(events):
                     and event.get('generation') == state['generation']):
                 state['stage'] = event.get('stage')
                 state['nextCheckAt'] = event.get('nextCheckAt')
+                # Issue #699: the launcher's persisted intent (phase, terminal
+                # handle, send request id) must survive the fold so an
+                # expired-lease takeover reconciles instead of relaunching.
+                state['detail'] = event.get('detail')
                 if event.get('stage') == 'blocked':
                     # A blocked request releases the mutex: the lease must not
                     # keep a same-or-other holder out once backoff elapses.

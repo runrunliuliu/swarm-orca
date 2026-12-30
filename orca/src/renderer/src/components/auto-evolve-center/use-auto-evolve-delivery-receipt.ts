@@ -52,10 +52,12 @@ export type PendingAutoEvolveDeliveryLookup =
   | { status: 'none' }
   /** A pending delivery exists but the live HEAD is unreadable, so drift
    *  cannot be ruled out — the entry refuses like `AutoEvolveDeliverEntry`. */
-  | { status: 'head-unknown'; delivery: AutoEvolveDelivery }
+  | { status: 'head-unknown'; delivery: AutoEvolveDelivery; itemId: string }
   | {
       status: 'ready'
       delivery: AutoEvolveDelivery
+      /** Center item id — the `delivery-claim`/`delivery-report` target (AD4). */
+      itemId: string
       receipt: AutoEvolveDeliveryReceipt
       headDrift?: AutoEvolveDeliveryHeadDrift
     }
@@ -78,22 +80,22 @@ export function lookupPendingAutoEvolveDelivery(args: {
   if (snapshot === null || worktreeId === undefined || worktreeId === '') {
     return { status: 'none' }
   }
-  const deliveries = snapshot.items.flatMap((item) =>
+  const matches = snapshot.items.flatMap((item) =>
     item.kind === 'delivery' &&
     item.merged !== true &&
     item.delivery?.worktreeId === worktreeId
-      ? [item.delivery]
+      ? [{ item, delivery: item.delivery }]
       : []
   )
-  if (deliveries.length !== 1) {
+  if (matches.length !== 1) {
     return { status: 'none' }
   }
-  const delivery = deliveries[0]
+  const { item, delivery } = matches[0]
   const liveHeadRaw = (liveHead ?? '').trim()
   const liveHeadNormalized = liveHeadRaw.toLowerCase()
   const reviewedHeadNormalized = delivery.reviewedHead.trim().toLowerCase()
   if (liveHeadNormalized === '') {
-    return { status: 'head-unknown', delivery }
+    return { status: 'head-unknown', delivery, itemId: item.id }
   }
   const headDrift =
     liveHeadNormalized === reviewedHeadNormalized
@@ -102,6 +104,7 @@ export function lookupPendingAutoEvolveDelivery(args: {
   return {
     status: 'ready',
     delivery,
+    itemId: item.id,
     receipt: {
       taskKey: delivery.taskKey,
       attemptId: delivery.attemptId,

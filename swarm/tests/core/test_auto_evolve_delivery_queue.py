@@ -225,6 +225,94 @@ class ClaimTests(QueueCase):
             self.root, policy=POLICY, at=5000, holder='tick:rt')
         self.assertEqual(swept['claimed'], [])
 
+    def test_claim_for_launch_takes_the_same_mutex(self):
+        # Issue #699 AD4: the manual entry materializes (idempotently) and
+        # claims through the same mutex the sweep uses.
+        ref = self.pending()
+        claim = delivery_queue.claim_for_launch(
+            self.root, ref['taskKey'], holder='manual:op', at=3000,
+            policy=POLICY)
+        self.assertTrue(claim['claimed'])
+        self.assertEqual(self.state(ref)['stage'], 'claimed')
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.claim_delivery(self.root, ref['taskKey'],
+                                          holder='tick:rt', at=3001)
+        self.assertEqual(ctx.exception.code, 'delivery_lease_held')
+
+    def test_claim_for_launch_disabled_or_backlog_is_not_a_claim(self):
+        ref = self.accepted(at=2000)
+        # No policy at all: nothing to claim, manual delivery stays unqueued.
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.claim_for_launch(
+                self.root, ref['taskKey'], holder='manual:op', at=3000)
+        self.assertEqual(ctx.exception.code, 'delivery_request_absent')
+        # Enabled but the acceptance predates the watermark: backlog waits
+        # for an explicit promote, it is never claimable.
+        self.enable()
+        delivery_queue.sync_task(self.root, ref['taskKey'],
+                                 policy=POLICY, at=3000)
+        self.assertEqual(self.state(ref)['stage'], 'backlog')
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.claim_for_launch(
+                self.root, ref['taskKey'], holder='manual:op', at=4000,
+                policy=POLICY)
+        self.assertEqual(ctx.exception.code, 'delivery_not_claimable')
+
+    def test_claim_for_launch_refuses_unresolved_intent(self):
+        # Issue #699 AD4: the manual entry never takes over a request that
+        # still carries an unresolved launch intent — expired running,
+        # blocked-uncertain, manual or tick. Only the reconcile path may
+        # resolve it; a fresh claim would mint a second session.
+        ref = self.pending()
+        first = delivery_queue.claim_delivery(
+            self.root, ref['taskKey'], holder='tick:rt', lease_ms=1000,
+            at=3000)
+        self.assertTrue(first['claimed'])
+        delivery_queue.advance_delivery(
+            self.root, ref['taskKey'], generation=first['generation'],
+            op_key=first['opKey'], stage='launching',
+            detail={'launch': {'phase': 'intent', 'opKey': first['opKey'],
+                               'generation': first['generation']}},
+            at=3100)
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.claim_for_launch(
+                self.root, ref['taskKey'], holder='manual:op', at=5000,
+                policy=POLICY)
+        self.assertEqual(ctx.exception.code, 'delivery_launch_unresolved')
+        # The tick's own claim path keeps takeover rights for reconcile.
+        takeover = delivery_queue.claim_delivery(
+            self.root, ref['taskKey'], holder='tick:rt2', lease_ms=1000,
+            at=5000)
+        self.assertTrue(takeover['claimed'])
+        self.assertTrue(takeover['takeover'])
+
+    def test_claim_for_launch_expect_mismatch_refuses_before_claim(self):
+        ref = self.pending()
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.claim_for_launch(
+                self.root, ref['taskKey'], holder='manual:op', at=3000,
+                policy=POLICY, expect={'attemptId': 'attempt-999'})
+        self.assertEqual(ctx.exception.code, 'delivery_request_mismatch')
+        self.assertEqual(self.ops(ref), ['request'])
+        claim = delivery_queue.claim_for_launch(
+            self.root, ref['taskKey'], holder='manual:op', at=3001,
+            policy=POLICY, expect={'attemptId': 'attempt-1',
+                                   'reviewedHead': 'c' * 40})
+        self.assertTrue(claim['claimed'])
+
+    def test_claim_for_launch_enabled_without_request_fails_closed(self):
+        # Enabled policy but sync produced no request (repo mismatch):
+        # fail closed, never proceed as if unqueued.
+        ref = self.accepted(at=2000)
+        wrong = dict(POLICY, target={'repo': 'other-repo', 'remote': 'origin',
+                                     'branch': 'main'})
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.claim_for_launch(
+                self.root, ref['taskKey'], holder='manual:op', at=3000,
+                policy=wrong)
+        self.assertEqual(ctx.exception.code, 'delivery_request_missing')
+        self.assertEqual(self.ops(ref), [])
+
     def test_expired_lease_takeover_invalidates_old_generation(self):
         ref = self.pending()
         first = delivery_queue.claim_delivery(
@@ -263,11 +351,16 @@ class ClaimTests(QueueCase):
         ref = self.pending()
         claim = delivery_queue.claim_delivery(
             self.root, ref['taskKey'], holder='tick:rt', lease_ms=1000, at=3000)
+        # Issue #699: claimed -> running is the manual entry's collapsed
+        # create+send; skipping straight to verifying is still refused.
         with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
             delivery_queue.advance_delivery(
                 self.root, ref['taskKey'], generation=claim['generation'],
-                op_key=claim['opKey'], stage='running', at=3100)
+                op_key=claim['opKey'], stage='verifying', at=3050)
         self.assertEqual(ctx.exception.code, 'delivery_transition_not_allowed')
+        delivery_queue.advance_delivery(
+            self.root, ref['taskKey'], generation=claim['generation'],
+            op_key=claim['opKey'], stage='running', at=3060)
         blocked = delivery_queue.advance_delivery(
             self.root, ref['taskKey'], generation=claim['generation'],
             op_key=claim['opKey'], stage='blocked', error='launch_failed',

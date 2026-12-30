@@ -785,6 +785,22 @@ export type AutoEvolveCenterSnapshot = {
   decisionRecords?: AutoEvolveDecisionRecord[]
   health?: AutoEvolveCenterHealth
   decisionResult?: AutoEvolveDecisionResult
+  /** AD4 (issue #699): the `delivery-claim` receipt — claim coordinates for
+   *  `delivery-report`, or `claimed: false` when no queue request exists. */
+  deliveryClaimResult?: AutoEvolveDeliveryClaimResult
+}
+
+export type AutoEvolveDeliveryClaimResult = {
+  claimed: boolean
+  taskKey?: string
+  generation?: number
+  opKey?: string
+  stage?: string
+  reason?: string
+  /** The attempt's evidence archive — forwarded into the delivery receipt so
+   *  the manual instruction carries the same stale-verification clause the
+   *  background launch gets (issue #699). */
+  archiveDir?: string
 }
 
 export type AutoEvolveCenterRequest =
@@ -876,6 +892,29 @@ export type AutoEvolveCenterRequest =
       /** Server-derived branch from the item's task flow. The backend backfills
        *  the head from the flow, so neither head nor merge SHA is accepted here. */
       targetBranch?: string
+    }
+  | {
+      /** AD4 (issue #699): the manual delivery entry takes the same queue
+       *  claim the background launcher uses before it starts its agent. */
+      action: 'delivery-claim'
+      id: string
+    }
+  | {
+      /** Write the manual launch's settlement back under the claim's
+       *  generation/opKey; stale coordinates are refused server-side.
+       *  Keyed by taskKey — the claim event shifts snapshot item ids before
+       *  the settlement lands. */
+      action: 'delivery-report'
+      taskKey: string
+      generation: number
+      opKey: string
+      outcome: {
+        /** `launched` = turn proven; `uncertain` = session may exist but no
+         *  turn observed; `failed` = provably not delivered. */
+        state: 'launched' | 'uncertain' | 'failed'
+        reason?: string
+        terminalHandle?: string
+      }
     }
 
 export type AutoEvolveCenterResult =

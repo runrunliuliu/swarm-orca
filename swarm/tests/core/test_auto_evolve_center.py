@@ -159,6 +159,136 @@ class CenterTests(OpsCase):
         self.assertEqual(entry['error'], 'delivery_policy_unreadable')
         self.assertIsNone(entry['policy'])
 
+    def accepted_delivery_item(self, policy=None):
+        if policy is not None:
+            # Stamp the enabled watermark before the acceptance so the
+            # queue request lands pending, not backlog.
+            import auto_evolve_delivery_queue as delivery_queue
+            delivery_queue.sync_pending(self.root, policy=policy, at=self.at)
+            self.at += 1000
+        self.review_ready(risk='low')
+        item = self.call()['items'][0]
+        accepted = self.call('review', id=item['id'],
+                             verdict='accepted')['items'][0]
+        self.assertEqual(accepted['kind'], 'delivery')
+        return accepted
+
+    def test_delivery_claim_shares_the_queue_mutex(self):
+        import auto_evolve_delivery_queue as delivery_queue
+        doc = self.delivery_policy_doc()
+        self.call('delivery-save', repo='id:repo-test', policy=doc)
+        item = self.accepted_delivery_item(policy=doc)
+        view = self.call('delivery-claim', id=item['id'])
+        claim = view['deliveryClaimResult']
+        self.assertTrue(claim['claimed'])
+        self.assertEqual(claim['stage'], 'launching')
+        # The launch intent is persisted BEFORE the renderer may create a
+        # session: a lost settlement report can never mint a second one.
+        state = delivery_queue.delivery_state(self.root, claim['taskKey'])
+        self.assertEqual(state['stage'], 'launching')
+        launch = state['detail']['launch']
+        self.assertEqual(launch['phase'], 'intent')
+        self.assertTrue(launch['manual'])
+        self.assertEqual(launch['opKey'], claim['opKey'])
+        # A second click while the lease lives is refused.
+        # The claim event shifted snapshot ids, so re-resolve the item.
+        fresh = next(i for i in view['items'] if i.get('kind') == 'delivery')
+        with self.assertRaisesRegex(ops.OpsError, 'delivery_lease_held'):
+            self.call('delivery-claim', id=fresh['id'])
+        # Even after the lease lapses the unresolved intent refuses a manual
+        # takeover — only the reconcile path may resolve it.
+        self.at += delivery_queue.DEFAULT_LEASE_MS + 1
+        with self.assertRaisesRegex(ops.OpsError,
+                                    'delivery_launch_unresolved'):
+            self.call('delivery-claim', id=fresh['id'])
+        state = delivery_queue.delivery_state(self.root, claim['taskKey'])
+        self.assertEqual(state['stage'], 'launching')
+        self.assertEqual(state['detail']['launch']['phase'], 'intent')
+        # The settlement write-back advances the shared stage and records the
+        # manual launch so a lapsed lease reconciles, never relaunches.
+        self.call('delivery-report', taskKey=claim['taskKey'],
+                  generation=claim['generation'], opKey=claim['opKey'],
+                  outcome={'state': 'launched'})
+        state = delivery_queue.delivery_state(self.root, claim['taskKey'])
+        self.assertEqual(state['stage'], 'running')
+        self.assertEqual(state['detail']['launch']['phase'], 'turn')
+        self.assertTrue(state['detail']['launch']['manual'])
+
+    def test_delivery_claim_refuses_expired_background_intent(self):
+        import auto_evolve_delivery_queue as delivery_queue
+        doc = self.delivery_policy_doc()
+        self.call('delivery-save', repo='id:repo-test', policy=doc)
+        item = self.accepted_delivery_item(policy=doc)
+        task_key = item.get('taskKey') or item['delivery']['taskKey']
+        # A background launch claimed the request, wrote its intent, and its
+        # lease then lapsed unresolved.
+        first = delivery_queue.claim_delivery(
+            self.root, task_key, holder='tick:rt', lease_ms=1000, at=self.at)
+        self.assertTrue(first['claimed'])
+        delivery_queue.advance_delivery(
+            self.root, task_key, generation=first['generation'],
+            op_key=first['opKey'], stage='launching',
+            detail={'launch': {'phase': 'intent',
+                               'opKey': first['opKey'],
+                               'generation': first['generation']}},
+            at=self.at)
+        self.at += 2000
+        # Queue writes shifted snapshot ids: re-resolve the delivery item.
+        fresh = next(i for i in self.call()['items']
+                     if i.get('kind') == 'delivery')
+        with self.assertRaisesRegex(ops.OpsError,
+                                    'delivery_launch_unresolved'):
+            self.call('delivery-claim', id=fresh['id'])
+        # The tick's own reconcile path may still take the claim over.
+        takeover = delivery_queue.claim_delivery(
+            self.root, task_key, holder='tick:rt2', lease_ms=1000,
+            at=self.at)
+        self.assertTrue(takeover['claimed'])
+        self.assertTrue(takeover['takeover'])
+
+    def test_delivery_report_uncertain_preserves_unproven_turn(self):
+        import auto_evolve_delivery_queue as delivery_queue
+        doc = self.delivery_policy_doc()
+        self.call('delivery-save', repo='id:repo-test', policy=doc)
+        item = self.accepted_delivery_item(policy=doc)
+        claim = self.call('delivery-claim', id=item['id'])['deliveryClaimResult']
+        self.assertTrue(claim['claimed'])
+        # written/unconfirmed/unreported settlements cannot prove a turn:
+        # the queue keeps phase ``sent`` under ``launching`` so a lapsed
+        # lease reconciles by observation instead of trusting a turn.
+        self.call('delivery-report', taskKey=claim['taskKey'],
+                  generation=claim['generation'], opKey=claim['opKey'],
+                  outcome={'state': 'uncertain'})
+        state = delivery_queue.delivery_state(self.root, claim['taskKey'])
+        self.assertEqual(state['stage'], 'launching')
+        self.assertEqual(state['detail']['launch']['phase'], 'sent')
+        self.assertTrue(state['detail']['launch']['manual'])
+
+    def test_delivery_claim_without_request_proceeds_unqueued(self):
+        item = self.accepted_delivery_item()
+        view = self.call('delivery-claim', id=item['id'])
+        self.assertEqual(view['deliveryClaimResult'],
+                         {'claimed': False, 'reason': 'no_request'})
+
+    def test_delivery_report_failed_blocks_for_retry(self):
+        import auto_evolve_delivery_queue as delivery_queue
+        doc = self.delivery_policy_doc()
+        self.call('delivery-save', repo='id:repo-test', policy=doc)
+        item = self.accepted_delivery_item(policy=doc)
+        claim = self.call('delivery-claim', id=item['id'])['deliveryClaimResult']
+        self.assertTrue(claim['claimed'])
+        self.call('delivery-report', taskKey=claim['taskKey'],
+                  generation=claim['generation'], opKey=claim['opKey'],
+                  outcome={'state': 'failed', 'reason': 'paste-timeout'})
+        state = delivery_queue.delivery_state(self.root, claim['taskKey'])
+        self.assertEqual(state['stage'], 'blocked')
+        self.assertEqual(state['lastError']['code'], 'paste-timeout')
+        # A stale write-back is refused: the generation no longer matches.
+        with self.assertRaisesRegex(ops.OpsError, 'delivery_generation_stale'):
+            self.call('delivery-report', taskKey=claim['taskKey'],
+                      generation=claim['generation'] + 1,
+                      opKey='dq-other', outcome={'state': 'launched'})
+
     def test_diagnostics_sidecar_is_correlated_and_fail_open(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:

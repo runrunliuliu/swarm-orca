@@ -53,6 +53,13 @@ const launchModule = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/task-workbench/task-workbench-deliver-launch', () => launchModule)
 
+// The delivery gate's runtime probe has its own suite (mentor-pair-recovery);
+// here it is isolated so the submit path reaches the mocked launcher.
+vi.mock('@/lib/mentor-pair-recovery', () => ({
+  recoverMentoredPair: vi.fn(async () => true),
+  recoverMentoredPairs: vi.fn(async () => undefined)
+}))
+
 const toastModule = vi.hoisted(() => ({ error: vi.fn() }))
 vi.mock('sonner', () => ({ toast: { error: toastModule.error, success: vi.fn() } }))
 
@@ -781,6 +788,7 @@ describe('sidebar deliver entry — Auto Evolve receipt (issue #538)', () => {
   ): PendingAutoEvolveDeliveryLookup {
     return {
       status: 'ready',
+      itemId: 'item-1',
       delivery: {
         taskKey: RECEIPT.taskKey,
         attemptId: RECEIPT.attemptId,
