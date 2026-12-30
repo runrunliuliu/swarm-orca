@@ -31,9 +31,11 @@ export function resolveEnvironmentSkillProviderRoots(
   env: NodeJS.ProcessEnv = process.env
 ): SkillProviderRootOverrides {
   const claudeConfig = normalizedRoot(env.CLAUDE_CONFIG_DIR)
+  const traeHome = normalizedRoot(env.TRAE_HOME)
   const grokHome = normalizedRoot(env.GROK_HOME)
   return {
     ...(claudeConfig ? { claude: join(claudeConfig, 'skills') } : {}),
+    ...(traeHome ? { trae: join(traeHome, 'skills') } : {}),
     ...(grokHome ? { grok: join(grokHome, 'skills') } : {})
   }
 }

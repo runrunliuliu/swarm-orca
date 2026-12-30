@@ -3,7 +3,7 @@
 #
 # The artifact stays portable; this script manages host-side state:
 #   * one published artifact under --artifact-root, selected by an atomic pointer switch;
-#   * the five skill links, pointing at <pointer>/code/skills/<name>;
+#   * manifest skill links and policy blocks, pointing at <pointer>/code/skills/<name>;
 #   * a host-local values file that this script validates but never invents.
 #   * a Peer host policy, initialized only when explicitly enabled with approved inputs.
 #
@@ -20,7 +20,7 @@ set -uo pipefail
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly PUBLISHER="$SCRIPT_DIR/publish_control_plane.py"
 readonly PEER_POLICY_INIT="$SCRIPT_DIR/peer_compose_policy_init.py"
-readonly SKILLS=(orca-cli orchestration swarm-orchestration worktree-delivery orca-local-redeploy)
+readonly SYNC="$SCRIPT_DIR/sync_skills.py"
 readonly EXIT_CHANGES=3
 readonly EXIT_PRECONDITION=78
 
@@ -38,7 +38,7 @@ ALLOW_DIRTY=0
 ALLOW_UNPINNED=0
 SOURCE_SUPERPROJECT="auto"
 SKIP_SKILLS=0
-FORCE_LINKS=0
+SKILL_ARGS=()
 ENABLE_PEER=0
 PEER_ARGS=()
 WORK=""
@@ -54,7 +54,7 @@ Usage: install-control-plane.sh --source-root <dir> [--layout <workspace|standal
                                 [--skills-dir <dir>] [--host-override <path>]
                                 [--apply] [--check] [--provision] [--allow-dirty]
                                 [--allow-unpinned-source] [--source-superproject <auto|none>]
-                                [--skip-skills] [--force-links] [--enable-peer] [--help]
+                                [--skip-skills] [--enable-skill <name>] [--enable-peer] [--help]
 
   --source-root <dir>      workspace holding swarm-orca/, swarm/ and skills/ (workspace layout),
                            or the swarm-orca checkout itself (standalone layout)
@@ -79,8 +79,8 @@ Usage: install-control-plane.sh --source-root <dir> [--layout <workspace|standal
                            none: the source root is a plain directory, so only swarm-orca is
                            commit-pinned and the private inputs are pinned by content digest;
                            swarm-orca must still be a describable, clean checkout.
-  --skip-skills            do not manage the five skill links
-  --force-links            replace skill symlinks that this installer does not manage
+  --skip-skills            do not manage manifest skill links and policy blocks
+  --enable-skill <name>    include an optional domain or host skill (repeatable)
   --enable-peer           require a valid Peer host policy, creating one on --apply if absent
                           (default ~/.config/swarm/peer-compose-host-v1.json;
                           PEER_COMPOSE_HOST_POLICY overrides it)
@@ -121,7 +121,7 @@ while [ $# -gt 0 ]; do
       case "$SOURCE_SUPERPROJECT" in auto|none) ;; *) fail "--source-superproject must be auto or none" ;; esac
       shift 2 ;;
     --skip-skills) SKIP_SKILLS=1; shift ;;
-    --force-links) FORCE_LINKS=1; shift ;;
+    --enable-skill) require_value "$1" "${2:-}"; SKILL_ARGS+=("$1" "$2"); shift 2 ;;
     --enable-peer) ENABLE_PEER=1; shift ;;
     --peer-pin-paths) PEER_ARGS+=(--pin-paths); shift ;;
     --peer-policy-id|--peer-archive-root|--peer-scheduler-policy|--peer-repo|--peer-scaffold|--peer-scaffolds|--peer-preset|--peer-grant|--peer-workspace-dir|--peer-workspace-root|--peer-evaluator-config)
@@ -172,10 +172,6 @@ provision_dir() {
 ROLLBACK_ARMED=0
 POINTER_EXISTED=0
 PREVIOUS_POINTER=""
-PREVIOUS_LINKS=()
-CREATED_LINKS=()
-PREVIOUS_TEMP=()
-
 temp_link_for() {
   # A unique directory in the destination's parent: `ln -s` into it cannot collide, and the
   # rename target stays on the same filesystem.
@@ -203,13 +199,9 @@ rollback() {
   [ "$ROLLBACK_ARMED" = 1 ] || { cleanup_work; return 0; }
   ROLLBACK_ARMED=0
   printf 'install-control-plane: rolling back\n' >&2
-  for entry in "${PREVIOUS_LINKS[@]+"${PREVIOUS_LINKS[@]}"}"; do
-    link_atomically "${entry%%|*}" "${entry#*|}" \
-      && printf '  restored %s -> %s\n' "${entry%%|*}" "${entry#*|}" >&2
-  done
-  for entry in "${CREATED_LINKS[@]+"${CREATED_LINKS[@]}"}"; do
-    [ -L "$entry" ] && rm -f "$entry" && printf '  removed %s\n' "$entry" >&2
-  done
+  if [ -f "$WORK/skills.json" ]; then
+    python3 -B "$SYNC" --rollback "$WORK/skills.json" || printf 'skill rollback failed\n' >&2
+  fi
   if [ "$POINTER_EXISTED" = 1 ]; then
     link_atomically "$POINTER" "$PREVIOUS_POINTER" \
       && printf '  pointer restored to %s\n' "$PREVIOUS_POINTER" >&2
@@ -305,11 +297,8 @@ if [ -L "$POINTER" ] && [ -d "$(resolve_path "$POINTER" 2>/dev/null)" ]; then
   if [ "$USE_HOST_OVERRIDE" = 1 ]; then
     preflight_args+=(--require-host-override --host-override "$HOST_OVERRIDE")
   fi
-  if [ "$SKIP_SKILLS" = 0 ] && [ -d "$SKILLS_DIR" ]; then
-    preflight_args+=(--skills-dir "$SKILLS_DIR")
-  else
-    preflight_args+=(--skills-dir "$installed/code/skills")
-  fi
+  # Host drift is repairable. Probe the installed artifact independently of its links.
+  preflight_args+=(--skills-dir "$installed/code/skills")
   if ! preflight="$(
       SWARM_HOST_OVERRIDE_DIR="$(dirname "$HOST_OVERRIDE")" \
       python3 -B "$installed/code/control_plane_readiness.py" "${preflight_args[@]}" 2>&1
@@ -317,7 +306,7 @@ if [ -L "$POINTER" ] && [ -d "$(resolve_path "$POINTER" 2>/dev/null)" ]; then
     printf '%s\n' "$preflight" >&2
     fail "pre-flight check failed against the installed control plane (host override, skills, configs or overlay): $HOST_OVERRIDE"
   fi
-  note "installed control plane, host override and installed skills validated before writing"
+  note "installed control plane, host override and artifact skills validated before writing"
 fi
 
 if [ ! -d "$ARTIFACT_ROOT" ] && [ "$PROVISION" = 0 ]; then
@@ -348,49 +337,24 @@ fi
 # ---------------------------------------------------------------- skills
 
 step "skills"
-skill_changes=()
-create_skills_dir=0
 if [ "$SKIP_SKILLS" = 1 ]; then
   note "skipped (--skip-skills)"
-elif [ ! -d "$SKILLS_DIR" ]; then
-  if [ "$PROVISION" = 0 ]; then
+else
+  if [ ! -d "$SKILLS_DIR" ] && [ "$PROVISION" = 0 ]; then
     fail "skills directory missing: $SKILLS_DIR (pass --provision to create it)"
   fi
-  create_skills_dir=1
-  note "will create skills directory: $SKILLS_DIR"
-  for name in "${SKILLS[@]}"; do
-    wanted="$POINTER/code/skills/$name"
-    note "$name: will create $wanted"
-    skill_changes+=("$name")
-    changes=$((changes + 1))
-  done
-else
-  for name in "${SKILLS[@]}"; do
-    entry="$SKILLS_DIR/$name"
-    wanted="$POINTER/code/skills/$name"
-    if [ -L "$entry" ]; then
-      current="$(readlink "$entry")"
-      if [ "$current" = "$wanted" ]; then
-        note "$name: ok"
-        continue
-      fi
-      case "$current" in
-        "$ARTIFACT_ROOT"/*|"$ARTIFACT_ROOT") note "$name: will follow $wanted (was $current)" ;;
-        *)
-          if [ "$FORCE_LINKS" = 0 ]; then
-            fail "$name points at a link this installer does not manage: $current (pass --force-links)"
-          fi
-          note "$name: will replace unmanaged link $current"
-          ;;
-      esac
-    elif [ -e "$entry" ]; then
-      fail "$name exists and is not a symlink; refusing to replace it: $entry"
-    else
-      note "$name: will create $wanted"
-    fi
-    skill_changes+=("$name")
-    changes=$((changes + 1))
-  done
+  code="$SOURCE_ROOT/swarm"
+  [ "$LAYOUT" = standalone ] || code="$SOURCE_ROOT/swarm-orca/swarm"
+  SKILL_ARGS+=(--artifact-root "$ARTIFACT_ROOT" --pointer "$POINTER" --skills-dir "$SKILLS_DIR")
+  python3 -B "$SYNC" --check --code "$code" "${SKILL_ARGS[@]}"
+  case $? in
+    0) ;;
+    3) changes=$((changes + 1)) ;;
+    *) fail "skill preflight failed" ;;
+  esac
+fi
+if [ "$(readlink "$POINTER" 2>/dev/null)" != "$artifact" ]; then
+  changes=$((changes + 1))
 fi
 
 # ---------------------------------------------------------------- verdict
@@ -460,28 +424,20 @@ else
 fi
 
 if [ "$SKIP_SKILLS" = 0 ]; then
-  if [ "$create_skills_dir" = 1 ] && [ ! -d "$SKILLS_DIR" ]; then
-    provision_dir "$SKILLS_DIR" || fail "creating skills directory failed: $SKILLS_DIR"
-    note "created $SKILLS_DIR"
-  fi
-  for name in "${skill_changes[@]+"${skill_changes[@]}"}"; do
-    entry="$SKILLS_DIR/$name"
-    wanted="$POINTER/code/skills/$name"
-    if [ -L "$entry" ]; then
-      PREVIOUS_LINKS+=("$entry|$(readlink "$entry")")
-    else
-      CREATED_LINKS+=("$entry")
-    fi
-    link_atomically "$entry" "$wanted" || fail "linking $name failed"
-    note "$name -> $(readlink "$entry")"
-  done
+  python3 -B "$SYNC" --apply --code "$artifact/code" --journal "$WORK/skills.json" "${SKILL_ARGS[@]}" \
+    || fail "skill synchronization failed"
+  python3 -B "$SYNC" --check --code "$artifact/code" "${SKILL_ARGS[@]}" \
+    || fail "skill verification failed"
 fi
 
 step "verify"
 verify_skills="$SKILLS_DIR"
 # With --skip-skills the links are somebody else's business: verify the artifact's own skills.
 [ "$SKIP_SKILLS" = 1 ] && verify_skills="$POINTER/code/skills"
-probe=(--project "$SOURCE_ROOT" --pointer "$POINTER" --skills-dir "$verify_skills")
+probe=(--project "$SOURCE_ROOT" --pointer "$POINTER")
+if [ "$(resolve_path "$verify_skills")" != "$(resolve_path "$HOME/.agents/skills")" ]; then
+  probe+=(--skills-dir "$verify_skills")
+fi
 if [ "$USE_HOST_OVERRIDE" = 1 ]; then
   probe+=(--require-host-override --host-override "$HOST_OVERRIDE")
 fi

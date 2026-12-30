@@ -1,3 +1,4 @@
+import { applyCheckoutEnv } from '../../shared/checkout-env'
 import { randomUUID } from 'node:crypto'
 import { win32 as pathWin32 } from 'node:path'
 import { SessionNotFoundError } from '../daemon/daemon-errors'
@@ -75,6 +76,8 @@ export async function spawnLocalPty(
           throw new Error('client_disconnected')
         }
       }
+      checkCanceled()
+      await applyCheckoutEnv(finalEnv, plan.cwd, args.worktreeId ?? finalEnv.ORCA_WORKTREE_ID, plan.shellPath)
       checkCanceled()
       // Why: another same-id request can win while this one awaits preflight; attach before launching a redundant shell.
       const concurrentWinner = reattachId ? reattachLocalPty(id, args.cols, args.rows) : null

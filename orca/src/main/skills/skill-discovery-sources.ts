@@ -176,7 +176,7 @@ export function buildSkillDiscoverySources(
     source(
       'home-trae',
       'Trae home',
-      pathApi.join(home, '.trae-cn', 'skills'),
+      providerRootOverrides.trae ?? pathApi.join(home, '.trae', 'skills'),
       'home',
       ['agent-skills'],
       'trae'

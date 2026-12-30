@@ -36,7 +36,7 @@ describe('WslSkillInstallFilesystem', () => {
       '.gemini',
       '.factory',
       '.continue',
-      '.trae-cn',
+      '.trae',
       '.grok',
       '.augment'
     ]) {

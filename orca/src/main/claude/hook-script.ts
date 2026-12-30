@@ -3,6 +3,7 @@
  *  mirroring the same split under src/main/cursor/. */
 import type { AgentHookSource } from '../../shared/agent-hook-relay'
 import { buildWindowsAgentHookCurlPostCommand } from '../agent-hooks/installer-utils'
+import { checkoutContextLines } from '../agent-hooks/checkout-context'
 import { buildPosixAgentHookPostCommand } from '../agent-hooks/hook-post-command'
 import {
   buildPosixGrokReplayGuardLines,
@@ -60,9 +61,9 @@ export function getManagedScript(
 
   return [
     '#!/bin/sh',
-    // Why: Claude-compatible permission hooks fail closed on empty stdout (#14818).
-    'printf "{}\\n"',
-    ...buildPosixHookPayloadCapture(),
+    // Permission hooks and early exits still need exactly one neutral JSON response.
+    ...buildPosixHookPayloadCapture('empty-object'),
+    ...checkoutContextLines(true),
     ...(options.skipWhenGrokImportsClaude ? buildPosixGrokReplayGuardLines() : []),
     ...buildPosixHookSpoolLines(source),
     ...(options.skipWhenDevinImportsClaude
