@@ -70,7 +70,7 @@
 
 ## 5. 工作包与依赖
 
-AD1 完成后并行推进 AD2、AD3。AD6 可与 AD4 并行。AD7 是普通交付试点门槛。AD8 单独开关、单独验收。
+AD1 完成后并行推进 AD2、AD3。AD6 可与 AD4 并行。AD7 是普通交付试点门槛。AD8 单独开关、单独验收；AD9 在 AD6 与 AD8 完成后补齐 Center 内的 Merge Train 队列视图。
 
 ### AD1 · 定义项目交付策略和不可变交付凭证
 
@@ -135,6 +135,14 @@ AD1 完成后并行推进 AD2、AD3。AD6 可与 AD4 并行。AD7 是普通交�
 从 peer_swarm/merge_train.py 提取复用的候选、验证和发布边界。保留 Peer Board 来源，新增 PR 来源，按仓库与目标 ref 串行发布。使用托管平台支持的 PR 合并方式，按项写回真实结果，禁止直接推送绕开保护。
 
 验收要求为以下可观察结果。覆盖混合来源竞争、权限撤销、PR 换头、基线前移、冲突二分、部分成功与响应丢失。无法证明批次验证对应实际落地结果时重新验证或阻断。Peer 原有专项通过，关闭 Train 后新任务仍可走普通交付。
+
+### AD9 · 在 Auto Evolve Center 增加 Merge Train 队列与验证池视图
+
+前置工作为AD6、AD8。建议任务等级为 standard。
+
+在 Auto Evolve Center 中新增按仓库与目标分支聚合的 `Merge Train` 子视图（设计稿见 [design-12-merge-train.png](./ui/design-12-merge-train.png)，HTML 原型见 [12-merge-train.html](./ui/src/12-merge-train.html)）。仅在启用 Merge Train 或存在并发合入队列时重点展示，复用 AD8 的列车状态与 `integrator.jsonl` 账本投影，展示活跃验证批次、推测预验证批次、排队与冲突二分隔离清单、Verifier Pool 槽位及列车安全护栏，提供立即对账、暂停/恢复列车、冲突项重跑验证与移出队列等受控操作。
+
+验收要求为以下可观察结果。未启用 Merge Train 时不干扰普通单 PR 交付入口；启用后实时反映正式批次、推测批次、冲突隔离与 Verifier 状态，跨入口状态与 AD6 交付进度一致。暂停/移出/重跑等写操作均经服务端校验代次与权限，禁止前端绕过策略直接触发直推或合并。
 
 ## 6. 验证、试点与回退
 
