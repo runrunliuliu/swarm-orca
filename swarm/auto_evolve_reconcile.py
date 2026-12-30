@@ -3,6 +3,7 @@
 import sqlite3
 
 import auto_evolve_lifecycle as ledger
+import auto_evolve_mentor_watch as mentor_watch
 import auto_evolve_ops as ops
 from auto_evolve_mentor import mentor_recycle_pending, recycle_mentored
 from auto_evolve_settlement import ACTIVE, observe_completion, settle_completion, is_terminal_gone
@@ -273,6 +274,9 @@ def reconcile(ctx):
         elif attempt and attempt['state'] in ('Running', 'Validating'):
             settle_completion(ctx, None, attempt, facts, task_key=entry['taskKey'])
         _escalate_permission(ctx, entry, row, attempt, request, facts)
+        # The startup watch runs before _escalate_mentor so an injected
+        # mentor_escalate verdict fires in the same tick (#706).
+        mentor_watch.tick(ctx, entry, row, attempt, request, facts)
         _escalate_mentor(ctx, entry, row, attempt, request, facts)
     return {}
 

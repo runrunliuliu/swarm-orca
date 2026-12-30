@@ -70,7 +70,8 @@ class TickCase(LifecycleCase):
                              deadline_at=NOW + 60000, provider_identity=self.auth['providerIdentity'],
                              scope=scope)
 
-    def transport(self, metadata, runtime, method, params, timeout):
+    def transport(self, metadata, runtime, method, params, timeout,
+                  orchestration_request_id=None):
         self.calls.append(method)
         terminal = {'worktreeId': 'repo-test::/test', 'handle': 'term'}
         if self.parallel_terminals is not None:
@@ -623,6 +624,15 @@ class MentoredTickCase(TickCase):
         self.mentor_inbox = []
         self.inbox_error = None
         self.inbox_calls = []
+        # Issue #706: durable prompt mutations and the Mentor nudge. A send
+        # carrying orchestration_request_id records its receipt once; a
+        # replay with the same id+params returns the recorded receipt with
+        # `mutation.replayed` and never counts as a second prompt write.
+        self.prompt_requests = {}
+        self.prompt_replay_stages = {}
+        self.prompt_replay_hook = None
+        self.orchestration_sends = []
+        self.mentor_nudge_error = None
 
     def enable_mentored(self):
         """Opt the authorization and quota snapshot into the mentored pair."""
@@ -640,14 +650,16 @@ class MentoredTickCase(TickCase):
         self.fake.quota['autoEvolveCandidate'] = dict(worker)
         self.identity.update(worker)
 
-    def authorize(self, starts=2, scope=None, launch_mode='single'):
+    def authorize(self, starts=2, scope=None, launch_mode='single',
+                  deadline_ms=60000):
         self.store = tick.scheduler.open_store(self.state, clock=lambda: self.at)
         self.store.authorize(repo=self.auth['repo'], runtime_id='rt', max_starts=starts,
-                             deadline_at=NOW + 60000,
+                             deadline_at=NOW + deadline_ms,
                              provider_identity=self.auth['providerIdentity'],
                              scope=scope, launch_mode=launch_mode)
 
-    def transport(self, metadata, runtime, method, params, timeout):
+    def transport(self, metadata, runtime, method, params, timeout,
+                  orchestration_request_id=None):
         if method == 'worktree.show' and getattr(self, 'worktree_show_response', None) is not None:
             self.calls.append(method)
             return self.worktree_show_response
@@ -752,19 +764,64 @@ class MentoredTickCase(TickCase):
         if method == 'terminal.send':
             self.calls.append(method)
             self.pair_calls.append(('send', params))
+            prior = (self.prompt_requests.get(orchestration_request_id)
+                     if orchestration_request_id is not None else None)
+            if prior is not None and prior['params'] == params:
+                # Durable replay: observation only, never a resend — the
+                # receipt is re-observed and `mutation.replayed` is set.
+                stages = self.prompt_replay_stages.get(
+                    orchestration_request_id,
+                    prior['prompt'].get('stages') if prior['prompt'] else None)
+                replay_prompt = None
+                if self.prompt_replay_hook is not None:
+                    hooked = self.prompt_replay_hook(orchestration_request_id)
+                    if isinstance(hooked, dict):
+                        replay_prompt = hooked
+                    elif hooked is not None:
+                        stages = hooked
+                replayed_send = dict(prior['send'])
+                if replay_prompt is None and isinstance(stages, list):
+                    replay_prompt = {**(prior['prompt'] or {}),
+                                     'stages': list(stages)}
+                if replay_prompt is not None:
+                    replayed_send['prompt'] = replay_prompt
+                return {'ok': True, 'result': {
+                    'send': replayed_send,
+                    'mutation': {'requestId': orchestration_request_id,
+                                 'replayed': True}}}
             accepted = (params['terminal'] == self.MENTOR and self.mentor_send_ok) \
                 or (params['terminal'] != self.MENTOR and self.worker_send_ok)
             if params['terminal'] != self.MENTOR and accepted:
                 self.worker_formal_sent = True
                 self.worker_trace.append('formal-send')
             send = {'handle': params['terminal'], 'accepted': accepted}
-            if accepted and self.send_prompt_stages is not None \
+            prompt = None
+            stages = self.send_prompt_stages
+            if isinstance(stages, dict):
+                stages = stages.get(params['terminal'], stages.get('*'))
+            if accepted and stages is not None \
                     and params['terminal'] not in self.prompt_receiptless:
-                send['prompt'] = {
+                prompt = {
                     'requestId': 'req-' + params['terminal'],
-                    'stages': list(self.send_prompt_stages),
+                    'stages': list(stages),
                     'provider': 'unsupported', 'observation': 'unsupported'}
-            return {'ok': True, 'result': {'send': send}}
+                send['prompt'] = prompt
+            result = {'send': send}
+            if orchestration_request_id is not None:
+                self.prompt_requests[orchestration_request_id] = {
+                    'params': dict(params), 'send': dict(send),
+                    'prompt': dict(prompt) if prompt else None}
+                result['mutation'] = {'requestId': orchestration_request_id,
+                                      'replayed': False}
+            return {'ok': True, 'result': result}
+        if method == 'orchestration.send':
+            self.calls.append(method)
+            self.orchestration_sends.append(
+                {'params': params, 'requestId': orchestration_request_id})
+            if self.mentor_nudge_error:
+                return {'ok': False, 'error': {'code': self.mentor_nudge_error}}
+            return {'ok': True, 'result': {
+                'message': {'id': 'nudge-%d' % len(self.orchestration_sends)}}}
         if method == 'terminal.agentStatus' and params.get('terminal') == self.MENTOR:
             self.calls.append(method)
             self.mentor_agent_status_calls += 1
@@ -813,9 +870,10 @@ class MentoredTickCase(TickCase):
                 'filter': {'mode': 'run', 'runId': params.get('run')}}}
         return super().transport(metadata, runtime, method, params, timeout)
 
-    def mentored_launch(self, starts=1):
+    def mentored_launch(self, starts=1, deadline_ms=60000):
         self.enable_mentored()
-        self.authorize(starts=starts, launch_mode='mentored')
+        self.authorize(starts=starts, launch_mode='mentored',
+                       deadline_ms=deadline_ms)
         report = self.run_tick('--execute')
         self.assertEqual(report['result']['action'], 'launched')
         params, _ = self.creates[0]

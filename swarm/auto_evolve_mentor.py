@@ -33,6 +33,28 @@ MENTOR_RECYCLE_STATES = MENTOR_IMMEDIATE_RECYCLE_STATES | {'Accepted'}
 WORKTREE_GONE_CODES = frozenset({
     'selector_not_found', 'worktree_not_found', 'not_found'})
 
+# First-plan-gate supervision thresholds for a mentored pair (issue #706):
+# how long the formal prompt's own receipt may lack `turn_started` before the
+# start counts as unconfirmed-observed, and how long the first plan-gate may
+# be missing before the Mentor is asked to verify the Worker.
+DEFAULT_STARTUP_OBSERVE_MS = 30_000
+DEFAULT_FIRST_CHECKPOINT_MS = 180_000
+MENTOR_WATCH_CONFIG_BOUNDS = {
+    'startupObserveMs': (5_000, 600_000),
+    'firstCheckpointMs': (30_000, 3_600_000)}
+
+
+def mentor_watch_config(value):
+    """Validated ``mentorWatch`` thresholds; defaults when absent or invalid."""
+    source = value if isinstance(value, dict) else {}
+    config = {}
+    for key, default in (('startupObserveMs', DEFAULT_STARTUP_OBSERVE_MS),
+                         ('firstCheckpointMs', DEFAULT_FIRST_CHECKPOINT_MS)):
+        low, high = MENTOR_WATCH_CONFIG_BOUNDS[key]
+        item = source.get(key, default)
+        config[key] = item if type(item) is int and low <= item <= high else default
+    return config
+
 
 def _refusal_reason(response, fallback):
     """Keep a refused RPC's own code in evidence instead of a bare fallback token (#560)."""
@@ -47,27 +69,35 @@ def _refusal_reason(response, fallback):
     return '%s:%s' % (fallback, code)
 
 
-def _invoke(ctx, invoke, method, params, timeout):
-    return invoke(ctx.args.metadata, ctx.args.runtime_id, method, params, timeout)
+def _invoke(ctx, invoke, method, params, timeout, **kwargs):
+    return invoke(ctx.args.metadata, ctx.args.runtime_id, method, params, timeout,
+                  **kwargs)
 
 
-def _send_agent_prompt(ctx, invoke, handle, text, timeout):
+def _send_agent_prompt(ctx, invoke, handle, text, timeout, *,
+                       wait_submit_ms=None, request_id=None):
     """Deliver one agent prompt and require the host's accepted receipt.
 
-    Returns the prompt-delivery receipt dict when the host sent one. A host
-    advertising `terminal.prompt-delivery.v1` must always return one, so a
-    missing receipt there is a refused delivery, not an older host's
-    silence — the swallowed-paste bug this guards against (#586).
+    Returns ``(prompt, params, mutation)``: the prompt-delivery receipt dict
+    (or None), the exact ``terminal.send`` params sent, and the host's
+    durable-mutation receipt when the send carried an
+    ``orchestrationRequestId`` — the proof that replaying it is
+    observation-only (issue #706). A host advertising
+    `terminal.prompt-delivery.v1` must always return one, so a missing
+    receipt there is a refused delivery, not an older host's silence — the
+    swallowed-paste bug this guards against (#586).
     """
-    wait_ms = int(min(ctx.args.delivery_timeout, 120.0) * 1000)
+    wait_ms = int(wait_submit_ms) if wait_submit_ms is not None \
+        else int(min(ctx.args.delivery_timeout, 120.0) * 1000)
+    params = {'terminal': handle, 'text': text, 'enter': True,
+              'agentPrompt': True, 'waitSubmitMs': wait_ms}
     response = _invoke(
-        ctx, invoke, 'terminal.send',
-        {'terminal': handle, 'text': text, 'enter': True,
-         'agentPrompt': True, 'waitSubmitMs': wait_ms},
+        ctx, invoke, 'terminal.send', params,
         # The settled path observes for up to waitSubmitMs; the socket
         # deadline must outlive that window or the call dies as
         # runtime_timeout before the receipt can arrive (#586).
-        min(600.0, max(timeout, wait_ms / 1000.0 + 15.0)))
+        min(600.0, max(timeout, wait_ms / 1000.0 + 15.0)),
+        **({'orchestration_request_id': request_id} if request_id else {}))
     rpc.require(isinstance(response, dict) and response.get('ok') is not False,
                 'agent_prompt_refused')
     send = (response.get('result') or {}).get('send')
@@ -79,7 +109,9 @@ def _send_agent_prompt(ctx, invoke, handle, text, timeout):
             or isinstance(stages, list):
         rpc.require(isinstance(stages, list) and 'input_accepted' in stages,
                     'agent_prompt_not_submitted')
-    return prompt if isinstance(prompt, dict) else None
+    mutation = (response.get('result') or {}).get('mutation')
+    return (prompt if isinstance(prompt, dict) else None), params, \
+        mutation if isinstance(mutation, dict) else None
 
 
 def _agent_status(ctx, invoke, handle):
@@ -172,7 +204,7 @@ def _await_mentor_tui_idle(ctx, invoke, handle):
     raise RpcError(last_reason)
 
 
-def _prompt_turn_started(prompt):
+def prompt_turn_started(prompt):
     stages = prompt.get('stages') if isinstance(prompt, dict) else None
     return isinstance(stages, list) and 'turn_started' in stages
 
@@ -319,19 +351,29 @@ def launch_mentor_pair(ctx, candidate, request, args, guarded, result):
         receipt['mentorHandle'] = mentor_handle
         _await_mentor_tui_idle(ctx, guarded, mentor_handle)
         context = candidate.mentor_context or {}
-        mentor_prompt = _send_agent_prompt(
+        mentor_prompt, _, _ = _send_agent_prompt(
             ctx, guarded, mentor_handle,
             mentored_mentor_prompt(request, run_id, worker_handle, mentor_handle,
                                    context), args.timeout)
         # The pair is only 'active' once the Mentor's turn is proven to
         # have started: a settled receipt's `turn_started` stage is the
         # host's own verdict, otherwise poll the agent status (#586).
-        if not _prompt_turn_started(mentor_prompt):
+        if not prompt_turn_started(mentor_prompt):
             _await_agent_state(ctx, guarded, mentor_handle, ready=False)
-        _send_agent_prompt(
+        # The Worker's formal task goes out as a durable mutation so its own
+        # requestId receipt — not a pane-level turn status — proves the start
+        # (issue #706). An unconfirmed turn keeps the pair; it is supervised
+        # per tick instead of cleaned up or degraded here.
+        observe_ms = mentor_watch_config(request.get('mentorWatch'))['startupObserveMs']
+        worker_prompt, worker_params, worker_mutation = _send_agent_prompt(
             ctx, guarded, worker_handle,
             mentored_worker_prompt(candidate.task_text, run_id,
-                                   worker_handle, mentor_handle), args.timeout)
+                                   worker_handle, mentor_handle), args.timeout,
+            wait_submit_ms=observe_ms,
+            request_id=request['attemptId'] + '-worker-task')
+        receipt['workerTask'] = _worker_task_record(
+            ctx, request, worker_handle, worker_params, worker_prompt,
+            worker_mutation, wid, mentor_handle)
         receipt['status'] = 'active'
         _persist_mentor_metadata(ctx, request, receipt)
         _sync_mentored_pair_runtime(ctx, guarded, request, receipt, wid)
@@ -389,6 +431,134 @@ def _pair_terminal_identities(ctx, wid, worker_handle, mentor_handle):
         return None
 
     return identity(worker_handle), identity(mentor_handle)
+
+
+def _worker_task_record(ctx, request, worker_handle, send_params, prompt,
+                        mutation, wid, mentor_handle):
+    """Persisted watch record for the formal Worker prompt (issue #706).
+
+    Everything the per-tick watch needs to confirm the start from this
+    request's own receipt and to replay it observation-only: the durable
+    request id, send time, exact send params, the host's prompt receipt and
+    the worker terminal identity at send time.
+    """
+    worker, _ = _pair_terminal_identities(ctx, wid, worker_handle, mentor_handle)
+    stages = prompt.get('stages') if isinstance(prompt, dict) else None
+    prompt_request_id = prompt.get('requestId') if isinstance(prompt, dict) else None
+    request_id = request['attemptId'] + '-worker-task'
+    # Replay is observation-only only when the host recorded this exact
+    # durable mutation; anything less could resend the body on replay.
+    replay_safe = (isinstance(mutation, dict)
+                   and mutation.get('requestId') == request_id
+                   and mutation.get('replayed') is False
+                   and isinstance(prompt_request_id, str) and bool(prompt_request_id))
+    return {
+        'requestId': request['attemptId'] + '-worker-task',
+        'sentAt': int(ctx.clock()),
+        'handle': worker_handle,
+        'sendParams': dict(send_params),
+        'stages': list(stages) if isinstance(stages, list) else [],
+        'promptRequestId': prompt_request_id,
+        'processIncarnation': (prompt or {}).get('processIncarnation')
+            if isinstance(prompt, dict) else None,
+        'generation': (prompt or {}).get('generation')
+            if isinstance(prompt, dict) else None,
+        'ptyId': (worker or {}).get('ptyId'),
+        'incarnationId': (worker or {}).get('incarnationId'),
+        'replaySafe': replay_safe,
+        'status': 'started' if prompt_turn_started(prompt) else 'pending',
+        'observedAt': int(ctx.clock()),
+        'replays': 0,
+        'lastReplayAt': None,
+        'lastReplayError': None,
+        'nudge': None,
+        'decision': None,
+        'planGate': None,
+    }
+
+
+def replay_worker_task(ctx, invoke, task):
+    """Observation-only replay of the durable formal-prompt mutation (#706).
+
+    Returns ``(prompt, error)``: the host's ``send.prompt`` receipt for the
+    recorded request, or None plus a bounded error code. The host's mutation
+    receipt re-observes the recorded requestId and never resends the body,
+    but only a send proven durable at launch time (``replaySafe``) may be
+    replayed — anything else returns ``(None, 'replay_unsafe')`` so the watch
+    escalates instead of writing to an unproven terminal.
+    """
+    if not isinstance(task, dict) or task.get('replaySafe') is not True:
+        return None, 'replay_unsafe'
+    params = task.get('sendParams')
+    request_id = task.get('requestId')
+    handle = task.get('handle')
+    if not (isinstance(params, dict) and isinstance(request_id, str)
+            and request_id and isinstance(handle, str) and handle):
+        return None, 'replay_record_invalid'
+    wait_ms = params.get('waitSubmitMs')
+    try:
+        response = _invoke(
+            ctx, invoke, 'terminal.send', params,
+            min(600.0, max(ctx.args.timeout,
+                           (wait_ms if type(wait_ms) is int else 0) / 1000.0 + 15.0)),
+            orchestration_request_id=request_id)
+    except (RpcError, ValueError, OSError, KeyError, TypeError) as error:
+        return None, getattr(error, 'code', None) or type(error).__name__
+    if not (isinstance(response, dict) and response.get('ok') is not False):
+        return None, 'replay_refused'
+    send = (response.get('result') or {}).get('send')
+    if not (isinstance(send, dict) and send.get('handle') == handle):
+        return None, 'replay_handle_mismatch'
+    prompt = send.get('prompt')
+    if not isinstance(prompt, dict):
+        return None, 'replay_prompt_missing'
+    recorded = task.get('promptRequestId')
+    observed = prompt.get('requestId')
+    if isinstance(recorded, str) and recorded and observed != recorded:
+        return None, 'replay_request_mismatch'
+    return prompt, None
+
+
+def send_mentor_nudge(ctx, invoke, mentor_handle, run_id, *, subject, body,
+                      request_id, thread_id):
+    """One durable ``orchestration.send`` to the Mentor mailbox (#706).
+
+    The requestId makes a retry after a lost response replay the recorded
+    receipt instead of duplicating the nudge.
+    """
+    return _invoke(
+        ctx, invoke, 'orchestration.send',
+        {'to': mentor_handle, 'run': run_id, 'type': 'status',
+         'subject': subject, 'body': body, 'threadId': thread_id},
+        ctx.args.timeout, orchestration_request_id=request_id)
+
+
+def promote_ledger_running(ctx, request, evidence):
+    """Mirror a proven scheduler Running verdict into a deferred ledger (#706).
+
+    An honest ``launch_unconfirmed`` delivery parks the ledger at
+    Unconfirmed; when the scheduler row is already Running (workspace, pair
+    and identity proven, only the formal turn deferred to the watch), walk
+    the same Unconfirmed→Reconciling→Running edges a reconcile tick would.
+    Best-effort: a refused hop leaves the ledger for the next reconcile
+    round rather than failing the caller.
+    """
+    ref = {'taskKey': request.get('taskKey'),
+           'attemptId': request.get('attemptId')}
+    if not all(isinstance(ref[key], str) and ref[key] for key in ref):
+        return
+    try:
+        state = ledger.attempt_state(ctx.root, ref)
+        if state == 'Unconfirmed':
+            ledger.transition(ctx.root, ref, 'Reconciling',
+                              reason='reconcile_started', at=ctx.clock())
+            state = 'Reconciling'
+        if state == 'Reconciling':
+            ledger.transition(ctx.root, ref, 'Running',
+                              reason='launch_confirmed',
+                              evidence=evidence, at=ctx.clock())
+    except (ledger.LifecycleError, OSError, ValueError, KeyError, TypeError):
+        pass
 
 
 def _sync_mentored_pair_runtime(ctx, invoke, request, receipt, wid):
@@ -536,7 +706,7 @@ def send_degraded_worker(ctx, invoke, receipt, task_text):
             ctx, invoke, handle,
             mentored_degraded_prompt(receipt.get('reason') or 'unknown',
                                      task_text),
-            ctx.args.timeout)
+            ctx.args.timeout)[0]
         return True
     except (RpcError, ValueError, OSError, KeyError, TypeError):
         return False
@@ -664,15 +834,15 @@ def _run_matches(message, run_id):
     return message_run is None or message_run == run_id
 
 
-def _worker_checkpoint_pending(message, worker_handle, run_id):
-    """A Worker checkpoint post is pending regardless of quoted verdicts."""
+def _worker_checkpoint(message, worker_handle, run_id):
+    """Checkpoint name of a pending Worker post, or None (#706)."""
     if not (isinstance(worker_handle, str) and worker_handle):
-        return False
+        return None
     sender = _text(_message_field(message, 'from_handle', 'fromHandle'))
     if sender != worker_handle or not _run_matches(message, run_id):
-        return False
-    return (_leading_checkpoint(_message_field(message, 'body')) is not None
-            or _leading_checkpoint(_message_field(message, 'subject')) is not None)
+        return None
+    return (_leading_checkpoint(_message_field(message, 'body'))
+            or _leading_checkpoint(_message_field(message, 'subject')))
 
 
 def _mentor_verdict_message(message, worker_handle, run_id):
@@ -725,15 +895,18 @@ def observe_mentor_checkpoint(ctx, row):
     verdict = None
     verdict_index = None
     pending_index = None
+    pending_checkpoint = None
     for index, message in enumerate(messages):
         if verdict is None:
             parsed = _mentor_verdict_message(message, worker_handle, run_id)
             if parsed is not None:
                 verdict = parsed
                 verdict_index = index
-        if pending_index is None \
-                and _worker_checkpoint_pending(message, worker_handle, run_id):
-            pending_index = index
+        if pending_index is None:
+            name = _worker_checkpoint(message, worker_handle, run_id)
+            if name is not None:
+                pending_index = index
+                pending_checkpoint = name
         if verdict_index is not None and pending_index is not None:
             break
     pending = pending_index is not None and (
@@ -749,6 +922,7 @@ def observe_mentor_checkpoint(ctx, row):
             'fromHandle': (verdict or {}).get('fromHandle'),
             'summary': (verdict or {}).get('summary'),
             'pendingWorkerCheckpoint': pending,
+            'pendingWorkerCheckpointName': pending_checkpoint if pending else None,
             'messageCount': len(messages)}
 
 

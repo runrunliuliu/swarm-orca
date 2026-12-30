@@ -79,7 +79,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
 | `Evidence` | `provider_capability.py:48-54` | `def Evidence` / `class Evidence` |
-| `Round` | `auto_evolve_tick.py:238-805` | `def Round` / `class Round` |
+| `Round` | `auto_evolve_tick.py:238-810` | `def Round` / `class Round` |
 | `SchedulerStore` | `auto_evolve_scheduler.py:156-158` | `def SchedulerStore` / `class SchedulerStore` |
 | `_baseline_check` | `native_preflight.py:436-482` | `def _baseline_check` / `class _baseline_check` |
 | `anomaly_pointers` | `session_retrospective.py:555-659` | `def anomaly_pointers` / `class anomaly_pointers` |
@@ -97,7 +97,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `git_coverage` | `session_retrospective.py:1141-1189` | `def git_coverage` / `class git_coverage` |
 | `hand` | `start_grant.py:171-185` | `def hand` / `class hand` |
 | `issue_brief_text` | `auto_evolve_prompts.py:125-175` | 冻结 Issue 简报 |
-| `launch_mentor_pair` | `auto_evolve_mentor.py:270-351` | Mentor 启动失败与降级 |
+| `launch_mentor_pair` | `auto_evolve_mentor.py:302-393` | Mentor 启动失败与降级 |
 | `mint` | `start_grant.py:152-168` | `def mint` / `class mint` |
 | `native_plan` | `coordinator_strict.py:322-388` | `def native_plan` / `class native_plan` |
 | `observe_completion` | `auto_evolve_settlement.py:307-374` | 完成证据采集 |
@@ -106,7 +106,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `publish_new` | `coordinator_io.py:267-279` | `def publish_new` / `class publish_new` |
 | `root_cause` | `auto_evolve_issue_registry.py:127-135` | `def root_cause` / `class root_cause` |
 | `run_preflight` | `native_preflight.py:566-766` | `def run_preflight` / `class run_preflight` |
-| `send_degraded_worker` | `auto_evolve_mentor.py:530-542` | 降级后向 Worker 补发任务 |
+| `send_degraded_worker` | `auto_evolve_mentor.py:700-712` | 降级后向 Worker 补发任务 |
 | `session_id` | `pi_transcript.py:31-34` | `def session_id` / `class session_id` |
 | `settle_completion` | `auto_evolve_settlement.py:422-540` | 完成结算条件 |
 | `startup_gate` | `startup_execution.py:172-178` | `def startup_gate` / `class startup_gate` |
