@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   AutoEvolveDeliveryPolicyError,
@@ -13,10 +12,7 @@ import {
  * this validator and `swarm/tests/core/test_auto_evolve_delivery_policy.py`
  * evaluate. A divergence here is a wire break, not a fixture problem.
  */
-const CONTRACT = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  '../../../swarm/examples/delivery-request-contract-v1.json'
-)
+const CONTRACT = resolve(process.cwd(), '../swarm/examples/delivery-request-contract-v1.json')
 
 type ContractCase = {
   name: string
