@@ -65,7 +65,7 @@ EDGES = {
 EVENT_KINDS = frozenset({
     'attempt-opened', 'transition', 'delivery', 'identity', 'worktree', 'snapshot',
     'evidence', 'intervention', 'intervention-summary', 'retry-authorized',
-    'task-record',
+    'task-record', 'delivery-queue',
 })
 
 # Task-level recovery/delivery records (issue #623): auditable facts appended
@@ -647,9 +647,28 @@ def transition(root, ref, to, *, reason=None, detail=None, evidence=None, at=Non
                allow_auto_retry=None, termination=None):
     task_dir = _existing_task_dir(root, ref['taskKey'])
     with _lock(task_dir):
-        return _transition_locked(task_dir, _events(task_dir), ref, to, reason=reason,
-                                  detail=detail, evidence=evidence, at=at,
-                                  allow_auto_retry=allow_auto_retry, termination=termination)
+        result = _transition_locked(task_dir, _events(task_dir), ref, to, reason=reason,
+                                    detail=detail, evidence=evidence, at=at,
+                                    allow_auto_retry=allow_auto_retry,
+                                    termination=termination)
+    if to == 'Accepted' and isinstance(result, dict) \
+            and result.get('state') == 'Accepted' and not result.get('duplicate'):
+        _notify_delivery_acceptance(root, ref['taskKey'], at=at)
+    return result
+
+
+def _notify_delivery_acceptance(root, task_key_value, *, at=None):
+    """Best-effort AD3 listener: queue the acceptance fact when delivery is on.
+
+    The execute-tick sweep is the authoritative backstop, so a queue failure
+    here must never fail the already-committed transition; with no enabled
+    ``deliveryPolicy`` the queue sync is itself a no-op.
+    """
+    try:
+        import auto_evolve_delivery_queue as delivery_queue
+        delivery_queue.sync_task(root, task_key_value, at=at)
+    except Exception:
+        pass
 
 
 def starting(root, ref, *, at=None):
@@ -1393,6 +1412,98 @@ def _attempts(task_dir, events, policy):
     return attempts
 
 
+# AD3 (issue #698): the delivery queue folds ``delivery-queue`` events into one
+# current state per task. Stage names follow automatic-delivery.md §3 plus the
+# queue-only ``backlog``/``superseded`` markers; ``merged`` is a ledger fact
+# reachable only through ``resolved``, while ``delivered``/``failed``/
+# ``cancelled`` are the holder's self-reported ``complete`` outcomes.
+DELIVERY_QUEUE_REPLACEABLE = frozenset({'pending', 'backlog', 'blocked'})
+DELIVERY_QUEUE_TERMINAL = frozenset(
+    {'merged', 'delivered', 'failed', 'cancelled', 'superseded'})
+DELIVERY_QUEUE_ACTIVE = frozenset(
+    {'claimed', 'launching', 'running', 'verifying', 'pending_merge', 'closing'})
+
+
+def _empty_delivery_queue():
+    return {'request': None, 'requestKey': None, 'stage': None, 'origin': None,
+            'acceptedAt': None, 'generation': 0, 'claims': 0, 'lease': None,
+            'lastError': None, 'nextCheckAt': None, 'resolved': None, 'ops': 0}
+
+
+def _fold_delivery_queue(events):
+    """Fold ``delivery-queue`` events into the task's current delivery state.
+
+    Returns None when the task has no delivery-queue events. The fold trusts
+    the write path's validation but still checks ``requestKey`` and
+    ``generation`` so a stale or hand-appended op cannot resurrect an old
+    claim or overwrite a newer request.
+    """
+    state = None
+    for event in events:
+        if event.get('kind') != 'delivery-queue':
+            continue
+        if state is None:
+            state = _empty_delivery_queue()
+        state['ops'] += 1
+        op = event.get('op')
+        key = event.get('requestKey')
+        stage = state['stage']
+        if op == 'request':
+            if state['request'] is None or stage in (
+                    DELIVERY_QUEUE_REPLACEABLE | DELIVERY_QUEUE_TERMINAL):
+                origin = event.get('origin')
+                state.update(
+                    request=event.get('request'), requestKey=key,
+                    stage='backlog' if origin == 'backlog' else 'pending',
+                    origin=origin, acceptedAt=event.get('acceptedAt'),
+                    generation=0, claims=0, lease=None, lastError=None,
+                    nextCheckAt=None, resolved=None)
+        elif op == 'claim':
+            if key == state['requestKey'] and state['request'] is not None:
+                state.update(generation=event.get('generation'),
+                             claims=state['claims'] + 1, stage='claimed',
+                             lease={'holder': event.get('holder'),
+                                    'opKey': event.get('opKey'),
+                                    'claimedAt': event.get('at'),
+                                    'expiresAt': event.get('leaseExpiresAt')})
+        elif op == 'advance':
+            if (key == state['requestKey']
+                    and event.get('generation') == state['generation']):
+                state['stage'] = event.get('stage')
+                state['nextCheckAt'] = event.get('nextCheckAt')
+                if event.get('stage') == 'blocked':
+                    # A blocked request releases the mutex: the lease must not
+                    # keep a same-or-other holder out once backoff elapses.
+                    state['lease'] = None
+                if event.get('error'):
+                    state['lastError'] = {'code': event.get('error'),
+                                          'at': event.get('at')}
+        elif op == 'complete':
+            if (key == state['requestKey']
+                    and event.get('generation') == state['generation']):
+                outcome = event.get('outcome') or {}
+                state['stage'] = outcome.get('state')
+                state['lease'] = None
+                state['resolved'] = {'state': outcome.get('state'),
+                                     'reason': outcome.get('reason'),
+                                     'at': event.get('at'),
+                                     'generation': event.get('generation')}
+        elif op == 'resolved':
+            if key == state['requestKey']:
+                state['stage'] = event.get('stage')
+                state['lease'] = None
+                state['resolved'] = {'state': event.get('stage'),
+                                     'reason': event.get('reason'),
+                                     'headSha': event.get('headSha'),
+                                     'commit': event.get('commit'),
+                                     'prUrl': event.get('prUrl'),
+                                     'at': event.get('at')}
+        elif op == 'promote':
+            if key == state['requestKey'] and stage == 'backlog':
+                state['stage'] = 'pending'
+    return state
+
+
 def read_attempts(root, task_key_value, policy=None):
     task_dir = _existing_task_dir(root, task_key_value)
     return _attempts(task_dir, _events(task_dir), policy)
@@ -1421,6 +1532,7 @@ def status(root, task_key_value, policy=None):
                and isinstance(event.get('record'), dict)]
     return {'schemaVersion': SCHEMA_VERSION, 'task': task, 'claim': claim,
             'manualHold': hold, 'attempts': attempts, 'records': records,
+            'deliveryQueue': _fold_delivery_queue(events),
             'diagnostics': diagnostics}
 
 

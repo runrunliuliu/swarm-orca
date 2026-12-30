@@ -580,9 +580,19 @@ def record_task_review(root, task_key, review, *, at=None, policy=None,
         fields['notes'] = notes
     appended = lifecycle.record_task_record(
         root, task_key, {'recordType': 'task-review', **fields}, at=at)
+    duplicate = appended.get('duplicate') is True \
+        or bool((appended.get('event') or {}).get('duplicate'))
+    if verdict == 'accepted' and not duplicate:
+        # AD3 listener: an accepted task review is an acceptance fact too;
+        # the queue sync is best-effort, the execute tick sweep is the
+        # authoritative backstop.
+        try:
+            import auto_evolve_delivery_queue as delivery_queue
+            delivery_queue.sync_task(root, task_key, at=at)
+        except Exception:
+            pass
     return {'taskKey': task_key, 'attemptId': attempt['attemptId'],
-            'duplicate': appended.get('duplicate') is True
-            or bool((appended.get('event') or {}).get('duplicate')),
+            'duplicate': duplicate,
             'record': fields}
 
 

@@ -1,0 +1,693 @@
+"""Persistent Auto Evolve delivery queue and mutex claim (issue #698, AD3).
+
+One ``delivery-queue`` ledger event stream per task, folded by
+``lifecycle._fold_delivery_queue`` and mutated only inside the per-task
+``.lock``: acceptance facts become durable requests, claims carry a lease,
+a generation and an operation key, and every write-back re-validates both so
+a crashed holder's stale generation can never commit a result.
+
+The enablement watermark lives at the state root (``delivery-queue/
+state.json`` under its own flock), not per task: acceptances at or before the
+latest disabled->enabled edge are ``backlog`` and only an explicit
+``promote_delivery`` makes them claimable, so pre-enable history never floods
+the queue. Read paths (``delivery_state``, ``lifecycle.status``) never write;
+with no enabled ``deliveryPolicy`` every sync is a no-op.
+"""
+
+import contextlib
+import fcntl
+import json
+import os
+import tempfile
+from pathlib import Path
+
+import auto_evolve_delivery_policy as delivery_policy
+import auto_evolve_lifecycle as lifecycle
+
+POLICY_FILE_NAME = 'delivery-policy.json'
+STATE_DIR_NAME = 'delivery-queue'
+DEFAULT_LEASE_MS = 15 * 60 * 1000
+SCAN_LIMIT = 64
+
+# Stage edges for holder write-backs; terminal stages are reached only through
+# ``complete`` (self-reported outcome) or ``resolved`` (ledger fact).
+QUEUE_EDGES = {
+    'claimed': ('launching', 'blocked'),
+    'launching': ('running', 'blocked'),
+    'running': ('verifying', 'blocked'),
+    'verifying': ('pending_merge', 'blocked'),
+    'pending_merge': ('closing', 'blocked'),
+    'closing': ('blocked',),
+    'blocked': (),
+}
+COMPLETE_STATES = frozenset({'delivered', 'failed', 'cancelled'})
+
+
+class DeliveryQueueError(ValueError):
+    """A refused queue operation; ``code`` is the stable refusal name."""
+
+    def __init__(self, code, detail=None):
+        self.code = code
+        self.detail = detail
+        super().__init__(code if detail is None else '%s: %s' % (code, detail))
+
+
+def require(condition, code, detail=None):
+    if not condition:
+        raise DeliveryQueueError(code, detail)
+
+
+# ------------------------------------------------------------- policy/root
+
+
+def _document(path):
+    config_path = Path(path)
+    if not config_path.is_file():
+        return None
+    try:
+        document = json.loads(config_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        raise delivery_policy.DeliveryPolicyError(
+            'delivery_policy_unreadable', type(error).__name__) from error
+    return document if isinstance(document, dict) else None
+
+
+def resolve_policy(state_dir, launch_file=None, host_config=None):
+    """Project delivery policy: state file -> launch file -> scoped host config.
+
+    ``<stateDir>/delivery-policy.json`` is the AD2 document; a launch file or
+    host config only counts when it carries a ``deliveryPolicy`` member, and a
+    host config must declare this state dir as its ``stateDir``.
+    """
+    root = Path(state_dir)
+    state_file = root / POLICY_FILE_NAME
+    if state_file.is_file():
+        return delivery_policy.load_file(state_file)
+    for path in (launch_file,):
+        document = _document(path) if path else None
+        if document is not None and 'deliveryPolicy' in document:
+            return delivery_policy.from_document(document)
+    document = _document(host_config) if host_config else None
+    if document is not None and 'deliveryPolicy' in document:
+        owner = document.get('stateDir')
+        if isinstance(owner, str) and owner.strip():
+            try:
+                same = Path(owner).resolve() == root.resolve()
+            except OSError:
+                same = False
+            if same:
+                return delivery_policy.from_document(document)
+    return delivery_policy.default_policy()
+
+
+def _policy(policy, root):
+    if policy is None:
+        return resolve_policy(root)
+    return delivery_policy.normalize_policy(policy)
+
+
+def _queue_root(root):
+    return Path(root) / STATE_DIR_NAME
+
+
+def _fsync_dir(path):
+    fd = os.open(str(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_replace(path, value):
+    """Atomically replace one JSON document; fsync file then parent dir."""
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix='.delivery-queue-', suffix='.tmp',
+                                    dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(json.dumps(value, ensure_ascii=False,
+                                    sort_keys=True) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+        _fsync_dir(path.parent)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+@contextlib.contextmanager
+def _root_lock(root):
+    directory = _queue_root(root)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(directory / '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
+                 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _read_watermark(root):
+    path = _queue_root(root) / 'state.json'
+    if not path.is_file():
+        return {'enabled': False, 'revision': 0, 'enabledAt': None}
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {'enabled': False, 'revision': 0, 'enabledAt': None}
+    if not isinstance(value, dict):
+        return {'enabled': False, 'revision': 0, 'enabledAt': None}
+    enabled_at = value.get('enabledAt')
+    return {'enabled': value.get('enabled') is True,
+            'revision': value.get('revision')
+            if type(value.get('revision')) is int else 0,
+            'enabledAt': enabled_at if type(enabled_at) is int else None}
+
+
+def ensure_watermark(root, policy, at):
+    """Record the latest disabled->enabled edge; returns the watermark.
+
+    ``enabledAt`` moves only on an enable edge (first observation counts), so
+    acceptances during a disabled gap fall on the backlog side after re-enable.
+    The disabled edge is stamped only when a live watermark already exists —
+    a project that never enabled must not grow the queue directory as a side
+    effect of a read.
+    """
+    if not policy['enabled']:
+        existing = _read_watermark(root)
+        if not existing['enabled']:
+            return {'enabled': False, 'revision': policy['revision'],
+                    'enabledAt': existing['enabledAt']}
+        with _root_lock(root):
+            state = _read_watermark(root)
+            if state['enabled']:
+                _write_replace(_queue_root(root) / 'state.json', {
+                    'enabled': False, 'revision': policy['revision'],
+                    'enabledAt': state['enabledAt']})
+            return {'enabled': False, 'revision': policy['revision'],
+                    'enabledAt': state['enabledAt']}
+    with _root_lock(root):
+        state = _read_watermark(root)
+        enabled_at = state['enabledAt']
+        if not state['enabled'] or enabled_at is None:
+            enabled_at = at
+        if (state['enabled'] != True or state['revision'] != policy['revision']
+                or state['enabledAt'] != enabled_at):
+            _write_replace(_queue_root(root) / 'state.json', {
+                'enabled': True, 'revision': policy['revision'],
+                'enabledAt': enabled_at})
+        return {'enabled': True, 'revision': policy['revision'],
+                'enabledAt': enabled_at}
+
+
+# ------------------------------------------------------------- fold inputs
+
+
+def _task_state(root, task_key):
+    task_dir = lifecycle._existing_task_dir(root, task_key)
+    return task_dir, lifecycle._events(task_dir)
+
+
+def _latest_attempt(events):
+    attempt_id = lifecycle._latest_attempt_id(events)
+    if attempt_id is None:
+        return None, None
+    return attempt_id, lifecycle._attempt_state(events, attempt_id)
+
+
+def _worktree_path(events, attempt_id):
+    path = None
+    for event in events:
+        if (event.get('attemptId') == attempt_id
+                and event.get('kind') == 'worktree'
+                and isinstance(event.get('worktree'), dict)):
+            path = event['worktree'].get('path')
+    return path if isinstance(path, str) and path else None
+
+
+def _task_review_accepted(events, attempt_id):
+    """Newest accepted task-review record scoped to ``attempt_id``."""
+    found = None
+    for event in events:
+        if event.get('kind') != 'task-record':
+            continue
+        record = event.get('record') or {}
+        if (event.get('recordType') != 'task-review'
+                or record.get('verdict') != 'accepted'):
+            continue
+        if record.get('sourceAttemptId') not in (None, attempt_id):
+            continue
+        found = (event, record)
+    return found
+
+
+def _acceptance_fact(events):
+    """The newest acceptance fact for the latest attempt, or None.
+
+    An ``Accepted`` attempt transition is the primary fact; a ``Failed``
+    attempt's accepted task review is the recovery-path fact. Older attempts
+    never produce facts — their deliveries are superseded, not queued.
+    """
+    attempt_id, state = _latest_attempt(events)
+    if attempt_id is None:
+        return None
+    if state == 'Accepted':
+        for event in reversed(events):
+            if (event.get('kind') == 'transition'
+                    and event.get('attemptId') == attempt_id
+                    and event.get('to') == 'Accepted'):
+                evidence = event.get('evidence') or {}
+                head = evidence.get('reviewedHeadSha') or evidence.get('changeSha')
+                if isinstance(head, str) and lifecycle.SHA.fullmatch(head):
+                    return {'attemptId': attempt_id, 'reviewedHead': head,
+                            'at': event.get('at'), 'kind': 'attempt',
+                            'targetBranch': None}
+        return None
+    found = _task_review_accepted(events, attempt_id)
+    if found is None:
+        return None
+    event, record = found
+    head = record.get('headSha')
+    if not (isinstance(head, str) and lifecycle.SHA.fullmatch(head)):
+        return None
+    return {'attemptId': record.get('sourceAttemptId') or attempt_id,
+            'reviewedHead': head, 'at': event.get('at'), 'kind': 'task-review',
+            'targetBranch': record.get('targetBranch')}
+
+
+def _merged_delivery(events):
+    """The newest merged ``delivery`` task record, or None."""
+    found = None
+    for event in events:
+        if event.get('kind') != 'task-record':
+            continue
+        record = event.get('record') or {}
+        if event.get('recordType') == 'delivery' and record.get('merged') is True:
+            found = (event, record)
+    return found
+
+
+def _merged_covers(events, fact):
+    found = _merged_delivery(events)
+    if found is None:
+        return False
+    _event, record = found
+    return (record.get('sourceAttemptId') == fact.get('attemptId')
+            or record.get('headSha') == fact.get('reviewedHead'))
+
+
+def _request_key(task, task_key, fact, policy):
+    target = policy.get('target') or {}
+    payload = [task.get('repo'), task_key, fact.get('attemptId'),
+               fact.get('reviewedHead'), target.get('remote'),
+               target.get('branch')]
+    return 'dr-' + lifecycle.digest(lifecycle.canonical(payload))[:32]
+
+
+def _build_request(task_dir, events, task, task_key, fact, policy, key):
+    target = policy.get('target') or {}
+    repo = task.get('repo')
+    repo_id = repo[3:] if isinstance(repo, str) and repo.startswith('id:') else repo
+    worktree = _worktree_path(events, fact.get('attemptId'))
+    selector = ('id:%s::%s' % (repo_id, worktree)
+                if isinstance(repo_id, str) and repo_id and worktree else None)
+    return {
+        'requestKey': key,
+        'attemptId': fact.get('attemptId'),
+        'reviewedHead': fact.get('reviewedHead'),
+        'repo': repo_id if isinstance(repo_id, str) else repo,
+        'worktree': selector,
+        'target': {'remote': target.get('remote'), 'branch': target.get('branch')},
+        'actions': [name for name in delivery_policy.ALLOW_KEYS
+                    if (policy.get('allow') or {}).get(name)],
+        'agent': policy.get('agent'),
+        'model': policy.get('model'),
+        'integration': policy.get('integration'),
+        'policyRevision': policy.get('revision'),
+        'acceptedAt': fact.get('at'),
+        'targetBranch': fact.get('targetBranch'),
+    }
+
+
+def _append_queue(task_dir, op, payload):
+    return lifecycle._append_event(
+        task_dir, 'delivery-queue', {'op': op, 'at': payload.pop('at', None),
+                                     **payload})
+
+
+# ------------------------------------------------------------------ sync
+
+
+def _resolve_merged_locked(task_dir, events, state, at):
+    """Append ``resolved`` when a merged delivery fact covers the request."""
+    if state is None or state.get('request') is None:
+        return events, state, False
+    if state.get('stage') in lifecycle.DELIVERY_QUEUE_TERMINAL:
+        return events, state, False
+    request = state['request']
+    fact = {'attemptId': request.get('attemptId'),
+            'reviewedHead': request.get('reviewedHead')}
+    found = _merged_delivery(events)
+    if found is None:
+        return events, state, False
+    _event, record = found
+    if not (record.get('sourceAttemptId') == request.get('attemptId')
+            or record.get('headSha') == request.get('reviewedHead')):
+        return events, state, False
+    _append_queue(task_dir, 'resolved', {
+        'at': at, 'requestKey': state['requestKey'], 'stage': 'merged',
+        'reason': 'delivery_merged', 'headSha': record.get('headSha'),
+        'commit': record.get('commit'), 'prUrl': record.get('prUrl')})
+    events = lifecycle._events(task_dir)
+    return events, lifecycle._fold_delivery_queue(events), True
+
+
+def sync_task(root, task_key, *, policy=None, at=None):
+    """Materialize/repair one task's delivery queue entry. Idempotent.
+
+    Disabled policy is a pure read. Enabled policy first refreshes the root
+    watermark, then inside the task lock: supersedes requests whose attempt
+    was replaced, resolves requests a merged fact already covers, and enqueues
+    the latest acceptance fact exactly once per stable request key.
+    """
+    at = lifecycle._at(at)
+    normalized = _policy(policy, root)
+    task_dir, events = _task_state(root, task_key)
+    if not normalized['enabled']:
+        # Disabled is a read for the task, but the root watermark still needs
+        # the disabled edge stamped when a live one exists — and only then.
+        ensure_watermark(root, normalized, at)
+        return {'taskKey': task_key, 'enabled': False,
+                'deliveryQueue': lifecycle._fold_delivery_queue(events)}
+    watermark = ensure_watermark(root, normalized, at)
+    result = {'taskKey': task_key, 'enabled': True, 'queued': False,
+              'duplicate': False, 'resolved': False}
+    with lifecycle._lock(task_dir):
+        events = lifecycle._events(task_dir)
+        state = lifecycle._fold_delivery_queue(events)
+        request = (state or {}).get('request')
+        if (request is not None
+                and state.get('stage') not in lifecycle.DELIVERY_QUEUE_TERMINAL):
+            latest_id, _latest_state = _latest_attempt(events)
+            if request.get('attemptId') != latest_id:
+                _append_queue(task_dir, 'resolved', {
+                    'at': at, 'requestKey': state['requestKey'],
+                    'stage': 'superseded', 'reason': 'attempt_superseded'})
+                events = lifecycle._events(task_dir)
+                state = lifecycle._fold_delivery_queue(events)
+                result['resolved'] = True
+        events, state, merged = _resolve_merged_locked(
+            task_dir, events, state, at)
+        result['resolved'] = result['resolved'] or merged
+
+        open_request = (state or {}).get('request')
+        stage = (state or {}).get('stage')
+        if open_request is None or stage in lifecycle.DELIVERY_QUEUE_TERMINAL:
+            fact = _acceptance_fact(events)
+            if fact is not None and not _merged_covers(events, fact):
+                if not isinstance(normalized.get('target'), dict):
+                    result['reason'] = 'delivery_target_missing'
+                else:
+                    task = lifecycle._read(task_dir / 'task.json')
+                    repo = task.get('repo')
+                    repo_id = (repo[3:] if isinstance(repo, str)
+                               and repo.startswith('id:') else repo)
+                    if repo_id != (normalized.get('target') or {}).get('repo'):
+                        result['reason'] = 'delivery_repo_mismatch'
+                    else:
+                        key = _request_key(task, task_key, fact, normalized)
+                        if state is not None \
+                                and state.get('requestKey') == key:
+                            result['duplicate'] = True
+                        else:
+                            accepted_at = fact.get('at')
+                            origin = ('backlog' if accepted_at is None
+                                      or accepted_at <= watermark['enabledAt']
+                                      else 'accepted')
+                            _append_queue(task_dir, 'request', {
+                                'at': at, 'requestKey': key,
+                                'request': _build_request(
+                                    task_dir, events, task, task_key, fact,
+                                    normalized, key),
+                                'origin': origin, 'acceptedAt': accepted_at,
+                                'supersedes': (state or {}).get('requestKey')})
+                            result['queued'] = True
+                            result['origin'] = origin
+        result['deliveryQueue'] = lifecycle._fold_delivery_queue(
+            lifecycle._events(task_dir))
+        return result
+
+
+def sync_pending(root, *, policy=None, at=None, actor='system:tick',
+                 limit=SCAN_LIMIT, lease_ms=DEFAULT_LEASE_MS, holder=None,
+                 claim=True):
+    """Bounded execute-tick sweep: sync every task, then claim pending work.
+
+    Claims stop at ``policy.maxConcurrent`` live leases counted across the
+    scanned tasks; ``backlog`` requests are never claimed here — only an
+    explicit ``promote_delivery`` makes them pending.
+    """
+    at = lifecycle._at(at)
+    normalized = _policy(policy, root)
+    out = {'enabled': bool(normalized['enabled']), 'scanned': 0, 'queued': [],
+           'claimed': [], 'resolved': [], 'pending': {}}
+    # Stamps the disabled edge too when a live watermark exists; a no-op
+    # read otherwise.
+    ensure_watermark(root, normalized, at)
+    tasks_root = Path(root) / 'ledger' / 'tasks'
+    if not tasks_root.is_dir():
+        return out
+    states = {}
+    for path in sorted(tasks_root.iterdir()):
+        if out['scanned'] >= limit:
+            break
+        if not (path.is_dir() and lifecycle.TASK_KEY.fullmatch(path.name)):
+            continue
+        key = path.name
+        out['scanned'] += 1
+        try:
+            result = sync_task(root, key, policy=normalized, at=at)
+        except (lifecycle.LifecycleError, DeliveryQueueError, OSError,
+                ValueError) as error:
+            out['pending'][key] = getattr(error, 'code', None) \
+                or type(error).__name__
+            continue
+        states[key] = result.get('deliveryQueue')
+        if result.get('queued'):
+            out['queued'].append(key)
+        if result.get('resolved'):
+            out['resolved'].append(key)
+    if not (claim and normalized['enabled']
+            and isinstance(normalized.get('target'), dict)):
+        return out
+    active = sum(
+        1 for state in states.values()
+        if isinstance(state, dict)
+        and state.get('stage') in lifecycle.DELIVERY_QUEUE_ACTIVE
+        and type((state.get('lease') or {}).get('expiresAt')) is int
+        and state['lease']['expiresAt'] > at)
+    def claimable(state):
+        stage = state.get('stage')
+        if stage == 'pending':
+            return True
+        if stage == 'blocked':
+            nxt = state.get('nextCheckAt')
+            return not _lease_live(state, at) \
+                and (nxt is None or nxt <= at)
+        if stage in lifecycle.DELIVERY_QUEUE_ACTIVE:
+            # Expired lease: crash recovery and backoff retries re-enter
+            # through the same mutex, never around it.
+            return not _lease_live(state, at)
+        return False
+
+    candidates = sorted(
+        (key for key, state in states.items()
+         if isinstance(state, dict) and claimable(state)),
+        key=lambda key: ((states[key].get('acceptedAt') or 0), key))
+    for key in candidates:
+        if active >= normalized['maxConcurrent']:
+            break
+        try:
+            claimed = claim_delivery(
+                root, key, holder=holder or actor, lease_ms=lease_ms, at=at,
+                max_retries=normalized['maxRetries'])
+        except (lifecycle.LifecycleError, DeliveryQueueError) as error:
+            out['pending'][key] = error.code
+            continue
+        out['claimed'].append({
+            'taskKey': key, 'generation': claimed.get('generation'),
+            'opKey': claimed.get('opKey'),
+            'already': bool(claimed.get('already'))})
+        if claimed.get('claimed'):
+            active += 1
+    return out
+
+
+# ------------------------------------------------------------------ claim
+
+
+def _lease_live(state, at):
+    lease = state.get('lease') or {}
+    return type(lease.get('expiresAt')) is int and lease['expiresAt'] > at
+
+
+def claim_delivery(root, task_key, *, holder, lease_ms=DEFAULT_LEASE_MS,
+                   at=None, max_retries=None, allow_expired_takeover=True):
+    """Take the task's delivery mutex: one live claim per request.
+
+    Claimable stages are ``pending``, a ``blocked`` request whose backoff
+    elapsed, and an ACTIVE request whose lease expired (takeover reconcile —
+    the new generation invalidates the old holder's write-backs). A live lease
+    held by the same holder is an idempotent re-entry, never a second claim.
+    """
+    at = lifecycle._at(at)
+    require(isinstance(holder, str) and holder.strip(), 'delivery_holder_required')
+    holder = holder.strip()
+    require(type(lease_ms) is int and lease_ms > 0, 'delivery_lease_invalid')
+    task_dir, events = _task_state(root, task_key)
+    with lifecycle._lock(task_dir):
+        events = lifecycle._events(task_dir)
+        state = lifecycle._fold_delivery_queue(events)
+        require(state is not None and state.get('request') is not None,
+                'delivery_request_absent')
+        stage = state['stage']
+        lease = state.get('lease') or {}
+        if _lease_live(state, at):
+            if lease.get('holder') == holder:
+                return {'claimed': False, 'already': True,
+                        'generation': state['generation'],
+                        'opKey': lease.get('opKey'), 'stage': stage,
+                        'request': state['request']}
+            raise DeliveryQueueError('delivery_lease_held', lease.get('holder'))
+        require(stage not in lifecycle.DELIVERY_QUEUE_TERMINAL,
+                'delivery_resolved', stage)
+        claimable = stage == 'pending'
+        if not claimable and stage == 'blocked':
+            claimable = state.get('nextCheckAt') is None \
+                or state['nextCheckAt'] <= at
+        if not claimable and allow_expired_takeover \
+                and stage in lifecycle.DELIVERY_QUEUE_ACTIVE:
+            claimable = True
+        require(claimable, 'delivery_not_claimable', stage)
+        latest_id, _latest_state = _latest_attempt(events)
+        require(state['request'].get('attemptId') == latest_id,
+                'delivery_attempt_stale', latest_id)
+        # A merged fact that arrived after the last sync resolves first; the
+        # claim then refuses instead of racing the recorded delivery.
+        events, state, _merged = _resolve_merged_locked(task_dir, events, state, at)
+        if _merged:
+            raise DeliveryQueueError('delivery_already_merged')
+        stage = state['stage']
+        require(stage in ('pending', 'blocked')
+                or stage in lifecycle.DELIVERY_QUEUE_ACTIVE,
+                'delivery_not_claimable', stage)
+        retries = delivery_policy.default_policy()['maxRetries'] \
+            if max_retries is None else max_retries
+        require(state['claims'] < retries + 1, 'delivery_retries_exhausted',
+                state['claims'])
+        generation = state['generation'] + 1
+        op_key = 'dq-' + lifecycle.digest(lifecycle.canonical([
+            task_key, state['requestKey'], generation, holder]))[:32]
+        takeover = stage in lifecycle.DELIVERY_QUEUE_ACTIVE
+        _append_queue(task_dir, 'claim', {
+            'at': at, 'requestKey': state['requestKey'], 'holder': holder,
+            'generation': generation, 'opKey': op_key,
+            'leaseExpiresAt': at + lease_ms,
+            'retry': state['claims'] + 1, 'takeover': takeover})
+        return {'claimed': True, 'already': False, 'generation': generation,
+                'opKey': op_key, 'stage': 'claimed', 'takeover': takeover,
+                'request': state['request']}
+
+
+def promote_delivery(root, task_key, *, at=None):
+    """Explicit per-item resend: ``backlog`` -> ``pending`` (never automatic)."""
+    at = lifecycle._at(at)
+    task_dir, events = _task_state(root, task_key)
+    with lifecycle._lock(task_dir):
+        events = lifecycle._events(task_dir)
+        state = lifecycle._fold_delivery_queue(events)
+        require(state is not None and state.get('request') is not None,
+                'delivery_request_absent')
+        require(state['stage'] == 'backlog', 'delivery_not_backlog',
+                state['stage'])
+        _append_queue(task_dir, 'promote', {
+            'at': at, 'requestKey': state['requestKey']})
+        return {'promoted': True, 'stage': 'pending',
+                'requestKey': state['requestKey']}
+
+
+def _writeback_locked(task_dir, events, task_key, *, generation, op_key, at):
+    state = lifecycle._fold_delivery_queue(events)
+    require(state is not None and state.get('request') is not None,
+            'delivery_request_absent')
+    require(state['stage'] not in lifecycle.DELIVERY_QUEUE_TERMINAL,
+            'delivery_resolved', state['stage'])
+    require(generation == state['generation'], 'delivery_generation_stale',
+            {'current': state['generation'], 'presented': generation})
+    lease = state.get('lease') or {}
+    require(op_key == lease.get('opKey'), 'delivery_opkey_mismatch')
+    return state
+
+
+def advance_delivery(root, task_key, *, generation, op_key, stage,
+                     detail=None, error=None, next_check_at=None, at=None):
+    """Holder stage write-back; refused for stale generations or bad edges."""
+    at = lifecycle._at(at)
+    task_dir, events = _task_state(root, task_key)
+    with lifecycle._lock(task_dir):
+        events = lifecycle._events(task_dir)
+        state = _writeback_locked(task_dir, events, task_key,
+                                  generation=generation, op_key=op_key, at=at)
+        require(stage in QUEUE_EDGES.get(state['stage'], ()),
+                'delivery_transition_not_allowed',
+                '%s->%s' % (state['stage'], stage))
+        _append_queue(task_dir, 'advance', {
+            'at': at, 'requestKey': state['requestKey'],
+            'generation': generation, 'opKey': op_key, 'stage': stage,
+            'detail': detail, 'error': error, 'nextCheckAt': next_check_at})
+        return {'advanced': True, 'stage': stage,
+                'requestKey': state['requestKey']}
+
+
+def complete_delivery(root, task_key, *, generation, op_key, outcome, at=None):
+    """Holder terminal write-back; ``outcome.state`` is self-reported and only
+    ever reaches ``delivered``/``failed``/``cancelled`` — merge facts arrive
+    through ``resolved``, never through this path."""
+    at = lifecycle._at(at)
+    require(isinstance(outcome, dict), 'delivery_outcome_invalid')
+    state_name = outcome.get('state')
+    require(state_name in COMPLETE_STATES, 'delivery_outcome_invalid', state_name)
+    task_dir, events = _task_state(root, task_key)
+    with lifecycle._lock(task_dir):
+        events = lifecycle._events(task_dir)
+        state = _writeback_locked(task_dir, events, task_key,
+                                  generation=generation, op_key=op_key, at=at)
+        require(state['stage'] in lifecycle.DELIVERY_QUEUE_ACTIVE
+                or state['stage'] == 'blocked', 'delivery_transition_not_allowed',
+                state['stage'])
+        _append_queue(task_dir, 'complete', {
+            'at': at, 'requestKey': state['requestKey'],
+            'generation': generation, 'opKey': op_key,
+            'outcome': {'state': state_name,
+                        'reason': outcome.get('reason'),
+                        'result': outcome.get('result')}})
+        return {'completed': True, 'stage': state_name,
+                'requestKey': state['requestKey']}
+
+
+# ------------------------------------------------------------------ reads
+
+
+def delivery_state(root, task_key):
+    """Read-only fold of the task's delivery queue; None when absent/error."""
+    try:
+        _task_dir, events = _task_state(root, task_key)
+    except (lifecycle.LifecycleError, OSError, ValueError):
+        return None
+    return lifecycle._fold_delivery_queue(events)

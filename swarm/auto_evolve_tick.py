@@ -25,6 +25,7 @@ from auto_evolve_mentor import PROMPT_DELIVERY_CAPABILITY, mentor_watch_config
 import auto_evolve_launch as launching
 import auto_evolve_reconcile as reconciliation
 import auto_evolve_settlement as settlement
+import auto_evolve_delivery_queue as delivery_queue
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as ledger
@@ -764,6 +765,50 @@ class Round:
         if result.get('merged') or result.get('pending'):
             self.report['taskDeliverySync'] = result
 
+    def _sync_delivery_queue(self):
+        """Issue #698 AD3: delivery queue sync + mutex claims, execute only.
+
+        Post-round and failure-isolated like ``_sync_task_deliveries``, but a
+        queue claim is a write intent, so it additionally skips a
+        ``writer_busy`` round, any active stop and an unresolvable or
+        disabled policy — the same gates that keep a paused project from
+        starting work.
+        """
+        if not self.execute:
+            return
+        result = self.report.get('result')
+        if isinstance(result, dict) and result.get('reason') == 'writer_busy':
+            return
+        if self.report.get('stops'):
+            return
+        try:
+            policy = delivery_queue.resolve_policy(
+                self.root, launch_file=getattr(self.args, 'launch_file', None),
+                host_config=getattr(self.args, 'host_config', None))
+        except Exception as error:
+            self.report['deliveryQueueSync'] = {
+                'skipped': getattr(error, 'code', None)
+                or type(error).__name__}
+            return
+        if not policy['enabled']:
+            # Still stamp the disabled->enabled watermark edge: acceptances
+            # during a disabled gap must land on backlog after re-enable.
+            try:
+                delivery_queue.ensure_watermark(self.root, policy, self.clock())
+            except Exception:
+                pass
+            return
+        try:
+            outcome = delivery_queue.sync_pending(
+                self.root, policy=policy, at=self.clock(),
+                actor='system:tick',
+                holder='tick:%s' % getattr(self.args, 'runtime_id', 'unknown'))
+        except Exception:
+            return
+        if outcome.get('queued') or outcome.get('claimed') \
+                or outcome.get('resolved') or outcome.get('pending'):
+            self.report['deliveryQueueSync'] = outcome
+
     def run(self):
         if self.reconcile_only:
             self.reconcile()
@@ -800,6 +845,9 @@ class Round:
             # Issue #623: same post-round, failure-isolated shape — the sweep
             # only records proven merge facts and never blocks the tick.
             self._sync_task_deliveries()
+            # Issue #698 AD3: delivery queue sync + mutex claims, gated on a
+            # clean execute round.
+            self._sync_delivery_queue()
         else:
             self.reconcile()
             self.collect()

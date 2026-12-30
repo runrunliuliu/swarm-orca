@@ -14,10 +14,12 @@ from unittest.mock import patch
 
 import auto_evolve_center as center
 import auto_evolve_cli as cli
+import auto_evolve_delivery_queue as delivery_queue
 import auto_evolve_evidence as evidence
 import auto_evolve_taskflow as taskflow
 import auto_evolve_tick as tick
-from auto_evolve_fixture import LifecycleCase, change, params, window
+from auto_evolve_fixture import (LifecycleCase, change, delivered_attempt,
+                                 params, window)
 from auto_evolve_plan_fixture import NOW, issue, quota
 from core.test_auto_evolve_plan import FakeTransport
 from auto_evolve_scheduler_fixture import queue
@@ -1299,3 +1301,61 @@ class TickTests(TickCase):
             rnd2 = self.sweep_round()
             rnd2._sync_task_deliveries()
         self.assertNotIn('taskDeliverySync', rnd2.report)
+
+    def test_delivery_queue_sweep_claims_and_gates(self):
+        # Issue #698 AD3: the execute tick's post-round queue sweep claims a
+        # pending delivery under the policy's maxConcurrent, and skips on
+        # writer_busy, active stops, a dry round or a disabled policy.
+        rnd = self.sweep_round()
+        root = rnd.root
+        (root / 'delivery-policy.json').write_text(json.dumps({
+            'deliveryPolicy': {
+                'schemaVersion': 1, 'revision': 1, 'enabled': True,
+                'agent': 'pi', 'model': 'model',
+                'target': {'repo': 'repo-test', 'remote': 'origin',
+                           'branch': 'main'},
+                'integration': 'pr',
+                'allow': {'commit': True, 'pushSource': True,
+                          'createPr': True},
+                'maxConcurrent': 1, 'maxRetries': 2}}))
+        # Watermark before the acceptance: the Accepted transition's own
+        # listener enqueues a live pending request.
+        delivery_queue.sync_pending(root, at=self.at - 1000)
+        ref = delivered_attempt(root, issue=88, attempt='attempt-dq',
+                                merged=None, at=self.at)
+        self.assertEqual(
+            delivery_queue.delivery_state(root, ref['taskKey'])['stage'],
+            'pending')
+
+        rnd._sync_delivery_queue()
+        sync = rnd.report.get('deliveryQueueSync')
+        self.assertIsNotNone(sync)
+        self.assertEqual([row['taskKey'] for row in sync['claimed']],
+                         [ref['taskKey']])
+        self.assertEqual(
+            delivery_queue.delivery_state(root, ref['taskKey'])['stage'],
+            'claimed')
+
+        # writer_busy and active stops both gate the write-intent sweep off.
+        for gate in ({'result': {'reason': 'writer_busy'}},
+                     {'stops': [{'reason': 'x'}]}):
+            other = self.sweep_round()
+            other.report.update(gate)
+            other._sync_delivery_queue()
+            self.assertNotIn('deliveryQueueSync', other.report)
+        dry = self.observe_round()
+        dry._sync_delivery_queue()
+        self.assertNotIn('deliveryQueueSync', dry.report)
+
+        # A state dir with no enabled policy is a pure read: no watermark,
+        # no queue directory, nothing claimed.
+        empty = self.root / 'empty-state'
+        empty.mkdir(mode=0o700)
+        args = SimpleNamespace(state_dir=str(empty), metadata='fake',
+                               runtime_id='rt', status_timeout=30,
+                               worktree_limit=200, execute=True)
+        quiet = tick.Round(args, self.transport, lambda: self.at,
+                           lambda: self.at / 1000, self.advance)
+        quiet._sync_delivery_queue()
+        self.assertNotIn('deliveryQueueSync', quiet.report)
+        self.assertFalse((empty / 'delivery-queue').exists())

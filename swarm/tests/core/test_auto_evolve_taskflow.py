@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import auto_evolve_center as center
+import auto_evolve_delivery_queue as delivery_queue
 import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_ops as ops
@@ -163,6 +164,39 @@ class ReverifyTests(TaskflowCase):
             self.root, ref['taskKey'], at=1003, target_branch='main')
         self.assertTrue(again['merged'])
         self.assertTrue(again['duplicate'])
+
+    def test_accepted_task_review_enqueues_delivery_request(self):
+        # Issue #698 AD3: an accepted task-review is an acceptance fact; the
+        # record_task_review listener materializes the queue request once.
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.failed_attempt(head='d' * 40, verification_head=head)
+        policy = {'schemaVersion': 1, 'revision': 1, 'enabled': True,
+                  'agent': 'pi', 'model': 'model',
+                  'target': {'repo': 'repo-test', 'remote': 'origin',
+                             'branch': 'main'},
+                  'integration': 'pr',
+                  'allow': {'commit': True, 'pushSource': True,
+                            'createPr': True},
+                  'maxConcurrent': 1, 'maxRetries': 2}
+        (self.root / 'delivery-policy.json').write_text(
+            json.dumps({'deliveryPolicy': policy}))
+        # Watermark observed before the review: the acceptance is live, not backlog.
+        delivery_queue.sync_pending(self.root, at=500)
+        taskflow.reverify_task(self.root, ref['taskKey'], at=1000)
+        taskflow.record_task_review(self.root, ref['taskKey'], {
+            'verdict': 'accepted', 'reviewer': 'operator',
+            'reviewedHeadSha': head, 'targetBranch': 'main'}, at=1001)
+        state = delivery_queue.delivery_state(self.root, ref['taskKey'])
+        self.assertEqual((state['stage'], state['origin']), ('pending', 'accepted'))
+        self.assertEqual(state['request']['attemptId'], 'attempt-1')
+        self.assertEqual(state['request']['reviewedHead'], head)
+        # The sweep sees the same request and appends nothing new.
+        delivery_queue.sync_task(self.root, ref['taskKey'], at=1002)
+        events = lifecycle._events(
+            self.root / 'ledger' / 'tasks' / ref['taskKey'])
+        self.assertEqual(
+            [e.get('op') for e in events if e.get('kind') == 'delivery-queue'],
+            ['request'])
 
     def test_reverify_never_executes_archived_commands(self):
         head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
