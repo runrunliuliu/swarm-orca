@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildTaskWorkbenchDeliverInstruction,
+  TaskWorkbenchDeliverInstructionParams,
   type TaskWorkbenchDeliverInput
 } from './task-workbench-deliver-instruction'
 
@@ -123,5 +124,107 @@ describe('buildTaskWorkbenchDeliverInstruction — write grant scoping (issue #6
     expect(text).toContain('Existing pull request: #42 — https://example.test/pull/42')
     expect(text).toContain('Merge the existing pull request #42')
     expect(text).toContain('`gh pr merge 42 --merge`')
+  })
+})
+
+describe('TaskWorkbenchDeliverInstructionParams — RPC grant boundary (issue #699)', () => {
+  const baseParams = {
+    worktree: 'repo-1::/work/issue-381',
+    targetBranch: 'main',
+    integrationMode: 'pr',
+    mergePullRequest: true,
+    closeIssue: true,
+    issueNumber: 381,
+    archiveAfter: false
+  }
+
+  it('rejects a missing grant instead of defaulting to unrestricted semantics', () => {
+    expect(TaskWorkbenchDeliverInstructionParams.safeParse(baseParams).success).toBe(false)
+  })
+
+  it('accepts a fully scoped grant', () => {
+    const parsed = TaskWorkbenchDeliverInstructionParams.safeParse({
+      ...baseParams,
+      grant: { commit: false, pushSource: false, createPr: false }
+    })
+    expect(parsed.success).toBe(true)
+  })
+})
+
+describe('buildTaskWorkbenchDeliverInstruction — no-PR scoped reporting (issue #699)', () => {
+  it('never claims a PR, a merge or an issue close when none was authorized', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: true, pushSource: false, createPr: false },
+        mergePullRequest: true,
+        closeIssue: true,
+        issueNumber: 381
+      })
+    )
+    expect(text).not.toContain('delivered: PR #<number>')
+    expect(text).toContain('integration pending (no pull request authorized)')
+    expect(text).toContain('No pull request exists to merge')
+    expect(text).toContain('Do not close the issue: with no pull request')
+    expect(text).not.toContain('gh issue close')
+    expect(text).not.toContain('issue #381 closed')
+    // Pending integration must not command the completion write (issue #699).
+    expect(text).not.toContain('--workspace-status completed')
+    expect(text).toContain('do NOT mark this workspace completed')
+  })
+
+  it('still closes truthfully when an existing PR may merge', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: true, pushSource: false, createPr: false },
+        mergePullRequest: true,
+        closeIssue: true,
+        issueNumber: 381,
+        existingPullRequest: { number: 42, url: 'https://example.test/pull/42' }
+      })
+    )
+    expect(text).toContain('Merge the existing pull request #42')
+    expect(text).toContain('gh issue close #381')
+    // The reconciled PR is the vehicle: step 3 must not contradict step 5.
+    expect(text).toContain('reconciled pull request already exists — #42')
+    expect(text).toContain('Reuse it; never open a duplicate')
+    expect(text).not.toContain('a human integrates it later')
+    expect(text).toContain('--workspace-status completed')
+  })
+
+  it('keeps the unrestricted completion command when no grant scopes the launch', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(baseInput())
+    expect(text).toContain('--workspace-status completed')
+    expect(text).toContain('delivered: PR #<number> merged as <sha>')
+  })
+})
+
+describe('buildTaskWorkbenchDeliverInstruction — archived verification gate (issue #699)', () => {
+  it('requires the closeout check and rerun before integration when archiveDir is known', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        deliveryReceipt: {
+          taskKey: 'repo-1:381',
+          attemptId: 'att-1',
+          reviewedHead: 'aaaa111122223333444455556666777788889999',
+          archiveDir: '/archive/issue-381-abc'
+        }
+      })
+    )
+    expect(text).toContain('swarm/delivery_closeout.py check')
+    expect(text).toContain('/archive/issue-381-abc/verification.json')
+    expect(text).toContain('never integrate on stale or failed verification')
+  })
+
+  it('omits the gate when the receipt carries no archiveDir', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        deliveryReceipt: {
+          taskKey: 'repo-1:381',
+          attemptId: 'att-1',
+          reviewedHead: 'aaaa111122223333444455556666777788889999'
+        }
+      })
+    )
+    expect(text).not.toContain('delivery_closeout.py check')
   })
 })

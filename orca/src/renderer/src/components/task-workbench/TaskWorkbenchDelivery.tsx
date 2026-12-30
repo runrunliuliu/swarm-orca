@@ -286,7 +286,10 @@ export function TaskWorkbenchDelivery({
       issueNumber,
       source: 'task_page',
       ...(receiptLookup.status === 'ready'
-        ? { deliveryReceipt: receiptLookup.receipt }
+        ? {
+            deliveryReceipt: receiptLookup.receipt,
+            deliveryClaimItemId: receiptLookup.itemId
+          }
         : {})
     }).then((result) => {
       if (result.ok) {

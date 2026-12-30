@@ -1332,9 +1332,18 @@ class TickTests(TickCase):
         self.assertIsNotNone(sync)
         self.assertEqual([row['taskKey'] for row in sync['claimed']],
                          [ref['taskKey']])
+        # Issue #699 AD4: the claim hands off to the shared launch executor in
+        # the same sweep. The fixture's worktree selector is not a real
+        # `id:...::path`, so the pre-check blocks before any host mutation —
+        # the launch attempt itself is the evidence the wiring ran.
+        self.assertEqual(
+            [row['taskKey'] for row in sync['launches']],
+            [ref['taskKey']])
+        self.assertEqual(sync['launches'][0]['blocked'],
+                         'delivery_worktree_selector_invalid')
         self.assertEqual(
             delivery_queue.delivery_state(root, ref['taskKey'])['stage'],
-            'claimed')
+            'blocked')
 
         # writer_busy and active stops both gate the write-intent sweep off.
         for gate in ({'result': {'reason': 'writer_busy'}},

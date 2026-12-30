@@ -47,6 +47,81 @@ export type TaskWorkbenchDeliverSubmitResult =
         | 'mentor-release-failed'
     }
 
+/** AD4 (issue #699): the queue claim coordinates a `delivery-claim` granted. */
+type TaskWorkbenchDeliveryQueueClaim = {
+  taskKey: string
+  generation: number
+  opKey: string
+  archiveDir?: string
+}
+
+/**
+ * Take the delivery queue's claim for a manual launch (issue #699 AD4). The
+ * center mints a per-click holder server-side, so a live background claim
+ * refuses here instead of producing a second delivery session. `null` means
+ * "proceed unqueued" — no center bridge, an unconfigured center, or no queue
+ * request (disabled policy / no acceptance fact). `'refused'` means a queue
+ * request exists and the claim was denied; the caller must not launch.
+ */
+async function claimTaskWorkbenchDelivery(
+  itemId: string
+): Promise<TaskWorkbenchDeliveryQueueClaim | null | 'refused'> {
+  const api = window.api?.autoEvolveCenter
+  if (api === undefined) {
+    return null
+  }
+  let result: Awaited<ReturnType<typeof api.request>>
+  try {
+    result = await api.request({ action: 'delivery-claim', id: itemId })
+  } catch {
+    return 'refused'
+  }
+  if (result.status !== 'ok' || !('snapshot' in result)) {
+    return result.status === 'unconfigured' ? null : 'refused'
+  }
+  const claim = result.snapshot.deliveryClaimResult
+  if (claim === undefined) {
+    return 'refused'
+  }
+  if (claim.claimed !== true) {
+    return null
+  }
+  if (
+    typeof claim.taskKey !== 'string' ||
+    claim.taskKey === '' ||
+    typeof claim.generation !== 'number' ||
+    typeof claim.opKey !== 'string' ||
+    claim.opKey === ''
+  ) {
+    return 'refused'
+  }
+  return {
+    taskKey: claim.taskKey,
+    generation: claim.generation,
+    opKey: claim.opKey,
+    ...(typeof claim.archiveDir === 'string' && claim.archiveDir !== ''
+      ? { archiveDir: claim.archiveDir }
+      : {})
+  }
+}
+
+/** Fire-and-forget settlement write-back; a lost report only delays the
+ *  queue's reconcile, it never authorizes a second launch. */
+function reportTaskWorkbenchDelivery(
+  claim: TaskWorkbenchDeliveryQueueClaim,
+  outcome: { state: 'launched' | 'uncertain' | 'failed'; reason?: string }
+): void {
+  void window.api?.autoEvolveCenter
+    ?.request({
+      action: 'delivery-report',
+      taskKey: claim.taskKey,
+      generation: claim.generation,
+      opKey: claim.opKey,
+      outcome
+    })
+    .catch(() => {})
+}
+
 export async function submitTaskWorkbenchDeliver(args: {
   worktreeId: string
   value: TaskWorkbenchDeliverSubmitValue
@@ -55,6 +130,11 @@ export async function submitTaskWorkbenchDeliver(args: {
   /** Auto Evolve ledger coordinates (issue #332); forwarded untouched into the
    *  instruction's writeback step. */
   deliveryReceipt?: TaskWorkbenchDeliverInput['deliveryReceipt']
+  /** AD4 (issue #699): the center item this delivery belongs to. When set,
+   *  the submit takes the queue's shared claim before the mentor release and
+   *  reports the launch settlement afterwards; a refused claim aborts the
+   *  submit so a live background delivery is never raced. */
+  deliveryClaimItemId?: string
 }): Promise<TaskWorkbenchDeliverSubmitResult> {
   const { value } = args
   const explicitModel = value.model?.trim()
@@ -69,6 +149,26 @@ export async function submitTaskWorkbenchDeliver(args: {
       return { ok: false, reason: 'model-unavailable' }
     }
   }
+  // AD4: the queue claim precedes the mentor release — a refused claim must
+  // not tear down the pair, and every post-claim exit reports `failed` so the
+  // lease never strands a request that never launched.
+  let queueClaim: TaskWorkbenchDeliveryQueueClaim | null = null
+  if (args.deliveryClaimItemId !== undefined) {
+    const claim = await claimTaskWorkbenchDelivery(args.deliveryClaimItemId)
+    if (claim === 'refused') {
+      return { ok: false, reason: 'already-delivering' }
+    }
+    queueClaim = claim
+  }
+  const failClaimed = (reason: TaskWorkbenchDeliverSubmitResult): TaskWorkbenchDeliverSubmitResult => {
+    if (queueClaim !== null && !reason.ok) {
+      reportTaskWorkbenchDelivery(queueClaim, {
+        state: 'failed',
+        reason: reason.reason
+      })
+    }
+    return reason
+  }
   // Issue #389: an idle read-only Mentor never blocks delivery — the pair's
   // shared release runs first (mailbox notice, surface close, Run unbind) so
   // no reviewer state survives into the delivery agent's workspace. A pair
@@ -77,17 +177,17 @@ export async function submitTaskWorkbenchDeliver(args: {
   // proceed as if the Mentor were already gone.
   const { recoverMentoredPair } = await import('@/lib/mentor-pair-recovery')
   if (!(await recoverMentoredPair(args.worktreeId))) {
-    return { ok: false, reason: 'mentor-release-failed' }
+    return failClaimed({ ok: false, reason: 'mentor-release-failed' })
   }
   const pair = getMentoredPair(args.worktreeId)
   if (pair && pair.status !== 'released' && pair.status !== 'degraded') {
     if (pair.status === 'launching') {
-      return { ok: false, reason: 'mentor-release-failed' }
+      return failClaimed({ ok: false, reason: 'mentor-release-failed' })
     }
     const { releaseMentoredMentor } = await import('@/lib/mentor-pair-lifecycle')
     const released = await releaseMentoredMentor(args.worktreeId, 'deliver')
     if (!released.ok) {
-      return { ok: false, reason: 'mentor-release-failed' }
+      return failClaimed({ ok: false, reason: 'mentor-release-failed' })
     }
   }
   // Issue #328: the executing host's read-only archiveRoot answer, injected
@@ -107,9 +207,46 @@ export async function submitTaskWorkbenchDeliver(args: {
     ...(value.agent === undefined ? {} : { agent: value.agent }),
     ...(value.model === undefined ? {} : { model: value.model }),
     ...(value.modelAgent === undefined ? {} : { modelAgent: value.modelAgent }),
-    ...(args.deliveryReceipt === undefined ? {} : { deliveryReceipt: args.deliveryReceipt }),
+    ...(args.deliveryReceipt === undefined
+      ? {}
+      : {
+          deliveryReceipt: {
+            ...args.deliveryReceipt,
+            // AD4: the claim's archiveDir gives the manual instruction the
+            // same stale-verification clause the background launch carries.
+            ...(queueClaim?.archiveDir === undefined
+              ? {}
+              : { archiveDir: queueClaim.archiveDir })
+          }
+        }),
     source: args.source
   }
   const result = launchTaskWorkbenchDeliver(input)
-  return result.ok ? { ok: true } : { ok: false, reason: result.reason }
+  if (!result.ok) {
+    return failClaimed({ ok: false, reason: result.reason })
+  }
+  const claimed = queueClaim
+  if (claimed !== null) {
+    // The settlement decides the write-back without inflating certainty:
+    // only `submitted` claims a turn began (`launched`); `not-delivered`
+    // blocks for retry (`failed`); everything else — written, unconfirmed,
+    // unreported, or a rejected settlement — stays `uncertain` so the
+    // queue reconciles by observation instead of trusting a fabricated turn.
+    void result.settlement.then(
+      (settled) =>
+        reportTaskWorkbenchDelivery(claimed, {
+          state:
+            settled.state === 'submitted'
+              ? 'launched'
+              : settled.state === 'not-delivered'
+                ? 'failed'
+                : 'uncertain',
+          ...(settled.state === 'not-delivered'
+            ? { reason: settled.reason.reason }
+            : {})
+        }),
+      () => reportTaskWorkbenchDelivery(claimed, { state: 'uncertain' })
+    )
+  }
+  return { ok: true }
 }

@@ -32,8 +32,13 @@ SCAN_LIMIT = 64
 # Stage edges for holder write-backs; terminal stages are reached only through
 # ``complete`` (self-reported outcome) or ``resolved`` (ledger fact).
 QUEUE_EDGES = {
-    'claimed': ('launching', 'blocked'),
-    'launching': ('running', 'blocked'),
+    # 'claimed' -> 'running' (issue #699): the manual entry collapses
+    # create+send into the renderer launch, so a claimed request whose holder
+    # proves the session went out advances straight to running.
+    'claimed': ('launching', 'running', 'blocked'),
+    # 'launching' -> 'launching' (issue #699): the launcher persists its
+    # intent, then the created handle, as two write-backs before the send.
+    'launching': ('launching', 'running', 'blocked'),
     'running': ('verifying', 'blocked'),
     'verifying': ('pending_merge', 'blocked'),
     'pending_merge': ('closing', 'blocked'),
@@ -523,7 +528,8 @@ def sync_pending(root, *, policy=None, at=None, actor='system:tick',
         out['claimed'].append({
             'taskKey': key, 'generation': claimed.get('generation'),
             'opKey': claimed.get('opKey'),
-            'already': bool(claimed.get('already'))})
+            'already': bool(claimed.get('already')),
+            'takeover': bool(claimed.get('takeover'))})
         if claimed.get('claimed'):
             active += 1
     return out
@@ -538,13 +544,18 @@ def _lease_live(state, at):
 
 
 def claim_delivery(root, task_key, *, holder, lease_ms=DEFAULT_LEASE_MS,
-                   at=None, max_retries=None, allow_expired_takeover=True):
+                   at=None, max_retries=None, allow_expired_takeover=True,
+                   refuse_unresolved=False):
     """Take the task's delivery mutex: one live claim per request.
 
     Claimable stages are ``pending``, a ``blocked`` request whose backoff
     elapsed, and an ACTIVE request whose lease expired (takeover reconcile —
     the new generation invalidates the old holder's write-backs). A live lease
     held by the same holder is an idempotent re-entry, never a second claim.
+    ``refuse_unresolved`` (the manual entry, issue #699) additionally refuses
+    any takeover of a request carrying an unresolved ``detail.launch`` —
+    expired running, blocked-uncertain, manual or tick — because only the
+    reconcile path may resolve that intent, never a fresh claim.
     """
     at = lifecycle._at(at)
     require(isinstance(holder, str) and holder.strip(), 'delivery_holder_required')
@@ -565,6 +576,14 @@ def claim_delivery(root, task_key, *, holder, lease_ms=DEFAULT_LEASE_MS,
                         'opKey': lease.get('opKey'), 'stage': stage,
                         'request': state['request']}
             raise DeliveryQueueError('delivery_lease_held', lease.get('holder'))
+        if refuse_unresolved:
+            detail = state.get('detail')
+            launch = detail.get('launch') \
+                if isinstance(detail, dict) else None
+            if isinstance(launch, dict) and (
+                    stage in lifecycle.DELIVERY_QUEUE_ACTIVE
+                    or stage == 'blocked'):
+                raise DeliveryQueueError('delivery_launch_unresolved', stage)
         require(stage not in lifecycle.DELIVERY_QUEUE_TERMINAL,
                 'delivery_resolved', stage)
         claimable = stage == 'pending'
@@ -603,6 +622,43 @@ def claim_delivery(root, task_key, *, holder, lease_ms=DEFAULT_LEASE_MS,
         return {'claimed': True, 'already': False, 'generation': generation,
                 'opKey': op_key, 'stage': 'claimed', 'takeover': takeover,
                 'request': state['request']}
+
+
+def claim_for_launch(root, task_key, *, holder, at=None, policy=None,
+                     lease_ms=DEFAULT_LEASE_MS, expect=None):
+    """Manual-entry claim (issue #699 AD4): materialize the pending request
+    when the delivery policy is enabled, then take the same mutex the tick's
+    launcher uses — but never over an unresolved launch intent and never
+    against a request that does not match the accepted attempt the caller
+    believes it is delivering.
+
+    ``expect`` optionally pins ``{'attemptId', 'reviewedHead'}`` from the
+    accepted delivery the operator confirmed; a mismatch refuses before any
+    claim is taken. Disabled policy or no acceptance fact leaves
+    ``delivery_request_absent`` — the caller proceeds unqueued — while an
+    enabled policy that still has no request fails closed as
+    ``delivery_request_missing``.
+    """
+    at = lifecycle._at(at)
+    normalized = _policy(policy, root)
+    if normalized['enabled']:
+        sync_task(root, task_key, policy=policy, at=at)
+    state = delivery_state(root, task_key)
+    request = (state or {}).get('request')
+    if normalized['enabled'] and request is None:
+        raise DeliveryQueueError('delivery_request_missing')
+    if expect is not None and request is not None:
+        for key in ('attemptId', 'reviewedHead'):
+            wanted = expect.get(key)
+            if wanted is not None and request.get(key) != wanted:
+                raise DeliveryQueueError('delivery_request_mismatch', key)
+    claim = claim_delivery(root, task_key, holder=holder, lease_ms=lease_ms,
+                           at=at, refuse_unresolved=True)
+    if claim.get('already'):
+        # A same-holder re-entry is idempotent for the sweep's own retries,
+        # never a second manual launch right.
+        raise DeliveryQueueError('delivery_already_claimed')
+    return claim
 
 
 def promote_delivery(root, task_key, *, at=None):

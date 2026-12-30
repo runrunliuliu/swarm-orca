@@ -58,7 +58,7 @@ export const TASK_WORKBENCH_DELIVER_METHODS = [
         archiveAfter: params.archiveAfter,
         ...(archive.archiveRoot ? { archiveRoot: archive.archiveRoot } : {}),
         ...(params.deliveryReceipt ? { deliveryReceipt: params.deliveryReceipt } : {}),
-        ...(params.grant ? { grant: params.grant } : {}),
+        grant: params.grant,
         ...(params.existingPullRequest
           ? { existingPullRequest: params.existingPullRequest }
           : {}),

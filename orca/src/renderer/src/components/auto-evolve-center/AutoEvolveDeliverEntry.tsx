@@ -226,7 +226,10 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
         attemptId: receipt.attemptId,
         reviewedHead: receipt.reviewedHead,
         ...(headMoved ? { liveHead: liveHeadRaw } : {})
-      }
+      },
+      // AD4 (issue #699): share the delivery queue's claim with the
+      // background launcher before the mentor release runs.
+      deliveryClaimItemId: item.id
     }).then((result) => {
       if (result.ok) {
         closeConfirm()

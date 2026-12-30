@@ -270,6 +270,30 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
       id: z.string().min(1).max(MAX_TEXT_CHARS),
       targetBranch: z.string().min(1).max(MAX_TEXT_CHARS).optional()
     })
+    .strict(),
+  // AD4 (issue #699): manual delivery shares the queue claim. The holder is
+  // minted server-side per request; the renderer only names the item and
+  // writes back the settlement under the returned coordinates.
+  z
+    .object({
+      action: z.literal('delivery-claim'),
+      id: z.string().min(1).max(MAX_TEXT_CHARS)
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('delivery-report'),
+      taskKey: z.string().min(1).max(MAX_TEXT_CHARS),
+      generation: z.number().int().positive(),
+      opKey: z.string().min(1).max(MAX_TEXT_CHARS),
+      outcome: z
+        .object({
+          state: z.enum(['launched', 'uncertain', 'failed']),
+          reason: z.string().max(MAX_TEXT_CHARS).optional(),
+          terminalHandle: z.string().max(MAX_TEXT_CHARS).optional()
+        })
+        .strict()
+    })
     .strict()
 ])
 

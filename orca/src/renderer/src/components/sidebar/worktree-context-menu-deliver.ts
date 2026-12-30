@@ -273,7 +273,10 @@ export function useWorktreeContextMenuDeliver(
             value,
             source: 'sidebar',
             ...(receiptLookup.status === 'ready'
-              ? { deliveryReceipt: receiptLookup.receipt }
+              ? {
+                  deliveryReceipt: receiptLookup.receipt,
+                  deliveryClaimItemId: receiptLookup.itemId
+                }
               : {})
           })
           if (result.ok) {

@@ -75,6 +75,10 @@ export type TaskWorkbenchDeliverInput = {
     taskKey: string
     attemptId: string
     reviewedHead: string
+    /** The accepted attempt's evidence archive directory (issue #699): the
+     *  delivery agent's `verification.json` lives at `<archiveDir>/
+     *  verification.json`, so the pre-integration closeout check can name it. */
+    archiveDir?: string
     /** Present only when the operator explicitly confirmed delivering a
      *  workspace whose live HEAD moved after the accepted review (issue #381). */
     liveHead?: string
@@ -148,14 +152,29 @@ export function buildTaskWorkbenchDeliverInstruction(
   const normalizedArchiveRoot = archiveRoot?.trim() || undefined
   const workspace = workspaceLabel?.trim() ? `${workspaceLabel.trim()} (${worktreeId})` : worktreeId
   const issue = `#${issueNumber ?? '<n>'}`
+  // Issue #699: a grant scopes the write steps. `undefined` keeps the
+  // unrestricted manual text byte-identical; a present grant replaces the
+  // unconditional PR mandate and names every unauthorized write explicitly.
+  const createPrAuthorized = grant?.createPr !== false
+  const pushSourceAuthorized = grant?.pushSource !== false
+  const commitAuthorized = grant?.commit !== false
+  const scopedGrant = grant !== undefined
+  const noPullRequest = scopedGrant && !createPrAuthorized && !existingPullRequest
   // The completion comment states only what this delivery was authorized to do;
-  // an unticked close must not be reported as closed.
-  const issuePart = closeIssue && issueNumber !== undefined ? `; issue ${issue} closed` : ''
+  // an unticked close must not be reported as closed. A scoped grant without
+  // PR creation has no pull request at all, so the comment must not promise
+  // one either (issue #699).
+  const issuePart =
+    closeIssue && issueNumber !== undefined && !noPullRequest
+      ? `; issue ${issue} closed`
+      : ''
   // Same rule for the merge: the template must not claim a merge the operator
   // did not authorize, even though the agent is told to adjust it to the facts.
-  const deliveredComment = mergePullRequest
-    ? `delivered: PR #<number> merged as <sha>${issuePart}`
-    : `delivered: PR #<number> (merge not authorized)${issuePart}`
+  const deliveredComment = noPullRequest
+    ? `delivery verified in place; integration pending (no pull request authorized)${issuePart}`
+    : mergePullRequest
+      ? `delivered: PR #<number> merged as <sha>${issuePart}`
+      : `delivered: PR #<number> (merge not authorized)${issuePart}`
   const evidenceArchiveGuidance = normalizedArchiveRoot
     ? `Evidence archive (worktree-delivery §5): register the delivery evidence under \`${normalizedArchiveRoot}\` with \`python3 -B swarm/delivery_archive.py create --root "${normalizedArchiveRoot}" ...\` (or \`delivery_archive.py none --root "${normalizedArchiveRoot}" ... --reason "<why>"\` when no evidence archive applies; if a prior Coordinator run wrote files into a subdirectory without registering in \`${normalizedArchiveRoot}/index.jsonl\`, pass its report and evidence files into \`create\`). Place the returned \`archived: ...\` declaration on its own second line after the \`delivered: ...\` line in Step 7's \`--comment\` (never appended on the same line with \`;\`), and read the comment back with \`orca worktree show --worktree <self> --json\`.`
     : 'Evidence archive (worktree-delivery §5): no evidence archive root was supplied by this launch. Do not guess a root from disk and do not treat workspace archiving (`isArchived`) as an evidence archive; if the worktree comment already carries an `archived: ...` line, preserve it on its own second line after the `delivered: ...` line instead of overwriting it, and report the missing evidence archive root / `delivery_archive.py` registration gap under Unfinished.'
@@ -182,22 +201,29 @@ export function buildTaskWorkbenchDeliverInstruction(
     deliveryReceipt !== undefined &&
     liveHeadNormalized !== '' &&
     liveHeadNormalized !== reviewedHeadNormalized
-  // Issue #699: a grant scopes the write steps. `undefined` keeps the
-  // unrestricted manual text byte-identical; a present grant replaces the
-  // unconditional PR mandate and names every unauthorized write explicitly.
-  const createPrAuthorized = grant?.createPr !== false
-  const pushSourceAuthorized = grant?.pushSource !== false
-  const commitAuthorized = grant?.commit !== false
-  const scopedGrant = grant !== undefined
-  const integrateStep = !scopedGrant || createPrAuthorized
-    ? '3. Integrate only through a pull request against the target branch. This is unconditional in every integration mode: never push the target branch directly. Never write the primary checkout.'
-    : pushSourceAuthorized
+  const integrateStep = (() => {
+    if (!scopedGrant || createPrAuthorized) {
+      return '3. Integrate only through a pull request against the target branch. This is unconditional in every integration mode: never push the target branch directly. Never write the primary checkout.'
+    }
+    if (existingPullRequest) {
+      // A reconciled PR is the integration vehicle even when creating one was
+      // not authorized: the merge step below acts on it, so "a human
+      // integrates it later" would contradict step 5 (issue #699).
+      return `3. Do not create a pull request: creating one was not authorized, and a reconciled pull request already exists — #${existingPullRequest.number} (${existingPullRequest.url}). Reuse it; never open a duplicate. ${pushSourceAuthorized ? 'You may push the source branch to update it.' : 'Do not push the source branch.'} Never push the target branch directly. Never write the primary checkout.`
+    }
+    return pushSourceAuthorized
       ? '3. Do not create a pull request: creating one was not authorized. You may push the source branch so a human can open the PR later, but do not open it yourself. Never push the target branch directly. Never write the primary checkout.'
       : '3. Do not create a pull request and do not push the source branch: neither was authorized. Verify the change in place and report it; a human integrates it later. Never push the target branch directly. Never write the primary checkout.'
+  })()
   const modeStep = !scopedGrant || createPrAuthorized
     ? '4. The integration mode only decides how the change is shaped on the source branch; pr leaves the branch for review, and local-merge or squash deliver that history shape through the pull request. If the requested mode cannot be honoured inside this rule, stop and report that instead of improvising, writing the primary checkout, or pushing the target branch directly.'
-    : '4. No pull request is created, so the integration mode does not apply; do not reshape the source branch to satisfy it.'
+    : '4. No new pull request is created, so the integration mode does not apply; do not reshape the source branch to satisfy it.'
   const mergeStep = (() => {
+    if (noPullRequest) {
+      return mergePullRequest
+        ? '5. No pull request exists to merge: creating one was not authorized, so merging cannot run. Do not run `gh pr merge`; report the merge as pending human integration, then continue with the authorized steps below.'
+        : '5. Do not merge: there is no pull request and merging was not authorized. Report it as not authorized, then continue with the authorized steps below.'
+    }
     if (!mergePullRequest) {
       return '5. Do not merge the pull request: merging was not authorized. Do not run `gh pr merge`; report the merge as not authorized, then continue with the authorized steps below.'
     }
@@ -210,6 +236,13 @@ export function buildTaskWorkbenchDeliverInstruction(
         `Write authorization for this launch: commit ${commitAuthorized ? 'authorized' : 'NOT authorized — do not create commits'}, push source branch ${pushSourceAuthorized ? 'authorized' : 'NOT authorized — do not push'}, create pull request ${createPrAuthorized ? 'authorized' : 'NOT authorized — do not open a PR'}.`
       ]
     : []
+  // Issue #699: a receipt that names the attempt's archive directory also
+  // owes the closeout verification check before integration — stale or
+  // broken evidence is re-run and re-recorded, never integrated around.
+  const verificationGate =
+    deliveryReceipt?.archiveDir === undefined
+      ? ''
+      : ` Before integrating or merging, prove the archived verification still covers this HEAD: run \`python3 -B swarm/delivery_closeout.py check --repo . --verification "${deliveryReceipt.archiveDir}/verification.json"\`. If \`data.reusable\` is not true, re-run the commands it names — or every covered command when it cannot enumerate them — append the fresh records with \`record --out "${deliveryReceipt.archiveDir}/verification.json"\`, re-run \`check\`, and stop if it still fails: never integrate on stale or failed verification.`
   const lines = [
     "Run the worktree-delivery flow for this workspace. Treat this as the operator's delivery request.",
     '',
@@ -235,20 +268,24 @@ export function buildTaskWorkbenchDeliverInstruction(
     ...(grantFacts.length > 0 ? [''] : []),
     '1. Read swarm/skills/worktree-delivery/SKILL.md in full before acting.',
     hasHeadDrift
-      ? `2. Verify the change in this workspace: run the relevant tests and inspect the actual diff. Because HEAD moved after the accepted review (${deliveryReceipt.reviewedHead.slice(0, 8)} -> ${liveHeadRaw.slice(0, 8)}), explicitly review and verify all incremental changes in \`${deliveryReceipt.reviewedHead}..HEAD\` before integrating or merging, including an independent review of that increment.`
-      : '2. Verify the change in this workspace: run the relevant tests and inspect the actual diff.',
+      ? `2. Verify the change in this workspace: run the relevant tests and inspect the actual diff. Because HEAD moved after the accepted review (${deliveryReceipt.reviewedHead.slice(0, 8)} -> ${liveHeadRaw.slice(0, 8)}), explicitly review and verify all incremental changes in \`${deliveryReceipt.reviewedHead}..HEAD\` before integrating or merging, including an independent review of that increment.${verificationGate}`
+      : `2. Verify the change in this workspace: run the relevant tests and inspect the actual diff.${verificationGate}`,
     integrateStep,
     modeStep,
     '',
     'Authorized follow-up steps, in this order:',
     mergeStep,
     closeIssue
-      ? issueNumber === undefined
-        ? '6. Do not close the issue: this page carries no issue number, so closing it was not authorized. Report it as not authorized.'
-        : `6. Close the issue: \`gh issue close ${issue} --comment "delivered in <sha> via PR #<number>"\`. If the pull request already closed it (a \`Closes ${issue}\` body), only verify that it is closed and do not write a second comment.`
+      ? noPullRequest
+        ? '6. Do not close the issue: with no pull request the integration is still pending, so there is no delivered outcome to close on. Report the pending outcome instead of closing.'
+        : issueNumber === undefined
+          ? '6. Do not close the issue: this page carries no issue number, so closing it was not authorized. Report it as not authorized.'
+          : `6. Close the issue: \`gh issue close ${issue} --comment "delivered in <sha> via PR #<number>"\`. If the pull request already closed it (a \`Closes ${issue}\` body), only verify that it is closed and do not write a second comment.`
       : `6. Do not close the issue${issueNumber === undefined ? '' : ` ${issue}`}: closing it was not authorized. Report it as not authorized.`,
     ...writeback,
-    `7. Once every authorized step above has finished, mark this workspace completed: \`orca worktree set --worktree <self> --workspace-status completed --comment "${deliveredComment}"\` (adjust the comment to what actually happened). This is the only place delivery writes the completion state. ${evidenceArchiveGuidance}`,
+    noPullRequest
+      ? `7. Integration is still pending, so do NOT mark this workspace completed and do NOT change its workspace status. Update only the comment so the pending outcome is visible: \`orca worktree set --worktree <self> --comment "${deliveredComment}"\` (adjust the comment to what actually happened). This is the only place delivery writes the completion record. ${evidenceArchiveGuidance}`
+      : `7. Once every authorized step above has finished, mark this workspace completed: \`orca worktree set --worktree <self> --workspace-status completed --comment "${deliveredComment}"\` (adjust the comment to what actually happened). This is the only place delivery writes the completion state. ${evidenceArchiveGuidance}`,
     '',
     "Stop conditions: if any authorized step fails, stop at that step. Do not continue to a later write. Never use --force, never change branch protection, and never stash, reset, clean or delete the operator's work.",
     'Report finished / unfinished / not authorized as three separate sections, naming what already happened.',
@@ -290,6 +327,7 @@ const DeliverInstructionReceipt = z
     taskKey: z.string().min(1).max(256),
     attemptId: z.string().min(1).max(256),
     reviewedHead: z.string().min(1).max(128),
+    archiveDir: z.string().min(1).max(1024).optional(),
     liveHead: z.string().min(1).max(128).optional()
   })
   .strict()
@@ -327,7 +365,11 @@ export const TaskWorkbenchDeliverInstructionParams = z
     issueNumber: z.number().int().positive().optional(),
     archiveAfter: z.boolean(),
     deliveryReceipt: DeliverInstructionReceipt.optional(),
-    grant: DeliverInstructionGrant.optional(),
+    // Required (issue #699): this RPC exists for non-renderer callers such as
+    // the auto-evolve background launch. An omitted grant must fail schema
+    // validation instead of silently falling back to the unrestricted manual
+    // semantics the renderer-local builder keeps for `grant === undefined`.
+    grant: DeliverInstructionGrant,
     existingPullRequest: DeliverInstructionExistingPr.optional(),
     workspaceLabel: z.string().min(1).max(512).optional(),
     attention: z.array(z.string().min(1).max(2048)).max(32).optional()

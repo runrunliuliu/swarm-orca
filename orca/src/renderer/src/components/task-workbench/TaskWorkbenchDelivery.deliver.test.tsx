@@ -45,6 +45,13 @@ const launchModule = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/task-workbench/task-workbench-deliver-launch', () => launchModule)
 
+// The delivery gate's runtime probe has its own suite (mentor-pair-recovery);
+// here it is isolated so the submit path reaches the mocked launcher.
+vi.mock('@/lib/mentor-pair-recovery', () => ({
+  recoverMentoredPair: vi.fn(async () => true),
+  recoverMentoredPairs: vi.fn(async () => undefined)
+}))
+
 // Issue #538: the Auto Evolve receipt lookup is a data edge (feed + store), so
 // the host test drives it through the same mocked seam the agent-field hook
 // uses; the lookup's own matching rules are covered in
@@ -662,6 +669,7 @@ describe('task-workbench deliver entry — Auto Evolve receipt (issue #538)', ()
   ): PendingAutoEvolveDeliveryLookup {
     return {
       status: 'ready',
+      itemId: 'item-1',
       delivery: {
         taskKey: RECEIPT.taskKey,
         attemptId: RECEIPT.attemptId,

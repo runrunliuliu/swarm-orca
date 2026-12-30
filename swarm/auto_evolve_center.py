@@ -7,11 +7,14 @@ import os
 import sqlite3
 import sys
 import time
+import uuid
 from contextlib import closing
 from pathlib import Path
 
 import auto_evolve_capacity as capacity_policy
+import auto_evolve_delivery_launch as delivery_launch
 import auto_evolve_delivery_policy as delivery_policy
+import auto_evolve_delivery_queue as delivery_queue
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as lifecycle
@@ -1816,6 +1819,130 @@ def _apply(roots, request, history, now, *, runtime_id=None,
                                    **kwargs)
         return None
 
+    if action == 'delivery-claim':
+        # AD4 (issue #699): the manual delivery entry shares the queue's
+        # claim mutex with the background launcher. The claim materializes
+        # the pending request (enabled policy only) and takes the lease under
+        # a per-click holder. A missing request is not a refusal: disabled
+        # policy or no acceptance fact leaves manual delivery unqueued,
+        # exactly like before the queue existed.
+        item = items.get(request['id'])
+        require(item is not None, 'stale_item')
+        delivery = item.get('delivery') \
+            if isinstance(item.get('delivery'), dict) else {}
+        task_key = delivery.get('taskKey') or item.get('taskKey')
+        require(isinstance(task_key, str) and task_key,
+                'task_flow_unavailable')
+        root, _, _ = targets[item['id']]
+        delivery_cfg, _, cfg_error = _delivery_policy_for_root(
+            root, launch_file_path=launch_file_path,
+            host_config_path=host_config_path, single_root=single_root)
+        require(cfg_error is None, cfg_error or 'delivery_policy_invalid')
+        holder = 'manual:%s:%s' % (task_key, uuid.uuid4().hex[:12])
+        expect = {key: delivery.get(key)
+                  for key in ('attemptId', 'reviewedHead')
+                  if delivery.get(key) is not None}
+        try:
+            claim = delivery_queue.claim_for_launch(
+                root, task_key, holder=holder, at=at, policy=delivery_cfg,
+                expect=expect or None)
+        except (delivery_queue.DeliveryQueueError,
+                lifecycle.LifecycleError) as error:
+            code = getattr(error, 'code', None) or 'delivery_claim_failed'
+            if code == 'delivery_request_absent':
+                return {'deliveryClaim': {'claimed': False,
+                                          'reason': 'no_request'}}
+            raise ops.OpsError(code, getattr(error, 'detail', None)) \
+                from error
+        # Persist the launch intent BEFORE the renderer may create anything:
+        # a lost settlement report then leaves an unresolved intent the
+        # takeover reconcile observes and blocks on — it can never mint a
+        # second session.
+        try:
+            delivery_queue.advance_delivery(
+                root, task_key, generation=claim['generation'],
+                op_key=claim['opKey'], stage='launching',
+                detail={'launch': {
+                    'phase': delivery_launch.PHASE_INTENT, 'manual': True,
+                    'opKey': claim['opKey'],
+                    'generation': claim['generation'],
+                    'attemptId': (claim.get('request') or {}).get('attemptId'),
+                    'reviewedHead': (claim.get('request') or {})
+                        .get('reviewedHead')}},
+                at=at)
+        except (delivery_queue.DeliveryQueueError,
+                lifecycle.LifecycleError) as error:
+            raise ops.OpsError(getattr(error, 'code', None)
+                               or 'delivery_claim_failed',
+                               getattr(error, 'detail', None)) from error
+        task_dir, _events = delivery_queue._task_state(root, task_key)
+        archive_dir = delivery_launch._attempt_archive_dir(
+            task_dir, (claim.get('request') or {}).get('attemptId'))
+        return {'deliveryClaim': {
+            'claimed': True, 'taskKey': task_key,
+            'generation': claim['generation'], 'opKey': claim['opKey'],
+            'stage': 'launching',
+            **({'archiveDir': archive_dir} if archive_dir else {})}}
+
+    if action == 'delivery-report':
+        # Keyed by taskKey, not item id: the claim event itself shifts
+        # snapshot ids, so the id captured at claim time is already stale
+        # when the settlement lands. generation+opKey stay the fence.
+        task_key = request.get('taskKey')
+        require(isinstance(task_key, str) and task_key,
+                'task_flow_unavailable')
+        root = next((candidate for candidate in roots
+                     if delivery_queue.delivery_state(candidate, task_key)
+                     is not None), None)
+        require(root is not None, 'stale_item')
+        outcome = request.get('outcome')
+        require(isinstance(outcome, dict), 'delivery_report_invalid')
+        state = outcome.get('state')
+        require(state in ('launched', 'uncertain', 'failed'),
+                'delivery_report_invalid', state)
+        generation = request.get('generation')
+        op_key = request.get('opKey')
+        require(type(generation) is int and generation > 0
+                and isinstance(op_key, str) and op_key,
+                'delivery_report_invalid')
+        try:
+            if state == 'launched':
+                # ``submitted`` is the only settlement that claims a turn
+                # began, so only it may record phase ``turn``.
+                launch = {'phase': delivery_launch.PHASE_TURN, 'manual': True,
+                          'opKey': op_key, 'generation': generation}
+                handle = request.get('terminalHandle')
+                if isinstance(handle, str) and handle:
+                    launch['terminalHandle'] = handle
+                delivery_queue.advance_delivery(
+                    root, task_key, generation=generation, op_key=op_key,
+                    stage='running', detail={'launch': launch}, at=at)
+            elif state == 'uncertain':
+                # written/unconfirmed/unreported/rejected: a session may
+                # exist but no turn is proven — keep phase ``sent`` so a
+                # lapsed lease reconciles by observation, never by trusting
+                # a fabricated turn.
+                launch = {'phase': delivery_launch.PHASE_SENT, 'manual': True,
+                          'opKey': op_key, 'generation': generation}
+                delivery_queue.advance_delivery(
+                    root, task_key, generation=generation, op_key=op_key,
+                    stage='launching', detail={'launch': launch}, at=at)
+            else:
+                reason = outcome.get('reason')
+                delivery_queue.advance_delivery(
+                    root, task_key, generation=generation, op_key=op_key,
+                    stage='blocked',
+                    error=(reason if isinstance(reason, str) and reason
+                           else 'delivery_manual_failed'),
+                    next_check_at=at + delivery_launch.BLOCKED_BACKOFF_MS,
+                    at=at)
+        except (delivery_queue.DeliveryQueueError,
+                lifecycle.LifecycleError) as error:
+            raise ops.OpsError(getattr(error, 'code', None)
+                               or 'delivery_report_failed',
+                               getattr(error, 'detail', None)) from error
+        return {'deliveryReport': {'taskKey': task_key, 'state': state}}
+
     decisions = [item for item in items.values() if item['kind'] == 'decision']
     event = None
     if action == 'decide':
@@ -2154,6 +2281,10 @@ def _execute_impl(state_dirs, request, *, now=ops.lifecycle.now_ms, tick_log_pat
             'ids': event['ids'], 'choice': event['choice'], 'scope': event['scope'],
             'applied': event.get('applied', []), 'outcomes': event['outcomes'],
         }
+    if isinstance(event, dict) and isinstance(event.get('deliveryClaim'), dict):
+        # AD4 (issue #699): the manual submit needs the claim coordinates to
+        # write its settlement back; refusals never reach this field.
+        snapshot['deliveryClaimResult'] = event['deliveryClaim']
     return snapshot
 
 
