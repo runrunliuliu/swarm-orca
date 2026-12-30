@@ -3,6 +3,7 @@
 import re
 
 import auto_evolve_lifecycle as ledger
+import auto_evolve_delivery_queue as delivery_queue
 from auto_evolve_prompts import mentored_degraded_prompt, mentored_mentor_prompt, mentored_worker_prompt
 from auto_evolve_tick_rpc import RpcError, complete, rpc
 
@@ -993,21 +994,40 @@ def _runtime_pair_released(ctx, known, mentor):
             and row.get('status') == 'released')
 
 
-def _accepted_recycle_reason(row, *, attempt=None, task_flow=None, ctx=None):
+def _closeout_hold(root, task_key):
+    """A merged delivered request still owes its closeout (issue #700 AD5).
+
+    Recycle is held while the request is post-merge and not ``delivered`` —
+    including a blocked-after-merge reclaim, where the stage is ``blocked`` but
+    ``resolved.state`` stays ``merged``. No queue request means the feature is
+    off for this task, so the prior ``merged`` behaviour stands.
+    """
+    if root is None or not isinstance(task_key, str) or not task_key:
+        return False
+    try:
+        state = delivery_queue.delivery_state(root, task_key)
+    except (ValueError, OSError):
+        return False
+    return delivery_queue._post_merge(state)
+
+
+def _accepted_recycle_reason(row, *, attempt=None, task_flow=None, ctx=None,
+                            task_key=None):
     """Proof that an Accepted mentored attempt is ready to recycle (#628).
 
     Accepted means human review passed, not that delivery/merge finished.
-    Keep the Mentor TUI live until delivery is proven in taskflow/ledger,
-    the bound worktree is archived/gone, or UI delivery already released
-    the runtime pair.
+    Keep the Mentor TUI live until delivery is proven in taskflow/ledger AND
+    the delivery closeout is settled (#700), the bound worktree is
+    archived/gone, or UI delivery already released the runtime pair.
     """
+    hold = _closeout_hold(getattr(ctx, 'root', None), task_key)
     if isinstance(task_flow, dict) and task_flow.get('state') == 'merged':
-        return 'taskflow_merged'
+        return None if hold else 'taskflow_merged'
     merge = (((attempt or {}).get('evidence') or {}).get('merge') or {})
     if isinstance(merge, dict):
         summary = merge.get('summary')
         if isinstance(summary, dict) and summary.get('merged') is True:
-            return 'ledger_merged'
+            return None if hold else 'ledger_merged'
     if ctx is None:
         return None
     known = row.get('worktree') if isinstance(row, dict) else None
@@ -1022,7 +1042,8 @@ def _accepted_recycle_reason(row, *, attempt=None, task_flow=None, ctx=None):
     return None
 
 
-def mentor_recycle_pending(row, *, attempt=None, task_flow=None, ctx=None):
+def mentor_recycle_pending(row, *, attempt=None, task_flow=None, ctx=None,
+                           task_key=None):
     """A settled mentored attempt still owes close/unbind verification."""
     if not isinstance(row, dict) or row.get('state') not in MENTOR_RECYCLE_STATES:
         return False
@@ -1049,12 +1070,13 @@ def mentor_recycle_pending(row, *, attempt=None, task_flow=None, ctx=None):
             return False
     if row.get('state') == 'Accepted':
         return _accepted_recycle_reason(
-            row, attempt=attempt, task_flow=task_flow, ctx=ctx) is not None
+            row, attempt=attempt, task_flow=task_flow, ctx=ctx,
+            task_key=task_key) is not None
     return True
 
 
 def recycle_mentored(ctx, row, facts, *, attempt=None, task_flow=None,
-                     accepted_ready=False):
+                     accepted_ready=False, task_key=None):
     """Release the Mentor terminal and the pair Run after settlement.
 
     Same order as the renderer's `mentor-pair-lifecycle.ts`: the surface
@@ -1070,7 +1092,8 @@ def recycle_mentored(ctx, row, facts, *, attempt=None, task_flow=None,
         return
     if current['state'] == 'Accepted' and not accepted_ready:
         if _accepted_recycle_reason(
-                current, attempt=attempt, task_flow=task_flow, ctx=ctx) is None:
+                current, attempt=attempt, task_flow=task_flow, ctx=ctx,
+                task_key=task_key) is None:
             return
     known = current.get('worktree') or {}
     mentor = known.get('mentor')

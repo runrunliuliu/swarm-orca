@@ -47,6 +47,16 @@ export type TaskWorkbenchDeliverSubmitResult =
         | 'mentor-release-failed'
     }
 
+export const DELIVERY_TERMINAL_MISSING_NOTICE = {
+  key: 'auto.components.TaskWorkbenchDeliver.terminalMissing',
+  fallback: 'Delivery could not start and no existing delivery terminal was found. Check the delivery queue.'
+}
+
+export const MENTOR_RELEASE_FAILED_NOTICE = {
+  key: 'auto.components.TaskWorkbenchDeliver.mentorReleaseFailed',
+  fallback: 'The read-only Mentor could not be released; delivery was not started.'
+}
+
 /** AD4 (issue #699): the queue claim coordinates a `delivery-claim` granted. */
 type TaskWorkbenchDeliveryQueueClaim = {
   taskKey: string

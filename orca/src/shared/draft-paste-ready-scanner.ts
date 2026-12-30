@@ -39,6 +39,11 @@ const CODEBUDDY_COMPOSER_CURSOR = '\x1b[7m \x1b[27m'
 // false positive, and narrow panes truncate it with `…` only after "build features".
 // The stable prefix, not the full sentence: narrow panes truncate after "build features".
 const DEVIN_COMPOSER_PLACEHOLDER = 'Ask Devin to build features'
+// Why: Trae's composer footer advertises `(shift+tab to cycle)` only once the fully painted
+// composer row is up. The loading composer, banner and trust/MCP frames never print it, while
+// `Context …% left` and `for agents` can appear in earlier MCP-boot repaints (#729). The hint is
+// literal contiguous bytes in the traecli 0.209/0.212/0.213/0.228 captures.
+const TRAE_COMPOSER_SHIFT_TAB_HINT = 'shift+tab'
 const DECSET_ALT_SCREEN = '\x1b[?1049h'
 const DECRST_ALT_SCREEN = '\x1b[?1049l'
 
@@ -118,6 +123,14 @@ const DRAFT_PASTE_READY_SIGNALS: Record<DraftPasteReadySignal, DraftPasteReadySi
     marker: DEVIN_COMPOSER_PLACEHOLDER,
     quietAnchor: null
   },
+  // Why: like CodeBuddy/Devin there is no quiet window — the shell emits DECSET 2004 before
+  // traecli's composer exists, so silence after the handshake is exactly the early-write bug.
+  'trae-composer-prompt': {
+    markerAnchor: DECSET_BRACKETED_PASTE,
+    markerAnchorEnd: null,
+    marker: TRAE_COMPOSER_SHIFT_TAB_HINT,
+    quietAnchor: null
+  },
   'render-quiet-after-bracketed-paste': {
     markerAnchor: null,
     markerAnchorEnd: null,
@@ -187,6 +200,10 @@ export type DraftPasteReadyScanResult = {
  *     after DECSET 2004. Devin enables bracketed paste before its composer mounts and a
  *     cold start can hold silence past the quiet window, so — like CodeBuddy — there is
  *     no quiet fallback; the hard timeout is the backstop.
+ *   - `trae-composer-prompt`: ready when Trae's composer footer prints its `shift+tab`
+ *     cycle hint after DECSET 2004. The login shell and early traecli emit 2004 before the
+ *     composer exists, and MCP-boot repaints can show `Context …% left` early, so the marker
+ *     is the footer hint only; no quiet fallback.
  *   - `render-quiet-after-bracketed-paste` (default): no signal marker; arms the
  *     quiet window once DECSET 2004 is seen.
  *

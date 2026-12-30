@@ -362,6 +362,33 @@ describe('parseAutoEvolveCenterRequest', () => {
 })
 
 describe('executeAutoEvolveCenterRequest', () => {
+  it.each([
+    {
+      claimed: true,
+      taskKey: 'repo:731',
+      generation: 2,
+      opKey: 'claim-2',
+      stage: 'launching',
+      archiveDir: '/archive/attempt-2'
+    },
+    { claimed: false, reason: 'no_request' }
+  ])('preserves delivery-claim results when claimed=$claimed', async (deliveryClaimResult) => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-claim-'))
+    cleanup.push(dir)
+    const script = path.join(dir, 'center.py')
+    const snapshot = { runs: [], items: [], policies: [], deliveryClaimResult }
+    await writeFile(script, `print(${JSON.stringify(JSON.stringify(snapshot))})\n`)
+    const result = await executeAutoEvolveCenterRequest(
+      { action: 'delivery-claim', id: 'item-1' },
+      {
+        ORCA_AUTO_EVOLVE_CENTER: script,
+        ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+        ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
+      }
+    )
+    expect(result).toEqual({ status: 'ok', snapshot })
+  })
+
   it('preserves candidate summaries across the Center snapshot decoder', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-candidates-'))
     cleanup.push(dir)
