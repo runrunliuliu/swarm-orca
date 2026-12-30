@@ -182,7 +182,7 @@ def reconcile(ctx):
         if entry['state'] not in ACTIVE and not blocked_recovery(row, attempt):
             if mentor_recycle_pending(row, attempt=attempt,
                                       task_flow=entry.get('taskFlow'),
-                                      ctx=ctx):
+                                      ctx=ctx, task_key=entry['taskKey']):
                 # A settled mentored pair owes only Mentor teardown
                 # (issue #526): no observation, no settle, no held slot —
                 # execute mode closes the surface then unbinds the Run.
@@ -193,7 +193,8 @@ def reconcile(ctx):
                     recycle_mentored(
                         ctx, row, facts, attempt=attempt,
                         task_flow=entry.get('taskFlow'),
-                        accepted_ready=(row.get('state') == 'Accepted'))
+                        accepted_ready=(row.get('state') == 'Accepted'),
+                        task_key=entry['taskKey'])
                 ctx.report['reconciliation'].append(facts)
             continue
         ctx.held = True
@@ -270,7 +271,8 @@ def reconcile(ctx):
                 # Post-settlement recycle of the read-only Mentor half
                 # (issue #526): only execute mode, only settled states.
                 recycle_mentored(ctx, row, facts, attempt=attempt,
-                                 task_flow=entry.get('taskFlow'))
+                                 task_flow=entry.get('taskFlow'),
+                                 task_key=entry['taskKey'])
         elif attempt and attempt['state'] in ('Starting', 'Unconfirmed'):
             # Never invent an authorization or a scheduler row for a
             # standalone rpc.py attempt. Keep its ledger claim occupied.

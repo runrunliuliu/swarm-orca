@@ -65,7 +65,7 @@ EDGES = {
 EVENT_KINDS = frozenset({
     'attempt-opened', 'transition', 'delivery', 'identity', 'worktree', 'snapshot',
     'evidence', 'intervention', 'intervention-summary', 'retry-authorized',
-    'task-record', 'delivery-queue',
+    'task-record', 'delivery-queue', 'delivery-closeout',
 })
 
 # Task-level recovery/delivery records (issue #623): auditable facts appended
@@ -1415,11 +1415,15 @@ def _attempts(task_dir, events, policy):
 # AD3 (issue #698): the delivery queue folds ``delivery-queue`` events into one
 # current state per task. Stage names follow automatic-delivery.md §3 plus the
 # queue-only ``backlog``/``superseded`` markers; ``merged`` is a ledger fact
-# reachable only through ``resolved``, while ``delivered``/``failed``/
+# reachable only through ``resolved``, and AD5 (issue #700) makes it a
+# *pre-delivery* fact: the request still owes a closeout (evidence archive,
+# report, workspace/session) before ``delivered``. ``delivered``/``failed``/
 # ``cancelled`` are the holder's self-reported ``complete`` outcomes.
 DELIVERY_QUEUE_REPLACEABLE = frozenset({'pending', 'backlog', 'blocked'})
 DELIVERY_QUEUE_TERMINAL = frozenset(
-    {'merged', 'delivered', 'failed', 'cancelled', 'superseded'})
+    {'delivered', 'failed', 'cancelled', 'superseded'})
+# Post-merge, pre-delivery: the merge fact is proven but closeout is unfinished.
+DELIVERY_QUEUE_POST_MERGE = frozenset({'merged', 'closing'})
 DELIVERY_QUEUE_ACTIVE = frozenset(
     {'claimed', 'launching', 'running', 'verifying', 'pending_merge', 'closing'})
 

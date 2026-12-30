@@ -35,13 +35,17 @@ QUEUE_EDGES = {
     # 'claimed' -> 'running' (issue #699): the manual entry collapses
     # create+send into the renderer launch, so a claimed request whose holder
     # proves the session went out advances straight to running.
-    'claimed': ('launching', 'running', 'blocked'),
+    # 'claimed' -> 'closing' (issue #700 AD5): a post-merge claim runs the
+    # closeout, not a launch.
+    'claimed': ('launching', 'running', 'closing', 'blocked'),
     # 'launching' -> 'launching' (issue #699): the launcher persists its
     # intent, then the created handle, as two write-backs before the send.
     'launching': ('launching', 'running', 'blocked'),
     'running': ('verifying', 'blocked'),
     'verifying': ('pending_merge', 'blocked'),
     'pending_merge': ('closing', 'blocked'),
+    # 'merged' (issue #700 AD5): the proven merge fact, still owed a closeout.
+    'merged': ('closing', 'blocked'),
     'closing': ('blocked',),
     'blocked': (),
 }
@@ -349,11 +353,31 @@ def _append_queue(task_dir, op, payload):
 # ------------------------------------------------------------------ sync
 
 
+def _post_merge(state):
+    """The request has a proven merge but is not yet delivered (issue #700).
+
+    A closeout that blocked after the merge keeps ``stage='blocked'`` while
+    ``resolved.state`` stays ``merged``, so routing and reuse checks read both.
+    """
+    if not isinstance(state, dict):
+        return False
+    if state.get('stage') == 'delivered':
+        return False
+    if state.get('stage') in lifecycle.DELIVERY_QUEUE_POST_MERGE:
+        return True
+    resolved = state.get('resolved')
+    return isinstance(resolved, dict) and resolved.get('state') == 'merged'
+
+
 def _resolve_merged_locked(task_dir, events, state, at):
     """Append ``resolved`` when a merged delivery fact covers the request."""
     if state is None or state.get('request') is None:
         return events, state, False
     if state.get('stage') in lifecycle.DELIVERY_QUEUE_TERMINAL:
+        return events, state, False
+    # Already resolved (``merged`` -> closeout pending/blocked): do not
+    # re-append, which would overwrite ``closing``/``blocked`` back to merged.
+    if _post_merge(state):
         return events, state, False
     request = state['request']
     fact = {'attemptId': request.get('attemptId'),
@@ -501,6 +525,9 @@ def sync_pending(root, *, policy=None, at=None, actor='system:tick',
         stage = state.get('stage')
         if stage == 'pending':
             return True
+        if stage == 'merged':
+            # A proven merge still owes the closeout (issue #700 AD5).
+            return not _lease_live(state, at)
         if stage == 'blocked':
             nxt = state.get('nextCheckAt')
             return not _lease_live(state, at) \
@@ -529,7 +556,9 @@ def sync_pending(root, *, policy=None, at=None, actor='system:tick',
             'taskKey': key, 'generation': claimed.get('generation'),
             'opKey': claimed.get('opKey'),
             'already': bool(claimed.get('already')),
-            'takeover': bool(claimed.get('takeover'))})
+            'takeover': bool(claimed.get('takeover')),
+            'fromStage': claimed.get('fromStage'),
+            'postMerge': bool(claimed.get('postMerge'))})
         if claimed.get('claimed'):
             active += 1
     return out
@@ -587,6 +616,10 @@ def claim_delivery(root, task_key, *, holder, lease_ms=DEFAULT_LEASE_MS,
         require(stage not in lifecycle.DELIVERY_QUEUE_TERMINAL,
                 'delivery_resolved', stage)
         claimable = stage == 'pending'
+        if not claimable and stage == 'merged':
+            # A proven merge still owes its closeout (issue #700 AD5); it has
+            # no lease, so it is claimable for the closeout holder.
+            claimable = True
         if not claimable and stage == 'blocked':
             claimable = state.get('nextCheckAt') is None \
                 or state['nextCheckAt'] <= at
@@ -603,7 +636,12 @@ def claim_delivery(root, task_key, *, holder, lease_ms=DEFAULT_LEASE_MS,
         if _merged:
             raise DeliveryQueueError('delivery_already_merged')
         stage = state['stage']
-        require(stage in ('pending', 'blocked')
+        # Capture the pre-claim stage and whether this is a post-merge claim:
+        # the caller routes a closeout claim (not a launch) from these, and a
+        # blocked-after-merge request keeps ``resolved.state == 'merged'``.
+        from_stage = stage
+        post_merge = _post_merge(state)
+        require(stage in ('pending', 'blocked', 'merged')
                 or stage in lifecycle.DELIVERY_QUEUE_ACTIVE,
                 'delivery_not_claimable', stage)
         retries = delivery_policy.default_policy()['maxRetries'] \
@@ -621,6 +659,7 @@ def claim_delivery(root, task_key, *, holder, lease_ms=DEFAULT_LEASE_MS,
             'retry': state['claims'] + 1, 'takeover': takeover})
         return {'claimed': True, 'already': False, 'generation': generation,
                 'opKey': op_key, 'stage': 'claimed', 'takeover': takeover,
+                'fromStage': from_stage, 'postMerge': post_merge,
                 'request': state['request']}
 
 
@@ -647,6 +686,10 @@ def claim_for_launch(root, task_key, *, holder, at=None, policy=None,
     request = (state or {}).get('request')
     if normalized['enabled'] and request is None:
         raise DeliveryQueueError('delivery_request_missing')
+    # A post-merge request owes a closeout, never a relaunch (issue #700 AD5).
+    if _post_merge(state):
+        raise DeliveryQueueError('delivery_already_merged',
+                                 (state or {}).get('stage'))
     if expect is not None and request is not None:
         for key in ('attemptId', 'reviewedHead'):
             wanted = expect.get(key)
