@@ -65,6 +65,7 @@ export function AutoEvolveCenterPage({
   view,
   onViewChange,
   goalsFocusRepoId,
+  activityStop = null,
   requestedDecision = null,
   onDismissRequestedDecision,
   returnLocation = null,
@@ -75,6 +76,8 @@ export function AutoEvolveCenterPage({
   onViewChange: (view: AutoEvolveCenterView, goalsRepoId?: string) => void
   /** Repo id to preselect when opening Goals. */
   goalsFocusRepoId?: string
+  /** Activity focus target for a resumable pool stop (#712). */
+  activityStop?: { repo: string; poolId?: string } | null
   requestedDecision?: RequestedDecisionTarget | null
   onDismissRequestedDecision?: () => void
   returnLocation?: AutoEvolveReturnLocation | null
@@ -108,6 +111,7 @@ export function AutoEvolveCenterPage({
       view={view}
       onViewChange={onViewChange}
       goalsFocusRepoId={goalsFocusRepoId}
+      activityStop={activityStop}
       requestedDecision={requestedDecision}
       onDismissRequestedDecision={onDismissRequestedDecision}
       returnLocation={returnLocation}
@@ -122,6 +126,7 @@ function CenterBody({
   view,
   onViewChange,
   goalsFocusRepoId,
+  activityStop,
   requestedDecision,
   onDismissRequestedDecision,
   returnLocation,
@@ -132,6 +137,7 @@ function CenterBody({
   view: AutoEvolveCenterView
   onViewChange: (view: AutoEvolveCenterView, goalsRepoId?: string) => void
   goalsFocusRepoId?: string
+  activityStop?: { repo: string; poolId?: string } | null
   requestedDecision?: RequestedDecisionTarget | null
   onDismissRequestedDecision?: () => void
   returnLocation?: AutoEvolveReturnLocation | null
@@ -246,6 +252,7 @@ function CenterBody({
             <TickActivityView
               model={model}
               snapshot={snapshot}
+              focusStop={activityStop}
               onOpenPlan={() => onViewChange('goals')}
             />
           ) : (

@@ -262,6 +262,80 @@ export function isCircuitBreakAutoEvolveStop(stop: Pick<AutoEvolveStop, 'code'>)
   return Boolean(stop.code) && !NON_ALERT_AUTO_EVOLVE_STOP_CODES.has(stop.code)
 }
 
+/** Stable repo+pool identity for manual-resume attention (#712). */
+export function autoEvolvePoolResumeKey(
+  stop: Pick<AutoEvolveStop, 'repo' | 'scope' | 'target'>
+): string | null {
+  if (stop.scope !== 'pool' || !stop.target) {
+    return null
+  }
+  return `${stop.repo}|${stop.target}`
+}
+
+/** A pool stop the operator can resume by hand once the frozen snapshot reports it admitted. */
+export function isManualResumableAutoEvolveStop(
+  stop: Pick<AutoEvolveStop, 'repo' | 'scope' | 'target' | 'poolAdmitted'>
+): boolean {
+  return autoEvolvePoolResumeKey(stop) !== null && stop.poolAdmitted === true
+}
+
+export type AutoEvolvePoolResumeCandidate = {
+  /** `${repo}|${poolId}` — one attention row per pool even when several stop codes exist. */
+  key: string
+  repo: string
+  poolId: string
+  /** Representative stop: prefers the guardrail stop when the pool is also circuit-broken. */
+  stop: AutoEvolveStop
+  /** True when any stop in the same repo+pool group is a guardrail circuit-break. */
+  circuitBreak: boolean
+}
+
+/** Groups pool stops by repo+poolId and keeps only pools with at least one admitted stop. */
+export function autoEvolvePoolResumeCandidates(
+  stops: readonly AutoEvolveStop[] | undefined
+): AutoEvolvePoolResumeCandidate[] {
+  const groups = new Map<string, AutoEvolveStop[]>()
+  for (const stop of stops ?? []) {
+    const key = autoEvolvePoolResumeKey(stop)
+    if (!key) {
+      continue
+    }
+    const group = groups.get(key)
+    if (group) {
+      group.push(stop)
+    } else {
+      groups.set(key, [stop])
+    }
+  }
+  const candidates: AutoEvolvePoolResumeCandidate[] = []
+  for (const [key, group] of groups) {
+    const resumable = group.filter(isManualResumableAutoEvolveStop)
+    if (resumable.length === 0) {
+      continue
+    }
+    const circuitStops = group.filter(isCircuitBreakAutoEvolveStop)
+    const chosen =
+      circuitStops.find(isManualResumableAutoEvolveStop) ?? circuitStops[0] ?? resumable[0]
+    // The pool is admitted when any grouped stop says so; keep the guardrail code
+    // but carry the admitted observation onto the representative row (#712).
+    const stop = isManualResumableAutoEvolveStop(chosen)
+      ? chosen
+      : {
+          ...chosen,
+          poolAdmitted: resumable[0].poolAdmitted,
+          poolObservedAt: resumable[0].poolObservedAt ?? chosen.poolObservedAt
+        }
+    candidates.push({
+      key,
+      repo: stop.repo,
+      poolId: stop.target ?? '',
+      stop,
+      circuitBreak: circuitStops.length > 0
+    })
+  }
+  return candidates
+}
+
 export type AutoEvolveTickAction =
   | 'launched'
   | 'reconciled'
@@ -332,6 +406,7 @@ export type AutoEvolveAttentionKind =
   | 'decision_blocked'
   | 'decision_expiring'
   | 'circuit_break'
+  | 'pool_resume'
   | 'review_batch'
 
 export type AutoEvolveAttentionPhase = 'initial' | 'expiring' | 'snooze_due'
@@ -342,6 +417,8 @@ export type AutoEvolveAttentionTarget = {
   issue?: number
   itemId?: string
   decisionKey?: string
+  /** Pool id for activity deep-links that should focus one resumable pool stop (#712). */
+  poolId?: string
 }
 
 export type AutoEvolveAttentionAlert = {

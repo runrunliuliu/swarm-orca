@@ -103,11 +103,14 @@ export function AutoEvolveQuickDecisionsPopover({
   )
 
   const jumpToView = useCallback(
-    (view: 'overview' | 'decisions' | 'reviews' | 'activity') => {
+    (
+      view: 'overview' | 'decisions' | 'reviews' | 'activity',
+      activityStop?: { repo: string; poolId?: string }
+    ) => {
       const returnLocation = captureAutoEvolveReturnLocation()
       skipReturnFocus()
       setOpen(false)
-      navigateToAutoEvolveCenter({ view, returnLocation })
+      navigateToAutoEvolveCenter({ view, activityStop, returnLocation })
     },
     [skipReturnFocus]
   )
@@ -159,6 +162,13 @@ export function AutoEvolveQuickDecisionsPopover({
                     'auto.components.auto-evolve-center.popover.guardrailStops',
                     '{{count}} guardrail stops',
                     { count: summary.circuitBreakStops.length }
+                  )
+                : null,
+              summary.resumablePoolStops.length > 0
+                ? translate(
+                    'auto.components.auto-evolve-center.popover.poolResume',
+                    '{{count}} pools ready to resume',
+                    { count: summary.resumablePoolStops.length }
                   )
                 : null,
               summary.reviewCount > 0

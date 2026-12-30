@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
-import type {
-  AutoEvolveCenterSnapshot,
-  AutoEvolveStop,
-  AutoEvolveTickAction,
-  AutoEvolveTickEvent,
-  AutoEvolveTickLog
+import {
+  isManualResumableAutoEvolveStop,
+  type AutoEvolveCenterSnapshot,
+  type AutoEvolveStop,
+  type AutoEvolveTickAction,
+  type AutoEvolveTickEvent,
+  type AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
 import { candidateReasonLabel, stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
+import { sameAutoEvolveRepo } from './auto-evolve-goals-index'
 import {
   formatCenterAge,
   formatCenterRemaining,
@@ -117,26 +119,41 @@ function isHighlightedEvent(event: AutoEvolveTickEvent): boolean {
   return event.action === 'paused' || event.action === 'failed'
 }
 
+function activityStopKey(stop: AutoEvolveStop): string {
+  return `${stop.repo}-${stop.scope ?? ''}-${stop.target ?? ''}-${stop.code}-${
+    stop.triggeredAt ?? ''
+  }`
+}
+
 function PoolStopCard({
   stop,
   pending,
+  focused = false,
   onResume,
   onResumeGlobal,
   onRebindRuntime
 }: {
   stop: AutoEvolveStop
   pending: boolean
+  focused?: boolean
   onResume: (repo: string, poolId: string, reason: string) => Promise<boolean>
   onResumeGlobal: (repo: string, target: string, reason: string) => Promise<boolean>
   onRebindRuntime: (repo: string, reason: string) => Promise<boolean>
 }): React.JSX.Element {
+  const cardRef = useRef<HTMLDivElement>(null)
   const [confirming, setConfirming] = useState(false)
-  const canResume = stop.scope === 'pool' && Boolean(stop.target) && stop.poolAdmitted === true
+  const canResume = isManualResumableAutoEvolveStop(stop)
   const canResumeGlobal = stop.scope === 'global' && stop.resumable === true
   const canRebind = stop.rebindable === true && Boolean(stop.repo)
   const [reason, setReason] = useState(
     stop.scope === 'global' ? DEFAULT_RESUME_GLOBAL_REASON : DEFAULT_RESUME_REASON
   )
+
+  useEffect(() => {
+    if (focused) {
+      cardRef.current?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [focused])
 
   const submitResume = async (): Promise<void> => {
     const trimmed = reason.trim()
@@ -154,8 +171,11 @@ function PoolStopCard({
 
   return (
     <div
+      ref={cardRef}
       className="ae-pending ae-pending--decision flex flex-col gap-2 px-3.5 py-2.5"
       data-testid={`active-stop-${stop.scope ?? 'unknown'}-${stop.target || 'all'}`}
+      data-activity-stop-key={activityStopKey(stop)}
+      data-focused={focused ? 'true' : undefined}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -885,10 +905,12 @@ const FILTER_IDS: ActivityFilter[] = ['all', 'blocked', 'progress', 'waiting']
 export function TickActivityView({
   model,
   snapshot,
+  focusStop = null,
   onOpenPlan
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
+  focusStop?: { repo: string; poolId?: string } | null
   onOpenPlan?: (repo: string) => void
 }): React.JSX.Element {
   const { pending, refresh, resumePool, resumeGlobal, rebindRuntime, takeover, loadTickLog } = model
@@ -949,6 +971,19 @@ export function TickActivityView({
   }, [autoRefresh, refreshLog])
 
   const stops = useMemo(() => uniqueStops(snapshot.stops), [snapshot.stops])
+  const focusedStopKey = useMemo(() => {
+    if (!focusStop?.poolId) {
+      return null
+    }
+    const matches = stops.filter(
+      (stop) =>
+        stop.scope === 'pool' &&
+        sameAutoEvolveRepo(stop.repo, focusStop.repo) &&
+        stop.target === focusStop.poolId
+    )
+    const match = matches.find(isManualResumableAutoEvolveStop) ?? matches[0]
+    return match ? activityStopKey(match) : null
+  }, [stops, focusStop])
   const now = model.now
   const verdict = useMemo(() => summarizeHealth(snapshot, now), [snapshot, now])
   const kpis = useMemo(() => healthKpis(snapshot, now), [snapshot, now])
@@ -1120,8 +1155,9 @@ export function TickActivityView({
           </h3>
           {stops.map((stop) => (
             <PoolStopCard
-              key={`${stop.repo}-${stop.scope}-${stop.target}-${stop.code}-${stop.triggeredAt ?? ''}`}
+              key={activityStopKey(stop)}
               stop={stop}
+              focused={activityStopKey(stop) === focusedStopKey}
               pending={
                 stop.rebindable
                   ? pending.has(`rebind-runtime:${stop.repo}`)

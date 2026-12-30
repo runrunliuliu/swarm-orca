@@ -497,6 +497,27 @@ describe('uniqueStops', () => {
     ]
     expect(uniqueStops(stops)).toHaveLength(2)
     expect(uniqueStops(undefined)).toEqual([])
+
+    const admitted = uniqueStops([
+      {
+        repo: 'repo-a',
+        code: 'pool_cooldown',
+        scope: 'pool',
+        target: 'pool-c',
+        poolAdmitted: false,
+        reason: 'stale'
+      },
+      {
+        repo: 'repo-a',
+        code: 'pool_cooldown',
+        scope: 'pool',
+        target: 'pool-c',
+        poolAdmitted: true,
+        reason: 'fresh'
+      }
+    ])
+    expect(admitted).toHaveLength(1)
+    expect(admitted[0]).toMatchObject({ poolAdmitted: true, reason: 'fresh' })
   })
 })
 

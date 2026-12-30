@@ -458,6 +458,97 @@ describe('SidebarAutoEvolveAttention & Quick Decisions Popover', () => {
     expect(badge).toHaveTextContent(/^6$/)
   })
 
+  it('surfaces admitted pool resumes in the card, badge, and popover with repo+pool deep-links (#712)', async () => {
+    const snapshot: AutoEvolveCenterSnapshot = {
+      runs: [],
+      stops: [
+        {
+          repo: 'id:repo-swarm',
+          project: 'swarm-orca',
+          scope: 'pool',
+          target: 'pool-a',
+          code: 'pool_cooldown',
+          triggeredAt: NOW,
+          poolAdmitted: true
+        },
+        {
+          repo: 'id:repo-web',
+          project: 'orca-web',
+          scope: 'pool',
+          target: 'pool-b',
+          code: 'pool_held',
+          triggeredAt: NOW,
+          poolAdmitted: true
+        },
+        {
+          repo: 'id:repo-swarm',
+          project: 'swarm-orca',
+          scope: 'pool',
+          target: 'pool-c',
+          code: 'consecutive_failures',
+          triggeredAt: NOW,
+          poolAdmitted: true
+        },
+        {
+          repo: 'id:repo-swarm',
+          project: 'swarm-orca',
+          scope: 'pool',
+          target: 'pool-c',
+          code: 'window_below_reserve',
+          triggeredAt: NOW,
+          poolAdmitted: true
+        }
+      ],
+      items: [],
+      policies: []
+    }
+    setCenterApi(snapshot)
+    render(
+      <>
+        <SidebarAutoEvolveAttention />
+        <CollapsedSidebarAutoEvolveBadge />
+      </>
+    )
+
+    const trigger = await screen.findByTestId('sidebar-auto-evolve-decisions-trigger')
+    expect(trigger).toHaveTextContent('1 guardrail stop')
+    expect(trigger).toHaveTextContent('2 pools ready to resume')
+
+    const badge = screen.getByTestId('collapsed-sidebar-auto-evolve-badge')
+    expect(badge).toHaveAccessibleName(/1 guardrail stop.*2 pools ready to resume/i)
+    expect(badge).toHaveTextContent('3')
+
+    fireEvent.click(trigger)
+    const popover = await screen.findByTestId('auto-evolve-quick-decisions-popover')
+    expect(popover).toHaveTextContent('2 pools ready to resume')
+    expect(screen.getAllByTestId('auto-evolve-popover-pool-resume')).toHaveLength(2)
+    expect(screen.getAllByTestId('auto-evolve-popover-circuit-break')).toHaveLength(1)
+    expect(screen.getByTestId('auto-evolve-popover-circuit-break')).toHaveTextContent('Pool pool-c')
+    expect(screen.getByTestId('auto-evolve-popover-circuit-break')).toHaveTextContent(
+      'admitted · resume ready'
+    )
+
+    fireEvent.click(screen.getAllByTestId('auto-evolve-popover-pool-resume')[0])
+    expect(mocks.openTaskPage).toHaveBeenLastCalledWith({
+      autoEvolveNavigation: expect.objectContaining({
+        view: 'activity',
+        activityStop: { repo: 'id:repo-swarm', poolId: 'pool-a' },
+        returnLocation: expect.objectContaining({ worktreeId: 'wt-fix-list-focus' })
+      })
+    })
+
+    mocks.openTaskPage.mockClear()
+    fireEvent.click(trigger)
+    await screen.findByTestId('auto-evolve-quick-decisions-popover')
+    fireEvent.click(screen.getByTestId('auto-evolve-popover-circuit-break'))
+    expect(mocks.openTaskPage).toHaveBeenLastCalledWith({
+      autoEvolveNavigation: expect.objectContaining({
+        view: 'activity',
+        activityStop: { repo: 'id:repo-swarm', poolId: 'pool-c' }
+      })
+    })
+  })
+
   it('collapses to a single compact row when there are zero pending decisions and zero reviews', async () => {
     setCenterApi({
       runs: [

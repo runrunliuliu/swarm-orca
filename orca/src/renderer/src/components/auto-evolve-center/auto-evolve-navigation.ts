@@ -66,6 +66,7 @@ export function navigateToAutoEvolveCenter(
       : target.decisionSignature,
     decisionQuestion: target.group?.decision.question ?? target.decisionQuestion,
     openEvidence: target.openEvidence,
+    activityStop: target.activityStop,
     returnLocation
   }
   useAppStore.getState().openTaskPage({ autoEvolveNavigation: navigation })

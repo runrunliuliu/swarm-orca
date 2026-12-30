@@ -2,7 +2,10 @@
 
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AutoEvolveCenterFeedMessage } from '../../../../shared/auto-evolve-center-types'
+import type {
+  AutoEvolveAttentionTarget,
+  AutoEvolveCenterFeedMessage
+} from '../../../../shared/auto-evolve-center-types'
 import {
   getAutoEvolveCenterFeedMessage,
   useAutoEvolveCenterFeedMessage,
@@ -41,7 +44,7 @@ vi.mock('sonner', () => ({
 }))
 
 let feedListener: ((message: AutoEvolveCenterFeedMessage) => void) | null = null
-let navigateListener: ((target: { view: string; decisionKey?: string }) => void) | null = null
+let navigateListener: ((target: AutoEvolveAttentionTarget) => void) | null = null
 let preloadUnsubscribe: ReturnType<typeof vi.fn>
 let version = 0
 
@@ -177,6 +180,20 @@ describe('auto-evolve-center feed store (#392)', () => {
       autoEvolveNavigation: expect.objectContaining({
         view: 'decisions',
         decisionKey: 'dec-1'
+      })
+    })
+
+    act(() => {
+      navigateListener?.({
+        view: 'activity',
+        repo: 'id:repo-1',
+        poolId: 'pool-a'
+      })
+    })
+    expect(mocks.openTaskPage).toHaveBeenLastCalledWith({
+      autoEvolveNavigation: expect.objectContaining({
+        view: 'activity',
+        activityStop: { repo: 'id:repo-1', poolId: 'pool-a' }
       })
     })
   })

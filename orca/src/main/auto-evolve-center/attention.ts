@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {
+  autoEvolvePoolResumeCandidates,
+  autoEvolvePoolResumeKey,
   isCircuitBreakAutoEvolveStop,
   type AutoEvolveAttentionAlert,
   type AutoEvolveAttentionPhase,
@@ -77,9 +79,20 @@ function sanitizeSystemNotification(alert: AutoEvolveAttentionAlert): {
         body: `A task${projectSuffix} requires your decision before continuing. Click to inspect.`
       }
     case 'circuit_break':
+      if (alert.target.poolId) {
+        return {
+          title: 'Auto Evolve: Guardrail pool resume ready',
+          body: `A guardrail-stopped pool${projectSuffix} is admitted and can be resumed manually. Click to inspect activity.`
+        }
+      }
       return {
         title: 'Auto Evolve: Guardrail stop triggered',
         body: `Automation paused by guardrail${projectSuffix}. Click to inspect activity.`
+      }
+    case 'pool_resume':
+      return {
+        title: 'Auto Evolve: Pool resume ready',
+        body: `A quota pool${projectSuffix} is admitted and can be resumed manually. Click to inspect activity.`
       }
     case 'review_batch': {
       const count = alert.count ?? 1
@@ -163,10 +176,18 @@ function extractCandidates(
     })
   }
 
-  // 2. Circuit-break stops (exclude normal quota waits and manual user pause).
+  // 2. Stop alerts. Pools admitted for manual resume get one combined
+  // repo+pool candidate (#712); circuit-break pools keep kind 'circuit_break'
+  // with a pool target so the guardrail reason and resume transition stay one row.
+  const poolResumeCandidates = autoEvolvePoolResumeCandidates(snapshot.stops)
+  const resumePoolKeys = new Set(poolResumeCandidates.map((candidate) => candidate.key))
   const seenStops = new Set<string>()
   for (const stop of snapshot.stops ?? []) {
     if (!isCircuitBreakStop(stop)) {
+      continue
+    }
+    const poolKey = autoEvolvePoolResumeKey(stop)
+    if (poolKey !== null && resumePoolKeys.has(poolKey)) {
       continue
     }
     const entityId = [stop.repo, stop.scope ?? '', stop.target ?? '', stop.code].join('|')
@@ -189,6 +210,32 @@ function extractCandidates(
       target: {
         view: 'activity',
         repo: stop.repo
+      },
+      expiring: false
+    })
+  }
+  for (const candidate of poolResumeCandidates) {
+    const stop = candidate.stop
+    const entityId = `pool-resume|${candidate.key}`
+    candidates.push({
+      key: `stop:${entityId}`,
+      source: 'stop',
+      entityId,
+      // Admission presence is the version: representative stop metadata may
+      // churn (reason/order/poolObservedAt) without re-alerting (#712).
+      version: 'admitted',
+      kind: candidate.circuitBreak ? 'circuit_break' : 'pool_resume',
+      title: candidate.circuitBreak ? 'Guardrail pool resume ready' : 'Pool resume ready',
+      summary: `Pool ${candidate.poolId} · ${stop.code.replace(/_/g, ' ')}${
+        stop.project ? ` · ${stop.project}` : ''
+      }`,
+      repo: candidate.repo,
+      project: stop.project,
+      deadlineAt: null,
+      target: {
+        view: 'activity',
+        repo: candidate.repo,
+        poolId: candidate.poolId
       },
       expiring: false
     })
@@ -247,6 +294,7 @@ export class AutoEvolveAttentionCoordinator {
   private permissionBlocked = false
   private lastSnapshot: AutoEvolveCenterSnapshot | null = null
   private readonly notifiedKeys = new Set<string>()
+  private readonly notifiedPoolTargets = new Set<string>()
   private readonly dismissedVersions = new Map<string, string>()
   private readonly firstSeenByKey = new Map<string, number>()
   private readonly snoozes = new Map<string, PersistedSnooze>()
@@ -369,6 +417,14 @@ export class AutoEvolveAttentionCoordinator {
         this.firstSeenByKey.delete(key)
       }
     }
+    const presentPoolTargetKeys = new Set(
+      candidates.filter((candidate) => candidate.target.poolId).map((candidate) => candidate.key)
+    )
+    for (const key of this.notifiedPoolTargets) {
+      if (!presentPoolTargetKeys.has(key)) {
+        this.notifiedPoolTargets.delete(key)
+      }
+    }
 
     const activeAlerts: AutoEvolveAttentionAlert[] = []
     const snoozedAlerts: AutoEvolveAttentionAlert[] = []
@@ -416,6 +472,9 @@ export class AutoEvolveAttentionCoordinator {
           this.notifiedKeys.add(key)
           pendingNotifications.push({ alert, dedupeKey: key })
         }
+        if (alert.target.poolId) {
+          this.notifiedPoolTargets.add(alert.key)
+        }
         continue
       }
 
@@ -427,6 +486,21 @@ export class AutoEvolveAttentionCoordinator {
         firstSeenAt
       }
       activeAlerts.push(alert)
+
+      if (alert.target.poolId) {
+        // Pool resume reminders notify once per continuous repo+pool admission
+        // and again after the candidate disappears (admission loss / resume / stop clear).
+        if (isFirstLoad) {
+          this.notifiedPoolTargets.add(alert.key)
+        } else if (!this.notifiedPoolTargets.has(alert.key)) {
+          this.notifiedPoolTargets.add(alert.key)
+          pendingNotifications.push({
+            alert,
+            dedupeKey: `pool-target|${alert.key}`
+          })
+        }
+        continue
+      }
 
       const key = dedupeTuple(alert.source, alert.entityId, alert.version, phase)
       if (isFirstLoad) {

@@ -91,7 +91,11 @@ export function useAutoEvolveCenterFeedResident(): void {
     return centerApi()?.onNavigate?.((target) => {
       navigateToAutoEvolveCenter({
         view: target.view,
-        decisionKey: target.decisionKey
+        decisionKey: target.decisionKey,
+        activityStop:
+          target.view === 'activity' && target.repo && target.poolId
+            ? { repo: target.repo, poolId: target.poolId }
+            : undefined
       })
     })
   }, [])
