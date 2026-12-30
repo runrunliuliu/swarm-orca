@@ -415,6 +415,18 @@ class PlanMentoredTests(unittest.TestCase):
         normalized = planner.normalize_snapshot(snap)
         self.assertNotIn('mentored', normalized['authorization'])
 
+    def test_trae_worker_hook_skip_survives_single_fallback(self):
+        workers = quota(selected=None)
+        workers['rankedCandidates'][0].update(agent='trae', eligible=False,
+                                              skipReasons=['trae_hook_missing'])
+        plan = planner.build_plan(snapshot(
+            authorization=self.mentored(workerAgents=['trae']),
+            quotaDecision=quota(selected='b'), workerQuotaDecision=workers,
+            issues=[issue(1, taskTier={'tier': 'heavy', 'source': 'label'})]))
+        self.assertEqual(plan['recommended']['launchMode'], 'single')
+        self.assertEqual(plan['recommended']['agent'], 'codex')
+        self.assertEqual(plan['traeHook']['skipped'], {'a': 'trae_hook_missing'})
+
     def test_matching_tier_pairs_worker_and_mentor(self):
         plan = planner.build_plan(snapshot(
             authorization=self.mentored(),

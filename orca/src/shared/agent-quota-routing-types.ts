@@ -264,6 +264,8 @@ export type CandidateSkipReason =
   | 'capability_mismatch'
   | 'pool_cooldown'
   | 'pool_concurrency_full'
+  | 'trae_hook_missing'
+  | 'trae_hook_unverified'
   | 'auto_evolve_pool_excluded'
   | 'auto_evolve_in_flight_unverified'
   | 'pool_exhausted'
@@ -333,6 +335,8 @@ export type AutoEvolvePoolConstraint = {
 }
 
 export type RoutingDecisionSnapshot = {
+  /** Positive execution-host proof. Older hosts omit this field. */
+  traeHookReady?: boolean
   autoEvolveCandidate?: AutoEvolveCandidate
   schemaVersion: 1
   decisionId: string

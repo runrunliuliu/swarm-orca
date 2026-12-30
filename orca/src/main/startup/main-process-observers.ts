@@ -4,7 +4,11 @@ import { AgentAwakeService } from '../agent-awake-service'
 import { normalizeComputerAwakeMode } from '../../shared/computer-awake-mode'
 import { registerSystemResumeBroadcast } from '../system-resume-broadcast'
 import { agentHookServer } from '../agent-hooks/server'
-import { isAgentStatusHooksEnabledForAgent } from '../agent-hooks/managed-agent-hook-controls'
+import { isManagedAgentHookTarget } from '../../shared/managed-agent-hook-targets'
+import {
+  getManagedAgentHookStatus,
+  isAgentStatusHooksEnabledForAgent
+} from '../agent-hooks/managed-agent-hook-controls'
 import { installHookStatusSessionTabsRepublish } from '../agent-hooks/hook-status-session-tabs-republish'
 import { initTelemetry, track } from '../telemetry/client'
 import { setCodexTrustGrantTelemetry } from '../codex/codex-trust-grant-telemetry'
@@ -178,6 +182,18 @@ export function initializeMainProcessObservers(): void {
     createHostQuotaRoutingService({
       userDataDir: app.getPath('userData'),
       hooks: agentHookServer,
+      readTraeHookStatus: () => {
+        const agent: string = 'trae'
+        if (
+          !state.runtime ||
+          !agentHookServer.buildPtyEnv().ORCA_AGENT_HOOK_PORT ||
+          !isAgentStatusHooksEnabledForAgent(store.getSettings(), 'trae') ||
+          !isManagedAgentHookTarget(agent)
+        ) {
+          return null
+        }
+        return getManagedAgentHookStatus(agent)
+      },
       getRuntime: () => state.runtime,
       getNetworkProxySettings: () => store.getSettings(),
       getRateLimitState: () => state.rateLimits?.getState() ?? null,

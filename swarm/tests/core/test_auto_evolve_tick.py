@@ -29,6 +29,21 @@ from auto_evolve_tick_fixture import TickCase
 
 class TickTests(TickCase):
 
+    def test_trae_hook_disappears_before_reservation(self):
+        self.authorize()
+        self.config['startupAgent'] = 'trae'
+        self.fake.quota['rankedCandidates'][0]['agent'] = 'trae'
+        report = self.run_tick('--execute')['result']
+        self.assertEqual(report['plan']['traeHook']['skipped'], {'a': 'trae_hook_unverified'})
+        self.assertEqual(report['action'], 'no_launch')
+        self.fake.quota_router = lambda params: dict(
+            self.fake.quota, traeHookReady=not params.get('clientMutationId'))
+        report = self.run_tick('--execute')['result']
+        self.assertEqual(report['candidateChecks'][0]['reason'], 'trae_hook_unverified')
+        self.assertTrue(report['candidateChecks'][0]['nextAction'])
+        self.assertEqual(self.store.authorization()['startsUsed'], 0)
+        self.assertEqual(self.creates, [])
+
     def test_default_only_archives_replayable_snapshot(self):
         report = self.run_tick()
         path = Path(report['snapshotPath'])

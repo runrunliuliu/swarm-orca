@@ -148,7 +148,7 @@ _UNCERTAIN_STATES = frozenset({'Reserved', 'Starting', 'Unconfirmed', 'Reconcili
 
 
 _TRANSIENT_DRIFT_CODES = frozenset({
-    'issue_changed', 'recommendation_changed',
+    'issue_changed', 'recommendation_changed', *planner.TRAE_HOOK_SKIPS,
     'quota_recommendation_refused', 'auto_admission_unavailable',
     'invalid_quota_recommendation', 'task_tier_not_honored',
     # The plan's pinned candidate and the quota response disagree: snapshot
@@ -597,6 +597,7 @@ def _pool_snapshot(snapshot, pool_id):
 
 def _plan_summary(plan):
     return {'status': plan.get('status'), 'launchable': plan.get('launchable'),
+            **({'traeHook': plan['traeHook']} if 'traeHook' in plan else {}),
             'recommended': plan.get('recommended'),
             'reasons': plan.get('reasons'), 'concurrency': plan.get('concurrency')}
 

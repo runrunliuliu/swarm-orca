@@ -181,7 +181,7 @@ def _terminal_gone_settle(row, facts, attempt=None):
     mentor_failure = (isinstance(completion, dict)
                       and completion.get('verdict') == 'failed'
                       and str(completion.get('reason') or '').startswith('mentor_'))
-    if request.get('autoEvolveCandidate') and not mentor_failure:
+    if (request.get('autoEvolveCandidate') or request.get('agent') == 'trae') and not mentor_failure:
         paired = (isinstance(attempt, dict)
                   and attempt.get('attemptId') == row.get('attemptId'))
         same_terminal = (
@@ -321,7 +321,11 @@ def observe_completion(ctx, row, attempt, request, facts):
         return
     turn_end = None
     terminal_gone = row is not None and is_terminal_gone(facts)
-    if not completion.turn_ended(facts.get('agentStatus')) and not terminal_gone:
+    if request.get('agent') == 'trae' and terminal_gone:
+        facts['turnEvidence'] = {'ended': False, 'reason': 'terminal_gone'}
+        return
+    ended = terminal_gone or completion.turn_ended(facts.get('agentStatus'))
+    if not ended:
         # Fresh live activity (`working`/`permission`) always blocks
         # settlement — a stale `done` row must never override it. Only the
         # freshness-expired {isRunningAgent: true, status: null} shape may
@@ -332,6 +336,8 @@ def observe_completion(ctx, row, attempt, request, facts):
                  and agent_status.get('status') is None)
         if not stale:
             return
+    # Trae needs a bound Worker end event even on live idle or process exit.
+    if request.get('agent') == 'trae' or not ended:
         turn_end = _turn_end_evidence(ctx, row, attempt, request, facts)
         if not (turn_end and turn_end.get('ended')):
             return

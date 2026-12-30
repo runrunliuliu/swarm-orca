@@ -578,6 +578,16 @@ def refill_candidate(args, params, transport, candidate=None, task_tier_decision
             'auto_admission_unavailable')
     candidates = decision.get('rankedCandidates')
     require(isinstance(candidates, list), 'invalid_quota_recommendation')
+    if params['startupAgent'] == 'trae' and decision.get('traeHookReady') is not True:
+        # The hook may disappear between planning and the final pre-slot read.
+        for row in candidates:
+            if (not isinstance(row, dict) or row.get('agent') != 'trae'
+                    or (candidate and row.get('candidateId') != candidate['candidateId'])):
+                continue
+            skips = row.get('skipReasons')
+            if isinstance(skips, list) and 'trae_hook_missing' in skips:
+                raise RpcError('trae_hook_missing', code='trae_hook_missing')
+        raise RpcError('trae_hook_unverified', code='trae_hook_unverified')
     if candidate is not None:
         # The host must have selected exactly this candidate: the echo proves
         # support, selectedCandidateId proves it is the host's own ranking, and
