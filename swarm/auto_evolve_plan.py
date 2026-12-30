@@ -35,6 +35,12 @@ finally:
     sys.path.pop(0)
 
 SCHEMA_VERSION = 1
+TRAE_HOOK_SKIPS = ('trae_hook_missing', 'trae_hook_unverified')
+TRAE_HOOK_REPAIR = ('On the execution host, enable agent status hooks, install or repair and '
+                    'trust the Trae hook, then verify managed hook status before retrying.')
+TRAE_HOOK_REVIEW = ('Manually check the original Worker terminal and worktree against '
+                    'agent.quota.launchOutcome and terminal.agentTurnEvidence. Verify model, '
+                    'provider session and turn end before settlement. Do not resend or release.')
 PRIORITY_ORDER = ('P0', 'P1', 'P2', 'P3')
 RESOLVED_DEPENDENCY_STATES = frozenset({'closed', 'merged'})
 
@@ -565,7 +571,7 @@ def _normalize_quota(value):
     candidates = []
     for row in rows:
         require(isinstance(row, dict), 'quota_candidate_invalid')
-        candidates.append({
+        candidate = {
             'candidateId': _text(row.get('candidateId'), 'quota_candidate_invalid'),
             'agent': _text(row.get('agent'), 'quota_candidate_invalid'),
             'profile': _text(row.get('profile'), 'quota_candidate_invalid'),
@@ -575,7 +581,13 @@ def _normalize_quota(value):
             'skipReasons': _string_list(row.get('skipReasons', []),
                                         'quota_candidate_skip_reasons_invalid'),
             'summary': _optional_text(row.get('summary'), 'quota_candidate_summary_invalid'),
-        })
+        }
+        # An old host may rank Trae without checking the hook at all.
+        if candidate['agent'] == 'trae' and value.get('traeHookReady') is not True:
+            candidate['eligible'] = False
+            if not any(code in TRAE_HOOK_SKIPS for code in candidate['skipReasons']):
+                candidate['skipReasons'].append('trae_hook_unverified')
+        candidates.append(candidate)
     snapshots = value.get('poolSnapshots') or {}
     require(isinstance(snapshots, dict), 'quota_pool_snapshots_required')
     pools = {}
@@ -599,6 +611,8 @@ def _normalize_quota(value):
         'rankedCandidates': candidates,
         'poolSnapshots': pools,
     }
+    if 'traeHookReady' in value:
+        normalized['traeHookReady'] = value['traeHookReady'] is True
     # AE-15: the host's echo of a requested autoEvolveCandidate, kept raw;
     # build_plan compares it field-by-field with the authorized choice. Like
     # authorization.explicitCandidate, the key is omitted on the default path
@@ -1259,7 +1273,13 @@ def build_plan(value, goals=None, goals_error=None, *, exclude_issues=None,
     else:
         status = 'empty'
 
+    # A stepped-down Worker ranking is otherwise absent from the plan summary.
+    hook_skips = {row['candidateId']: code for row in agents + worker_agents
+                  if row['agent'] == 'trae' for code in row['skipReasons']
+                  if code in TRAE_HOOK_SKIPS}
     output = {
+        **({'traeHook': {'skipped': hook_skips, 'nextAction': TRAE_HOOK_REPAIR}}
+           if hook_skips else {}),
         'schemaVersion': SCHEMA_VERSION,
         'mode': 'preview',
         'readOnly': True,

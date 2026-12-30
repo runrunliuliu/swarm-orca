@@ -79,11 +79,11 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
 | `Evidence` | `provider_capability.py:48-54` | `def Evidence` / `class Evidence` |
-| `Round` | `auto_evolve_tick.py:239-858` | `def Round` / `class Round` |
+| `Round` | `auto_evolve_tick.py:240-889` | `def Round` / `class Round` |
 | `SchedulerStore` | `auto_evolve_scheduler.py:156-158` | `def SchedulerStore` / `class SchedulerStore` |
 | `_baseline_check` | `native_preflight.py:436-482` | `def _baseline_check` / `class _baseline_check` |
 | `anomaly_pointers` | `session_retrospective.py:555-659` | `def anomaly_pointers` / `class anomaly_pointers` |
-| `build_plan` | `auto_evolve_plan.py:968-1352` | `def build_plan` / `class build_plan` |
+| `build_plan` | `auto_evolve_plan.py:982-1372` | `def build_plan` / `class build_plan` |
 | `build_plan` | `coordinator_launch.py:88-210` | `def build_plan` / `class build_plan` |
 | `build_plan` | `coordinator_worker_plan.py:94-200` | `def build_plan` / `class build_plan` |
 | `build_trae_plan` | `trae_coordinator.py:114-236` | `def build_trae_plan` / `class build_trae_plan` |
@@ -100,7 +100,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `launch_mentor_pair` | `auto_evolve_mentor.py:302-393` | Mentor 启动失败与降级 |
 | `mint` | `start_grant.py:152-168` | `def mint` / `class mint` |
 | `native_plan` | `coordinator_strict.py:322-388` | `def native_plan` / `class native_plan` |
-| `observe_completion` | `auto_evolve_settlement.py:307-374` | 完成证据采集 |
+| `observe_completion` | `auto_evolve_settlement.py:307-380` | 完成证据采集 |
 | `parse_comment` | `delivery_archive.py:274-290` | `def parse_comment` / `class parse_comment` |
 | `prefix_sha256` | `session_records.py:37-44` | `def prefix_sha256` / `class prefix_sha256` |
 | `publish_new` | `coordinator_io.py:267-279` | `def publish_new` / `class publish_new` |
@@ -108,7 +108,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `run_preflight` | `native_preflight.py:566-766` | `def run_preflight` / `class run_preflight` |
 | `send_degraded_worker` | `auto_evolve_mentor.py:700-712` | 降级后向 Worker 补发任务 |
 | `session_id` | `pi_transcript.py:31-34` | `def session_id` / `class session_id` |
-| `settle_completion` | `auto_evolve_settlement.py:422-540` | 完成结算条件 |
+| `settle_completion` | `auto_evolve_settlement.py:428-546` | 完成结算条件 |
 | `startup_gate` | `startup_execution.py:172-178` | `def startup_gate` / `class startup_gate` |
 | `state` | `start_grant.py:188-217` | `def state` / `class state` |
 | `strict_plan` | `coordinator_strict.py:195-295` | `def strict_plan` / `class strict_plan` |

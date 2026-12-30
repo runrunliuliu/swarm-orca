@@ -23,7 +23,7 @@ import { AUTO_CONFIG, autoLimits } from './auto-admission-fixture'
 import type { ProviderRateLimits } from '../../shared/rate-limit-types'
 import { createEmptyRateLimitState } from '../../shared/rate-limit-state-factory'
 import type { ActiveAgentTerminal } from './pool-state-aggregator'
-import { AgentQuotaRoutingService } from './service'
+import { AgentQuotaRoutingService, type AgentQuotaRoutingServiceDeps } from './service'
 import type { PiUsageCacheReader } from './pi-soft-budget'
 import { findAgentStatusRowForHandle, type AgentStatusRowMatch } from './auto-evolve-launches'
 import { readCodexDefaultLaunchIdentity } from './codex-routing-profiles'
@@ -718,6 +718,7 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
   function makeAutoService(
     overrides: {
       config?: unknown
+      readTraeHookStatus?: AgentQuotaRoutingServiceDeps['readTraeHookStatus']
       defaultModel?: () => string | null
       launchIdentity?: (
         agent: string,
@@ -742,6 +743,11 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     )
     return new AgentQuotaRoutingService({
       userDataDir,
+      readTraeHookStatus: overrides.readTraeHookStatus,
+      getTraeUsageReader: () => ({
+        getScanState: () => ({ enabled: true, lastScanCompletedAt: NOW, lastScanError: null }),
+        getCachedDailyAggregates: () => []
+      }),
       getRateLimitState: overrides.rateLimits ?? limits,
       getPoolActivityEvidence: () =>
         overrides.activityEvidence ?? {
@@ -767,6 +773,100 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
       getPiUsageReader: () => overrides.piUsageReader ?? null
     })
   }
+
+  const trae = {
+    candidateId: 'trae:model',
+    agent: 'trae',
+    profile: 'model',
+    modelId: 'model',
+    poolId: 'trae_pool'
+  }
+
+  function withTrae(
+    readTraeHookStatus?: AgentQuotaRoutingServiceDeps['readTraeHookStatus'],
+    statusRow?: () => AgentStatusRowMatch
+  ) {
+    return makeAutoService({
+      config: {
+        ...AUTO_CONFIG,
+        pools: [
+          ...AUTO_CONFIG.pools,
+          {
+            ...CONFIG.pools[0],
+            label: 'Trae',
+            poolId: trae.poolId,
+            softBudget: { window: 'daily', usageProvider: 'trae', maxTokens: 1000 },
+            admission: { softBudget: { maxUsedPercent: 90, inFlightTaskPercent: 5 } }
+          }
+        ],
+        candidates: [{ ...AUTO_CONFIG.candidates[0], ...trae }, ...AUTO_CONFIG.candidates]
+      },
+      launchIdentity: (agent) => (agent === 'trae' ? trae : AUTO_CONFIG.candidates[0]),
+      statusRow,
+      readTraeHookStatus
+    })
+  }
+
+  it.each([
+    [undefined, 'trae_hook_unverified'],
+    [
+      () => {
+        throw new Error('unreadable')
+      },
+      'trae_hook_unverified'
+    ],
+    [
+      () => ({ agent: 'trae', state: 'not_installed' as const, managedHooksPresent: false }),
+      'trae_hook_missing'
+    ],
+    [
+      () => ({ agent: 'trae', state: 'installed' as const, managedHooksPresent: false }),
+      'trae_hook_unverified'
+    ]
+  ] as const)('excludes unproven Trae hooks only in auto mode (%#)', async (read, reason) => {
+    const service = withTrae(read)
+    const result = await service.recommend({ mode: 'auto' }, NOW)
+    expect(result.selectedCandidateId).toBe('codex:default')
+    expect(result.rankedCandidates.find((row) => row.agent === 'trae')?.skipReasons).toContain(
+      reason
+    )
+    expect(
+      (await service.recommend({ mode: 'auto', autoEvolveCandidate: trae }, NOW))
+        .selectedCandidateId
+    ).toBeNull()
+    expect(
+      (await service.recommend({}, NOW)).rankedCandidates.find((row) => row.agent === 'trae')
+        ?.eligible
+    ).toBe(true)
+  })
+
+  it('rechecks Trae before reservation without requiring a future session', async () => {
+    let installed = true
+    const row: AgentStatusRowMatch = { agent: 'trae', model: trae.modelId }
+    const service = withTrae(
+      () => ({ agent: 'trae', state: 'installed', managedHooksPresent: installed }),
+      () => row
+    )
+    const options = { mode: 'auto' as const, autoEvolveCandidate: trae, clientMutationId: 'hook' }
+    expect(await service.recommend(options, NOW)).toMatchObject({
+      selectedCandidateId: trae.candidateId,
+      traeHookReady: true
+    })
+    installed = false
+    expect(await service.takeAutoEvolveRecommendation('hook', NOW)).toBeNull()
+    installed = true
+    await service.recommend(options, NOW)
+    const bound = await service.takeAutoEvolveRecommendation('hook', NOW)
+    if (!bound) {
+      throw new Error('Expected Trae admission')
+    }
+    const terminalHandle = 'worker'
+    service.autoEvolve.noteAutoEvolveLaunch({ ...bound, terminalHandle })
+    const outcome = () => service.autoEvolve.recordLaunchOutcome({ terminalHandle })
+    expect(outcome().status).toBe('pending')
+    row.providerSessionId = 'session'
+    expect(outcome().status).toBe('verified')
+  })
 
   it('pins a named profile without fallback and rechecks independent evidence on create and outcome', async () => {
     const explicit = {

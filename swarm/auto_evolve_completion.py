@@ -170,6 +170,8 @@ def turn_end_evidence(evidence, *, agent, worktree_id, handle, baseline, at):
     if turn_started != baseline_turn:
         return {**verdict, 'reason': 'turn_mismatch'}
     base_session = known.get('providerSession')
+    if agent == 'trae' and not (isinstance(base_session, dict) and base_session.get('id')):
+        return {**verdict, 'reason': 'session_unbound'}
     if isinstance(base_session, dict) and base_session.get('id'):
         session = row['providerSession']
         if not (session and session.get('key') == base_session.get('key')
