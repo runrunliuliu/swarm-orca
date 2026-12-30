@@ -16,7 +16,11 @@ import {
   reportKpis
 } from './auto-evolve-center-model'
 import { centerAttention } from './auto-evolve-attention-model'
-import { itemStatusLabel, taskFlowReasonLabel } from './auto-evolve-center-labels'
+import {
+  deliveryQueueBucketLabel,
+  itemStatusLabel,
+  taskFlowReasonLabel
+} from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import { CandidateSupplyBanner } from './CandidateSupplyBanner'
 import { RuntimeRebindBanner } from './RuntimeRebindConfirm'
@@ -119,10 +123,14 @@ function RunRow({
             )}
           >
             {item.kind === 'delivery' && item.merged == null && !taskFlowMerged
-              ? translate(
-                  'auto.components.auto-evolve-center.delivery.acceptedPending',
-                  'Accepted · awaiting delivery'
-                )
+              ? item.deliveryQueue
+                ? // AD6 (issue #701): the queue bucket names the live stage so
+                  // Overview agrees with the DeliveryStream projection.
+                  deliveryQueueBucketLabel(item.deliveryQueue.bucket)
+                : translate(
+                    'auto.components.auto-evolve-center.delivery.acceptedPending',
+                    'Accepted · awaiting delivery'
+                  )
               : itemStatusLabel(item)}
           </span>
           <span className="truncate">

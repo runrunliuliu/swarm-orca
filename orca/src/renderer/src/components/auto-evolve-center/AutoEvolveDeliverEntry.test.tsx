@@ -179,6 +179,15 @@ describe('AutoEvolveDeliverEntry', () => {
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
 
+  it('shows the queue stage badge instead of a second launch while the queue owns the request', () => {
+    const item = makeAcceptedItem()
+    item.deliveryQueue = { requestKey: 'req-1', stage: 'running', bucket: 'executing' }
+    render(<AutoEvolveDeliverEntry item={item} />)
+
+    expect(screen.getByTestId('delivery-queue-active-badge')).toHaveTextContent('Delivering')
+    expect(screen.queryByTestId('task-workbench-deliver-action')).toBeNull()
+  })
+
   it('still refuses delivery when live HEAD is empty', () => {
     mocks.worktree = { ...mocks.worktree!, head: '' }
     render(<AutoEvolveDeliverEntry item={makeAcceptedItem()} />)

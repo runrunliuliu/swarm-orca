@@ -162,6 +162,31 @@ describe('lookupPendingAutoEvolveDelivery', () => {
     })
   })
 
+  it('carries the queue projection into ready and head-unknown lookups (AD6)', () => {
+    const queue = {
+      requestKey: 'req-1',
+      stage: 'blocked',
+      bucket: 'blocked',
+      humanNeeded: true,
+      attention: 'delivery_model_mismatch'
+    }
+    const item = makeDeliveryItem({ deliveryQueue: queue })
+    const ready = lookupPendingAutoEvolveDelivery({
+      snapshot: makeSnapshot([item]),
+      worktreeId: WORKTREE_ID,
+      liveHead: REVIEWED_HEAD
+    })
+    expect(ready.status).toBe('ready')
+    expect(ready.status !== 'none' && ready.deliveryQueue).toEqual(queue)
+    const unknown = lookupPendingAutoEvolveDelivery({
+      snapshot: makeSnapshot([item]),
+      worktreeId: WORKTREE_ID,
+      liveHead: ''
+    })
+    expect(unknown.status).toBe('head-unknown')
+    expect(unknown.status !== 'none' && unknown.deliveryQueue).toEqual(queue)
+  })
+
   it('refuses as head-unknown when the live HEAD cannot be read', () => {
     for (const liveHead of ['', '   ', undefined]) {
       expect(

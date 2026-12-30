@@ -98,6 +98,12 @@ export type AutoEvolveCenterModel = {
   ) => Promise<boolean>
   /** Confirm (or refuse) the task's delivery fact from verified evidence. */
   taskSyncDelivery: (id: string, targetBranch?: string) => Promise<boolean>
+  /** AD6 (issue #701): explicit per-item resend `backlog` -> `pending`,
+   *  fenced to the requestKey the snapshot displayed. */
+  deliveryPromote: (id: string, requestKey: string) => Promise<boolean>
+  /** AD6 (issue #701): operator retry requeues the SAME blocked request;
+   *  the claims budget is unchanged. */
+  deliveryRetry: (id: string, requestKey: string) => Promise<boolean>
   /** Read-only tail of host-configured tick log (#365); never accepts a path from UI. */
   loadTickLog: (lines?: number) => Promise<AutoEvolveTickLog | null>
 }
@@ -512,6 +518,48 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const deliveryPromote = useCallback(
+    async (id: string, requestKey: string) => {
+      const ok =
+        (await runAction(`delivery-promote:${id}:${requestKey}`, {
+          action: 'delivery-promote',
+          id,
+          requestKey
+        })) !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.deliveryQueue.promoted',
+            'Delivery request promoted to pending.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
+  const deliveryRetry = useCallback(
+    async (id: string, requestKey: string) => {
+      const ok =
+        (await runAction(`delivery-retry:${id}:${requestKey}`, {
+          action: 'delivery-retry',
+          id,
+          requestKey
+        })) !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.deliveryQueue.retried',
+            'Delivery request requeued for retry.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
   const loadTickLog = useCallback(async (lines?: number): Promise<AutoEvolveTickLog | null> => {
     const result = await callCenter(
       lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines },
@@ -555,6 +603,8 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       taskReverify,
       taskReview,
       taskSyncDelivery,
+      deliveryPromote,
+      deliveryRetry,
       loadTickLog
     }),
     [
@@ -582,6 +632,8 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       taskReverify,
       taskReview,
       taskSyncDelivery,
+      deliveryPromote,
+      deliveryRetry,
       loadTickLog
     ]
   )

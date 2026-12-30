@@ -219,3 +219,102 @@ const TASK_FLOW_REASON_LABELS: Record<string, string> = {
 export function taskFlowReasonLabel(reason: string): string {
   return TASK_FLOW_REASON_LABELS[reason] ?? reason.replace(/_/g, ' ')
 }
+
+/** AD6 (issue #701): display bucket for the delivery-queue projection. */
+export function deliveryQueueBucketLabel(bucket: string | null | undefined): string {
+  switch (bucket) {
+    case 'queued':
+      return translate('auto.components.auto-evolve-center.deliveryQueue.queued', 'Queued')
+    case 'executing':
+      return translate('auto.components.auto-evolve-center.deliveryQueue.executing', 'Delivering')
+    case 'pending_merge':
+      return translate(
+        'auto.components.auto-evolve-center.deliveryQueue.pendingMerge',
+        'Pending merge'
+      )
+    case 'closing':
+      return translate('auto.components.auto-evolve-center.deliveryQueue.closing', 'Closing')
+    case 'delivered':
+      return translate('auto.components.auto-evolve-center.deliveryQueue.delivered', 'Delivered')
+    case 'blocked':
+      return translate('auto.components.auto-evolve-center.deliveryQueue.blocked', 'Blocked')
+    case null:
+    case undefined:
+    default:
+      return bucket ?? ''
+  }
+}
+
+/** AD6 (issue #701): raw queue stage; finer than the bucket (claimed vs
+ *  launching vs verifying all read "Delivering" at bucket level). */
+export function deliveryQueueStageLabel(stage: string | null | undefined): string {
+  switch (stage) {
+    case 'pending':
+      return translate('auto.components.auto-evolve-center.deliveryStage.pending', 'Pending')
+    case 'backlog':
+      return translate('auto.components.auto-evolve-center.deliveryStage.backlog', 'Waiting')
+    case 'claimed':
+      return translate('auto.components.auto-evolve-center.deliveryStage.claimed', 'Claimed')
+    case 'launching':
+      return translate('auto.components.auto-evolve-center.deliveryStage.launching', 'Launching')
+    case 'running':
+      return translate('auto.components.auto-evolve-center.deliveryStage.running', 'Running')
+    case 'verifying':
+      return translate('auto.components.auto-evolve-center.deliveryStage.verifying', 'Verifying')
+    case 'pending_merge':
+      return translate(
+        'auto.components.auto-evolve-center.deliveryStage.pendingMerge',
+        'Pending merge'
+      )
+    case 'closing':
+      return translate('auto.components.auto-evolve-center.deliveryStage.closing', 'Closing')
+    case 'merged':
+    case 'delivered':
+      return translate('auto.components.auto-evolve-center.deliveryStage.delivered', 'Delivered')
+    case 'blocked':
+      return translate('auto.components.auto-evolve-center.deliveryStage.blocked', 'Blocked')
+    case 'failed':
+      return translate('auto.components.auto-evolve-center.deliveryStage.failed', 'Failed')
+    case 'cancelled':
+      return translate('auto.components.auto-evolve-center.deliveryStage.cancelled', 'Cancelled')
+    case 'superseded':
+      return translate(
+        'auto.components.auto-evolve-center.deliveryStage.superseded',
+        'Superseded'
+      )
+    case null:
+    case undefined:
+    default:
+      return stage ?? ''
+  }
+}
+
+const DELIVERY_ATTENTION_LABELS: Record<string, string> = {
+  delivery_disabled: 'Delivery disabled by policy',
+  delivery_policy_invalid: 'Delivery policy invalid',
+  delivery_policy_unreadable: 'Delivery policy unreadable',
+  delivery_policy_unknown_version: 'Delivery policy version unsupported',
+  delivery_target_missing: 'Delivery target missing',
+  delivery_target_mismatch: 'Delivery target mismatch',
+  delivery_repo_mismatch: 'Repository mismatch',
+  delivery_worktree_mismatch: 'Worktree mismatch',
+  delivery_worktree_invalid: 'Worktree invalid',
+  delivery_worktree_selector_invalid: 'Worktree selector invalid',
+  delivery_agent_mismatch: 'Agent mismatch',
+  delivery_model_mismatch: 'Model unavailable',
+  delivery_model_agent_mismatch: 'Model does not support the agent',
+  delivery_not_authorized: 'Delivery not authorized',
+  delivery_request_invalid: 'Delivery request invalid',
+  delivery_unknown_version: 'Delivery request version unsupported',
+  delivery_agent_unconfigured: 'Agent not configured',
+  delivery_archive_dir_missing: 'Verification archive missing',
+  delivery_verification_unverifiable: 'Verification result unverifiable'
+}
+
+/** Readable human-needed block reason; unknown codes degrade to text. */
+export function deliveryAttentionLabel(code: string | null | undefined): string {
+  if (!code) {
+    return ''
+  }
+  return DELIVERY_ATTENTION_LABELS[code] ?? code.replace(/_/g, ' ')
+}

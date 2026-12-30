@@ -440,6 +440,177 @@ class ClaimTests(QueueCase):
                          [other['taskKey']])
 
 
+class RetryAndViewTests(QueueCase):
+    """Issue #701 AD6: operator retry reuses the request; the wire view."""
+
+    def pending(self, issue=123, at=2000):
+        ref = self.accepted(issue=issue, at=at)
+        self.enable()
+        delivery_queue.sync_task(self.root, ref['taskKey'], policy=POLICY, at=1000)
+        return ref
+
+    def blocked(self, ref, error='launch_failed', at=3000):
+        claim = delivery_queue.claim_delivery(
+            self.root, ref['taskKey'], holder='tick:rt', lease_ms=1000, at=at)
+        delivery_queue.advance_delivery(
+            self.root, ref['taskKey'], generation=claim['generation'],
+            op_key=claim['opKey'], stage='blocked', error=error,
+            next_check_at=at + 6000, at=at + 100)
+        return claim
+
+    def test_retry_requeues_same_request_and_frees_backoff(self):
+        ref = self.pending()
+        self.blocked(ref)
+        request_key = self.state(ref)['requestKey']
+        state = self.state(ref)
+        self.assertEqual((state['stage'], state['lastStage']),
+                         ('blocked', 'claimed'))
+        retried = delivery_queue.retry_delivery(
+            self.root, ref['taskKey'], at=4000, max_retries=POLICY['maxRetries'],
+            expect={'requestKey': request_key})
+        self.assertTrue(retried['retried'])
+        state = self.state(ref)
+        self.assertEqual(state['stage'], 'pending')
+        self.assertIsNone(state['nextCheckAt'])
+        # Same request, same budget: claims and requestKey are untouched.
+        self.assertEqual(state['requestKey'], request_key)
+        self.assertEqual(state['claims'], 1)
+        self.assertIn('retry', self.ops(ref))
+        # Backoff no longer gates: the next sweep claims immediately.
+        swept = delivery_queue.sync_pending(
+            self.root, policy=POLICY, at=4100, holder='tick:rt')
+        self.assertEqual([row['taskKey'] for row in swept['claimed']],
+                         [ref['taskKey']])
+        self.assertEqual(swept['claimed'][0]['generation'], 2)
+
+    def test_retry_refusals(self):
+        # No request at all: accepted while the policy was still disabled.
+        bare = self.accepted(issue=124, at=2000)
+        ref = self.pending()
+        # Not blocked yet.
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.retry_delivery(self.root, ref['taskKey'], at=3000)
+        self.assertEqual(ctx.exception.code, 'delivery_not_blocked')
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.retry_delivery(self.root, bare['taskKey'], at=3000)
+        self.assertEqual(ctx.exception.code, 'delivery_request_absent')
+        self.blocked(ref)
+        # Stale requestKey from an older snapshot refuses.
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.retry_delivery(
+                self.root, ref['taskKey'], at=4000,
+                expect={'requestKey': 'dq-bogus'})
+        self.assertEqual(ctx.exception.code, 'delivery_request_mismatch')
+        # Budget exhausted: maxRetries=0 leaves no claim headroom.
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.retry_delivery(
+                self.root, ref['taskKey'], at=4000, max_retries=0)
+        self.assertEqual(ctx.exception.code, 'delivery_retries_exhausted')
+        self.assertEqual(self.state(ref)['stage'], 'blocked')
+
+    def test_promote_expect_mismatch_refuses(self):
+        ref = self.accepted(at=2000)
+        self.enable()
+        delivery_queue.sync_task(self.root, ref['taskKey'], policy=POLICY, at=3000)
+        self.assertEqual(self.state(ref)['stage'], 'backlog')
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.promote_delivery(
+                self.root, ref['taskKey'], at=4000,
+                expect={'requestKey': 'dq-bogus'})
+        self.assertEqual(ctx.exception.code, 'delivery_request_mismatch')
+        self.assertEqual(self.state(ref)['stage'], 'backlog')
+
+    def test_retry_with_unresolved_launch_still_blocks_manual_claim(self):
+        # A blocked request carrying a launch intent may be retried — the tick
+        # reconciles it — but the manual entry must never claim around the
+        # unresolved intent, even after the retry moved it to pending.
+        ref = self.pending()
+        claim = delivery_queue.claim_delivery(
+            self.root, ref['taskKey'], holder='tick:rt', lease_ms=1000, at=3000)
+        delivery_queue.advance_delivery(
+            self.root, ref['taskKey'], generation=claim['generation'],
+            op_key=claim['opKey'], stage='launching',
+            detail={'launch': {'phase': 'sent',
+                               'opKey': claim['opKey'],
+                               'generation': claim['generation']}},
+            at=3100)
+        delivery_queue.advance_delivery(
+            self.root, ref['taskKey'], generation=claim['generation'],
+            op_key=claim['opKey'], stage='blocked', error='delivery_session_gone',
+            detail={'launch': {'phase': 'sent', 'opKey': claim['opKey'],
+                               'generation': claim['generation'],
+                               'error': 'delivery_session_gone',
+                               'blockedAt': 3200}},
+            next_check_at=9000, at=3200)
+        delivery_queue.retry_delivery(self.root, ref['taskKey'], at=4000,
+                                      max_retries=POLICY['maxRetries'])
+        self.assertEqual(self.state(ref)['stage'], 'pending')
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.claim_for_launch(
+                self.root, ref['taskKey'], holder='manual:op', at=4100,
+                policy=POLICY)
+        self.assertEqual(ctx.exception.code, 'delivery_launch_unresolved')
+        # The reconcile-owning path still claims it.
+        takeover = delivery_queue.claim_delivery(
+            self.root, ref['taskKey'], holder='tick:rt2', at=4100)
+        self.assertTrue(takeover['claimed'])
+
+    def test_delivery_view_buckets_operations_and_attention(self):
+        ref = self.accepted(at=2000)
+        self.enable()
+        delivery_queue.sync_task(self.root, ref['taskKey'], policy=POLICY, at=1000)
+        state = self.state(ref)
+        view = delivery_queue.delivery_view(state, at=1500,
+                                            max_retries=POLICY['maxRetries'])
+        self.assertEqual((view['stage'], view['bucket']), ('pending', 'queued'))
+        self.assertEqual(view['operations'], [])
+        self.assertFalse(view['humanNeeded'])
+        self.assertNotIn('worktree', view)
+        request_key = view['requestKey']
+        # Backlog offers promote; blocked-with-budget offers retry.
+        delivery_queue.sync_task(self.root, ref['taskKey'], policy=POLICY,
+                                 at=1600)
+        self.blocked(ref, error='delivery_agent_unconfigured')
+        view = delivery_queue.delivery_view(self.state(ref), at=5000,
+                                            max_retries=POLICY['maxRetries'])
+        self.assertEqual((view['stage'], view['bucket']), ('blocked', 'blocked'))
+        self.assertEqual(view['operations'], ['retry'])
+        self.assertTrue(view['humanNeeded'])
+        self.assertEqual(view['attention'], 'delivery_agent_unconfigured')
+        self.assertEqual(view['lastError']['code'],
+                         'delivery_agent_unconfigured')
+        self.assertEqual(view['lastStage'], 'claimed')
+        self.assertEqual(view['requestKey'], request_key)
+        # A transient backoff blocks without demanding a human.
+        delivery_queue.retry_delivery(self.root, ref['taskKey'], at=6000,
+                                      max_retries=POLICY['maxRetries'])
+        claim = delivery_queue.claim_delivery(
+            self.root, ref['taskKey'], holder='tick:rt', lease_ms=1000, at=6100)
+        delivery_queue.advance_delivery(
+            self.root, ref['taskKey'], generation=claim['generation'],
+            op_key=claim['opKey'], stage='blocked', error='delivery_session_gone',
+            next_check_at=20000, at=6200)
+        view = delivery_queue.delivery_view(self.state(ref), at=7000,
+                                            max_retries=POLICY['maxRetries'])
+        self.assertFalse(view['humanNeeded'])
+        self.assertIsNone(view['attention'])
+
+    def test_delivery_view_terminal_resolved_pr(self):
+        ref = self.accepted(at=2000)
+        self.enable()
+        delivery_queue.sync_task(self.root, ref['taskKey'], policy=POLICY, at=1000)
+        head = self.state(ref)['request']['reviewedHead']
+        lifecycle.record_task_record(self.root, ref['taskKey'], {
+            'recordType': 'delivery', 'merged': True, 'headSha': head,
+            'commit': 'e' * 40, 'prUrl': 'https://example.test/pr/7',
+            'sourceAttemptId': 'attempt-1'})
+        delivery_queue.sync_task(self.root, ref['taskKey'], policy=POLICY, at=2000)
+        view = delivery_queue.delivery_view(self.state(ref), at=2500)
+        self.assertEqual((view['stage'], view['bucket']), ('merged', 'delivered'))
+        self.assertEqual(view['resolved']['prUrl'], 'https://example.test/pr/7')
+        self.assertEqual(view['operations'], [])
+
+
 class ProjectionTests(QueueCase):
     def test_status_and_delivery_state_are_read_only(self):
         ref = self.accepted(at=2000)

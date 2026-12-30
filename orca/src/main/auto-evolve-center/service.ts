@@ -294,6 +294,23 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
         })
         .strict()
     })
+    .strict(),
+  // AD6 (issue #701): operator queue ops. `requestKey` fences the op to the
+  // request the snapshot displayed; stage/budget re-validation stays
+  // server-side under the task lock.
+  z
+    .object({
+      action: z.literal('delivery-promote'),
+      id: z.string().min(1).max(MAX_TEXT_CHARS),
+      requestKey: z.string().min(1).max(MAX_TEXT_CHARS)
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('delivery-retry'),
+      id: z.string().min(1).max(MAX_TEXT_CHARS),
+      requestKey: z.string().min(1).max(MAX_TEXT_CHARS)
+    })
     .strict()
 ])
 
@@ -353,6 +370,80 @@ const AutoEvolveTaskFlowSchema = z
     repo: z.string().nullable().optional(),
     basis: z.record(z.string(), z.unknown()).nullable().optional(),
     mergedAt: z.number().nullable().optional()
+  })
+  .passthrough()
+
+// AD6 (issue #701): the sanitized delivery-queue projection. `passthrough`
+// keeps fields a newer backend adds; the view never carries the worktree
+// path, so nothing host-private reaches the renderer here.
+const AutoEvolveDeliveryQueueSchema = z
+  .object({
+    requestKey: z.string().nullable().optional(),
+    stage: z.string().nullable().optional(),
+    bucket: z.string().nullable().optional(),
+    origin: z.string().nullable().optional(),
+    acceptedAt: z.number().nullable().optional(),
+    attemptId: z.string().nullable().optional(),
+    reviewedHead: z.string().nullable().optional(),
+    repo: z.string().nullable().optional(),
+    agent: z.string().nullable().optional(),
+    model: z.string().nullable().optional(),
+    actions: z.array(z.string()).optional(),
+    target: z
+      .object({
+        remote: z.string().nullable().optional(),
+        branch: z.string().nullable().optional()
+      })
+      .nullable()
+      .optional(),
+    claims: z.number().optional(),
+    lease: z
+      .object({
+        holder: z.string().nullable().optional(),
+        claimedAt: z.number().nullable().optional(),
+        expiresAt: z.number().nullable().optional(),
+        live: z.boolean().optional()
+      })
+      .nullable()
+      .optional(),
+    nextCheckAt: z.number().nullable().optional(),
+    lastError: z
+      .object({
+        code: z.string().nullable().optional(),
+        at: z.number().nullable().optional()
+      })
+      .nullable()
+      .optional(),
+    lastStage: z.string().nullable().optional(),
+    stageAt: z.number().nullable().optional(),
+    launch: z
+      .object({
+        phase: z.string().nullable().optional(),
+        manual: z.boolean().optional(),
+        existingPullRequest: z
+          .object({
+            number: z.number().nullable().optional(),
+            url: z.string().nullable().optional()
+          })
+          .nullable()
+          .optional()
+      })
+      .nullable()
+      .optional(),
+    resolved: z
+      .object({
+        state: z.string().nullable().optional(),
+        reason: z.string().nullable().optional(),
+        headSha: z.string().nullable().optional(),
+        commit: z.string().nullable().optional(),
+        prUrl: z.string().nullable().optional(),
+        at: z.number().nullable().optional()
+      })
+      .nullable()
+      .optional(),
+    operations: z.array(z.string()).optional(),
+    humanNeeded: z.boolean().optional(),
+    attention: z.string().nullable().optional()
   })
   .passthrough()
 
@@ -426,7 +517,8 @@ const AutoEvolveItemSchema = z.object({
       reviewedHead: z.string()
     })
     .optional(),
-  taskFlow: AutoEvolveTaskFlowSchema.optional()
+  taskFlow: AutoEvolveTaskFlowSchema.optional(),
+  deliveryQueue: AutoEvolveDeliveryQueueSchema.optional()
 })
 
 const AutoEvolveCandidateSupplySchema = z.object({
@@ -684,6 +776,28 @@ const AutoEvolveDecisionResultSchema = z.object({
   outcomes: z.record(z.string(), z.string())
 })
 
+// AD4 (issue #699) claim receipt and AD6 (issue #701) queue-op receipt; both
+// are server-minted per request and stripped fields would silently refuse
+// the manual path, so they are named explicitly.
+const AutoEvolveDeliveryClaimResultSchema = z.object({
+  claimed: z.boolean(),
+  taskKey: z.string().optional(),
+  generation: z.number().optional(),
+  opKey: z.string().optional(),
+  stage: z.string().optional(),
+  reason: z.string().optional(),
+  archiveDir: z.string().optional()
+})
+
+const AutoEvolveDeliveryQueueResultSchema = z.object({
+  action: z.string().optional(),
+  taskKey: z.string().optional(),
+  stage: z.string().optional(),
+  requestKey: z.string().optional(),
+  promoted: z.boolean().optional(),
+  retried: z.boolean().optional()
+})
+
 const AutoEvolveCenterSnapshotSchema = z.object({
   runs: z.array(AutoEvolveRunSchema),
   stops: z.array(AutoEvolveStopSchema).optional(),
@@ -695,7 +809,9 @@ const AutoEvolveCenterSnapshotSchema = z.object({
   ticks: z.array(AutoEvolveTickEventSchema).optional(),
   decisionRecords: z.array(AutoEvolveDecisionRecordSchema).optional(),
   health: AutoEvolveCenterHealthSchema.optional(),
-  decisionResult: AutoEvolveDecisionResultSchema.optional()
+  decisionResult: AutoEvolveDecisionResultSchema.optional(),
+  deliveryClaimResult: AutoEvolveDeliveryClaimResultSchema.optional(),
+  deliveryQueueResult: AutoEvolveDeliveryQueueResultSchema.optional()
 })
 
 function parseSnapshot(value: unknown): AutoEvolveCenterSnapshot | null {

@@ -289,6 +289,110 @@ class CenterTests(OpsCase):
                       generation=claim['generation'] + 1,
                       opKey='dq-other', outcome={'state': 'launched'})
 
+    def test_delivery_queue_projection_rides_the_item(self):
+        # AD6 (issue #701): the sanitized queue view reaches the snapshot item
+        # with stage bucket, agent/model, PR facts and server-side operations.
+        import auto_evolve_delivery_queue as delivery_queue
+        doc = self.delivery_policy_doc()
+        self.call('delivery-save', repo='id:repo-test', policy=doc)
+        item = self.accepted_delivery_item(policy=doc)
+        task_key = item.get('taskKey') or item['delivery']['taskKey']
+        delivery_queue.sync_task(self.root, task_key, policy=doc, at=self.at)
+        view = self.call('snapshot')
+        shown = next(i for i in view['items']
+                     if i.get('taskKey') == task_key)
+        queue = shown['deliveryQueue']
+        self.assertEqual((queue['stage'], queue['bucket']), ('pending', 'queued'))
+        self.assertEqual(queue['agent'], 'codex')
+        self.assertEqual(queue['model'], 'gpt-5.3-codex')
+        self.assertEqual(queue['target']['branch'], 'main')
+        self.assertTrue(queue['requestKey'])
+        self.assertNotIn('worktree', queue)
+        # Claim -> executing with the persisted launch intent and live lease.
+        claim = self.call('delivery-claim', id=shown['id'])['deliveryClaimResult']
+        self.assertTrue(claim['claimed'])
+        view = self.call('snapshot')
+        shown = next(i for i in view['items']
+                     if i.get('taskKey') == task_key)
+        queue = shown['deliveryQueue']
+        self.assertEqual((queue['stage'], queue['bucket']),
+                         ('launching', 'executing'))
+        self.assertEqual(queue['launch']['phase'], 'intent')
+        self.assertTrue(queue['lease']['live'])
+        self.assertEqual(queue['operations'], [])
+        # A failed settlement blocks with a retry operation; a human-needed
+        # code additionally raises the attention flag.
+        self.call('delivery-report', taskKey=claim['taskKey'],
+                  generation=claim['generation'], opKey=claim['opKey'],
+                  outcome={'state': 'failed',
+                           'reason': 'delivery_agent_unconfigured'})
+        view = self.call('snapshot')
+        shown = next(i for i in view['items']
+                     if i.get('taskKey') == task_key)
+        queue = shown['deliveryQueue']
+        self.assertEqual((queue['stage'], queue['bucket']), ('blocked', 'blocked'))
+        self.assertEqual(queue['operations'], ['retry'])
+        self.assertTrue(queue['humanNeeded'])
+        self.assertEqual(queue['attention'], 'delivery_agent_unconfigured')
+        self.assertEqual(queue['lastStage'], 'launching')
+
+    def test_delivery_promote_and_retry_actions(self):
+        import auto_evolve_delivery_queue as delivery_queue
+        doc = self.delivery_policy_doc()
+        # Accepted before the policy existed: the first enabled sync lands
+        # the request on backlog, which only an explicit promote releases.
+        item = self.accepted_delivery_item()
+        task_key = item.get('taskKey') or item['delivery']['taskKey']
+        self.call('delivery-save', repo='id:repo-test', policy=doc)
+        # Watermark strictly after the acceptance keeps the request backlog.
+        self.at += 1000
+        delivery_queue.sync_pending(self.root, policy=doc, at=self.at,
+                                    claim=False)
+        view = self.call('snapshot')
+        shown = next(i for i in view['items']
+                     if i.get('taskKey') == task_key)
+        queue = shown['deliveryQueue']
+        self.assertEqual((queue['stage'], queue['bucket']), ('backlog', 'queued'))
+        self.assertEqual(queue['operations'], ['promote'])
+        # A stale requestKey is refused server-side.
+        with self.assertRaisesRegex(ops.OpsError, 'delivery_request_mismatch'):
+            self.call('delivery-promote', id=shown['id'],
+                      requestKey='dq-bogus')
+        promoted = self.call('delivery-promote', id=shown['id'],
+                             requestKey=queue['requestKey'])
+        self.assertEqual(promoted['deliveryQueueResult']['stage'], 'pending')
+        self.assertEqual(
+            delivery_queue.delivery_state(self.root, task_key)['stage'],
+            'pending')
+        # Queue ops append history, which shifts snapshot ids: re-resolve.
+        shown = next(i for i in promoted['items']
+                     if i.get('taskKey') == task_key)
+        # Block the request, then retry requeues the SAME requestKey.
+        claim = self.call('delivery-claim', id=shown['id'])[
+            'deliveryClaimResult']
+        self.assertTrue(claim['claimed'])
+        self.call('delivery-report', taskKey=claim['taskKey'],
+                  generation=claim['generation'], opKey=claim['opKey'],
+                  outcome={'state': 'failed', 'reason': 'paste-timeout'})
+        view = self.call('snapshot')
+        shown = next(i for i in view['items']
+                     if i.get('taskKey') == task_key)
+        queue = shown['deliveryQueue']
+        self.assertEqual(queue['stage'], 'blocked')
+        self.assertFalse(queue['humanNeeded'])
+        retried = self.call('delivery-retry', id=shown['id'],
+                            requestKey=queue['requestKey'])
+        self.assertEqual(retried['deliveryQueueResult']['retried'], True)
+        state = delivery_queue.delivery_state(self.root, task_key)
+        self.assertEqual((state['stage'], state['requestKey']),
+                         ('pending', queue['requestKey']))
+        # Promoting a non-backlog request refuses with the stable code.
+        shown = next(i for i in retried['items']
+                     if i.get('taskKey') == task_key)
+        with self.assertRaisesRegex(ops.OpsError, 'delivery_not_backlog'):
+            self.call('delivery-promote', id=shown['id'],
+                      requestKey=queue['requestKey'])
+
     def test_diagnostics_sidecar_is_correlated_and_fail_open(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:

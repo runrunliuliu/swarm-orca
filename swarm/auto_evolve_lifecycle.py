@@ -1428,7 +1428,7 @@ def _empty_delivery_queue():
     return {'request': None, 'requestKey': None, 'stage': None, 'origin': None,
             'acceptedAt': None, 'generation': 0, 'claims': 0, 'lease': None,
             'lastError': None, 'nextCheckAt': None, 'resolved': None, 'ops': 0,
-            'detail': None}
+            'detail': None, 'lastStage': None, 'stageAt': None}
 
 
 def _fold_delivery_queue(events):
@@ -1458,19 +1458,28 @@ def _fold_delivery_queue(events):
                     stage='backlog' if origin == 'backlog' else 'pending',
                     origin=origin, acceptedAt=event.get('acceptedAt'),
                     generation=0, claims=0, lease=None, lastError=None,
-                    nextCheckAt=None, resolved=None, detail=None)
+                    nextCheckAt=None, resolved=None, detail=None,
+                    lastStage=None, stageAt=event.get('at'))
         elif op == 'claim':
             if key == state['requestKey'] and state['request'] is not None:
+                prior = state['stage']
                 state.update(generation=event.get('generation'),
                              claims=state['claims'] + 1, stage='claimed',
                              lease={'holder': event.get('holder'),
                                     'opKey': event.get('opKey'),
                                     'claimedAt': event.get('at'),
                                     'expiresAt': event.get('leaseExpiresAt')})
+                if prior != 'claimed':
+                    state['lastStage'] = prior
+                    state['stageAt'] = event.get('at')
         elif op == 'advance':
             if (key == state['requestKey']
                     and event.get('generation') == state['generation']):
+                prior = state['stage']
                 state['stage'] = event.get('stage')
+                if prior != state['stage']:
+                    state['lastStage'] = prior
+                    state['stageAt'] = event.get('at')
                 state['nextCheckAt'] = event.get('nextCheckAt')
                 # Issue #699: the launcher's persisted intent (phase, terminal
                 # handle, send request id) must survive the fold so an
@@ -1487,7 +1496,11 @@ def _fold_delivery_queue(events):
             if (key == state['requestKey']
                     and event.get('generation') == state['generation']):
                 outcome = event.get('outcome') or {}
+                prior = state['stage']
                 state['stage'] = outcome.get('state')
+                if prior != state['stage']:
+                    state['lastStage'] = prior
+                    state['stageAt'] = event.get('at')
                 state['lease'] = None
                 state['resolved'] = {'state': outcome.get('state'),
                                      'reason': outcome.get('reason'),
@@ -1495,7 +1508,11 @@ def _fold_delivery_queue(events):
                                      'generation': event.get('generation')}
         elif op == 'resolved':
             if key == state['requestKey']:
+                prior = state['stage']
                 state['stage'] = event.get('stage')
+                if prior != state['stage']:
+                    state['lastStage'] = prior
+                    state['stageAt'] = event.get('at')
                 state['lease'] = None
                 state['resolved'] = {'state': event.get('stage'),
                                      'reason': event.get('reason'),
@@ -1505,7 +1522,17 @@ def _fold_delivery_queue(events):
                                      'at': event.get('at')}
         elif op == 'promote':
             if key == state['requestKey'] and stage == 'backlog':
+                state['lastStage'] = 'backlog'
+                state['stageAt'] = event.get('at')
                 state['stage'] = 'pending'
+        elif op == 'retry':
+            # AD6 (issue #701): operator retry requeues the SAME request —
+            # requestKey, generation and the claims budget are untouched.
+            if key == state['requestKey'] and stage == 'blocked':
+                state['lastStage'] = 'blocked'
+                state['stageAt'] = event.get('at')
+                state['stage'] = 'pending'
+                state['nextCheckAt'] = None
     return state
 
 
