@@ -28,11 +28,13 @@ const BOUND_TASK: BotTask = {
   updatedAt: 1_700_000_000_000
 }
 
-const mocks = vi.hoisted(() => ({
-  context: { current: null as unknown as BotContext },
-  botContext: vi.fn(),
-  changedListener: { current: null as null | ((event: { tabId: string }) => void) }
-}))
+const mocks = vi.hoisted(() => {
+  const context: { current: BotContext | null } = { current: null }
+  const changedListener: {
+    current: ((event: { tabId: string }) => void) | null
+  } = { current: null }
+  return { context, botContext: vi.fn(), changedListener }
+})
 
 let root: Root | null = null
 let container: HTMLDivElement | null = null
@@ -59,10 +61,11 @@ beforeEach(() => {
   mocks.changedListener.current = null
   mocks.botContext.mockReset()
   mocks.botContext.mockImplementation(async (_tabId: string, action: BotContextAction) => {
+    const current = mocks.context.current
     if (action.kind === 'list') {
-      return { ...mocks.context.current, tasks: mocks.context.current.tasks ?? [] }
+      return { ...current, tasks: current?.tasks ?? [] }
     }
-    return mocks.context.current
+    return current
   })
   Reflect.set(window, 'api', {
     app: {
@@ -119,8 +122,10 @@ describe('BotTasks', () => {
       container!.querySelector('button')!.click()
       await Promise.resolve()
     })
-    const input = document.querySelector('input[aria-label="Task title"]') as HTMLInputElement
-    expect(input).not.toBeNull()
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Task title"]')
+    if (!input) {
+      throw new Error('Task title input not rendered')
+    }
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await act(async () => {
       setter.call(input, 'typed title')

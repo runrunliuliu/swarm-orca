@@ -13,6 +13,7 @@ import { RuntimeClientError } from '../runtime-client'
 const TAB_ID = 'bot-tab-1'
 
 function ctx(flags: [string, string | boolean][]) {
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: bot handlers only read flags, client.call, cwd and json; the remaining HandlerContext fields are unused.
   return {
     flags: new Map<string, string | boolean>(flags),
     client: { call: callMock },
@@ -50,13 +51,13 @@ describe('bot CLI handlers', () => {
         ['context-file', file]
       ])
     )
-    const [, params] = callMock.mock.calls[0] as [string, { action: Record<string, unknown> }]
-    expect(params.action).toMatchObject({
+    const action = callMock.mock.calls[0]?.[1].action
+    expect(action).toMatchObject({
       kind: 'create',
       title: 'Incident review',
       goal: 'Summarize the outage'
     })
-    const conversation = params.action.conversation as string
+    const conversation: string = action.conversation
     expect(conversation.length).toBeLessThanOrEqual(64000)
     expect(conversation.endsWith('tail-content')).toBe(true)
   })

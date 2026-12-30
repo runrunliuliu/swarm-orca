@@ -47,6 +47,7 @@ const BOT_TABS = {
 }
 
 function runtimeWithTabs(tabs: unknown = BOT_TABS) {
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the method under test only calls runtime.listMobileSessionTabs; the remaining runtime surface is unused.
   return {
     listMobileSessionTabs: vi.fn(async () => tabs)
   } as never

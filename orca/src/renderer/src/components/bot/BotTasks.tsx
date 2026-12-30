@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { translate } from '@/i18n/i18n'
+import { cn } from '@/lib/utils'
 import { findRegisteredTerminalTab } from '@/runtime/sync-runtime-graph/graph-state'
 import { pasteTerminalText } from '../terminal-pane/terminal-bracketed-paste'
 import { botMemoryDraft } from './bot-memory-draft'
@@ -146,15 +147,16 @@ export function BotTasks({
         }
       }}
     >
+      {/* Raw button: the bound state is a status pill, which Button variants
+          cannot express (shadcn/no-restyle). */}
       <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="xs"
-          className={
-            current
-              ? 'rounded-full border border-status-success-border bg-status-success-background text-status-success hover:bg-status-success-background'
-              : undefined
-          }
+        <button
+          type="button"
+          className={cn(
+            'inline-flex h-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-all outline-none hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50',
+            current &&
+              'rounded-full border border-status-success-border bg-status-success-background text-status-success hover:bg-status-success-background'
+          )}
         >
           <span
             className={
@@ -188,7 +190,7 @@ export function BotTasks({
               aria-label={translate('bot.tasks.warning', 'Review task memory')}
             />
           )}
-        </Button>
+        </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80">
         <fieldset

@@ -27,6 +27,7 @@ import type {
   NativeChatSubagentRosterState
 } from './native-chat-subagent-sections'
 import type { RuntimeFileOperationArgs } from '@/runtime/runtime-file-client'
+import { BotProposalCard } from '@/components/bot/BotProposalCard'
 
 /** What a user message says under it when it did not go through, with its own Retry when the
  *  surface can send it again. */
@@ -57,7 +58,8 @@ export const MessageRow = memo(function MessageRow({
   subagentRoster,
   subagentDisclosure,
   inSubagentSection = false,
-  runtimeContext
+  runtimeContext,
+  botTabId
 }: {
   message: NativeChatMessage
   previousTodoWrite?: NativeChatToolCallBlock
@@ -80,11 +82,13 @@ export const MessageRow = memo(function MessageRow({
   /** Inside a subagent's section, whose border has to reach past the row's controls. */
   inSubagentSection?: boolean
   runtimeContext?: RuntimeFileOperationArgs | null
+  /** BOT tab this transcript belongs to; enables inline task-proposal cards. */
+  botTabId?: string
 }): React.JSX.Element | null {
   const rowRef = useRef<HTMLDivElement | null>(null)
   // One pass per block set, shared with the list that decides whether this row
   // occupies a slot — so "draws nothing" means the same thing to both.
-  const { backgroundTasks, hasImages, markdown, prose, subagentGroups, tools } =
+  const { backgroundTasks, botProposal, hasImages, markdown, prose, subagentGroups, tools } =
     deriveNativeChatRowContent(message.blocks)
   const isUser = message.role === 'user'
   const isReasoning = message.role === 'reasoning'
@@ -105,7 +109,8 @@ export const MessageRow = memo(function MessageRow({
     !hasImages &&
     tools.length === 0 &&
     subagentGroups.length === 0 &&
-    backgroundTasks.length === 0
+    backgroundTasks.length === 0 &&
+    botProposal === null
   ) {
     return null
   }
@@ -256,6 +261,11 @@ export const MessageRow = memo(function MessageRow({
           trailing={trailingRun}
           disclosureId={message.id}
         />
+      ) : null}
+      {botProposal !== null && botTabId !== undefined ? (
+        <div className="mt-2">
+          <BotProposalCard proposal={botProposal} tabId={botTabId} />
+        </div>
       ) : null}
       {showControls ? (
         <NativeChatAgentControls

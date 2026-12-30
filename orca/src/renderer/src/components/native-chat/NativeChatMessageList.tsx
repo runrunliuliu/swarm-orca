@@ -83,7 +83,8 @@ export function NativeChatMessageList({
   deliveryNotices,
   awaitingInput = null,
   turnActivity,
-  runtimeContext
+  runtimeContext,
+  botTabId
 }: {
   session: NativeChatLiveSession
   journalItems?: readonly AgentJournalRenderItem[]
@@ -110,6 +111,8 @@ export function NativeChatMessageList({
   awaitingInput?: NativeChatAwaitingInput | null
   turnActivity?: NativeChatTurnActivity | null
   runtimeContext?: RuntimeFileOperationArgs | null
+  /** BOT tab this transcript belongs to; enables inline task-proposal cards. */
+  botTabId?: string
 }): React.JSX.Element {
   const [navigationRequest, setNavigationRequest] = useState<NativeChatNavigationRequest | null>(
     null
@@ -340,10 +343,12 @@ export function NativeChatMessageList({
       onToggleExpandedTurn: toggleExpandedTurn,
       subagentDisclosure,
       onScrollMessageToTop: scrollMessageToTop,
-      onRevealDiff: revealDiff
+      onRevealDiff: revealDiff,
+      botTabId
     }),
     [
       allowFileUriLinks,
+      botTabId,
       expandSignal,
       expandedTurnIds,
       deliveryNotices,

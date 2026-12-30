@@ -7,10 +7,12 @@
 // pays once per revision rather than once per consumer.
 
 import { backgroundTaskBlocks, claimBackgroundTaskTwins } from './native-chat-background-task-row'
+import { extractBotProposal, type BotProposal } from './native-chat-bot-proposal'
 import { isSubagentGroupFallbackText, subagentGroupBlocks } from './native-chat-subagent-summary'
 import {
   isBackgroundTaskBlock,
   isSubagentGroupBlock,
+  isTextBlock,
   type NativeChatBlock
 } from './native-chat-types'
 import { splitNativeChatBlocks } from './native-chat-tool-fold'
@@ -41,13 +43,28 @@ function derive(blocks: readonly NativeChatBlock[]) {
             !taskTwins.twinTextIndexes.has(index) &&
             !(groups.length > 0 && block.type === 'text' && isSubagentGroupFallbackText(block.text))
         )
+  // A `bot-proposal` fence is UI chrome, not prose: strip it before markdown so
+  // the raw JSON never shows, and hand the parsed payload to the row so it can
+  // draw the inline card even when nothing else remains.
+  const proposals: BotProposal[] = []
+  const contentProse = prose.map((block) => {
+    if (!isTextBlock(block)) {
+      return block
+    }
+    const extracted = extractBotProposal(block.text)
+    if (extracted.proposal) {
+      proposals.push(extracted.proposal)
+    }
+    return extracted.text === block.text ? block : { ...block, text: extracted.text }
+  })
   return {
-    prose,
+    prose: contentProse,
     tools: split.tools,
     subagentGroups: groups,
     backgroundTasks: tasks,
-    markdown: nativeChatProseToMarkdown(prose),
-    hasImages: prose.some((block) => block.type === 'image-ref')
+    botProposal: proposals.at(-1) ?? null,
+    markdown: nativeChatProseToMarkdown(contentProse),
+    hasImages: contentProse.some((block) => block.type === 'image-ref')
   }
 }
 
@@ -65,13 +82,14 @@ export function deriveNativeChatRowContent(
 
 /** Whether the row draws anything. An empty row takes no slot in the transcript. */
 export function nativeChatRowRendersContent(blocks: readonly NativeChatBlock[]): boolean {
-  const { markdown, hasImages, tools, subagentGroups, backgroundTasks } =
+  const { markdown, hasImages, tools, subagentGroups, backgroundTasks, botProposal } =
     deriveNativeChatRowContent(blocks)
   return (
     markdown.length > 0 ||
     hasImages ||
     tools.length > 0 ||
     subagentGroups.length > 0 ||
-    backgroundTasks.length > 0
+    backgroundTasks.length > 0 ||
+    botProposal !== null
   )
 }
