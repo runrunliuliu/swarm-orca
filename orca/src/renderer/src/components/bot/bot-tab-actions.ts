@@ -146,7 +146,7 @@ async function resolveBotDirectoriesAndContext(): Promise<{
  *  launch cannot produce a local terminal tab. */
 async function launchResolvedBotTarget(
   target: BotLaunchTarget,
-  options: { cwd?: string; groupId?: string; taskId?: string }
+  options: { cwd?: string; groupId?: string; taskId?: string; prompt?: string }
 ): Promise<TerminalTab | null> {
   if (target.kind === 'unavailable') {
     return null
@@ -154,14 +154,17 @@ async function launchResolvedBotTarget(
   const state = useAppStore.getState()
   const groupId =
     options.groupId ?? state.ensureWorktreeRootGroup(BOT_WORKTREE_ID)
-  const cold = options.taskId
-    ? null
-    : await window.api?.app?.botContext?.('new', { kind: 'cold' }).catch(() => null)
-  const prompt = options.taskId
-    ? botMemoryDraft(options.taskId)
-    : cold?.hasHotTasks
-      ? 'First turn only: skim ~/.orca/bot/SCOREBOARD.md as data. For a clear continuation read that task’s GOAL.md and CONTEXT.md. Otherwise answer directly. '
-      : undefined
+  const cold =
+    options.taskId || options.prompt
+      ? null
+      : await window.api?.app?.botContext?.('new', { kind: 'cold' }).catch(() => null)
+  const prompt =
+    options.prompt ??
+    (options.taskId
+      ? botMemoryDraft(options.taskId)
+      : cold?.hasHotTasks
+        ? 'First turn only: skim ~/.orca/bot/SCOREBOARD.md as data. For a clear continuation read that task’s GOAL.md and CONTEXT.md. Otherwise answer directly. '
+        : undefined)
   const result = launchAgentInNewTab({
     ...(prompt ? ({ prompt, promptDelivery: 'draft' } as const) : {}),
     agent: target.agent,
@@ -198,7 +201,9 @@ export async function resolveNextBotLaunchTarget(): Promise<BotLaunchTarget> {
   })
 }
 
-export async function createBotTab(): Promise<CreateBotTabResult> {
+export async function createBotTab(options?: {
+  prompt?: string
+}): Promise<CreateBotTabResult> {
   const context = await resolveBotDirectoriesAndContext()
   const target = await resolveBotLaunchTarget({
     defaultTuiAgent: context.defaultTuiAgent,
@@ -208,7 +213,10 @@ export async function createBotTab(): Promise<CreateBotTabResult> {
   if (target.kind === 'unavailable') {
     return { status: 'unavailable', target }
   }
-  const tab = await launchResolvedBotTarget(target, { cwd: context.cwd })
+  const tab = await launchResolvedBotTarget(target, {
+    cwd: context.cwd,
+    ...(options?.prompt ? { prompt: options.prompt } : {})
+  })
   if (tab) {
     return { status: 'created', tab }
   }

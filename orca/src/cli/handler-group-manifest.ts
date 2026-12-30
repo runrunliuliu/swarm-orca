@@ -297,6 +297,11 @@ export const HANDLER_GROUPS: readonly HandlerGroup[] = [
     load: async () => (await import('./handlers/search.js')).SEARCH_HANDLERS
   },
   {
+    name: 'bot',
+    keys: ['bot task status', 'bot task create', 'bot task bind', 'bot tab create'],
+    load: async () => (await import('./handlers/bot.js')).BOT_HANDLERS
+  },
+  {
     name: 'incident',
     keys: [
       'incident list',

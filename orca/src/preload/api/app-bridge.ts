@@ -1,5 +1,9 @@
 import { ipcRenderer } from 'electron'
-import type { BotContext, BotContextAction } from '../../shared/bot-context'
+import {
+  BOT_CONTEXT_CHANGED_CHANNEL,
+  type BotContext,
+  type BotContextAction
+} from '../../shared/bot-context'
 import type { AppIdentity } from '../../shared/app-identity'
 import type { BotWorkspaceDirectories, FloatingTerminalCwdRequest } from '../../shared/ui-chrome-types'
 import type { MacCapturedDigitRowChord } from '../../shared/macos-symbolic-hotkeys'
@@ -74,6 +78,12 @@ export const appApi = {
     ipcRenderer.invoke('app:getFloatingMarkdownDirectory'),
   botContext: (tabId: string, action: BotContextAction): Promise<BotContext> =>
     ipcRenderer.invoke('app:botContext', tabId, action),
+  onBotContextChanged: (callback: (event: { tabId: string }) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: { tabId: string }): void =>
+      callback(payload)
+    ipcRenderer.on(BOT_CONTEXT_CHANGED_CHANNEL, listener)
+    return () => ipcRenderer.removeListener(BOT_CONTEXT_CHANGED_CHANNEL, listener)
+  },
   getBotWorkspaceDirectories: (configuredBotCwd?: string | null): Promise<BotWorkspaceDirectories> =>
     ipcRenderer.invoke('app:getBotWorkspaceDirectories', configuredBotCwd),
   getTaskDraftDirectory: (args: { draftKey: string }): Promise<string> =>

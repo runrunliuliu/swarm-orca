@@ -94,6 +94,17 @@ it('keeps independent review hashes and refuses stale acknowledgements across ta
   ).toBe('done')
 })
 
+it('writes an optional goal into GOAL.md without adding it to the task record', async () => {
+  const created = await store.run('a', {
+    kind: 'create',
+    title: 'Docs refresh',
+    goal: 'Rewrite the billing guide.'
+  })
+  const path = join(home, 'tasks', created.current!.taskId)
+  expect(await readFile(join(path, 'GOAL.md'), 'utf8')).toContain('Rewrite the billing guide.')
+  expect(created.current).not.toHaveProperty('goal')
+})
+
 it('rejects path escapes and linked memory directories', async () => {
   await expect(store.run('../escape', { kind: 'snapshot' })).rejects.toThrow()
   await expect(store.run('a', { kind: 'bind', taskId: '../escape' })).rejects.toThrow()

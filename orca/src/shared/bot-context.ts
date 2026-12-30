@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+export const BOT_CONTEXT_CHANGED_CHANNEL = 'bot-context:changed'
+
 export const botTabId = z
   .string()
   .regex(/^[a-zA-Z0-9_-]{1,128}$/)
@@ -33,6 +35,7 @@ export const botContextAction = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('create'),
     ...fields,
+    goal: z.string().trim().min(1).max(4000).optional(),
     conversation: z.string().trim().min(1).max(64000).optional()
   }),
   z.object({ kind: z.literal('bind'), taskId: botTaskId }),
