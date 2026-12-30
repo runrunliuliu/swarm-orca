@@ -22,17 +22,15 @@ import {
 } from './task-workbench-deliver-model-field'
 import {
   buildTaskWorkbenchDeliverInstruction,
-  type TaskWorkbenchDeliverInput,
-  type TaskWorkbenchDeliverIntegrationMode,
-  type TaskWorkbenchDeliverSource
-} from './task-workbench-deliver-instruction'
+  type TaskWorkbenchDeliverInput
+} from '../../../../shared/task-workbench-deliver-instruction'
 
 export {
   buildTaskWorkbenchDeliverInstruction,
   type TaskWorkbenchDeliverInput,
   type TaskWorkbenchDeliverIntegrationMode,
   type TaskWorkbenchDeliverSource
-}
+} from '../../../../shared/task-workbench-deliver-instruction'
 
 /**
  * The one launch path behind both delivery entries (README §7.11.3 rule 1).

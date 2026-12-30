@@ -6,7 +6,7 @@ import type {
   TaskWorkbenchDeliverIntegrationMode,
   TaskWorkbenchDeliverInput,
   TaskWorkbenchDeliverSource
-} from './task-workbench-deliver-instruction'
+} from '../../../../shared/task-workbench-deliver-instruction'
 
 /**
  * The shared submit path behind both delivery confirmations (issues #244,

@@ -1,9 +1,34 @@
-import type { TuiAgent } from '../../../../shared/tui-agent'
+import { z } from 'zod'
+import type { TuiAgent } from './tui-agent'
 
 export type TaskWorkbenchDeliverIntegrationMode = 'pr' | 'local-merge' | 'squash'
 
 /** Existing `LaunchSource` values only; D1 forbids adding one. */
 export type TaskWorkbenchDeliverSource = 'task_page' | 'sidebar'
+
+/**
+ * The write authorization a delivery launch carries (issue #699 AD4). Absent
+ * means the unrestricted manual semantics this instruction always had; a
+ * present grant scopes every write step — an auto-evolve background launch
+ * always passes the policy's effective `allow` set here so a partial or
+ * check-only grant can never receive an unrestricted write prompt.
+ */
+export type TaskWorkbenchDeliverGrant = {
+  /** May the delivery create commits (required by local-merge/squash shaping). */
+  commit: boolean
+  /** May the delivery push the source branch. */
+  pushSource: boolean
+  /** May the delivery create a pull request. */
+  createPr: boolean
+}
+
+/** An open pull request the pre-check already reconciled to this change
+ *  (head SHA + target branch verified); named so merge/update steps reuse it
+ *  instead of creating a duplicate. */
+export type TaskWorkbenchDeliverExistingPullRequest = {
+  number: number
+  url: string
+}
 
 export type TaskWorkbenchDeliverInput = {
   /** The workspace being delivered — never the primary checkout. */
@@ -54,6 +79,12 @@ export type TaskWorkbenchDeliverInput = {
      *  workspace whose live HEAD moved after the accepted review (issue #381). */
     liveHead?: string
   }
+  /** Write authorization for this launch (issue #699). Absent keeps the
+   *  unrestricted manual semantics; a grant scopes commit/push/PR creation. */
+  grant?: TaskWorkbenchDeliverGrant
+  /** A pre-checked existing pull request this delivery must reuse or update
+   *  rather than duplicate (issue #699). */
+  existingPullRequest?: TaskWorkbenchDeliverExistingPullRequest
   source: TaskWorkbenchDeliverSource
 }
 
@@ -78,7 +109,9 @@ const INTEGRATION_MODE_COPY: Record<TaskWorkbenchDeliverIntegrationMode, string>
  * integrate through a PR → merge when authorized → close the issue when
  * authorized → mark the workspace completed → report. One rule survives from
  * §7.11.3: every mode goes through a pull request (never a direct push, never
- * the primary checkout).
+ * the primary checkout) — unless the launch's `grant` says PR creation was not
+ * authorized, in which case the instruction scopes the delivery to the
+ * authorized writes instead of demanding a PR (issue #699).
  *
  * Since issue #49 the archive is the agent's own last step, and only when the
  * operator ticked it: the old "Orca archives after it observes the completed
@@ -107,6 +140,8 @@ export function buildTaskWorkbenchDeliverInstruction(
     archiveAfter,
     archiveRoot,
     deliveryReceipt,
+    grant,
+    existingPullRequest,
     workspaceLabel,
     attention
   } = input
@@ -147,6 +182,34 @@ export function buildTaskWorkbenchDeliverInstruction(
     deliveryReceipt !== undefined &&
     liveHeadNormalized !== '' &&
     liveHeadNormalized !== reviewedHeadNormalized
+  // Issue #699: a grant scopes the write steps. `undefined` keeps the
+  // unrestricted manual text byte-identical; a present grant replaces the
+  // unconditional PR mandate and names every unauthorized write explicitly.
+  const createPrAuthorized = grant?.createPr !== false
+  const pushSourceAuthorized = grant?.pushSource !== false
+  const commitAuthorized = grant?.commit !== false
+  const scopedGrant = grant !== undefined
+  const integrateStep = !scopedGrant || createPrAuthorized
+    ? '3. Integrate only through a pull request against the target branch. This is unconditional in every integration mode: never push the target branch directly. Never write the primary checkout.'
+    : pushSourceAuthorized
+      ? '3. Do not create a pull request: creating one was not authorized. You may push the source branch so a human can open the PR later, but do not open it yourself. Never push the target branch directly. Never write the primary checkout.'
+      : '3. Do not create a pull request and do not push the source branch: neither was authorized. Verify the change in place and report it; a human integrates it later. Never push the target branch directly. Never write the primary checkout.'
+  const modeStep = !scopedGrant || createPrAuthorized
+    ? '4. The integration mode only decides how the change is shaped on the source branch; pr leaves the branch for review, and local-merge or squash deliver that history shape through the pull request. If the requested mode cannot be honoured inside this rule, stop and report that instead of improvising, writing the primary checkout, or pushing the target branch directly.'
+    : '4. No pull request is created, so the integration mode does not apply; do not reshape the source branch to satisfy it.'
+  const mergeStep = (() => {
+    if (!mergePullRequest) {
+      return '5. Do not merge the pull request: merging was not authorized. Do not run `gh pr merge`; report the merge as not authorized, then continue with the authorized steps below.'
+    }
+    const prRef = existingPullRequest ? ` #${existingPullRequest.number}` : ''
+    const prUrl = existingPullRequest ? ` (${existingPullRequest.url})` : ''
+    return `5. Merge the${prRef ? ' existing' : ''} pull request${prRef}${prUrl}: \`gh pr merge ${existingPullRequest ? String(existingPullRequest.number) : '<number>'} ${mergeFlag(integrationMode)}\`. Afterwards verify that the pull request reports \`merged\` and that the target branch moved. If checks fail, the pull request conflicts, or an approval is required, stop here and report it; do not retry the merge.`
+  })()
+  const grantFacts = scopedGrant
+    ? [
+        `Write authorization for this launch: commit ${commitAuthorized ? 'authorized' : 'NOT authorized — do not create commits'}, push source branch ${pushSourceAuthorized ? 'authorized' : 'NOT authorized — do not push'}, create pull request ${createPrAuthorized ? 'authorized' : 'NOT authorized — do not open a PR'}.`
+      ]
+    : []
   const lines = [
     "Run the worktree-delivery flow for this workspace. Treat this as the operator's delivery request.",
     '',
@@ -154,6 +217,9 @@ export function buildTaskWorkbenchDeliverInstruction(
     `Target branch: ${targetBranch}`,
     `Integration mode: ${INTEGRATION_MODE_COPY[integrationMode]}`,
     ...(normalizedArchiveRoot ? [`Evidence archive root: ${normalizedArchiveRoot}`] : []),
+    ...(existingPullRequest
+      ? [`Existing pull request: #${existingPullRequest.number} — ${existingPullRequest.url}`]
+      : []),
     ...(hasHeadDrift
       ? [
           `Reviewed HEAD: ${deliveryReceipt.reviewedHead}`,
@@ -165,17 +231,17 @@ export function buildTaskWorkbenchDeliverInstruction(
     // so an agent that types the angle brackets literal gets a lookup failure.
     'Wherever a step says `<self>`, use the workspace id printed above, prefixed with `id:` (`id:<repoId>::<path>`); never the angle brackets.',
     '',
+    ...grantFacts,
+    ...(grantFacts.length > 0 ? [''] : []),
     '1. Read swarm/skills/worktree-delivery/SKILL.md in full before acting.',
     hasHeadDrift
       ? `2. Verify the change in this workspace: run the relevant tests and inspect the actual diff. Because HEAD moved after the accepted review (${deliveryReceipt.reviewedHead.slice(0, 8)} -> ${liveHeadRaw.slice(0, 8)}), explicitly review and verify all incremental changes in \`${deliveryReceipt.reviewedHead}..HEAD\` before integrating or merging, including an independent review of that increment.`
       : '2. Verify the change in this workspace: run the relevant tests and inspect the actual diff.',
-    '3. Integrate only through a pull request against the target branch. This is unconditional in every integration mode: never push the target branch directly. Never write the primary checkout.',
-    '4. The integration mode only decides how the change is shaped on the source branch; pr leaves the branch for review, and local-merge or squash deliver that history shape through the pull request. If the requested mode cannot be honoured inside this rule, stop and report that instead of improvising, writing the primary checkout, or pushing the target branch directly.',
+    integrateStep,
+    modeStep,
     '',
     'Authorized follow-up steps, in this order:',
-    mergePullRequest
-      ? `5. Merge the pull request: \`gh pr merge <number> ${mergeFlag(integrationMode)}\`. Afterwards verify that the pull request reports \`merged\` and that the target branch moved. If checks fail, the pull request conflicts, or an approval is required, stop here and report it; do not retry the merge.`
-      : '5. Do not merge the pull request: merging was not authorized. Do not run `gh pr merge`; report the merge as not authorized, then continue with the authorized steps below.',
+    mergeStep,
     closeIssue
       ? issueNumber === undefined
         ? '6. Do not close the issue: this page carries no issue number, so closing it was not authorized. Report it as not authorized.'
@@ -211,4 +277,63 @@ export function buildTaskWorkbenchDeliverInstruction(
  *  GitHub would create for a merge, which is the mode's own wording. */
 function mergeFlag(integrationMode: TaskWorkbenchDeliverIntegrationMode): string {
   return integrationMode === 'squash' ? '--squash' : '--merge'
+}
+
+// ---------------------------------------------------------------------------
+// `taskWorkbench.deliverInstruction` wire contract (issue #699 AD4)
+// ---------------------------------------------------------------------------
+
+export const TASK_WORKBENCH_DELIVER_INSTRUCTION_RPC = 'taskWorkbench.deliverInstruction'
+
+const DeliverInstructionReceipt = z
+  .object({
+    taskKey: z.string().min(1).max(256),
+    attemptId: z.string().min(1).max(256),
+    reviewedHead: z.string().min(1).max(128),
+    liveHead: z.string().min(1).max(128).optional()
+  })
+  .strict()
+
+const DeliverInstructionGrant = z
+  .object({
+    commit: z.boolean(),
+    pushSource: z.boolean(),
+    createPr: z.boolean()
+  })
+  .strict()
+
+const DeliverInstructionExistingPr = z
+  .object({
+    number: z.number().int().positive(),
+    url: z.string().min(1).max(2048)
+  })
+  .strict()
+
+/**
+ * The instruction-affecting subset of {@link TaskWorkbenchDeliverInput} plus
+ * the builder-only extras (`workspaceLabel`, `attention`). `worktree` is the
+ * bare worktree id (`<repoId>::<path>`); the host resolves the archive root
+ * itself and never trusts a client-supplied path. `archiveRoot`, `agent`,
+ * `model` and `modelAgent` are launch concerns, not instruction text, so they
+ * are deliberately absent from this contract.
+ */
+export const TaskWorkbenchDeliverInstructionParams = z
+  .object({
+    worktree: z.string().min(1).max(1024),
+    targetBranch: z.string().min(1).max(512),
+    integrationMode: z.enum(['pr', 'local-merge', 'squash']),
+    mergePullRequest: z.boolean(),
+    closeIssue: z.boolean(),
+    issueNumber: z.number().int().positive().optional(),
+    archiveAfter: z.boolean(),
+    deliveryReceipt: DeliverInstructionReceipt.optional(),
+    grant: DeliverInstructionGrant.optional(),
+    existingPullRequest: DeliverInstructionExistingPr.optional(),
+    workspaceLabel: z.string().min(1).max(512).optional(),
+    attention: z.array(z.string().min(1).max(2048)).max(32).optional()
+  })
+  .strict()
+
+export type TaskWorkbenchDeliverInstructionResult = {
+  instruction: string
 }

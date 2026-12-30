@@ -74,3 +74,54 @@ describe('buildTaskWorkbenchDeliverInstruction — Auto Evolve HEAD drift (issue
     }
   })
 })
+
+describe('buildTaskWorkbenchDeliverInstruction — write grant scoping (issue #699)', () => {
+  it('keeps the unrestricted PR mandate when no grant is supplied', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(baseInput())
+    expect(text).toContain(
+      '3. Integrate only through a pull request against the target branch.'
+    )
+    expect(text).not.toContain('Write authorization for this launch')
+  })
+
+  it('scopes a createPr=false grant to authorized writes only', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: true, pushSource: true, createPr: false },
+        mergePullRequest: false,
+        closeIssue: false
+      })
+    )
+    expect(text).toContain('create pull request NOT authorized')
+    expect(text).toContain('Do not create a pull request: creating one was not authorized')
+    expect(text).toContain('You may push the source branch')
+    expect(text).not.toContain('Integrate only through a pull request')
+    expect(text).toContain('the integration mode does not apply')
+  })
+
+  it('denies push and commit explicitly on a check-only grant', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: false, pushSource: false, createPr: false },
+        mergePullRequest: false,
+        closeIssue: false
+      })
+    )
+    expect(text).toContain('commit NOT authorized')
+    expect(text).toContain('push source branch NOT authorized')
+    expect(text).toContain('create pull request NOT authorized')
+    expect(text).toContain('do not push the source branch')
+    expect(text).toContain('Verify the change in place and report it')
+  })
+
+  it('names a reconciled existing pull request for merge reuse', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        existingPullRequest: { number: 42, url: 'https://example.test/pull/42' }
+      })
+    )
+    expect(text).toContain('Existing pull request: #42 — https://example.test/pull/42')
+    expect(text).toContain('Merge the existing pull request #42')
+    expect(text).toContain('`gh pr merge 42 --merge`')
+  })
+})
