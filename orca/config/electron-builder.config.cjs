@@ -330,6 +330,7 @@ module.exports = {
     'out/main/runtime/**',
     'out/main/sqlite/**',
     'out/main/startup/**',
+    'out/main/trae/**',
     'out/main/windows/**',
     'out/main/zcode/**',
     'out/main/agent-state-file-reader.js',
