@@ -5,6 +5,7 @@ import {
   type AgentCustomModelsRead
 } from '../../../../shared/agent-custom-models-config'
 import { getAgentSessionOptionCatalog } from '../../../../shared/agent-session-option-catalog'
+import { isTuiAgent } from '../../../../shared/tui-agent-config'
 import { buildQuotaRoutingModelOptions } from '../../../../shared/quota-routing-launch-model'
 import type { QuotaRoutingCandidateEntry } from '../../../../shared/agent-quota-routing-types'
 import { getConnectionId } from '@/lib/connection-context'
@@ -13,12 +14,14 @@ import {
   readRuntimeAgentCustomModels
 } from '@/runtime/runtime-git-client'
 import { readRuntimeAgentQuotaRoutingCandidates } from '@/runtime/runtime-agent-quota-routing-client'
+import type { RuntimeGitContext } from '@/runtime/runtime-git-client-context'
 import { useAppStore } from '@/store'
 import type { TuiAgent } from '../../../../shared/tui-agent'
-import type {
-  TaskWorkbenchDeliverAgentField,
-  TaskWorkbenchDeliverModelField,
-  TaskWorkbenchDeliverModelEmptyReason
+import {
+  describeTaskWorkbenchDeliverModel,
+  type TaskWorkbenchDeliverAgentField,
+  type TaskWorkbenchDeliverModelField,
+  type TaskWorkbenchDeliverModelEmptyReason
 } from './task-workbench-deliver-model-field'
 
 /**
@@ -37,7 +40,7 @@ import type {
  * desktop's list or an older answer.
  */
 
-function deliverRuntimeGitContext(worktreeId: string) {
+function deliverRuntimeGitContext(worktreeId: string): RuntimeGitContext {
   const state = useAppStore.getState()
   const connectionId = getConnectionId(worktreeId)
   return {
@@ -46,6 +49,14 @@ function deliverRuntimeGitContext(worktreeId: string) {
     worktreePath: state.getKnownWorktreeById?.(worktreeId)?.path ?? '',
     ...(typeof connectionId === 'string' ? { connectionId } : {})
   }
+}
+
+/** The local host's own execution context (issue #697): no worktree selector
+ *  and no connection, so quota-routing/custom-model reads answer for this
+ *  machine — exactly what the Auto Evolve Center's delivery settings need. */
+function deliverHostRuntimeGitContext(): RuntimeGitContext {
+  const state = useAppStore.getState()
+  return { settings: state.settings, worktreeId: null, worktreePath: '' }
 }
 
 function persistedModel(agent: TuiAgent): string | undefined {
@@ -201,14 +212,15 @@ async function hostConfigModelField(
  * answers). A thrown read is per-host, not per-agent: `invalid` / `error`
  * mark every row `error` so the panel can offer retry.
  */
-export async function enrichTaskWorkbenchDeliverAgentField(
-  worktreeId: string,
-  field: TaskWorkbenchDeliverAgentField
-): Promise<TaskWorkbenchDeliverAgentField> {
-  const context = deliverRuntimeGitContext(worktreeId)
+async function enrichModelFields(
+  context: RuntimeGitContext,
+  modelFields: Partial<Record<TuiAgent, TaskWorkbenchDeliverModelField>>
+): Promise<Partial<Record<TuiAgent, TaskWorkbenchDeliverModelField>>> {
   const result = await readRuntimeAgentQuotaRoutingCandidates(context)
-  const modelFields = { ...field.modelFields }
-  const agents = field.agents.filter((agent) => modelFields[agent] !== undefined)
+  const resolved = { ...modelFields }
+  const agents = Object.keys(resolved)
+    .filter(isTuiAgent)
+    .filter((agent) => resolved[agent] !== undefined)
   if (result.status === 'loaded') {
     // CodeBuddy prefixes only ids its own models.json confirmed as local;
     // read it once, and only when an enabled unprefixed candidate exists.
@@ -224,20 +236,53 @@ export async function enrichTaskWorkbenchDeliverAgentField(
       ? await readCodebuddyLocalModelIds(context)
       : undefined
     for (const agent of agents) {
-      modelFields[agent] = quotaModelField(agent, result.candidates, codebuddyLocalModelIds)
+      resolved[agent] = quotaModelField(agent, result.candidates, codebuddyLocalModelIds)
     }
   } else if (result.status === 'missing' || result.status === 'unsupported') {
     await Promise.all(
       agents.map(async (agent) => {
-        modelFields[agent] = await hostConfigModelField(context, agent)
+        resolved[agent] = await hostConfigModelField(context, agent)
       })
     )
   } else {
     for (const agent of agents) {
-      modelFields[agent] = { agent, state: 'error', options: [] }
+      resolved[agent] = { agent, state: 'error', options: [] }
     }
   }
+  return resolved
+}
+
+export async function enrichTaskWorkbenchDeliverAgentField(
+  worktreeId: string,
+  field: TaskWorkbenchDeliverAgentField
+): Promise<TaskWorkbenchDeliverAgentField> {
+  const modelFields = await enrichModelFields(
+    deliverRuntimeGitContext(worktreeId),
+    field.modelFields
+  )
   return { ...field, modelFields }
+}
+
+/** One agent's model row against the local host (issue #697): the Auto Evolve
+ *  Center delivery settings ask for a single agent at a time, with no
+ *  workspace selector. Returns null when the catalog cannot apply a model —
+ *  the same gate `describeTaskWorkbenchDeliverModel` applies. */
+export async function readLocalDeliverModelField(
+  agent: TuiAgent
+): Promise<TaskWorkbenchDeliverModelField | null> {
+  const initial = describeTaskWorkbenchDeliverModel(agent)
+  if (!initial) {
+    return null
+  }
+  const modelFields = await enrichModelFields(deliverHostRuntimeGitContext(), {
+    [agent]: initial
+  })
+  const field = { ...(modelFields[agent] ?? initial) }
+  // `defaultModel` is the manual Deliver last-choice (`settings.deliveryModels`);
+  // the auto policy's model is explicit config, so it is never backfilled here —
+  // the settings UI shows the manual default in its own section instead.
+  delete field.defaultModel
+  return field
 }
 
 /**

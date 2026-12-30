@@ -318,6 +318,47 @@ describe('parseAutoEvolveCenterRequest', () => {
       ).toThrow('invalid request')
     }
   })
+
+  it('validates delivery-save and rejects server-owned or forged policy fields', () => {
+    const policy = {
+      schemaVersion: 1,
+      enabled: true,
+      agent: 'codex',
+      model: 'gpt-5.3-codex',
+      target: { repo: 'repo-test', remote: 'origin', branch: 'main' },
+      integration: 'pr',
+      allow: { createPr: true },
+      maxConcurrent: 2,
+      maxRetries: 1
+    }
+    expect(
+      parseAutoEvolveCenterRequest({ action: 'delivery-save', repo: 'id:repo-test', policy })
+    ).toEqual({ action: 'delivery-save', repo: 'id:repo-test', policy })
+    // revision/source are server-owned; state-dir paths are never accepted.
+    for (const forged of [
+      { ...policy, revision: 7 },
+      { ...policy, source: 'forged' },
+      { ...policy, stateDir: '/tmp/x' }
+    ]) {
+      expect(() =>
+        parseAutoEvolveCenterRequest({
+          action: 'delivery-save',
+          repo: 'id:repo-test',
+          policy: forged
+        })
+      ).toThrow('invalid request')
+    }
+    expect(() =>
+      parseAutoEvolveCenterRequest({
+        action: 'delivery-save',
+        repo: 'id:repo-test',
+        policy: { ...policy, schemaVersion: 2 }
+      })
+    ).toThrow('invalid request')
+    expect(() =>
+      parseAutoEvolveCenterRequest({ action: 'delivery-save', repo: 'id:repo-test' })
+    ).toThrow('invalid request')
+  })
 })
 
 describe('executeAutoEvolveCenterRequest', () => {

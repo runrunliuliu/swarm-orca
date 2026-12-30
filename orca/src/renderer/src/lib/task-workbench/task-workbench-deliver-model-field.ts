@@ -43,28 +43,64 @@ export function resolveTaskWorkbenchDeliverAgent(worktreeId: string): TuiAgent |
   })
 }
 
-/** The executing host's detected-and-enabled agents, in auto-pick order, plus
- *  the agent the launcher resolves without an explicit choice (issue #250).
+/** The detected-and-enabled agents for one execution host plus the agent the
+ *  launcher resolves without an explicit choice, in auto-pick order.
  *  `resolvedAgent` is always a member of `agents`; it is null only when
  *  `agents` is empty — the same `no-agent` case the launcher reports. */
-export function describeTaskWorkbenchDeliverAgents(worktreeId: string): {
+export function describeDeliverAgentsForHost(args: {
+  detectedAgentIds: readonly TuiAgent[] | null | undefined
+  disabledTuiAgents: readonly TuiAgent[] | null | undefined
+  defaultTuiAgent: TuiAgent | 'blank' | null | undefined
+}): {
   agents: TuiAgent[]
   resolvedAgent: TuiAgent | null
 } {
-  const state = useAppStore.getState()
-  const connectionId = getConnectionId(worktreeId)
-  const detected =
-    (typeof connectionId === 'string'
-      ? state.remoteDetectedAgentIds[connectionId]
-      : state.detectedAgentIds) ?? []
-  const disabled = new Set(normalizeDisabledTuiAgents(state.settings?.disabledTuiAgents))
+  const detected = args.detectedAgentIds ?? []
+  const disabled = new Set(normalizeDisabledTuiAgents(args.disabledTuiAgents))
   const detectedSet = new Set(detected.filter(isTuiAgent))
   return {
     agents: TUI_AGENT_AUTO_PICK_ORDER.filter(
       (agent) => detectedSet.has(agent) && !disabled.has(agent)
     ),
-    resolvedAgent: resolveTaskWorkbenchDeliverAgent(worktreeId)
+    resolvedAgent: resolveDefaultAgentForNewTab({
+      defaultTuiAgent: args.defaultTuiAgent,
+      detectedAgentIds: detected,
+      disabledTuiAgents: args.disabledTuiAgents
+    })
   }
+}
+
+/** The executing host's detected-and-enabled agents (issue #250). */
+export function describeTaskWorkbenchDeliverAgents(worktreeId: string): {
+  agents: TuiAgent[]
+  resolvedAgent: TuiAgent | null
+} {
+  const state = useAppStore.getState()
+  // Why the connection id: a remote workspace's agents are the remote host's.
+  const connectionId = getConnectionId(worktreeId)
+  return describeDeliverAgentsForHost({
+    detectedAgentIds:
+      typeof connectionId === 'string'
+        ? state.remoteDetectedAgentIds[connectionId]
+        : state.detectedAgentIds,
+    disabledTuiAgents: state.settings?.disabledTuiAgents,
+    defaultTuiAgent: state.settings?.defaultTuiAgent
+  })
+}
+
+/** The local host's detected-and-enabled agents — the Auto Evolve Center's
+ *  delivery settings edit the same picker a local Deliver launch would use
+ *  (issue #697), without a workspace selector. */
+export function describeLocalDeliverAgents(): {
+  agents: TuiAgent[]
+  resolvedAgent: TuiAgent | null
+} {
+  const state = useAppStore.getState()
+  return describeDeliverAgentsForHost({
+    detectedAgentIds: state.detectedAgentIds,
+    disabledTuiAgents: state.settings?.disabledTuiAgents,
+    defaultTuiAgent: state.settings?.defaultTuiAgent
+  })
 }
 
 /** Where a ready model row's options came from (issue #289): the executing

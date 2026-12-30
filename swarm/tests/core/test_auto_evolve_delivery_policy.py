@@ -118,6 +118,102 @@ class ReadingTests(unittest.TestCase):
             self.assertFalse(delivery.load_file(plain)['enabled'])
 
 
+class StateDirPersistenceTests(unittest.TestCase):
+    """AD2 (issue #697): `<stateDir>/delivery-policy.json` round-trips."""
+
+    def test_save_round_trips_through_a_fresh_read(self):
+        with tempfile.TemporaryDirectory() as root:
+            policy = dict(
+                ENABLED_POLICY, revision=3, agent='codex',
+                model='gpt-5.3-codex',
+                allow={'commit': True, 'createPr': True})
+            path = delivery.save_for_state_dir(root, policy)
+            self.assertEqual(path.name, delivery.STATE_POLICY_NAME)
+            document = json.loads(path.read_text(encoding='utf-8'))
+            self.assertEqual(set(document), {'deliveryPolicy'})
+            loaded = delivery.for_state_dir(root)
+            self.assertTrue(loaded['enabled'])
+            self.assertEqual(loaded['revision'], 3)
+            self.assertEqual(loaded['agent'], 'codex')
+            self.assertEqual(loaded['model'], 'gpt-5.3-codex')
+            self.assertEqual(loaded['target']['repo'], 'example/project')
+            self.assertEqual(loaded['allow']['merge'], False)
+            # A post-restart read resolves the same normalized policy.
+            self.assertEqual(delivery.load_file(path), loaded)
+
+    def test_missing_state_file_is_unconfigured_manual_default(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIsNone(delivery.configured_for_state_dir(root))
+            policy = delivery.for_state_dir(root)
+            self.assertFalse(policy['enabled'])
+            self.assertEqual(policy['source'], 'default')
+
+    def test_state_file_beats_fallback_config(self):
+        with tempfile.TemporaryDirectory() as root:
+            launch = Path(root) / 'launch.json'
+            launch.write_text(json.dumps({'deliveryPolicy': {
+                'schemaVersion': 1, 'enabled': False,
+                'target': {'repo': 'example/project', 'remote': 'origin',
+                           'branch': 'develop'}}}), encoding='utf-8')
+            delivery.save_for_state_dir(root, dict(
+                ENABLED_POLICY, target={'repo': 'example/project',
+                                        'remote': 'origin', 'branch': 'main'}))
+            policy = delivery.configured_for_state_dir(root, launch)
+            self.assertEqual(policy['target']['branch'], 'main')
+            self.assertTrue(policy['enabled'])
+
+    def test_fallback_config_used_only_without_state_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root) / 'state'
+            launch = Path(root) / 'launch.json'
+            launch.write_text(json.dumps({'deliveryPolicy': ENABLED_POLICY}),
+                              encoding='utf-8')
+            policy = delivery.for_state_dir(state, launch)
+            self.assertTrue(policy['enabled'])
+            self.assertEqual(policy['source'], 'deliveryPolicy')
+
+    def test_for_host_requires_matching_state_dir_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            host = Path(root) / 'host.json'
+            host.write_text(json.dumps({
+                'stateDir': root, 'deliveryPolicy': ENABLED_POLICY}),
+                encoding='utf-8')
+            self.assertTrue(delivery.for_host(root, host)['enabled'])
+            other = Path(root) / 'other'
+            other.mkdir()
+            self.assertIsNone(delivery.for_host(other, host))
+            plain = Path(root) / 'plain.json'
+            plain.write_text(json.dumps({'stateDir': root}), encoding='utf-8')
+            self.assertIsNone(delivery.for_host(root, plain))
+
+    def test_malformed_state_file_is_named_unreadable(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = delivery.state_policy_path(root)
+            path.write_text('{not json', encoding='utf-8')
+            with self.assertRaises(delivery.DeliveryPolicyError) as caught:
+                delivery.for_state_dir(root)
+            self.assertEqual(caught.exception.code, 'delivery_policy_unreadable')
+            with self.assertRaises(delivery.DeliveryPolicyError) as caught:
+                delivery.configured_for_state_dir(root)
+            self.assertEqual(caught.exception.code, 'delivery_policy_unreadable')
+
+    def test_saving_enabled_never_enables_merge_close_or_archive(self):
+        with tempfile.TemporaryDirectory() as root:
+            delivery.save_for_state_dir(root, {
+                'schemaVersion': 1, 'enabled': True,
+                'target': {'repo': 'example/project', 'remote': 'origin',
+                           'branch': 'main'},
+                'allow': {'createPr': True}})
+            policy = delivery.for_state_dir(root)
+            for key in ('merge', 'closeIssue', 'archiveAfter', 'pushSource',
+                        'commit'):
+                self.assertIs(policy['allow'][key], False, key)
+            decision = delivery.evaluate(policy, dict(
+                VALID_REQUEST, requested=['createPr', 'merge']))
+            self.assertEqual(decision,
+                             {'status': 'refused', 'code': 'delivery_not_authorized'})
+
+
 class EvaluateTests(unittest.TestCase):
     def test_ready_envelope_records_version_revision_source_and_scope(self):
         policy = dict(ENABLED_POLICY, revision=4,

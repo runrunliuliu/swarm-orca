@@ -11,6 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 import auto_evolve_capacity as capacity_policy
+import auto_evolve_delivery_policy as delivery_policy
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as lifecycle
@@ -893,6 +894,43 @@ def _policy_for_root(root, *, launch_file_path=None, host_config_path=None,
     return policy
 
 
+def _delivery_policy_for_root(root, *, launch_file_path=None,
+                              host_config_path=None, single_root=False):
+    """(policy, configured, error_code) for one project's delivery policy.
+
+    Same no-bleed rule as `_policy_for_root`: the shared launch/host config
+    may only donate a `deliveryPolicy` when this Center serves a single
+    state dir, and a host document must name this state dir as owner. A
+    malformed policy file is reported as an error code instead of taking the
+    whole snapshot down; the Center UI turns it into a fix entry.
+    """
+    try:
+        configured = delivery_policy.configured_for_state_dir(
+            root, launch_file_path if single_root else None)
+        if configured is None and single_root:
+            configured = delivery_policy.for_host(root, host_config_path)
+    except delivery_policy.DeliveryPolicyError as error:
+        return None, False, error.code
+    if configured is None:
+        return delivery_policy.default_policy(), False, None
+    return configured, True, None
+
+
+def _delivery_repo_id(repo):
+    """Worktree-facing repo id: the Center selector `id:<repoId>` minus `id:`."""
+    return repo[3:] if repo.startswith('id:') else repo
+
+
+def _root_delivery_repo(root, auth_repo):
+    """The repo selector a delivery policy is keyed by (authorization first)."""
+    if auth_repo:
+        return auth_repo
+    try:
+        return goals_module.stored_repo(root) or ''
+    except (goals_module.GoalsError, OSError, ValueError):
+        return ''
+
+
 def _item(root, entry, status, revision, at, *, policy=None, retry=None, runtime_id=None, history_size=0):
     attempt = entry['ledger'] or {}
     row = entry['scheduler'] or {}
@@ -1111,7 +1149,7 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
     _diag_mark(_diag, 'snapshot.tick-read', stage,
                roots=len(roots), events=len(ticks))
     runs, items, targets, grants = [], [], {}, {}
-    stops, health_projects = [], []
+    stops, health_projects, delivery_entries = [], [], []
     file_counts = {'filesScanned': 0, 'filesRead': 0}
     stage = time.perf_counter()
     for root, source in sources:
@@ -1156,9 +1194,22 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
             runs.append(_run_summary(auth, status, project, pool_admissions, document))
             if auth['deadlineAt'] > at and not status['stops']:
                 grants[auth['authId']] = auth
-        health_projects.append(_project_health(
+        health = _project_health(
             source, repo, project, ticks, pool_admissions, _snapshot_input(document),
-            runtime_id, at))
+            runtime_id, at)
+        health_projects.append(health)
+        delivery_policy_value, delivery_configured, delivery_error = \
+            _delivery_policy_for_root(
+                root, launch_file_path=launch_file_path,
+                host_config_path=host_config_path, single_root=single_root)
+        delivery_entries.append({
+            'repo': _root_delivery_repo(root, repo),
+            'project': project,
+            'configured': delivery_configured,
+            'policy': delivery_policy_value,
+            'error': delivery_error,
+            'maxActive': health.get('maxActive'),
+        })
     _diag_mark(_diag, 'snapshot.projects', stage,
                projects=len(health_projects), stops=len(stops), runs=len(runs),
                **file_counts)
@@ -1247,6 +1298,7 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
                records=len(decision_records), **file_counts)
     return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops,
             'goals': goals, 'ticks': ticks, 'decisionRecords': decision_records,
+            'delivery': delivery_entries,
             'health': {'generatedAt': at, 'projects': health_projects,
                        'launch': launch},
             'report': {'generatedAt': at, 'reports': reports}}, targets, grants
@@ -1402,6 +1454,37 @@ def _apply(roots, request, history, now, *, runtime_id=None,
                               actor='operator', repo=repo,
                               authoritative=request.get('authoritative'))
         except goals_module.GoalsError as error:
+            raise ops.OpsError(error.code, error.detail) from error
+        return None
+    if action == 'delivery-save':
+        # AD2 (issue #697): persist one project's delivery policy beside its
+        # state dir. The revision is bumped server-side (previous + 1) so a
+        # stale client can never roll the contract backwards, and the saved
+        # target.repo must be this project's worktree-facing repo id. Saving
+        # `enabled` never implies any `allow` flag: merge/closeIssue/
+        # archiveAfter stay exactly what the operator checked.
+        repo = request.get('repo')
+        require(isinstance(repo, str) and repo.strip(), 'delivery_repo_required')
+        raw_policy = request.get('policy')
+        require(isinstance(raw_policy, dict), 'delivery_policy_required')
+        root = _repo_root(roots, repo.strip(), at, 'delivery_save_ambiguous')
+        try:
+            normalized = delivery_policy.normalize_policy(raw_policy)
+        except delivery_policy.DeliveryPolicyError as error:
+            raise ops.OpsError(error.code, error.detail) from error
+        if normalized['target'] is not None:
+            expected_repo = _delivery_repo_id(repo.strip())
+            require(normalized['target']['repo'] == expected_repo,
+                    'delivery_target_repo_mismatch', expected_repo)
+        previous, _, _ = _delivery_policy_for_root(
+            root, launch_file_path=launch_file_path,
+            host_config_path=host_config_path, single_root=single_root)
+        previous_revision = previous['revision'] if isinstance(previous, dict) else 0
+        normalized['revision'] = int(previous_revision) + 1
+        normalized['source'] = delivery_policy.SOURCE_PROJECT
+        try:
+            delivery_policy.save_for_state_dir(root, normalized)
+        except delivery_policy.DeliveryPolicyError as error:
             raise ops.OpsError(error.code, error.detail) from error
         return None
     if action == 'resume-pool':

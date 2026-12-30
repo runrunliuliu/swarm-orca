@@ -12,6 +12,7 @@ import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
 import { CenterRail } from './CenterRail'
 import { CenterOverview } from './CenterOverview'
 import { GoalsView } from './GoalsView'
+import { DeliverySettingsView } from './DeliverySettingsView'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
 import { DiscoveryConfigPage } from './DiscoveryConfigPage'
 import { TickActivityView } from './TickActivityView'
@@ -23,6 +24,7 @@ const STREAMS: readonly AutoEvolveCenterStream[] = ['decisions', 'reviews', 'not
 const VIEWS: readonly AutoEvolveCenterView[] = [
   'overview',
   'goals',
+  'delivery',
   ...STREAMS,
   'activity',
   'discovery'
@@ -34,6 +36,8 @@ function viewLabel(view: AutoEvolveCenterView): string {
       return translate('auto.components.auto-evolve-center.view.overview', 'Overview')
     case 'goals':
       return translate('auto.components.auto-evolve-center.view.goals', 'Goals')
+    case 'delivery':
+      return translate('auto.components.auto-evolve-center.view.delivery', 'Delivery')
     case 'decisions':
       return translate('auto.components.auto-evolve-center.stream.decisions', 'Decisions')
     case 'reviews':
@@ -224,6 +228,8 @@ function CenterBody({
             <CenterOverview model={model} snapshot={snapshot} onOpenView={onViewChange} />
           ) : view === 'goals' ? (
             <GoalsView model={model} snapshot={snapshot} focusRepoId={goalsFocusRepoId} />
+          ) : view === 'delivery' ? (
+            <DeliverySettingsView model={model} snapshot={snapshot} />
           ) : view === 'decisions' ? (
             <DecisionStream
               model={model}

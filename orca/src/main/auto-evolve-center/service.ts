@@ -156,6 +156,34 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
     goals: z.array(z.record(z.string(), z.unknown())).max(50),
     authoritative: z.boolean().optional()
   }),
+  // AD2 (issue #697): the policy body is validated by the Python contract;
+  // the wire schema only bounds shape/size. `revision`/`source` are
+  // server-owned, so they are not accepted here.
+  z
+    .object({
+      action: z.literal('delivery-save'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
+      policy: z
+        .object({
+          schemaVersion: z.literal(1),
+          enabled: z.boolean(),
+          agent: z.string().max(MAX_TEXT_CHARS).nullable(),
+          model: z.string().max(MAX_TEXT_CHARS).nullable(),
+          target: z
+            .object({
+              repo: z.string().min(1).max(MAX_TEXT_CHARS),
+              remote: z.string().min(1).max(MAX_TEXT_CHARS),
+              branch: z.string().min(1).max(MAX_TEXT_CHARS)
+            })
+            .nullable(),
+          integration: z.enum(['pr', 'local-merge', 'squash']),
+          allow: z.record(z.string(), z.boolean()),
+          maxConcurrent: z.number().int().min(1),
+          maxRetries: z.number().int().min(0)
+        })
+        .strict()
+    })
+    .strict(),
   z
     .object({
       action: z.literal('tick-log'),
@@ -593,6 +621,35 @@ const AutoEvolveCenterHealthSchema = z.object({
     .optional()
 })
 
+const AutoEvolveDeliveryPolicySchema = z.object({
+  schemaVersion: z.literal(1),
+  revision: z.number().int().min(0),
+  enabled: z.boolean(),
+  agent: z.string().nullable(),
+  model: z.string().nullable(),
+  target: z
+    .object({
+      repo: z.string(),
+      remote: z.string(),
+      branch: z.string()
+    })
+    .nullable(),
+  integration: z.enum(['pr', 'local-merge', 'squash']),
+  allow: z.record(z.string(), z.boolean()),
+  maxConcurrent: z.number().int(),
+  maxRetries: z.number().int(),
+  source: z.string()
+})
+
+const AutoEvolveDeliveryEntrySchema = z.object({
+  repo: z.string(),
+  project: z.string().optional(),
+  configured: z.boolean(),
+  policy: AutoEvolveDeliveryPolicySchema.nullable(),
+  error: z.string().nullable().optional(),
+  maxActive: z.number().nullable().optional()
+})
+
 const AutoEvolveDecisionResultSchema = z.object({
   ids: z.array(z.string()),
   choice: z.string(),
@@ -608,6 +665,7 @@ const AutoEvolveCenterSnapshotSchema = z.object({
   policies: z.array(AutoEvolvePolicySchema),
   report: AutoEvolveCenterReportSchema.optional(),
   goals: z.array(AutoEvolveGoalsProjectSchema).optional(),
+  delivery: z.array(AutoEvolveDeliveryEntrySchema).optional(),
   ticks: z.array(AutoEvolveTickEventSchema).optional(),
   decisionRecords: z.array(AutoEvolveDecisionRecordSchema).optional(),
   health: AutoEvolveCenterHealthSchema.optional(),

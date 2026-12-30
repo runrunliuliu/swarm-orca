@@ -14,9 +14,12 @@ for authorization, and request/receipt fields are never consulted for it.
 """
 
 import json
+import os
+import tempfile
 from pathlib import Path
 
 SCHEMA_VERSION = 1
+STATE_POLICY_NAME = 'delivery-policy.json'
 ALLOW_KEYS = ('commit', 'pushSource', 'createPr', 'merge', 'closeIssue', 'archiveAfter')
 INTEGRATION_MODES = ('pr', 'local-merge', 'squash')
 SOURCE_PROJECT = 'deliveryPolicy'
@@ -169,6 +172,111 @@ def from_config_paths(*paths):
         if isinstance(document, dict) and 'deliveryPolicy' in document:
             return from_document(document)
     return default_policy()
+
+
+# ------------------------------------------------------- state-dir persistence
+#
+# AD2 (issue #697): the Auto Evolve Center edits one project's delivery
+# policy and persists it beside the project state so a restart reads the same
+# configuration back. The file is a thin document — `{"deliveryPolicy": ...}`
+# — so `load_file`/`from_document` keep working unchanged, and a missing file
+# or member stays the manual default.
+
+def state_policy_path(state_dir):
+    return Path(state_dir) / STATE_POLICY_NAME
+
+
+def configured_for_state_dir(state_dir, *fallback_paths, policy_file=None):
+    """Return the explicitly configured delivery policy, or None.
+
+    Precedence: explicit `policy_file` -> `<stateDir>/delivery-policy.json` ->
+    fallback config files declaring `deliveryPolicy` -> None. None lets the
+    caller distinguish "never configured" (manual default) from a saved
+    disabled policy.
+    """
+    if policy_file:
+        return load_file(policy_file)
+    if state_dir:
+        candidate = state_policy_path(state_dir)
+        if candidate.is_file():
+            return load_file(candidate)
+    for path in fallback_paths:
+        if not path:
+            continue
+        config_path = Path(path)
+        if not config_path.is_file():
+            continue
+        try:
+            document = json.loads(config_path.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as error:
+            raise DeliveryPolicyError('delivery_policy_unreadable',
+                                      type(error).__name__) from error
+        if isinstance(document, dict) and 'deliveryPolicy' in document:
+            return from_document(document)
+    return None
+
+
+def for_state_dir(state_dir, *fallback_paths, policy_file=None):
+    """Resolve the delivery policy isolated to one project's state directory."""
+    configured = configured_for_state_dir(
+        state_dir, *fallback_paths, policy_file=policy_file)
+    return configured if configured is not None else default_policy()
+
+
+def for_host(state_dir, host_path):
+    """A host config's delivery policy belongs only to its declared project."""
+    if not state_dir or not host_path or not Path(host_path).is_file():
+        return None
+    try:
+        document = json.loads(Path(host_path).read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        raise DeliveryPolicyError('delivery_policy_unreadable',
+                                  type(error).__name__) from error
+    if not isinstance(document, dict) or 'deliveryPolicy' not in document:
+        return None
+    owner = document.get('stateDir')
+    if (not isinstance(owner, str) or not Path(owner).is_absolute()
+            or Path(owner).resolve() != Path(state_dir).resolve()):
+        return None
+    return from_document(document)
+
+
+def _fsync_directory(path):
+    fd = os.open(str(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def save_for_state_dir(state_dir, policy):
+    """Atomically write `<stateDir>/delivery-policy.json`.
+
+    The saved document carries only the normalized policy member; callers
+    own the revision (the Center bumps it server-side). The temp file and
+    the parent directory are both fsynced before the rename is durable.
+    """
+    normalized = normalize_policy(policy)
+    target = state_policy_path(state_dir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({'deliveryPolicy': normalized},
+                         ensure_ascii=False, indent=2) + '\n'
+    fd, tmp_name = tempfile.mkstemp(prefix='.delivery-policy-', suffix='.tmp',
+                                    dir=str(target.parent))
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, target)
+        _fsync_directory(target.parent)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return target
 
 
 # ----------------------------------------------------------------- request
