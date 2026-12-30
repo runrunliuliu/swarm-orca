@@ -78,6 +78,70 @@ class PlanFilterTests(unittest.TestCase):
         self.assertIn('dependency_unverified',
                       [reason['code'] for reason in item(plan, 1)['reasons']])
 
+    def test_parse_dependencies_comma_separated_and_boundaries(self):
+        cases = [
+            ('Depends on: #701, #703, #718', [701, 703, 718]),
+            ('Depends on: #701 ,#703 , #718', [701, 703, 718]),
+            ('Depends on: #701, #703, #701', [701, 703]),
+            ('Depends on: #701', [701]),
+            ('Depends on: owner/repo#701, #703', [701, 703]),
+            ('依赖：#701，#703、#718', [701, 703, 718]),
+            ('Depends on: #701, #703\nBlocked by: #718', [701, 703, 718]),
+            ('Depends on: #701, #703. See #718 and Fixes #719.', [701, 703]),
+            ('Depends on: #701, Fixes #718', [701]),
+            ('Depends on: #701\n#703', [701]),
+            ('See #701, #703\nFixes #718', []),
+            ('hereafter #701', []),
+        ]
+        for body, expected in cases:
+            with self.subTest(body=body):
+                self.assertEqual(planner.parse_dependencies(body), expected)
+
+        # Explicit dependencies field keeps priority over body parsing.
+        plan_explicit = planner.build_plan(snapshot(
+            issues=[issue(717, body='Depends on: #701, #703, #718\n\nAcceptance:\n- done',
+                          dependencies=[999])],
+            dependencyStates={'701': 'closed', '703': 'closed', '718': 'closed'}))
+        self.assertEqual(item(plan_explicit, 717)['dependencies'], [999])
+        self.assertEqual(item(plan_explicit, 717)['reasons'],
+                         [{'code': 'dependency_unverified', 'detail': [999]}])
+
+        plan_empty = planner.build_plan(snapshot(
+            issues=[issue(717, body='Depends on: #701, #703, #718\n\nAcceptance:\n- done',
+                          dependencies=[])]))
+        self.assertEqual(item(plan_empty, 717)['dependencies'], [])
+        self.assertEqual(item(plan_empty, 717)['state'], 'eligible')
+
+    def test_comma_separated_dependencies_middle_item_blocks_and_releases(self):
+        body = 'Depends on: #701, #703, #718\n\nAcceptance:\n- done'
+        # First and last closed, middle open -> waiting on dependency_open [703].
+        plan_open = planner.build_plan(snapshot(
+            issues=[issue(717, body=body)],
+            dependencyStates={'701': 'closed', '703': 'open', '718': 'closed'}))
+        self.assertEqual(plan_open['launchable'], 0)
+        self.assertIsNone(plan_open['recommended'])
+        self.assertEqual(item(plan_open, 717)['state'], 'waiting')
+        self.assertEqual(item(plan_open, 717)['reasons'],
+                         [{'code': 'dependency_open', 'detail': [703]}])
+
+        # First and last closed, middle unverified -> waiting on dependency_unverified [703].
+        plan_unverified = planner.build_plan(snapshot(
+            issues=[issue(717, body=body)],
+            dependencyStates={'701': 'closed', '718': 'closed'}))
+        self.assertEqual(plan_unverified['launchable'], 0)
+        self.assertIsNone(plan_unverified['recommended'])
+        self.assertEqual(item(plan_unverified, 717)['state'], 'waiting')
+        self.assertEqual(item(plan_unverified, 717)['reasons'],
+                         [{'code': 'dependency_unverified', 'detail': [703]}])
+
+        # All satisfied -> eligible and recommended.
+        plan_ready = planner.build_plan(snapshot(
+            issues=[issue(717, body=body)],
+            dependencyStates={'701': 'closed', '703': 'closed', '718': 'closed'}))
+        self.assertEqual(item(plan_ready, 717)['state'], 'eligible')
+        self.assertEqual(plan_ready['launchable'], 1)
+        self.assertEqual(plan_ready['recommended']['issue'], 717)
+
     def test_acceptance_required_by_default(self):
         plan = planner.build_plan(snapshot(issues=[issue(1, body='No criteria here')]))
         self.assertEqual(item(plan, 1)['state'], 'excluded')
@@ -1977,6 +2041,33 @@ class LiveEntryTests(unittest.TestCase):
                          {'queried': self.entry.DEPENDENCY_REFRESH_LIMIT,
                           'refreshed': 0, 'failed': self.entry.DEPENDENCY_REFRESH_LIMIT,
                           'capped': True})
+
+    def test_dependency_refresh_collects_all_comma_separated_dependencies(self):
+        body = 'Depends on: #701, #703, #718\n\nAcceptance:\n- done'
+        transport = FakeTransport(
+            issues=self.issue_items(717, overrides={717: {'body': body}}),
+            details={717: {'body': body, 'assignees': [], 'timelineItems': []}},
+            pr_states={
+                701: {'number': 701, 'state': 'closed', 'title': 'Dep 701',
+                      'url': 'https://github.com/example/project/issues/701'},
+                703: {'number': 703, 'state': 'open', 'title': 'Dep 703',
+                      'url': 'https://github.com/example/project/issues/703'},
+                718: {'number': 718, 'state': 'closed', 'title': 'Dep 718',
+                      'url': 'https://github.com/example/project/issues/718'},
+            })
+        args = self.live_args(state_dir=str(self.root))
+        snap = self.entry.collect_snapshot(args, transport,
+                                           clock=lambda: 1_700_000_001.0,
+                                           state_dir=self.root)
+        probed = [params['number'] for method, params in transport.calls
+                  if method == 'github.workItem']
+        self.assertEqual(probed, [701, 703, 718])
+        plan = planner.build_plan(snap)
+        self.assertEqual(item(plan, 717)['dependencies'], [701, 703, 718])
+        self.assertEqual(item(plan, 717)['state'], 'waiting')
+        self.assertEqual(item(plan, 717)['reasons'],
+                         [{'code': 'dependency_open', 'detail': [703]}])
+        self.assertIsNone(plan['recommended'])
 
     def test_dependency_states_cold_start_backfill_from_ledger(self):
         # #473: no dependency-states.json yet, but the local ledger holds an
