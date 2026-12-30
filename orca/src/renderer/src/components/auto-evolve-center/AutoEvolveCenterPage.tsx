@@ -200,7 +200,7 @@ function CenterBody({
       ) : null}
       <AutoEvolveRunStrip model={model} minimal suppressRenewalBanners={view === 'overview'} />
       <nav
-        className="ae-hairline-b flex items-center gap-1"
+        className="ae-hairline-b flex flex-wrap items-center gap-1"
         aria-label={translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
       >
         {AUTO_EVOLVE_CENTER_NAV_VIEWS.map((id) => {
@@ -214,7 +214,7 @@ function CenterBody({
               aria-pressed={selected}
               onClick={() => onViewChange(id)}
               className={cn(
-                '-mb-px inline-flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-xs transition-colors',
+                '-mb-px inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 text-xs transition-colors',
                 selected
                   ? 'border-status-success font-medium text-foreground'
                   : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -244,7 +244,7 @@ function CenterBody({
               type="button"
               aria-pressed={AUTO_EVOLVE_CENTER_SETTINGS_VIEWS.includes(view)}
               className={cn(
-                'ml-auto -mb-px inline-flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-xs transition-colors',
+                'ml-auto -mb-px inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 text-xs transition-colors',
                 AUTO_EVOLVE_CENTER_SETTINGS_VIEWS.includes(view)
                   ? 'border-status-success font-medium text-foreground'
                   : 'border-transparent text-muted-foreground hover:text-foreground'

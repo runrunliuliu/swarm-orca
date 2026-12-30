@@ -53,7 +53,7 @@
 .ae-metrics > * + * {
   border-left: 1px solid var(--ae-line);
 }
-@media (max-width: 639px) {
+@media (max-width: 1023px) {
   .ae-metrics > *:nth-child(odd) {
     border-left: 0;
   }

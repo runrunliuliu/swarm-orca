@@ -66,7 +66,7 @@ export function CenterMetricsBand({
 
   return (
     <section
-      className="ae-metrics grid grid-cols-2 overflow-hidden rounded-[var(--radius)] sm:grid-cols-4"
+      className="ae-metrics grid grid-cols-2 overflow-hidden rounded-[var(--radius)] lg:grid-cols-4"
       data-testid="auto-evolve-metrics"
       aria-label={translate('auto.components.auto-evolve-center.metrics.title', 'Overview metrics')}
     >
