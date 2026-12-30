@@ -6,46 +6,23 @@
 <title>Auto Evolve · Merge Train UI</title>
 <link rel="stylesheet" href="./base.css" />
 <style>
-  .sub-header {
-    flex: none;
-    padding: 12px 22px 0;
-    border-bottom: 1px solid var(--line);
+  :root { --accent: #9ce6b5; --muted: #a1a1aa; --muted-2: #93939c; }
+  html, body { height: auto; overflow: auto; }
+  .main { height: auto; overflow: visible; padding: 18px 24px 24px; gap: 14px; }
+  .center-title, .train-tools {
     display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .sub-header-top {
-    display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
-  }
-  .sub-title {
-    font-size: 16px;
-    font-weight: 650;
-    letter-spacing: -0.01em;
-  }
-  .sub-meta {
-    font-size: 12px;
     color: var(--muted);
-  }
-  .sub-stats {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: 14px;
     font-size: 12px;
-    color: var(--muted);
   }
-  .sub-stats b {
-    color: var(--fg);
-    font-weight: 600;
-    margin-left: 3px;
-  }
-  .sub-stats .stat-amber b { color: var(--attention); }
-  .sub-stats .stat-red b { color: var(--danger); }
-  .sub-stats .stat-green b { color: var(--accent); }
-
+  .center-title strong { color: var(--fg); font-size: 20px; letter-spacing: -0.5px; }
+  .push { margin-left: auto; }
+  .train-tools strong { color: var(--fg); font-size: 14px; }
   .sub-tabs {
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--line);
     display: flex;
     align-items: center;
     gap: 4px;
@@ -63,32 +40,20 @@
   .sub-tab.active {
     color: var(--fg);
     font-weight: 600;
-    border-bottom-color: #f4f4f5;
+    border-bottom-color: var(--accent);
   }
 
   /* Body 2-column grid */
   .body-grid {
-    flex: 1;
-    min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 316px;
-    overflow: hidden;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 20px;
   }
-  .main-col {
-    padding: 10px 18px 24px 22px;
+  .main-col, .rail-col {
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 9px;
-    overflow: hidden;
-    border-right: 1px solid var(--line);
-  }
-  .rail-col {
-    padding: 10px 18px 24px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    overflow: hidden;
-    background: rgba(255, 255, 255, 0.012);
+    gap: 14px;
   }
 
   /* Alert strip */
@@ -106,49 +71,26 @@
     color: var(--fg-soft);
     flex: 1;
     min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   .alert-strip .msg b { color: var(--fg); font-weight: 600; }
 
-  /* KPI row */
-  .kpi-row {
+  .metrics {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 10px;
-  }
-  .kpi-card {
-    padding: 7px 11px;
+    grid-template-columns: repeat(4, 1fr);
+    padding: 13px 0;
     border-radius: var(--radius);
     background: var(--surface);
-    box-shadow: inset 0 0 0 1px var(--ring);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .kpi-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 11px;
+    border: 1px solid var(--ring);
     color: var(--muted);
+    font-size: 12px;
   }
-  .kpi-val {
-    font-size: 16px;
-    font-weight: 650;
-    letter-spacing: -0.01em;
-    color: var(--fg);
-  }
-  .kpi-val.green { color: var(--accent); }
-  .kpi-val.blue { color: var(--info); }
-  .kpi-sub {
-    font-size: 11px;
-    color: var(--muted-2);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+  .metrics div { padding: 0 20px; }
+  .metrics div + div { border-left: 1px solid var(--line); }
+  .metrics b { font-size: 24px; font-weight: 600; margin-right: 12px; color: var(--fg); }
+  .metrics .merged { color: var(--accent); }
+  .metrics .checking { color: var(--info); }
+  .metrics .isolated { color: var(--attention); }
 
   /* Section card */
   .panel {
@@ -163,12 +105,12 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 7px 13px;
+    padding: 11px 14px;
     border-bottom: 1px solid var(--line);
     gap: 10px;
   }
   .panel-title {
-    font-size: 12.5px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--fg);
     display: flex;
@@ -301,9 +243,7 @@
   .car-title {
     font-size: 11.5px;
     color: var(--fg-soft);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   .car-foot {
     font-size: 10.5px;
@@ -380,23 +320,17 @@
   .q-title {
     color: var(--fg);
     font-weight: 550;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   .q-sub {
     font-size: 11px;
     color: var(--muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   .q-reason {
     font-size: 11.5px;
     color: var(--muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   .q-reason.danger { color: #fca5a5; }
   .q-actions {
@@ -502,90 +436,54 @@
   .log-text .err { color: var(--danger); }
   .log-text .ok { color: var(--accent); }
 
-  .caption-bar {
-    position: absolute;
-    right: 18px;
-    bottom: 6px;
-    font-size: 10.5px;
-    color: var(--muted-2);
+  @media (max-width: 1199px) {
+    .body-grid { grid-template-columns: minmax(0, 1fr); }
+    .rail-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); }
+  }
+  @media (max-width: 920px) {
+    .main { padding: 12px; }
+    .metrics { grid-template-columns: repeat(2, 1fr); row-gap: 12px; }
+    .metrics div { padding: 0 10px; }
+    .metrics div:nth-child(3) { border: 0; }
+    .panel-head, .panel-title, .batch-top, .batch-right, .alert-strip, .filter-pills, .batch-foot { flex-wrap: wrap; }
+    .train-track, .q-row { display: grid; grid-template-columns: 1fr; }
+    .track-link { display: none; }
+    .alert-strip .msg { flex-basis: 65%; }
   }
 </style>
 </head>
 <body>
-<div class="shell">
-  <!-- Left Orca Sidebar -->
-  <aside class="sidebar">
-    <div class="win-dots">
-      <span></span><span></span><span></span>
-      <span class="brand">ORCA</span>
-    </div>
-
-    <div class="nav-group">
-      <div class="nav-item"><span class="ico">≡</span>任务 (Tasks)<span class="badge muted">12</span></div>
-      <div class="nav-item nav-sub active"><span class="dot green"></span>Auto Evolve<span class="badge amber">1</span></div>
-      <div class="nav-item"><span class="ico">⊞</span>工作区 (Workspaces)<span class="badge muted">6</span></div>
-      <div class="nav-item"><span class="ico">⚡</span>自动化 (Automations)</div>
-      <div class="nav-item"><span class="ico">◎</span>配额路由 (Quota)<span class="badge green">3池</span></div>
-    </div>
-
-    <div class="nav-group">
-      <div class="nav-label">项目仓库</div>
-      <div class="nav-item active"><span class="dot green"></span>swarm-orca<span class="badge blue">7</span></div>
-      <div class="nav-item"><span class="dot grey"></span>orca-web</div>
-    </div>
-
-    <div class="sidebar-footer">
-      <div class="quota-mini">
-        <span class="mono" style="color:var(--fg-soft)">devin_free_models</span>
-        <span style="color:var(--accent)">已准入</span>
-      </div>
-      <div class="bar"><i style="width:32%"></i></div>
-      <div class="quota-mini tnum">
-        <span>本地预算已用 32%</span>
-        <span>1/2 活跃</span>
-      </div>
-    </div>
-  </aside>
-
-  <!-- Main Workspace -->
-  <main class="main">
-    <!-- Topbar -->
-    <header class="topbar">
-      <div class="page-title">任务</div>
-      <div class="tabs">
-        <div class="tab">全部任务</div>
-        <div class="tab active"><span class="dot green"></span>Auto Evolve</div>
-      </div>
-      <div class="topbar-right">
-        <span class="pill green"><span class="dot green"></span>自动刷新 10s</span>
-        <span class="btn">↻ 立即对账</span>
-        <span class="btn amber">⏸ 暂停列车</span>
-        <span class="btn">交付策略</span>
-      </div>
+<main class="main">
+    <header class="center-title">
+      <strong>Auto Evolve</strong>
+      <span class="pill green"><span class="dot green"></span>运行中</span>
+      <span>每个项目单并发</span>
+      <span class="btn ghost push">Ⅱ　暂停新任务</span>
     </header>
-
-    <!-- Sub-header -->
-    <section class="sub-header">
-      <div class="sub-header-top">
-        <div class="sub-title">Auto Evolve</div>
-        <span class="pill green"><span class="dot green"></span>Merge Train 运行中 · 1 批次验证中</span>
-        <span class="sub-meta">目标 <span class="mono">runrunliuliu/swarm-orca · main</span> · 仅允许托管平台 PR 合并（保护分支生效）</span>
-        <div class="sub-stats tnum">
-          <span class="stat-green">今日合入<b>6</b></span>
-          <span>验证中<b>5</b></span>
-          <span>排队<b>2</b></span>
-          <span class="stat-red">已隔离<b>1</b></span>
-        </div>
-      </div>
-      <div class="sub-tabs">
-        <div class="sub-tab">概览</div>
-        <div class="sub-tab">目标与排序</div>
-        <div class="sub-tab">发现与建单</div>
-        <div class="sub-tab">决策 <span class="badge muted">0</span></div>
-        <div class="sub-tab">审查 <span class="badge blue">1</span></div>
-        <div class="sub-tab active">Merge Train <span class="badge amber">1</span></div>
-        <div class="sub-tab">调度活动</div>
-      </div>
+    <nav class="sub-tabs" aria-label="Auto Evolve">
+      <div class="sub-tab">概览</div>
+      <div class="sub-tab">目标</div>
+      <div class="sub-tab">决策 <span class="badge amber">1</span></div>
+      <div class="sub-tab">审查 <span class="badge blue">1</span></div>
+      <div class="sub-tab active" aria-current="page">Merge Train <span class="badge amber" title="已隔离的 PR">1</span></div>
+      <div class="sub-tab">通知 <span class="badge muted">4</span></div>
+      <div class="sub-tab">运行记录</div>
+      <div class="sub-tab push">设置　⌄</div>
+    </nav>
+    <div class="train-tools">
+      <strong>swarm-orca / main　⌄</strong>
+      <span class="pill green"><span class="dot green"></span>列车运行中</span>
+      <span>受保护分支 · 基线 <span class="mono">af1157c1</span></span>
+      <span class="push">每 10 秒刷新</span>
+      <span class="btn">立即对账</span>
+      <span class="btn amber">暂停列车</span>
+      <span class="btn">交付策略</span>
+    </div>
+    <section class="metrics tnum" aria-label="当前目标分支的 PR">
+      <div>近 24 小时合入<br><b class="merged">6</b>3 个批次</div>
+      <div>验证中<br><b class="checking">5</b>3 正式 · 2 推测</div>
+      <div>排队中<br><b>2</b>等待下一批</div>
+      <div>已隔离<br><b class="isolated">1</b>需要处理</div>
     </section>
 
     <!-- 2-Column Content -->
@@ -596,44 +494,19 @@
         <div class="alert-strip">
           <span class="pill amber">冲突隔离</span>
           <div class="msg">
-            <b>PR #718</b> 在 Batch #42 二分验证中与 <span class="mono">main</span> 存在文件冲突，已自动隔离出列车，其余 3 个 PR 正在继续验证
+            <b>PR #723</b> 在 Batch #42 二分验证中与 <span class="mono">main</span> 存在文件冲突，已自动隔离出列车，其余 3 个 PR 正在继续验证
           </div>
           <span class="btn sm">查看冲突</span>
           <span class="btn sm danger">移出队列</span>
         </div>
 
-        <!-- KPI Strip -->
-        <div class="kpi-row tnum">
-          <div class="kpi-card">
-            <div class="kpi-head"><span>主干基线 (main)</span><span class="mono" style="color:var(--accent)">保护开启</span></div>
-            <div class="kpi-val mono">af1157c1</div>
-            <div class="kpi-sub">18 分钟前由 Batch #41 推进</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-head"><span>在途列车批次</span><span>串行发布</span></div>
-            <div class="kpi-val green">Batch #42</div>
-            <div class="kpi-sub">3 PR 正式验证 · 1 推测批次预热</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-head"><span>验证机池 (Verifier)</span><span>并发 4</span></div>
-            <div class="kpi-val blue">3 / 4 活跃</div>
-            <div class="kpi-sub">平均验证耗时 2m 18s · 零故障</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-head"><span>24h 合入质量</span><span>AD8 试点</span></div>
-            <div class="kpi-val">6 PR / 3 批</div>
-            <div class="kpi-sub">零误合并 · 二分隔离 1 次 · 100% 已归档</div>
-          </div>
-        </div>
-
-        <!-- Active & Speculative Train Panel -->
         <section class="panel">
           <div class="panel-head">
             <div class="panel-title">
-              活跃列车与推测流水线
-              <span class="pill neutral">Disjoint Batching · 最多 12 PR/批</span>
+              验证批次
+              <span class="pill neutral">每批最多 12 个 PR</span>
             </div>
-            <div class="panel-sub">同一目标分支严格串行合入，验证通过后按项调用 PR 合并并回写归档</div>
+            <div class="panel-sub">同一分支串行合入，逐项校验权限</div>
           </div>
           <div class="batch-list">
             <!-- Active Batch #42 -->
@@ -685,7 +558,7 @@
                 </div>
               </div>
               <div class="batch-foot">
-                <span class="mono">tests/run_blast.sh --range && vitest --maxWorkers=2</span>
+                <span class="mono">回归测试 · Vitest</span>
                 <div class="verify-bar"><i style="width:68%"></i></div>
                 <span class="tnum" style="color:var(--accent)">68%</span>
               </div>
@@ -753,7 +626,7 @@
             <div class="q-row isolated">
               <div><span class="pill red">冲突隔离</span></div>
               <div class="q-main">
-                <div class="q-title"><span class="mono">PR #718</span> · #699 refactor: delivery_closeout 锁边界</div>
+                <div class="q-title"><span class="mono">PR #723</span> · #699 refactor: delivery_closeout 锁边界</div>
                 <div class="q-sub mono">reviewedHead 5a12e8 · 冲突文件: swarm/auto_evolve_lifecycle.py</div>
               </div>
               <div><span class="car-src ae">Auto Evolve</span></div>
@@ -849,7 +722,7 @@
             <div class="v-item">
               <div class="v-left">
                 <div class="v-name"><span class="dot amber"></span><span class="mono">verifier-03</span></div>
-                <div class="v-desc">PR #718 冲突二分复检</div>
+                <div class="v-desc">PR #723 冲突二分复检</div>
               </div>
               <div class="v-right tnum"><div style="color:var(--attention)">隔离复核</div><div>0m 21s</div></div>
             </div>
@@ -880,7 +753,7 @@
             </div>
             <div class="log-item">
               <span class="log-time mono">12:06</span>
-              <span class="log-text"><span class="err">二分隔离</span> <b>PR #718</b> 标记为 <span class="mono">merge_conflict</span>，已移出 #42</span>
+              <span class="log-text"><span class="err">二分隔离</span> <b>PR #723</b> 标记为 <span class="mono">merge_conflict</span>，已移出 #42</span>
             </div>
             <div class="log-item">
               <span class="log-time mono">11:55</span>
@@ -891,8 +764,6 @@
       </aside>
     </div>
 
-    <div class="caption-bar">图 12 · Auto Evolve · Merge Train 视图（AD9 交付队列扩展提案）</div>
-  </main>
-</div>
+</main>
 </body>
 </html>
