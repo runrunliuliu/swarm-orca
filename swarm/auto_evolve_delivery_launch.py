@@ -392,6 +392,9 @@ def build_instruction(request, policy, task, task_key, facts, *,
             or (policy.get('target') or {}).get('branch'),
         'integrationMode': policy.get('integration') or 'pr',
         'mergePullRequest': allow.get('merge') is True,
+        # Issue #703 AD8: a mergeTrain-staged delivery stops after the PR —
+        # the peer Merge Train owns merge, closeout and archiving.
+        'mergeTrain': delivery_policy.merge_train_staged(policy, request),
         'closeIssue': allow.get('closeIssue') is True,
         'archiveAfter': allow.get('archiveAfter') is True,
         'deliveryReceipt': {

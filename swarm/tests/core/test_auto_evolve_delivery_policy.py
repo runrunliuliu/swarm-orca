@@ -90,6 +90,84 @@ class NormalizePolicyTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 'delivery_policy_invalid')
 
 
+class MergeTrainPolicyTests(unittest.TestCase):
+    """Issue #703 (AD8): the optional `mergeTrain` block, mirrored in TS."""
+
+    MERGE_POLICY = {
+        'schemaVersion': 1, 'enabled': True,
+        'target': {'repo': 'example/project', 'remote': 'origin',
+                   'branch': 'main'},
+        'integration': 'pr',
+        'allow': {'merge': True, 'createPr': True},
+        'mergeTrain': {'plan': '/etc/peer-plan.json',
+                       'stateDir': '/var/lib/merge-train',
+                       'bearerFile': '/run/secrets/forgejo.token',
+                       'scopePolicy': '/etc/scope.json'},
+    }
+
+    def test_absent_block_normalizes_to_none(self):
+        self.assertIsNone(delivery.normalize_policy(ENABLED_POLICY)['mergeTrain'])
+        self.assertIsNone(delivery.default_policy()['mergeTrain'])
+
+    def test_valid_block_round_trips(self):
+        policy = delivery.normalize_policy(self.MERGE_POLICY)
+        self.assertEqual(policy['mergeTrain'], {
+            'plan': '/etc/peer-plan.json',
+            'stateDir': '/var/lib/merge-train',
+            'bearerFile': '/run/secrets/forgejo.token',
+            'scopePolicy': '/etc/scope.json'})
+        self.assertIs(delivery.merge_train_block(policy),
+                      policy['mergeTrain'])
+        minimal = json.loads(json.dumps(self.MERGE_POLICY))
+        minimal['mergeTrain'] = {'plan': '/p.json', 'stateDir': '/s'}
+        self.assertEqual(delivery.normalize_policy(minimal)['mergeTrain'],
+                         {'plan': '/p.json', 'stateDir': '/s'})
+
+    def test_block_requires_pr_integration_and_both_grants(self):
+        for mutate in (
+                lambda p: p.update(integration='local-merge'),
+                lambda p: p['allow'].update(merge=False),
+                lambda p: p['allow'].update(createPr=False),
+                lambda p: p.update(allow={})):
+            policy = json.loads(json.dumps(self.MERGE_POLICY))
+            mutate(policy)
+            with self.assertRaises(delivery.DeliveryPolicyError) as caught:
+                delivery.normalize_policy(policy)
+            self.assertEqual(caught.exception.code,
+                             'delivery_policy_invalid')
+
+    def test_block_shape_is_validated(self):
+        for block in ('/etc/peer-plan.json', {},
+                      {'plan': '/p.json'},
+                      {'plan': '', 'stateDir': '/s'}):
+            policy = json.loads(json.dumps(self.MERGE_POLICY))
+            policy['mergeTrain'] = block
+            with self.assertRaises(delivery.DeliveryPolicyError) as caught:
+                delivery.normalize_policy(policy)
+            self.assertEqual(caught.exception.code,
+                             'delivery_policy_invalid')
+
+    def test_staged_predicate_needs_block_grants_and_merge_action(self):
+        policy = delivery.normalize_policy(self.MERGE_POLICY)
+        request = {'actions': ['commit', 'createPr', 'merge']}
+        self.assertTrue(delivery.merge_train_staged(policy, request))
+        for actions in (['commit', 'createPr'], [], None):
+            self.assertFalse(
+                delivery.merge_train_staged(policy, {'actions': actions}))
+        self.assertFalse(delivery.merge_train_staged(
+            policy, {'actions': 'merge'}))
+        # A revoked grant or a removed block can never stage; normalize
+        # refuses incoherent blocks, so simulate the post-normalize state the
+        # live guard actually re-reads.
+        normalized = delivery.normalize_policy(self.MERGE_POLICY)
+        normalized['allow']['merge'] = False
+        self.assertFalse(delivery.merge_train_staged(normalized, request))
+        normalized = delivery.normalize_policy(self.MERGE_POLICY)
+        normalized['mergeTrain'] = None
+        self.assertFalse(delivery.merge_train_staged(normalized, request))
+        self.assertFalse(delivery.merge_train_staged(None, request))
+
+
 class ReadingTests(unittest.TestCase):
     def test_missing_file_is_the_manual_default(self):
         with tempfile.TemporaryDirectory() as root:

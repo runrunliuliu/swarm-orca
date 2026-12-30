@@ -1523,6 +1523,17 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         raw_policy = request.get('policy')
         require(isinstance(raw_policy, dict), 'delivery_policy_required')
         root = _repo_root(roots, repo.strip(), at, 'delivery_save_ambiguous')
+        previous, _, _ = _delivery_policy_for_root(
+            root, launch_file_path=launch_file_path,
+            host_config_path=host_config_path, single_root=single_root)
+        # Issue #703 (AD8): the mergeTrain block is operator infrastructure
+        # config the settings wire cannot express, so a save that does not
+        # name the member keeps the effective policy's block instead of
+        # silently dropping it; an explicit null still removes it.
+        if 'mergeTrain' not in raw_policy \
+                and isinstance(previous, dict) \
+                and isinstance(previous.get('mergeTrain'), dict):
+            raw_policy = {**raw_policy, 'mergeTrain': previous['mergeTrain']}
         try:
             normalized = delivery_policy.normalize_policy(raw_policy)
         except delivery_policy.DeliveryPolicyError as error:
@@ -1531,9 +1542,6 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             expected_repo = _delivery_repo_id(repo.strip())
             require(normalized['target']['repo'] == expected_repo,
                     'delivery_target_repo_mismatch', expected_repo)
-        previous, _, _ = _delivery_policy_for_root(
-            root, launch_file_path=launch_file_path,
-            host_config_path=host_config_path, single_root=single_root)
         previous_revision = previous['revision'] if isinstance(previous, dict) else 0
         normalized['revision'] = int(previous_revision) + 1
         normalized['source'] = delivery_policy.SOURCE_PROJECT

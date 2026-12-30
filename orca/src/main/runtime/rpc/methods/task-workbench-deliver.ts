@@ -62,6 +62,9 @@ export const TASK_WORKBENCH_DELIVER_METHODS = [
         ...(params.existingPullRequest
           ? { existingPullRequest: params.existingPullRequest }
           : {}),
+        ...(params.mergeTrain === undefined
+          ? {}
+          : { mergeTrain: params.mergeTrain }),
         source: 'task_page',
         ...(params.workspaceLabel ? { workspaceLabel: params.workspaceLabel } : {}),
         ...(params.attention ? { attention: params.attention } : {})

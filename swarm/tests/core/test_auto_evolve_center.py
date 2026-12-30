@@ -135,6 +135,30 @@ class CenterTests(OpsCase):
         allow = view['delivery'][0]['policy']['allow']
         self.assertEqual(set(allow.values()), {False})
 
+    def test_delivery_save_preserves_merge_train_block(self):
+        # Issue #703 (AD8): the settings wire cannot express mergeTrain, so a
+        # save that does not name the member keeps the effective block; an
+        # explicit null is the only removal path.
+        merge_policy = self.delivery_policy_doc(
+            allow={'commit': True, 'pushSource': True, 'createPr': True,
+                   'merge': True},
+            mergeTrain={'plan': '/etc/peer-plan.json',
+                        'stateDir': '/var/lib/merge-train'})
+        self.call('delivery-save', repo='id:repo-test', policy=merge_policy)
+        view = self.call('delivery-save', repo='id:repo-test',
+                         policy=self.delivery_policy_doc(
+                             allow={'commit': True, 'pushSource': True,
+                                    'createPr': True, 'merge': True}))
+        self.assertEqual(view['delivery'][0]['policy']['mergeTrain'],
+                         {'plan': '/etc/peer-plan.json',
+                          'stateDir': '/var/lib/merge-train'})
+        view = self.call('delivery-save', repo='id:repo-test',
+                         policy=dict(self.delivery_policy_doc(
+                             allow={'commit': True, 'pushSource': True,
+                                    'createPr': True, 'merge': True}),
+                             mergeTrain=None))
+        self.assertIsNone(view['delivery'][0]['policy']['mergeTrain'])
+
     def test_delivery_policy_is_isolated_per_state_dir(self):
         import tempfile
         from pathlib import Path

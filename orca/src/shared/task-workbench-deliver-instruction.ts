@@ -89,6 +89,12 @@ export type TaskWorkbenchDeliverInput = {
   /** A pre-checked existing pull request this delivery must reuse or update
    *  rather than duplicate (issue #699). */
   existingPullRequest?: TaskWorkbenchDeliverExistingPullRequest
+  /** Issue #703 AD8: the merge step belongs to the peer Merge Train. The
+   *  agent still verifies, shapes and opens/updates the PR, but must not
+   *  merge, close the issue, record a merge receipt, mark the workspace
+   *  completed or archive — the train's journal write-back and the AD5
+   *  closeout own all of that after the hosted merge lands. */
+  mergeTrain?: boolean
   source: TaskWorkbenchDeliverSource
 }
 
@@ -146,9 +152,11 @@ export function buildTaskWorkbenchDeliverInstruction(
     deliveryReceipt,
     grant,
     existingPullRequest,
+    mergeTrain,
     workspaceLabel,
     attention
   } = input
+  const mergeTrainStaged = mergeTrain === true
   const normalizedArchiveRoot = archiveRoot?.trim() || undefined
   const workspace = workspaceLabel?.trim() ? `${workspaceLabel.trim()} (${worktreeId})` : worktreeId
   const issue = `#${issueNumber ?? '<n>'}`
@@ -165,16 +173,18 @@ export function buildTaskWorkbenchDeliverInstruction(
   // PR creation has no pull request at all, so the comment must not promise
   // one either (issue #699).
   const issuePart =
-    closeIssue && issueNumber !== undefined && !noPullRequest
-      ? `; issue ${issue} closed`
-      : ''
+    mergeTrainStaged || !(closeIssue && issueNumber !== undefined && !noPullRequest)
+      ? ''
+      : `; issue ${issue} closed`
   // Same rule for the merge: the template must not claim a merge the operator
   // did not authorize, even though the agent is told to adjust it to the facts.
-  const deliveredComment = noPullRequest
-    ? `delivery verified in place; integration pending (no pull request authorized)${issuePart}`
-    : mergePullRequest
-      ? `delivered: PR #<number> merged as <sha>${issuePart}`
-      : `delivered: PR #<number> (merge not authorized)${issuePart}`
+  const deliveredComment = mergeTrainStaged
+    ? `delivered: PR #<number> pending merge train${issuePart}`
+    : noPullRequest
+      ? `delivery verified in place; integration pending (no pull request authorized)${issuePart}`
+      : mergePullRequest
+        ? `delivered: PR #<number> merged as <sha>${issuePart}`
+        : `delivered: PR #<number> (merge not authorized)${issuePart}`
   const evidenceArchiveGuidance = normalizedArchiveRoot
     ? `Evidence archive (worktree-delivery §5): register the delivery evidence under \`${normalizedArchiveRoot}\` with \`python3 -B swarm/delivery_archive.py create --root "${normalizedArchiveRoot}" ...\` (or \`delivery_archive.py none --root "${normalizedArchiveRoot}" ... --reason "<why>"\` when no evidence archive applies; if a prior Coordinator run wrote files into a subdirectory without registering in \`${normalizedArchiveRoot}/index.jsonl\`, pass its report and evidence files into \`create\`). Place the returned \`archived: ...\` declaration on its own second line after the \`delivered: ...\` line in Step 7's \`--comment\` (never appended on the same line with \`;\`), and read the comment back with \`orca worktree show --worktree <self> --json\`.`
     : 'Evidence archive (worktree-delivery §5): no evidence archive root was supplied by this launch. Do not guess a root from disk and do not treat workspace archiving (`isArchived`) as an evidence archive; if the worktree comment already carries an `archived: ...` line, preserve it on its own second line after the `delivered: ...` line instead of overwriting it, and report the missing evidence archive root / `delivery_archive.py` registration gap under Unfinished.'
@@ -185,7 +195,7 @@ export function buildTaskWorkbenchDeliverInstruction(
   // delivery that never produced a pull request records nothing and says so.
   // The script path comes from the control-plane configuration, never from
   // the target repository — `swarm/` is not assumed to exist there.
-  const writeback = deliveryReceipt
+  const writeback = deliveryReceipt && !mergeTrainStaged
     ? [
         '',
         'Auto Evolve receipt: after the PR outcome is known and before reporting or archiving, record it against the accepted attempt.',
@@ -219,6 +229,11 @@ export function buildTaskWorkbenchDeliverInstruction(
     ? '4. The integration mode only decides how the change is shaped on the source branch; pr leaves the branch for review, and local-merge or squash deliver that history shape through the pull request. If the requested mode cannot be honoured inside this rule, stop and report that instead of improvising, writing the primary checkout, or pushing the target branch directly.'
     : '4. No new pull request is created, so the integration mode does not apply; do not reshape the source branch to satisfy it.'
   const mergeStep = (() => {
+    if (mergeTrainStaged) {
+      const prRef = existingPullRequest ? ` #${existingPullRequest.number}` : ''
+      const prUrl = existingPullRequest ? ` (${existingPullRequest.url})` : ''
+      return `5. Do not merge the${prRef ? ' existing' : ''} pull request${prRef}${prUrl}: the peer merge train owns the merge for this delivery. Leave the pull request open, targeting ${targetBranch}, with the reviewed head as its head — do not merge it yourself, do not close the issue and do not record a merge receipt. Verify the pull request is open and mergeable, report the merge as pending the merge train, then continue with the authorized steps below.`
+    }
     if (noPullRequest) {
       return mergePullRequest
         ? '5. No pull request exists to merge: creating one was not authorized, so merging cannot run. Do not run `gh pr merge`; report the merge as pending human integration, then continue with the authorized steps below.'
@@ -275,26 +290,28 @@ export function buildTaskWorkbenchDeliverInstruction(
     '',
     'Authorized follow-up steps, in this order:',
     mergeStep,
-    closeIssue
-      ? noPullRequest
-        ? '6. Do not close the issue: with no pull request the integration is still pending, so there is no delivered outcome to close on. Report the pending outcome instead of closing.'
-        : issueNumber === undefined
-          ? '6. Do not close the issue: this page carries no issue number, so closing it was not authorized. Report it as not authorized.'
-          : `6. Close the issue: \`gh issue close ${issue} --comment "delivered in <sha> via PR #<number>"\`. If the pull request already closed it (a \`Closes ${issue}\` body), only verify that it is closed and do not write a second comment.`
-      : `6. Do not close the issue${issueNumber === undefined ? '' : ` ${issue}`}: closing it was not authorized. Report it as not authorized.`,
+    mergeTrainStaged
+      ? '6. Do not close the issue: the merge is still pending with the merge train, so there is no delivered outcome to close on yet. The post-merge closeout owns the issue close. Report the pending outcome instead of closing.'
+      : closeIssue
+        ? noPullRequest
+          ? '6. Do not close the issue: with no pull request the integration is still pending, so there is no delivered outcome to close on. Report the pending outcome instead of closing.'
+          : issueNumber === undefined
+            ? '6. Do not close the issue: this page carries no issue number, so closing it was not authorized. Report it as not authorized.'
+            : `6. Close the issue: \`gh issue close ${issue} --comment "delivered in <sha> via PR #<number>"\`. If the pull request already closed it (a \`Closes ${issue}\` body), only verify that it is closed and do not write a second comment.`
+        : `6. Do not close the issue${issueNumber === undefined ? '' : ` ${issue}`}: closing it was not authorized. Report it as not authorized.`,
     ...writeback,
-    noPullRequest
-      ? `7. Integration is still pending, so do NOT mark this workspace completed and do NOT change its workspace status. Update only the comment so the pending outcome is visible: \`orca worktree set --worktree <self> --comment "${deliveredComment}"\` (adjust the comment to what actually happened). This is the only place delivery writes the completion record. ${evidenceArchiveGuidance}`
+    mergeTrainStaged || noPullRequest
+      ? `7. Integration is still pending, so do NOT mark this workspace completed and do NOT change its workspace status.${mergeTrainStaged ? ' The merge train owns the merge and the post-merge closeout owns the evidence archive, the workspace archive and the final comment — do not run `delivery_archive.py` or `worktree archive` yourself.' : ''} Update only the comment so the pending outcome is visible: \`orca worktree set --worktree <self> --comment "${deliveredComment}"\` (adjust the comment to what actually happened). This is the only place delivery writes the completion record. ${mergeTrainStaged ? '' : evidenceArchiveGuidance}`
       : `7. Once every authorized step above has finished, mark this workspace completed: \`orca worktree set --worktree <self> --workspace-status completed --comment "${deliveredComment}"\` (adjust the comment to what actually happened). This is the only place delivery writes the completion state. ${evidenceArchiveGuidance}`,
     '',
     "Stop conditions: if any authorized step fails, stop at that step. Do not continue to a later write. Never use --force, never change branch protection, and never stash, reset, clean or delete the operator's work.",
     'Report finished / unfinished / not authorized as three separate sections, naming what already happened.',
     '',
-    archiveAfter
+    archiveAfter && !mergeTrainStaged
       ? 'Do not remove, stop terminals or delete anything. Archiving the workspace after your report is the only cleanup this delivery performs.'
       : 'Do not archive, remove, stop terminals or delete anything. A human clicks Archive as the last step, after your report.'
   ]
-  if (archiveAfter) {
+  if (archiveAfter && !mergeTrainStaged) {
     lines.push(
       '',
       '8. The operator asked for the archive, so do this as the very last step, only after the report above: `orca worktree archive --worktree <self> --json`. Archiving only hides the workspace row — the checkout, its Git registration, its metadata, its terminals and its recorded trace stay — and `orca worktree unarchive` restores the row. If the archive fails, say so in the report; do not retry it, and do not treat the delivery as unfinished because of it.'
@@ -371,6 +388,7 @@ export const TaskWorkbenchDeliverInstructionParams = z
     // semantics the renderer-local builder keeps for `grant === undefined`.
     grant: DeliverInstructionGrant,
     existingPullRequest: DeliverInstructionExistingPr.optional(),
+    mergeTrain: z.boolean().optional(),
     workspaceLabel: z.string().min(1).max(512).optional(),
     attention: z.array(z.string().min(1).max(2048)).max(32).optional()
   })

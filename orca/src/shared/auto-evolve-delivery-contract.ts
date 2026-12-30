@@ -33,6 +33,16 @@ export type AutoEvolveDeliveryTarget = {
   branch: string
 }
 
+/** Issue #703 (AD8): hand the merge step to the peer Merge Train. Only valid
+ *  under `pr` integration with both `allow.merge` and `allow.createPr` —
+ *  mirrors `mergeTrain` in `swarm/auto_evolve_delivery_policy.py`. */
+export type AutoEvolveDeliveryMergeTrain = {
+  plan: string
+  stateDir: string
+  bearerFile?: string
+  scopePolicy?: string
+}
+
 export type AutoEvolveDeliveryPolicy = {
   schemaVersion: typeof AUTO_EVOLVE_DELIVERY_SCHEMA_VERSION
   revision: number
@@ -44,6 +54,7 @@ export type AutoEvolveDeliveryPolicy = {
   allow: Record<AutoEvolveDeliveryAction, boolean>
   maxConcurrent: number
   maxRetries: number
+  mergeTrain: AutoEvolveDeliveryMergeTrain | null
   source: string
 }
 
@@ -155,6 +166,7 @@ function defaultPolicy(): AutoEvolveDeliveryPolicy {
     ) as Record<AutoEvolveDeliveryAction, boolean>,
     maxConcurrent: 1,
     maxRetries: 2,
+    mergeTrain: null,
     source: 'default'
   }
 }
@@ -243,6 +255,40 @@ export function normalizeAutoEvolveDeliveryPolicy(
     'delivery_policy_invalid',
     'source'
   )
+  // Mirrors the Python normalizer: the block is coherent only under `pr`
+  // integration with both the merge and PR-creation grants.
+  let mergeTrain: AutoEvolveDeliveryMergeTrain | null = null
+  if (value.mergeTrain !== undefined && value.mergeTrain !== null) {
+    requireCondition(isRecord(value.mergeTrain), 'delivery_policy_invalid', 'mergeTrain')
+    mergeTrain = {
+      plan: text(value.mergeTrain.plan, 'delivery_policy_invalid', 'mergeTrain.plan'),
+      stateDir: text(
+        value.mergeTrain.stateDir,
+        'delivery_policy_invalid',
+        'mergeTrain.stateDir'
+      )
+    }
+    for (const optional of ['bearerFile', 'scopePolicy'] as const) {
+      const member = value.mergeTrain[optional]
+      if (member !== undefined && member !== null) {
+        mergeTrain[optional] = text(
+          member,
+          'delivery_policy_invalid',
+          `mergeTrain.${optional}`
+        )
+      }
+    }
+    requireCondition(
+      integration === 'pr',
+      'delivery_policy_invalid',
+      'mergeTrain requires pr integration'
+    )
+    requireCondition(
+      allow.merge === true && allow.createPr === true,
+      'delivery_policy_invalid',
+      'mergeTrain requires allow.merge and allow.createPr'
+    )
+  }
   return {
     schemaVersion: AUTO_EVOLVE_DELIVERY_SCHEMA_VERSION,
     revision,
@@ -254,6 +300,7 @@ export function normalizeAutoEvolveDeliveryPolicy(
     allow,
     maxConcurrent,
     maxRetries,
+    mergeTrain,
     source: resolvedSource
   }
 }
