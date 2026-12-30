@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import auto_evolve_delivery_launch as delivery_launch
@@ -13,6 +14,7 @@ import auto_evolve_delivery_queue as delivery_queue
 import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_scheduler as scheduler
+import auto_evolve_tick as tick
 from auto_evolve_fixture import LifecycleCase, params, snapshot, window, \
     change, verification
 from auto_evolve_tick_rpc import RpcError
@@ -91,10 +93,13 @@ class LaunchCase(LifecycleCase):
         (self.root / 'delivery-policy.json').write_text(
             json.dumps({'deliveryPolicy': doc or POLICY}))
 
-    def accepted(self, at=2000):
+    def accepted(self, at=2000, issue=123, attempt='attempt-1',
+                 launch_meta=None):
         """delivered_attempt with the worktree event before acceptance, so
-        the listener-built request already carries the worktree selector."""
-        request = params('attempt-1', 123)
+        the listener-built request already carries the worktree selector.
+        ``launch_meta`` stamps launch-shape metadata (e.g. a mentored pair's
+        ``launchMode: 'mentored'``) onto the attempt-opened event."""
+        request = params(attempt, issue)
         ref = lifecycle.attempt_ref(request)
         lifecycle.reserve(self.root, ref, lifecycle.task_record(request), {
             'origin': 'auto_refill', 'runtimeId': 'runtime-test',
@@ -102,7 +107,8 @@ class LaunchCase(LifecycleCase):
             'recommendation': {'candidateId': 'pi:default', 'agent': 'pi',
                                'profile': 'default', 'modelId': 'model',
                                'poolId': 'pool'},
-            'quotaOpening': snapshot(window()), 'retryAuthorized': False})
+            'quotaOpening': snapshot(window()), 'retryAuthorized': False,
+            **(launch_meta or {})})
         lifecycle.starting(self.root, ref)
         lifecycle.record_delivery(self.root, ref, {
             'verdict': 'development_started',
@@ -111,9 +117,9 @@ class LaunchCase(LifecycleCase):
             'ok': True, 'result': {'status': 'verified', 'poolId': 'pool'}})
         task_dir = self.root / 'ledger' / 'tasks' / ref['taskKey']
         lifecycle._append_event(task_dir, 'worktree', {
-            'attemptId': 'attempt-1', 'at': at,
+            'attemptId': attempt, 'at': at,
             'worktree': {'path': str(self.worktree)}})
-        evidence.record_change(self.root, ref, change(attempt='attempt-1'),
+        evidence.record_change(self.root, ref, change(attempt=attempt),
                                at=at)
         evidence.record_verification(self.root, ref, verification(), at=at)
         evidence.submit_for_review(self.root, ref, at=at)
@@ -500,6 +506,38 @@ class UncertainOutcomeTests(LaunchCase):
             self.assertFalse([c for c in transport.calls
                               if c['method'] == method])
 
+    def test_observation_fault_preserves_sent_and_reconciles(self):
+        # A transport fault during turn observation must not reset the
+        # request to a fresh launch: PHASE_SENT + handle/opKey/send id
+        # survive the block, and the next claim reconciles — zero new
+        # create/send (pre-delivery review, issue #699).
+        ref = self.pending()
+        claim = self.claim(ref, lease_ms=1000)
+        transport = self.transport()
+        with mock.patch.object(delivery_launch, '_observe_turn',
+                               side_effect=RpcError('runtime_eof: lost')):
+            result = self.launch(ref, claim, transport, at=3000,
+                                 confirm=True)
+        self.assertTrue(result['blocked'])
+        launch = self.state(ref)['detail']['launch']
+        self.assertEqual(launch['phase'], 'sent')
+        self.assertEqual(launch['terminalHandle'],
+                         self.expected_handle(ref, claim))
+        self.assertEqual(launch['sendRequestId'], claim['opKey'] + ':send')
+        # Reclaim after backoff: reconcile-only — a live agent with a proven
+        # turn readopts verifying; never a second session.
+        self.wall_now = 700000
+        transport2 = self.transport(
+            status={'isRunningAgent': True, 'status': 'working'})
+        claim2 = self.claim(ref, at=700000, lease_ms=1000)
+        result2 = self.launch(ref, claim2, transport2, at=700000,
+                              confirm=True)
+        self.assertEqual(result2.get('reconciled'), 'turn-observed')
+        self.assertEqual(self.state(ref)['stage'], 'verifying')
+        for method in ('terminal.create', 'terminal.send'):
+            self.assertFalse([c for c in transport2.calls
+                              if c['method'] == method])
+
     def test_definite_create_refusal_allows_next_claim_normal_launch(self):
         ref = self.pending()
         claim = self.claim(ref)
@@ -773,3 +811,73 @@ class PullRequestGateTests(LaunchCase):
         self.assertEqual(params['existingPullRequest'],
                          {'number': 42,
                           'url': 'https://example.test/pull/42'})
+
+
+class TickSweepTests(LaunchCase):
+    """Issue #699 acceptance through the real tick sweep: an independent
+    acceptance and a mentored-pair acceptance each auto-launch exactly once
+    — the queue request is identical either way, so one parameterized
+    fixture proves both. Live RPC parameter names were checked against the
+    host handlers (terminal.create/send, taskWorkbench.deliverInstruction)."""
+
+    MENTOR_META = {'launchMode': 'mentored', 'mentorPool': 'mpool',
+                   'mentorAgent': 'claude',
+                   'mentorCandidateId': 'claude:default',
+                   'mentorProfile': 'default', 'mentorModelId': 'model'}
+
+    def _round(self, transport):
+        args = SimpleNamespace(state_dir=str(self.root), metadata='fake',
+                               runtime_id='rt', status_timeout=30,
+                               worktree_limit=200, execute=True)
+        return tick.Round(args, transport, lambda: self.wall_now,
+                          lambda: self.wall_now / 1000, lambda _: None)
+
+    def _sweep(self, rnd):
+        with mock.patch.object(delivery_launch, '_git', self.fake_git()), \
+                mock.patch.object(delivery_launch, '_gh', self.fake_gh()), \
+                mock.patch.object(delivery_launch, '_Closeout',
+                                  lambda: FakeCloseout(head=HEAD)):
+            rnd._sync_delivery_queue()
+
+    @staticmethod
+    def _mutations(transport):
+        return ({method: [c for c in transport.calls if c['method'] == method]
+                 for method in ('terminal.create', 'terminal.send')})
+
+    def test_independent_and_mentored_acceptances_launch_once(self):
+        doc = policy_doc(maxConcurrent=2)
+        self.enable(doc)
+        delivery_queue.ensure_watermark(self.root, doc, 1000)
+        independent = self.accepted(issue=123, at=2000)
+        mentored = self.accepted(issue=124, at=2001, launch_meta=self.MENTOR_META)
+        # The mentored attempt really did record its launch shape.
+        task_dir = self.root / 'ledger' / 'tasks' / mentored['taskKey']
+        opened = [e for e in lifecycle._events(task_dir)
+                  if e.get('kind') == 'attempt-opened']
+        self.assertEqual(opened[-1].get('launchMode'), 'mentored')
+
+        transport = self.transport()
+        rnd = self._round(transport)
+        self._sweep(rnd)
+        first = self._mutations(transport)
+        self.assertEqual(len(first['terminal.create']), 2)
+        self.assertEqual(len(first['terminal.send']), 2)
+        sync = rnd.report['deliveryQueueSync']
+        self.assertEqual(
+            {row['taskKey'] for row in sync['launches']},
+            {independent['taskKey'], mentored['taskKey']})
+        for ref in (independent, mentored):
+            self.assertEqual(self.state(ref)['stage'], 'verifying')
+
+        # A second sweep at the same clock claims nothing: live leases and
+        # ACTIVE stages are not claimable.
+        self._sweep(rnd)
+        self.assertEqual(self._mutations(transport), first)
+
+        # Lease expiry: the next sweep reconciles by observation only —
+        # adopting the proven turns, never minting a second session.
+        self.wall_now = 3000 + delivery_queue.DEFAULT_LEASE_MS + 1
+        self._sweep(self._round(transport))
+        self.assertEqual(self._mutations(transport), first)
+        for ref in (independent, mentored):
+            self.assertEqual(self.state(ref)['stage'], 'verifying')

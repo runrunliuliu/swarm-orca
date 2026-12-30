@@ -454,6 +454,23 @@ def _block(root, task_key, claim, error, *, at, next_check_at=None,
     inner = launch.get('launch') \
         if isinstance(launch, dict) and isinstance(launch.get('launch'), dict) \
         else (launch or {})
+    if not inner:
+        # No explicit launch context: keep this claim's own post-create
+        # intent (a post-send observation failure must never reset the
+        # request to a fresh launch — the next claim would mint a second
+        # session). Pre-create phases are excluded on purpose: a definite
+        # refusal provably created nothing, so the next claim must launch
+        # normally. A prior generation's detail never matches
+        # opKey+generation, so gate blocks still record error-only detail.
+        state = delivery_queue.delivery_state(root, task_key)
+        prior = ((state or {}).get('detail') or {}).get('launch') \
+            if isinstance((state or {}).get('detail'), dict) else None
+        if isinstance(prior, dict) \
+                and prior.get('phase') in (PHASE_CREATED, PHASE_SENT,
+                                            PHASE_TURN) \
+                and prior.get('opKey') == claim.get('opKey') \
+                and prior.get('generation') == claim.get('generation'):
+            inner = dict(prior)
     detail = {'launch': dict(inner, error=code, blockedAt=at)}
     _advance(root, task_key, claim, 'blocked', detail=detail, error=code,
              next_check_at=next_check_at or at + BLOCKED_BACKOFF_MS, at=at)
@@ -918,6 +935,7 @@ def _reconcile_takeover(root, task_key, claim, state, request, policy, task,
             root, task_key, claim, handle, orig_op_key, orig_generation,
             existing_pr, transport=transport, metadata=metadata,
             runtime_id=runtime_id, clock=clock, sleep=sleep, at=at,
+            send_request_id=orig_send_id,
             reconciled='create-adopted')
 
     running, turn = _turn_state(
@@ -1033,14 +1051,23 @@ def _reconcile_takeover(root, task_key, claim, state, request, policy, task,
 
 def _confirm_and_finish(root, task_key, claim, handle, op_key, generation,
                         existing_pr, *, transport, metadata, runtime_id,
-                        clock, sleep, at, reconciled=None):
+                        clock, sleep, at, send_request_id=None,
+                        reconciled=None):
     """Bounded turn observation after a proven send; verifying or blocked."""
     try:
         verdict = _observe_turn(transport, metadata, runtime_id, handle,
                                 clock=clock or time.monotonic,
                                 sleep=sleep or time.sleep)
     except Exception as error:
-        return _block(root, task_key, claim, error, at=at)
+        # The send already succeeded: preserve PHASE_SENT + handle/opKey so
+        # the next claim reconciles this session instead of launching again.
+        return _block(
+            root, task_key, claim, error, at=at,
+            launch=_launch_detail(op_key, generation, PHASE_SENT,
+                                  terminalHandle=handle,
+                                  sendRequestId=send_request_id
+                                  or '%s:send' % op_key,
+                                  existingPullRequest=existing_pr))
     if verdict.get('verdict') == 'development_started':
         detail = {'phase': PHASE_TURN, 'opKey': op_key,
                   'terminalHandle': handle,
@@ -1234,7 +1261,15 @@ def launch_claimed(root, task_key, claim, *, policy=None, policy_resolver=None,
         verdict = _observe_turn(transport, metadata, runtime_id, handle,
                                 clock=clock, sleep=sleep)
     except Exception as error:
-        return _block(root, task_key, claim, error, at=at)
+        # Same contract as _confirm_and_finish: the send succeeded, so the
+        # blocked record keeps PHASE_SENT + handle/opKey/send id.
+        return _block(
+            root, task_key, claim, error, at=at,
+            launch=_launch_detail(claim['opKey'], claim['generation'],
+                                  PHASE_SENT, terminalHandle=handle,
+                                  sendRequestId=send_id,
+                                  existingPullRequest=facts.get(
+                                      'existingPullRequest')))
     if verdict.get('verdict') == 'development_started':
         _advance(root, task_key, claim, 'verifying',
                  detail={'launch': {'phase': PHASE_TURN,
