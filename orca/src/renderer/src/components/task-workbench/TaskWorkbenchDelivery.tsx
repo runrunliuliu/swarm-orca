@@ -17,6 +17,14 @@ import {
 } from '@/lib/task-workbench/task-workbench-deliver-submit'
 import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
 import { useAutoEvolveDeliveryReceipt } from '../auto-evolve-center/use-auto-evolve-delivery-receipt'
+import {
+  DeliveryQueueStageBadge,
+  deliveryQueueStageActive
+} from '../auto-evolve-center/DeliveryQueueStatus'
+import {
+  deliveryQueueBucketLabel,
+  deliveryQueueStageLabel
+} from '../auto-evolve-center/auto-evolve-center-labels'
 import { TaskWorkbenchPendingAction } from './task-workbench-pending-action'
 import {
   TaskWorkbenchDeliverConfirm,
@@ -155,11 +163,13 @@ export function TaskWorkbenchDelivery({
   // HEAD drift and the submit carries the receipt — the same contract the
   // Reviews column's entry and the sidebar entry keep. `none` is untouched.
   // This shell stays store-free (import boundary), so the hook's own store
-  // fallback supplies the live HEAD; only the host id crosses as data. The
-  // feed subscription stays gated on the open confirm.
+  // fallback supplies the live HEAD; only the host id crosses as data.
+  // AD6 (issue #701): the lookup also feeds the row's queue-stage chip, so it
+  // stays subscribed for the panel's lifetime — one listener on the shared
+  // app-resident feed, not a per-row subscription.
   const autoEvolveDelivery = useAutoEvolveDeliveryReceipt({
     worktreeId: projection.workspaceId,
-    active: confirmOpen,
+    active: true,
     executionHostId: view.workspaces.find(
       (workspace) => workspace.worktreeId === projection.workspaceId
     )?.executionHostId
@@ -168,6 +178,24 @@ export function TaskWorkbenchDelivery({
     autoEvolveDelivery.lookup.status === 'ready'
       ? autoEvolveDelivery.lookup.headDrift
       : undefined
+  // AD6: the item's sanitized queue projection — stage bucket/stage ride the
+  // row so an in-flight or blocked delivery reads the same here as in Center.
+  const deliveryQueue =
+    autoEvolveDelivery.lookup.status === 'ready' ||
+    autoEvolveDelivery.lookup.status === 'head-unknown'
+      ? autoEvolveDelivery.lookup.deliveryQueue
+      : undefined
+  const queueStageText = deliveryQueue
+    ? [
+        deliveryQueueBucketLabel(deliveryQueue.bucket),
+        deliveryQueue.stage ? deliveryQueueStageLabel(deliveryQueue.stage) : ''
+      ]
+        .filter((part) => part !== '')
+        .join(' · ')
+    : ''
+  // While the queue owns an in-flight request the manual entry yields to the
+  // stage badge — a second launch would only be refused by the claim mutex.
+  const queueActive = deliveryQueueStageActive(deliveryQueue)
   // Why the guard lives for the whole panel lifetime: the launch is synchronous
   // once it starts, but a second click in the same panel must not be able to
   // start a second agent, and nothing here may clear the guard before the panel
@@ -368,7 +396,9 @@ export function TaskWorkbenchDelivery({
       />
     ) : null
 
-  const entry = (
+  const entry = queueActive ? (
+    <DeliveryQueueStageBadge queue={deliveryQueue} />
+  ) : (
     <DeliverEntry
       action={projection.action}
       entryRef={entryRef}
@@ -376,6 +406,16 @@ export function TaskWorkbenchDelivery({
       onReveal={revealDeliverSession}
     />
   )
+
+  const queueStageChip =
+    queueStageText === '' ? null : (
+      <span
+        className="text-[12px] text-muted-foreground"
+        data-testid="task-workbench-delivery-queue-stage"
+      >
+        {queueStageText}
+      </span>
+    )
 
   const label = (
     <span className="shrink-0 text-[12px] font-semibold text-foreground">
@@ -391,6 +431,7 @@ export function TaskWorkbenchDelivery({
       >
         {label}
         <DeliverStateChip projection={projection} />
+        {queueStageChip}
         <DeliverFacts projection={projection} delivery={delivery} />
         <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">
           {translate(
@@ -421,6 +462,7 @@ export function TaskWorkbenchDelivery({
           {label}
 
           <DeliverStateChip projection={projection} />
+          {queueStageChip}
           <DeliverFacts projection={projection} delivery={delivery} />
 
           {commitCount > 0 ? (

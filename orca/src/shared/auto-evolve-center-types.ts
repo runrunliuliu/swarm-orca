@@ -130,6 +130,53 @@ export type AutoEvolveDelivery = AutoEvolveDeliveryFields & {
   reviewedHead: string
 }
 
+/** AD6 (issue #701): sanitized projection of the task's delivery-queue fold.
+ *  `bucket` groups the raw `stage` into the six display states (queued,
+ *  executing, pending_merge, closing, delivered, blocked); `operations`
+ *  names only what the server accepts right now; `humanNeeded`/`attention`
+ *  mark blocked reasons only a human can fix. */
+export type AutoEvolveDeliveryQueue = {
+  requestKey?: string | null
+  stage?: string | null
+  bucket?: string | null
+  origin?: string | null
+  acceptedAt?: number | null
+  attemptId?: string | null
+  reviewedHead?: string | null
+  repo?: string | null
+  agent?: string | null
+  model?: string | null
+  actions?: string[]
+  target?: { remote?: string | null; branch?: string | null } | null
+  claims?: number
+  lease?: {
+    holder?: string | null
+    claimedAt?: number | null
+    expiresAt?: number | null
+    live?: boolean
+  } | null
+  nextCheckAt?: number | null
+  lastError?: { code?: string | null; at?: number | null } | null
+  lastStage?: string | null
+  stageAt?: number | null
+  launch?: {
+    phase?: string | null
+    manual?: boolean
+    existingPullRequest?: { number?: number | null; url?: string | null } | null
+  } | null
+  resolved?: {
+    state?: string | null
+    reason?: string | null
+    headSha?: string | null
+    commit?: string | null
+    prUrl?: string | null
+    at?: number | null
+  } | null
+  operations?: string[]
+  humanNeeded?: boolean
+  attention?: string | null
+}
+
 export type AutoEvolveItem = AutoEvolveDeliveryFields & {
   id: string
   repo: string
@@ -178,6 +225,9 @@ export type AutoEvolveItem = AutoEvolveDeliveryFields & {
   /** Task-level recovery/delivery state (#623); absent on older backends and
    *  on tasks with no recovery records. */
   taskFlow?: AutoEvolveTaskFlow
+  /** AD6 (issue #701): the task's delivery-queue projection; present on any
+   *  kind once a delivery request exists, identical across entry points. */
+  deliveryQueue?: AutoEvolveDeliveryQueue
   /** Operator retry-approval state (#592); present only on items whose latest
    *  scheduler attempt is a Failed/Cancelled terminal. `reason` names the
    *  first blocking condition while `eligible` is false. */
@@ -413,6 +463,7 @@ export type AutoEvolveAttentionKind =
   | 'circuit_break'
   | 'pool_resume'
   | 'review_batch'
+  | 'delivery_blocked'
 
 export type AutoEvolveAttentionPhase = 'initial' | 'expiring' | 'snooze_due'
 
@@ -429,7 +480,7 @@ export type AutoEvolveAttentionTarget = {
 export type AutoEvolveAttentionAlert = {
   /** Stable cross-window identity: `${source}:${entityId}`. */
   key: string
-  source: 'decision' | 'stop' | 'review'
+  source: 'decision' | 'stop' | 'review' | 'delivery'
   entityId: string
   version: string
   phase: AutoEvolveAttentionPhase
@@ -793,6 +844,15 @@ export type AutoEvolveCenterSnapshot = {
   /** AD4 (issue #699): the `delivery-claim` receipt — claim coordinates for
    *  `delivery-report`, or `claimed: false` when no queue request exists. */
   deliveryClaimResult?: AutoEvolveDeliveryClaimResult
+  /** AD6 (issue #701): the `delivery-promote`/`delivery-retry` receipt. */
+  deliveryQueueResult?: {
+    action?: string
+    taskKey?: string
+    stage?: string
+    requestKey?: string
+    promoted?: boolean
+    retried?: boolean
+  }
 }
 
 export type AutoEvolveDeliveryClaimResult = {
@@ -920,6 +980,20 @@ export type AutoEvolveCenterRequest =
         reason?: string
         terminalHandle?: string
       }
+    }
+  | {
+      /** AD6 (issue #701): explicit per-item resend `backlog` -> `pending`.
+       *  `requestKey` fences the op to the request the snapshot displayed. */
+      action: 'delivery-promote'
+      id: string
+      requestKey: string
+    }
+  | {
+      /** AD6 (issue #701): operator retry requeues the SAME blocked request
+       *  (`blocked` -> `pending`); the claims budget is unchanged. */
+      action: 'delivery-retry'
+      id: string
+      requestKey: string
     }
 
 export type AutoEvolveCenterResult =

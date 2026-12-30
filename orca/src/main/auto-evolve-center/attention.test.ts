@@ -80,6 +80,45 @@ function reviewItem(id: string, issue: number) {
   }
 }
 
+function deliveryItem(
+  overrides: {
+    id?: string
+    issue?: number
+    taskKey?: string
+    humanNeeded?: boolean
+    attention?: string | null
+    requestKey?: string
+    stageAt?: number
+    stage?: string
+    bucket?: string
+  } = {}
+) {
+  return {
+    id: overrides.id ?? 'item-d1',
+    repo: 'id:repo-1',
+    project: 'acme/app',
+    issue: overrides.issue ?? 77,
+    taskKey: overrides.taskKey ?? 'task-1',
+    title: 'Delivery #77',
+    state: 'Accepted',
+    kind: 'delivery' as const,
+    reason: 'accepted_pending_delivery',
+    head: 'c'.repeat(40),
+    baselineOk: true,
+    authorizationOk: true,
+    budgetOk: true,
+    deliveryQueue: {
+      requestKey: overrides.requestKey ?? 'req-1',
+      stage: overrides.stage ?? 'blocked',
+      bucket: overrides.bucket ?? 'blocked',
+      stageAt: overrides.stageAt ?? BASE_TIME,
+      humanNeeded: overrides.humanNeeded ?? true,
+      attention: overrides.attention === undefined ? 'delivery_model_mismatch' : overrides.attention,
+      operations: []
+    }
+  }
+}
+
 function poolStop(overrides: Partial<AutoEvolveStop> = {}): AutoEvolveStop {
   return {
     repo: 'id:repo-1',
@@ -446,6 +485,79 @@ describe('AutoEvolveAttentionCoordinator', () => {
     const expired = coordinator2.ingestSnapshot(snap)
     expect(expired.alerts).toHaveLength(0)
     coordinator2.dispose()
+  })
+
+  it('alerts once per human-needed delivery block and stays silent on transient blocks', () => {
+    let now = BASE_TIME
+    const sent: SystemNotificationPayload[] = []
+    const coordinator = new AutoEvolveAttentionCoordinator({
+      now: () => now,
+      deliverSystemNotification: (payload) => {
+        sent.push(payload)
+        return { delivered: true }
+      }
+    })
+
+    coordinator.ingestSnapshot(makeSnapshot())
+
+    // A transient backoff block (humanNeeded false) never alerts.
+    const transient = coordinator.ingestSnapshot(
+      makeSnapshot({
+        items: [
+          deliveryItem({
+            humanNeeded: false,
+            attention: null,
+            stage: 'blocked',
+            bucket: 'blocked'
+          })
+        ]
+      })
+    )
+    expect(transient.alerts).toHaveLength(0)
+    expect(sent).toHaveLength(0)
+
+    // A human-needed block alerts once and dedupes across repeated ingests.
+    const blocked = makeSnapshot({ items: [deliveryItem()] })
+    const first = coordinator.ingestSnapshot(blocked)
+    expect(first.alerts).toHaveLength(1)
+    expect(first.alerts[0].kind).toBe('delivery_blocked')
+    expect(first.alerts[0].source).toBe('delivery')
+    expect(first.alerts[0].target).toEqual({
+      view: 'reviews',
+      repo: 'id:repo-1',
+      issue: 77,
+      itemId: 'item-d1'
+    })
+    coordinator.ingestSnapshot(blocked)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].title).toBe('Auto Evolve: Delivery needs attention')
+    expect(sent[0].body).not.toContain('delivery_model_mismatch')
+
+    // A new requestKey is a new block version and re-alerts.
+    const nextRequest = coordinator.ingestSnapshot(
+      makeSnapshot({
+        items: [deliveryItem({ requestKey: 'req-2', stageAt: BASE_TIME + 5_000 })]
+      })
+    )
+    expect(nextRequest.alerts).toHaveLength(1)
+    expect(sent).toHaveLength(2)
+
+    // Resolved queue (no humanNeeded) clears the alert.
+    const resolved = coordinator.ingestSnapshot(
+      makeSnapshot({
+        items: [
+          deliveryItem({
+            requestKey: 'req-2',
+            stage: 'running',
+            bucket: 'executing',
+            humanNeeded: false,
+            attention: null
+          })
+        ]
+      })
+    )
+    expect(resolved.alerts).toHaveLength(0)
+    coordinator.dispose()
   })
 
   it('tracks permission denial while keeping in-app alerts usable and respects user notification toggle', () => {
