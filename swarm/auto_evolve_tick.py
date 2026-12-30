@@ -319,7 +319,7 @@ class Round:
             auth_document = None
         repo = auth_document.get('repo') if isinstance(auth_document, dict) else None
         goals_doc, goals_error = goals_module.load_for_plan(self.root, repo=repo)
-        state = ops.collect_status(self.root, policy=self.policy)
+        state = ops.collect_status(self.root, policy=self.policy, at=self.clock())
         occupied = {entry['scheduler']['attemptId'] for entry in state['tasks']
                     if entry['scheduler'] and (entry['scheduler']['slot'] == 'held'
                                                or entry['scheduler']['reservation'] == 'held')}

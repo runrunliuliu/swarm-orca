@@ -170,7 +170,7 @@ def observe(ctx, request, known, *, probe_identity=False, runtime_adopted=False)
 
 
 def reconcile(ctx):
-    state = ops.collect_status(ctx.root, policy=ctx.policy)
+    state = ops.collect_status(ctx.root, policy=ctx.policy, at=ctx.clock())
     status = state['scheduler']['status'] or {}
     ctx.report['stops'] = status.get('stops', [])
     ctx.report['occupancy'] = status.get('occupancy')

@@ -588,6 +588,131 @@ class MentoredTickTests(MentoredTickCase):
                 self.assertTrue(any(f'({label}, user_pause)' in b for b in reasons))
         self.check_state('NeedsDecision')
 
+    def test_mentor_resume_after_smooth_renewal(self):
+        # Issue #719: a NeedsDecision mentored attempt whose grant was
+        # smoothly renewed (superseded, same boundary) must resume via
+        # decide(continue) instead of deadlocking on authId equality.
+        aid = self.pending_escalation()
+        auth = self.store.authorization()
+        self.store.renew_authorization(
+            previous_auth_id=auth['authId'], repo=auth['repo'],
+            provider_identity=auth['providerIdentity'],
+            runtime_id=auth['runtimeId'],
+            deadline_at=self.at + 3_600_000, max_starts=auth['maxStarts'],
+            launch_mode=auth['launchMode'], write_scope=auth['writeScope'],
+            budget=auth['budget'], scope=auth['scope'], at=self.at)
+        entry = self.entry()
+        self.assertNotIn('requiresTakeover', entry)
+        item, = self.center_call()['items']
+        self.assertTrue(item['authorizationOk'], item.get('decisionBlockers'))
+        self.assertNotEqual(item.get('requiresTakeover'), True)
+        self.assertEqual(item['attemptId'], aid)
+        result = self.center_call('decide', 'rt', ids=[item['id']], scope='once',
+                                  choice='continue', confirmed=True)
+        self.assertEqual(result['decisionResult']['applied'], [item['id']])
+        self.assertEqual(self.check_state('Running')['scheduler']['attemptId'], aid)
+
+    def test_mentor_resume_renewal_before_decision_request(self):
+        # Issue #719 primary ordering: the grant is renewed while the attempt
+        # is still Running, BEFORE the escalation captures its conditions —
+        # row.authId stays the superseded grant while captured.authId is the
+        # renewal, and resume must still succeed through the audited chain.
+        aid, _, _ = self.mentored_settle()
+        auth = self.store.authorization()
+        self.store.renew_authorization(
+            previous_auth_id=auth['authId'], repo=auth['repo'],
+            provider_identity=auth['providerIdentity'],
+            runtime_id=auth['runtimeId'],
+            deadline_at=self.at + 3_600_000, max_starts=auth['maxStarts'],
+            launch_mode=auth['launchMode'], write_scope=auth['writeScope'],
+            budget=auth['budget'], scope=auth['scope'], at=self.at)
+        self.set_mentor_inbox(self.mentor_message('escalate', 'milestone', seq=3))
+        self.run_tick('--execute')
+        entry = self.check_state('NeedsDecision')
+        detail = entry['ledger']['transitions'][-1]['detail']
+        captured_auth = (detail.get('conditions') or {}).get('authId')
+        recorded_auth = (entry['scheduler'].get('request') or {}).get('authId')
+        self.assertNotEqual(recorded_auth, captured_auth)
+        self.assertEqual(captured_auth, self.store.authorization()['authId'])
+        item, = self.center_call()['items']
+        self.assertTrue(item['authorizationOk'], item.get('decisionBlockers'))
+        self.assertNotEqual(item.get('requiresTakeover'), True)
+        self.assertEqual(item['attemptId'], aid)
+        result = self.center_call('decide', 'rt', ids=[item['id']], scope='once',
+                                  choice='continue', confirmed=True)
+        self.assertEqual(result['decisionResult']['applied'], [item['id']])
+        self.assertEqual(self.check_state('Running')['scheduler']['attemptId'], aid)
+
+    def test_mentor_resume_revoke_and_fresh_authorize_stays_fail_closed(self):
+        # Issue #719: revoke + a fresh authorize() before the escalation
+        # captures conditions leaves no audited link from the attempt's
+        # recorded grant to the new grant — fail closed, requiresTakeover.
+        aid, _, _ = self.mentored_settle()
+        auth = self.store.authorization()
+        self.store.revoke_authorization(auth['authId'], actor='operator',
+                                        reason='operator revoke', at=self.at)
+        self.authorize(launch_mode='mentored', deadline_ms=3_600_000)
+        self.set_mentor_inbox(self.mentor_message('escalate', 'milestone', seq=3))
+        self.run_tick('--execute')
+        entry = self.check_state('NeedsDecision')
+        detail = entry['ledger']['transitions'][-1]['detail']
+        captured_auth = (detail.get('conditions') or {}).get('authId')
+        recorded_auth = (entry['scheduler'].get('request') or {}).get('authId')
+        self.assertEqual(captured_auth, self.store.authorization()['authId'])
+        self.assertNotEqual(recorded_auth, captured_auth)
+        self.assertTrue(entry.get('requiresTakeover'))
+        item, = self.center_call()['items']
+        self.assertFalse(item['authorizationOk'])
+        self.assertTrue(item.get('requiresTakeover'))
+        self.assertTrue(item.get('decisionBlockers'))
+        self.assertEqual(item['attemptId'], aid)
+        with self.assertRaisesRegex(tick.ops.OpsError, 'decision_not_ready'):
+            self.center_call('decide', 'rt', ids=[item['id']], scope='once',
+                             choice='continue', confirmed=True)
+        self.check_state('NeedsDecision')
+
+    def test_expired_grant_needs_renewal_not_takeover(self):
+        # An expired grant is renewable through renew_authorization, so a
+        # NeedsDecision attempt blocked on it must NOT be flagged
+        # requiresTakeover — only revoked/missing lineages are unrecoverable.
+        self.pending_escalation()
+        auth = self.store.authorization()
+        self.at = auth['deadlineAt'] + 1
+        entry = self.entry()
+        self.assertNotIn('requiresTakeover', entry)
+        # The expired row is still a renewable predecessor: superseding it
+        # keeps the chain resolvable for the recorded attempt grant.
+        self.store.renew_authorization(
+            previous_auth_id=auth['authId'], repo=auth['repo'],
+            provider_identity=auth['providerIdentity'],
+            runtime_id=auth['runtimeId'],
+            deadline_at=self.at + 3_600_000, max_starts=auth['maxStarts'],
+            launch_mode=auth['launchMode'], write_scope=auth['writeScope'],
+            budget=auth['budget'], scope=auth['scope'], at=self.at)
+        self.assertNotIn('requiresTakeover', self.entry())
+        self.assertEqual(self.store.resolve_authorization(auth['authId'])['authId'],
+                         self.store.authorization()['authId'])
+
+    def test_mentor_resume_after_revoke_stays_blocked_and_requires_takeover(self):
+        # Issue #719: an explicit revoke is not a renewal — the attempt stays
+        # fail-closed, flagged for manual takeover instead of spinning on
+        # concurrency_full forever.
+        aid = self.pending_escalation()
+        auth = self.store.authorization()
+        self.store.revoke_authorization(auth['authId'], actor='operator',
+                                        reason='operator revoke', at=self.at)
+        entry = self.entry()
+        self.assertTrue(entry.get('requiresTakeover'))
+        item, = self.center_call()['items']
+        self.assertFalse(item['authorizationOk'])
+        self.assertTrue(item.get('requiresTakeover'))
+        self.assertTrue(item.get('decisionBlockers'))
+        self.assertEqual(item['attemptId'], aid)
+        with self.assertRaisesRegex(tick.ops.OpsError, 'decision_not_ready'):
+            self.center_call('decide', 'rt', ids=[item['id']], scope='once',
+                             choice='continue', confirmed=True)
+        self.check_state('NeedsDecision')
+
     def test_mentor_escalate_resume_waits_for_newer_verdict_then_settles(self):
         aid, _, _ = self.mentored_settle()
         escalate = self.mentor_message('escalate', 'milestone', seq=3,

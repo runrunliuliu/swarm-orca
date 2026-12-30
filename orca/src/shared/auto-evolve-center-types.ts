@@ -137,6 +137,11 @@ export type AutoEvolveItem = AutoEvolveDeliveryFields & {
   /** Stable per-(repo, provider identity, issue) task identity; '' when the
    *  ledger entry did not carry one. Item `id` is per-snapshot, not stable. */
   taskKey?: string
+  /** Latest scheduler attempt id; takeover and retry actions bind to it (#719). */
+  attemptId?: string
+  /** True when no resume path can clear this attempt's blockers (revoked or
+   *  widened grant, unaudited runtime lineage): offer manual takeover. */
+  requiresTakeover?: boolean
   title: string
   state: string
   occupancy?: { issueClaim: string; executionSlot: string; reservation: string }
