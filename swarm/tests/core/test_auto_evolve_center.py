@@ -56,6 +56,109 @@ class CenterTests(OpsCase):
         with self.assertRaisesRegex(ops.OpsError, 'project_not_found'):
             self.call('goals-save', repo='id:unknown', goals=[])
 
+    def delivery_policy_doc(self, **overrides):
+        policy = {'schemaVersion': 1, 'enabled': True, 'agent': 'codex',
+                  'model': 'gpt-5.3-codex',
+                  'target': {'repo': 'repo-test', 'remote': 'origin',
+                             'branch': 'main'},
+                  'allow': {'commit': True, 'pushSource': True,
+                            'createPr': True}}
+        policy.update(overrides)
+        return policy
+
+    def test_delivery_snapshot_reports_unconfigured_default(self):
+        view = self.call('snapshot')
+        self.assertEqual(len(view['delivery']), 1)
+        entry = view['delivery'][0]
+        self.assertEqual(entry['repo'], 'id:repo-test')
+        self.assertFalse(entry['configured'])
+        self.assertIsNone(entry['error'])
+        policy = entry['policy']
+        self.assertFalse(policy['enabled'])
+        self.assertEqual(policy['source'], 'default')
+        self.assertEqual(set(policy['allow'].values()), {False})
+
+    def test_delivery_save_persists_and_survives_restart_read(self):
+        import auto_evolve_delivery_policy as delivery_policy
+        view = self.call('delivery-save', repo='id:repo-test',
+                         policy=self.delivery_policy_doc())
+        entry = view['delivery'][0]
+        self.assertTrue(entry['configured'])
+        self.assertTrue(entry['policy']['enabled'])
+        self.assertEqual(entry['policy']['agent'], 'codex')
+        self.assertEqual(entry['policy']['model'], 'gpt-5.3-codex')
+        self.assertEqual(entry['policy']['target'],
+                         {'repo': 'repo-test', 'remote': 'origin',
+                          'branch': 'main'})
+        self.assertEqual(entry['policy']['revision'], 1)
+        # The on-disk document is what a fresh process resolves.
+        loaded = delivery_policy.for_state_dir(self.root)
+        self.assertTrue(loaded['enabled'])
+        self.assertEqual(loaded['revision'], 1)
+        self.assertEqual(loaded['allow']['merge'], False)
+        self.assertEqual(loaded['allow']['closeIssue'], False)
+        self.assertEqual(loaded['allow']['archiveAfter'], False)
+
+    def test_delivery_save_bumps_revision_server_side(self):
+        self.call('delivery-save', repo='id:repo-test',
+                  policy=self.delivery_policy_doc(revision=99))
+        view = self.call('delivery-save', repo='id:repo-test',
+                         policy=self.delivery_policy_doc(enabled=False))
+        self.assertEqual(view['delivery'][0]['policy']['revision'], 2)
+        self.assertFalse(view['delivery'][0]['policy']['enabled'])
+
+    def test_delivery_save_refusals(self):
+        with self.assertRaisesRegex(ops.OpsError, 'delivery_repo_required'):
+            self.call('delivery-save', policy=self.delivery_policy_doc())
+        with self.assertRaisesRegex(ops.OpsError, 'delivery_policy_required'):
+            self.call('delivery-save', repo='id:repo-test')
+        with self.assertRaisesRegex(ops.OpsError,
+                                    'delivery_policy_unknown_version'):
+            self.call('delivery-save', repo='id:repo-test',
+                      policy={'schemaVersion': 2})
+        with self.assertRaisesRegex(ops.OpsError, 'project_not_found'):
+            self.call('delivery-save', repo='id:unknown',
+                      policy=self.delivery_policy_doc())
+        wrong_repo = self.delivery_policy_doc(
+            target={'repo': 'other/project', 'remote': 'origin',
+                    'branch': 'main'})
+        with self.assertRaisesRegex(ops.OpsError,
+                                    'delivery_target_repo_mismatch'):
+            self.call('delivery-save', repo='id:repo-test', policy=wrong_repo)
+
+    def test_delivery_save_enabled_alone_keeps_every_allow_closed(self):
+        view = self.call('delivery-save', repo='id:repo-test',
+                         policy={'schemaVersion': 1, 'enabled': True,
+                                 'target': {'repo': 'repo-test',
+                                            'remote': 'origin',
+                                            'branch': 'main'}})
+        allow = view['delivery'][0]['policy']['allow']
+        self.assertEqual(set(allow.values()), {False})
+
+    def test_delivery_policy_is_isolated_per_state_dir(self):
+        import tempfile
+        from pathlib import Path
+        other_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(other_tmp.cleanup)
+        other = Path(other_tmp.name)
+        view = center.execute(
+            [self.root, other],
+            {'action': 'delivery-save', 'repo': 'id:repo-test',
+             'policy': self.delivery_policy_doc()},
+            now=lambda: self.at)
+        self.assertEqual(len(view['delivery']), 2)
+        saved = [entry for entry in view['delivery'] if entry['configured']]
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]['repo'], 'id:repo-test')
+        self.assertFalse((other / 'delivery-policy.json').exists())
+        # A malformed saved policy surfaces as an entry error, not a crash.
+        (self.root / 'delivery-policy.json').write_text('{broken',
+                                                      encoding='utf-8')
+        snapshot = self.call('snapshot')
+        entry = snapshot['delivery'][0]
+        self.assertEqual(entry['error'], 'delivery_policy_unreadable')
+        self.assertIsNone(entry['policy'])
+
     def test_diagnostics_sidecar_is_correlated_and_fail_open(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:

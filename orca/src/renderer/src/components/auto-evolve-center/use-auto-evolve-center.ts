@@ -6,6 +6,7 @@ import type {
   AutoEvolveCenterResult,
   AutoEvolveCenterSnapshot,
   AutoEvolveDecisionScope,
+  AutoEvolveDeliveryPolicyInput,
   AutoEvolveGoal,
   AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
@@ -55,6 +56,9 @@ export type AutoEvolveCenterModel = {
   revoke: (id: string) => Promise<boolean>
   /** AE-14: append a new goals version; goals never widen admission. */
   saveGoals: (repo: string, goals: AutoEvolveGoal[], authoritative?: boolean) => Promise<boolean>
+  /** AD2 (#697): persist one project's delivery policy; `enabled` never
+   *  implies any allow flag — the backend normalizes and bumps revision. */
+  saveDelivery: (repo: string, policy: AutoEvolveDeliveryPolicyInput) => Promise<boolean>
   /** Controlled pool-level resume (#365); backend still enforces collect_facts + ops.resume. */
   resumePool: (repo: string, poolId: string, reason: string) => Promise<boolean>
   /** Controlled global-stop resume (#499); backend still enforces collect_facts + ops.resume. */
@@ -270,6 +274,27 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
           translate(
             'auto.components.auto-evolve-center.goals.saved',
             'Goals saved as a new version.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
+  const saveDelivery = useCallback(
+    async (repo: string, policy: AutoEvolveDeliveryPolicyInput) => {
+      const ok =
+        (await runAction(`delivery-save:${repo}`, {
+          action: 'delivery-save',
+          repo,
+          policy
+        })) !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.delivery.saved',
+            'Delivery policy saved.'
           )
         )
       }
@@ -520,6 +545,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       review,
       revoke,
       saveGoals,
+      saveDelivery,
       resumePool,
       resumeGlobal,
       rebindRuntime,
@@ -546,6 +572,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       review,
       revoke,
       saveGoals,
+      saveDelivery,
       resumePool,
       resumeGlobal,
       rebindRuntime,

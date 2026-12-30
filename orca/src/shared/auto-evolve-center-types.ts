@@ -2,6 +2,13 @@
 // The desktop main process is the only caller of `swarm/auto_evolve_center.py`;
 // the renderer never sees state-dir paths or script locations.
 
+import type {
+  AutoEvolveDeliveryAction,
+  AutoEvolveDeliveryIntegration,
+  AutoEvolveDeliveryPolicy,
+  AutoEvolveDeliveryTarget
+} from './auto-evolve-delivery-contract'
+
 export type AutoEvolveDecisionScope = 'once' | 'project' | 'all' | 'deny'
 
 /** Correlation id + coarse trigger for Auto Evolve latency diagnostics (#651).
@@ -659,6 +666,36 @@ export type AutoEvolveDecisionResult = {
   outcomes: Record<string, string>
 }
 
+// AD2 (issue #697): per-project delivery policy, mirroring
+// `swarm/auto_evolve_delivery_policy.py` and the AD1 contract module. The
+// Center edits `delivery-policy.json` beside the project state dir; `policy`
+// is null only when the stored document failed to parse (`error` carries the
+// stable code) so the UI can show a fix entry instead of a dead snapshot.
+export type AutoEvolveDeliveryPolicyEntry = {
+  repo: string
+  project?: string
+  configured: boolean
+  policy: AutoEvolveDeliveryPolicy | null
+  error?: string | null
+  /** Effective scheduler cap for this project when known (authorization
+   *  concurrency limits), shown next to the configured policy limits. */
+  maxActive?: number | null
+}
+
+/** The editable half of a delivery policy: everything `delivery-save`
+ *  accepts. `revision`/`source` are server-owned and never sent. */
+export type AutoEvolveDeliveryPolicyInput = {
+  schemaVersion: 1
+  enabled: boolean
+  agent: string | null
+  model: string | null
+  target: AutoEvolveDeliveryTarget | null
+  integration: AutoEvolveDeliveryIntegration
+  allow: Partial<Record<AutoEvolveDeliveryAction, boolean>>
+  maxConcurrent: number
+  maxRetries: number
+}
+
 export type AutoEvolveCenterSnapshot = {
   runs: AutoEvolveRun[]
   stops?: AutoEvolveStop[]
@@ -666,6 +703,7 @@ export type AutoEvolveCenterSnapshot = {
   policies: AutoEvolvePolicy[]
   report?: AutoEvolveCenterReport
   goals?: AutoEvolveGoalsProject[]
+  delivery?: AutoEvolveDeliveryPolicyEntry[]
   ticks?: AutoEvolveTickEvent[]
   decisionRecords?: AutoEvolveDecisionRecord[]
   health?: AutoEvolveCenterHealth
@@ -691,6 +729,11 @@ export type AutoEvolveCenterRequest =
       goals: Record<string, unknown>[]
       /** AE-G3 per-version switch; absent keeps the stored default (false). */
       authoritative?: boolean
+    }
+  | {
+      action: 'delivery-save'
+      repo: string
+      policy: AutoEvolveDeliveryPolicyInput
     }
   | { action: 'tick-log'; lines?: number }
   | {
