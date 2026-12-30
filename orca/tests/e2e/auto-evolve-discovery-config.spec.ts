@@ -268,7 +268,10 @@ test.use({
   orcaAppExtraEnv: {
     ORCA_AUTO_EVOLVE_CENTER: CENTER_STUB_PATH,
     ORCA_AUTO_EVOLVE_STATE_DIRS: STATE_DIR,
-    ORCA_AUTO_EVOLVE_LIVE_CONFIG: LIVE_STUB_PATH
+    ORCA_AUTO_EVOLVE_LIVE_CONFIG: LIVE_STUB_PATH,
+    // The stub prints a bare snapshot; pin the legacy one-shot path (#651
+    // worker protocol expects {ok,result} frames on --serve-stdio).
+    ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
   },
   launchEnv: {
     ...getGoldenStubAgentLaunchEnv(),
@@ -297,7 +300,10 @@ async function openDiscovery(orcaPage: Page): Promise<void> {
     .getByRole('button', { name: /Auto Evolve/ })
     .click()
   await expect(orcaPage.getByTestId('auto-evolve-center')).toBeVisible()
-  await orcaPage.getByRole('button', { name: 'Discovery & filing' }).click()
+  // #718: low-frequency configuration moved under the Settings menu.
+  const centerNav = orcaPage.getByRole('navigation', { name: 'Auto Evolve' })
+  await centerNav.getByRole('button', { name: 'Settings' }).click()
+  await orcaPage.getByRole('menuitem', { name: 'Discovery & filing' }).click()
   await expect(orcaPage.getByTestId('auto-evolve-discovery')).toBeVisible()
   await expect(orcaPage.getByText('Auto discovery & issue filing')).toBeVisible()
   await expect(orcaPage.getByText('Authorized · not paused')).toBeVisible()

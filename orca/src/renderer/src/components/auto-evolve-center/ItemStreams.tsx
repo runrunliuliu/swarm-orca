@@ -13,7 +13,7 @@ import { itemProject, itemTaskFlowMerged } from './auto-evolve-center-model'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
-function DeliveryHint({ item }: { item: AutoEvolveItem }): React.JSX.Element | null {
+export function DeliveryHint({ item }: { item: AutoEvolveItem }): React.JSX.Element | null {
   const hint = item.deliveryHint ?? item.delivery?.deliveryHint
   if (!hint) {
     return null
@@ -338,7 +338,7 @@ function safeWebUrl(value: string | null | undefined): string | null {
  *  the merge proof from its own flow, so a stale click cannot fabricate a
  *  delivery. A button only appears when the flow already holds the branch/head
  *  the backend requires; otherwise we say what is missing instead of guessing. */
-function TaskFlowActions({
+export function TaskFlowActions({
   model,
   item
 }: {

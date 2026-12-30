@@ -194,7 +194,10 @@ function setRepoId(repoId: string): void {
 test.use({
   orcaAppExtraEnv: {
     ORCA_AUTO_EVOLVE_CENTER: STUB_PATH,
-    ORCA_AUTO_EVOLVE_STATE_DIRS: STATE_DIR
+    ORCA_AUTO_EVOLVE_STATE_DIRS: STATE_DIR,
+    // The stub prints a bare snapshot; pin the legacy one-shot path (#651
+    // worker protocol expects {ok,result} frames on --serve-stdio).
+    ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
   }
 })
 
@@ -240,9 +243,12 @@ test('auto evolve goals view, editor and sidebar deep link', async ({
   await expect(goals).toBeVisible()
 
   // Comparison table: promoted P0 hit, deferred hit and a blocked candidate.
-  await expect(goals.getByText('E2E screenshot verification spec')).toBeVisible()
-  await expect(goals.getByText('Auto Evolve goals ranking backend')).toBeVisible()
-  await expect(goals.getByText('Budget reserve decision')).toBeVisible()
+  // The feed re-polls every 15s; the first snapshot predates setRepoId, so the
+  // goals rows land on the next poll — allow one full interval plus slack.
+  const rowTimeout = { timeout: 30_000 }
+  await expect(goals.getByText('E2E screenshot verification spec')).toBeVisible(rowTimeout)
+  await expect(goals.getByText('Auto Evolve goals ranking backend')).toBeVisible(rowTimeout)
+  await expect(goals.getByText('Budget reserve decision')).toBeVisible(rowTimeout)
   await screenshot(orcaPage, testInfo, 'goals-view-light.png')
 
   await orcaPage.evaluate(() =>

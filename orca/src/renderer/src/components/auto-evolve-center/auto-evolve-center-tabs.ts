@@ -13,3 +13,22 @@ export type AutoEvolveCenterView =
   | AutoEvolveCenterStream
   | 'activity'
   | 'discovery'
+
+/** Top-level nav order (#718): overview, goals, decisions, reviews, then a
+ *  slot reserved for the #717 Merge Train tab, then notifications and tick
+ *  activity. Nothing renders in the reserved slot until #717 lands. */
+export const AUTO_EVOLVE_CENTER_NAV_VIEWS: readonly AutoEvolveCenterView[] = [
+  'overview',
+  'goals',
+  'decisions',
+  'reviews',
+  'notifications',
+  'activity'
+]
+
+/** Low-frequency configuration views: reachable from the settings menu and
+ *  deep links, never as top-level tabs. */
+export const AUTO_EVOLVE_CENTER_SETTINGS_VIEWS: readonly AutoEvolveCenterView[] = [
+  'delivery',
+  'discovery'
+]

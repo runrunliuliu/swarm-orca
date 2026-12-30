@@ -149,11 +149,13 @@ export function DecisionDetailSheet({
   target,
   model,
   snapshot,
+  focusReturnRef,
   onClose
 }: {
   target: DecisionDrawerTarget | null
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
+  focusReturnRef?: React.RefObject<HTMLElement | null>
   onClose: () => void
 }): React.JSX.Element {
   const group = target?.group ?? null
@@ -280,6 +282,10 @@ export function DecisionDetailSheet({
         side="right"
         className="w-full overflow-hidden sm:max-w-[620px]"
         data-testid="decision-detail-sheet"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          focusReturnRef?.current?.focus()
+        }}
       >
         <SheetHeader>
           <div className="flex flex-wrap items-center gap-1.5 pr-8">

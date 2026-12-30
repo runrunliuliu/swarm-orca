@@ -44,6 +44,24 @@
   box-shadow: inset 0 0 0 1px var(--ae-line);
 }
 
+/* #718 metrics band: one surface with hairline cell separators. Mobile is a
+   2×2 grid (odd cells have no left edge), desktop a single 4-cell row. */
+.ae-metrics {
+  background: var(--ae-surface);
+  box-shadow: inset 0 0 0 1px var(--ae-line);
+}
+.ae-metrics > * + * {
+  border-left: 1px solid var(--ae-line);
+}
+@media (max-width: 639px) {
+  .ae-metrics > *:nth-child(odd) {
+    border-left: 0;
+  }
+  .ae-metrics > *:nth-child(n + 3) {
+    border-top: 1px solid var(--ae-line);
+  }
+}
+
 .ae-pending {
   border-radius: var(--radius);
   background: linear-gradient(

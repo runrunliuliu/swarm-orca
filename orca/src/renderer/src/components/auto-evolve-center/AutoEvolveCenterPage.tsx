@@ -1,15 +1,27 @@
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, Settings2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import type { AutoEvolveReturnLocation } from '@/store/slices/ui/ui-slice-contract-core'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
-import type { AutoEvolveCenterStream, AutoEvolveCenterView } from './auto-evolve-center-tabs'
+import {
+  AUTO_EVOLVE_CENTER_NAV_VIEWS,
+  AUTO_EVOLVE_CENTER_SETTINGS_VIEWS,
+  type AutoEvolveCenterStream,
+  type AutoEvolveCenterView
+} from './auto-evolve-center-tabs'
 import { partitionCenterItems } from './auto-evolve-center-model'
 import { DecisionStream, type RequestedDecisionTarget } from './DecisionStream'
 import { centerAttention } from './auto-evolve-attention-model'
 import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
 import { CenterRail } from './CenterRail'
+import { CenterMetricsBand } from './CenterMetricsBand'
 import { CenterOverview } from './CenterOverview'
 import { GoalsView } from './GoalsView'
 import { DeliverySettingsView } from './DeliverySettingsView'
@@ -20,15 +32,9 @@ import { useAutoEvolveLiveConfig } from './use-auto-evolve-live-config'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import './auto-evolve-center.css'
 
-const STREAMS: readonly AutoEvolveCenterStream[] = ['decisions', 'reviews', 'notifications']
-const VIEWS: readonly AutoEvolveCenterView[] = [
-  'overview',
-  'goals',
-  'delivery',
-  ...STREAMS,
-  'activity',
-  'discovery'
-]
+// #718: the tab bar is AUTO_EVOLVE_CENTER_NAV_VIEWS (overview → goals →
+// decisions → reviews → [#717 train slot] → notifications → activity); the
+// delivery and discovery configuration views moved into the settings menu.
 
 function viewLabel(view: AutoEvolveCenterView): string {
   switch (view) {
@@ -97,10 +103,22 @@ export function AutoEvolveCenterPage({
   }
   if (!snapshot) {
     return (
-      <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
-        {status === 'error'
-          ? (error ?? translate('auto.components.auto-evolve-center.loadError', 'Failed to load.'))
-          : translate('auto.components.auto-evolve-center.loading', 'Loading Auto Evolve…')}
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-sm text-muted-foreground">
+        <span>
+          {status === 'error'
+            ? (error ?? translate('auto.components.auto-evolve-center.loadError', 'Failed to load.'))
+            : translate('auto.components.auto-evolve-center.loading', 'Loading Auto Evolve…')}
+        </span>
+        {status === 'error' ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            onClick={() => void model.refresh()}
+          >
+            {translate('auto.components.auto-evolve-center.retry', 'Retry')}
+          </Button>
+        ) : null}
       </div>
     )
   }
@@ -180,16 +198,12 @@ function CenterBody({
           </Button>
         </div>
       ) : null}
-      <AutoEvolveRunStrip
-        model={model}
-        onOpenDecisions={() => onViewChange(attention.reviewCount > 0 ? 'reviews' : 'decisions')}
-        suppressRenewalBanners={view === 'overview'}
-      />
+      <AutoEvolveRunStrip model={model} minimal suppressRenewalBanners={view === 'overview'} />
       <nav
         className="ae-hairline-b flex items-center gap-1"
         aria-label={translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
       >
-        {VIEWS.map((id) => {
+        {AUTO_EVOLVE_CENTER_NAV_VIEWS.map((id) => {
           const count =
             id === 'decisions' || id === 'reviews' || id === 'notifications' ? counts[id] : null
           const selected = view === id
@@ -224,10 +238,36 @@ function CenterBody({
             </button>
           )
         })}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-pressed={AUTO_EVOLVE_CENTER_SETTINGS_VIEWS.includes(view)}
+              className={cn(
+                'ml-auto -mb-px inline-flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-xs transition-colors',
+                AUTO_EVOLVE_CENTER_SETTINGS_VIEWS.includes(view)
+                  ? 'border-status-success font-medium text-foreground'
+                  : 'border-transparent text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <Settings2 className="size-3.5" aria-hidden />
+              {translate('auto.components.auto-evolve-center.view.settings', 'Settings')}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {AUTO_EVOLVE_CENTER_SETTINGS_VIEWS.map((id) => (
+              <DropdownMenuItem key={id} onSelect={() => onViewChange(id)}>
+                {viewLabel(id)}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </nav>
       {view === 'discovery' ? (
         <DiscoveryConfigPage model={discoveryModel} />
       ) : (
+      <>
+      {view === 'overview' ? <CenterMetricsBand model={model} snapshot={snapshot} /> : null}
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto lg:grid lg:grid-cols-[minmax(0,1fr)_280px] lg:overflow-hidden">
         <div className="scrollbar-sleek shrink-0 pr-1 lg:min-h-0 lg:overflow-y-auto">
           {view === 'overview' ? (
@@ -263,6 +303,7 @@ function CenterBody({
           <CenterRail model={model} snapshot={snapshot} view={view} />
         </div>
       </div>
+      </>
       )}
     </div>
   )
