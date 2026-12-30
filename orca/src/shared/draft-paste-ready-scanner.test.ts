@@ -377,6 +377,72 @@ describe('createDraftPasteReadyScanner', () => {
       })
     })
   })
+  describe('trae-composer-prompt', () => {
+    const TRAE_COMPOSER_FOOTER =
+      'Workspace Edit (shift+tab to cycle) · ? for shortcuts · ← for agents'
+    const TRAE_LOADING_COMPOSER =
+      '\x1b[38;2;166;227;161m❯\x1b[39m Ask TRAE CLI to do anything'
+
+    it('does not fire on the handshake, banner, or loading composer, and never arms a quiet window', () => {
+      const scanner = createDraftPasteReadyScanner('trae-composer-prompt')
+      // Why: the login shell emits DECSET 2004 and traecli paints `❯`/`Context …% left`
+      // frames long before the composer footer exists — the #729 early-write bug.
+      expect(scanner.observe(DECSET_BRACKETED_PASTE)).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+      expect(scanner.observe(TRAE_LOADING_COMPOSER)).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+      expect(scanner.observe('Context 100% left · DeepSeek-V4.1-Flash high')).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+    })
+
+    it('is ready when the composer footer prints the shift+tab hint after bracketed paste', () => {
+      const scanner = createDraftPasteReadyScanner('trae-composer-prompt')
+      scanner.observe(`${DECSET_BRACKETED_PASTE}${TRAE_LOADING_COMPOSER}`)
+      expect(scanner.observe(TRAE_COMPOSER_FOOTER)).toEqual({
+        ready: true,
+        armQuietTimer: false
+      })
+    })
+
+    it('ignores the hint when it precedes the bracketed-paste anchor', () => {
+      const scanner = createDraftPasteReadyScanner('trae-composer-prompt')
+      expect(scanner.observe(TRAE_COMPOSER_FOOTER)).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+      expect(scanner.observe(DECSET_BRACKETED_PASTE)).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+      expect(scanner.observe('composer repaint without the footer')).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+    })
+
+    it('resolves from a single replayed buffer holding handshake and composer', () => {
+      const scanner = createDraftPasteReadyScanner('trae-composer-prompt')
+      expect(
+        scanner.observe(`${DECSET_BRACKETED_PASTE}${TRAE_LOADING_COMPOSER}${TRAE_COMPOSER_FOOTER}`)
+      ).toEqual({ ready: true, armQuietTimer: false })
+    })
+
+    it('detects the footer hint split across a chunk boundary', () => {
+      const scanner = createDraftPasteReadyScanner('trae-composer-prompt')
+      scanner.observe(DECSET_BRACKETED_PASTE)
+      expect(scanner.observe('Workspace Edit (shift+')).toEqual({
+        ready: false,
+        armQuietTimer: false
+      })
+      expect(scanner.observe('tab to cycle)')).toEqual({ ready: true, armQuietTimer: false })
+    })
+  })
   describe('Windows ConPTY, which never forwards DECSET 2004', () => {
     // Why: measured on a remote Windows host (terminal-agent-paste-bracketing.test.ts) — the
     // agent's `\x1b[?2004h` is consumed by conhost and never reaches the client stream. Every

@@ -2,10 +2,12 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import {
   AGENT_DRAFT_PASTE_DIRECT_MAX_BYTES,
   pasteDraftWhenAgentReady,
-  POST_PASTE_SUBMIT_DELAY_MS,
   sendAgentDraftPasteContent
 } from './agent-paste-draft'
 import { TUI_AGENT_CONFIG } from '../../../shared/tui-agent-config'
+import { resolveAgentPromptSubmitDelayForAgent } from '../../../shared/agent-prompt-injection'
+import type { TuiAgent } from '../../../shared/tui-agent'
+import { getCatalogPlatform } from './agent-catalog-platform'
 
 const testState = vi.hoisted(() => ({
   appState: {
@@ -58,6 +60,12 @@ const ISSUE_URL = 'https://github.com/stablyai/orca/issues/123'
 const PASTED_ISSUE_URL = `\x1b[200~${ISSUE_URL}\x1b[201~`
 const CODEX_SUBMIT_RETRY_DELAY_MS = TUI_AGENT_CONFIG.codex.submitRetryDelayMs ?? 0
 
+// Why: the post-paste Enter wait is the ingest-aware agent-prompt delay, not a flat
+// 50ms; resolve it through the same shared function so the assertions hold on every host.
+function agentSubmitDelayMs(content: string, agent?: TuiAgent): number {
+  return resolveAgentPromptSubmitDelayForAgent(getCatalogPlatform(), content, agent)
+}
+
 describe('post-paste submit retry Enter', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -96,7 +104,7 @@ describe('post-paste submit retry Enter', () => {
   it('sends one retry Enter after the configured gap for agents that can eat the first Enter', async () => {
     const promise = startCodexSubmit()
     await signalCodexComposerReady()
-    await vi.advanceTimersByTimeAsync(POST_PASTE_SUBMIT_DELAY_MS)
+    await vi.advanceTimersByTimeAsync(agentSubmitDelayMs(ISSUE_URL, 'codex'))
 
     expect(enterWrites()).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(CODEX_SUBMIT_RETRY_DELAY_MS - 1)
@@ -125,7 +133,9 @@ describe('post-paste submit retry Enter', () => {
     testState.ptyObserver?.(DECSET_BRACKETED_PASTE)
     await vi.advanceTimersByTimeAsync(RENDER_QUIET_MS)
     await flushMicrotasks()
-    await vi.advanceTimersByTimeAsync(POST_PASTE_SUBMIT_DELAY_MS + CODEX_SUBMIT_RETRY_DELAY_MS)
+    await vi.advanceTimersByTimeAsync(
+      agentSubmitDelayMs(ISSUE_URL, 'gemini') + CODEX_SUBMIT_RETRY_DELAY_MS
+    )
 
     await expect(promise).resolves.toBe(true)
     expect(enterWrites()).toHaveLength(1)
@@ -143,7 +153,7 @@ describe('post-paste submit retry Enter', () => {
 
     const promise = startCodexSubmit()
     await signalCodexComposerReady()
-    await vi.advanceTimersByTimeAsync(POST_PASTE_SUBMIT_DELAY_MS)
+    await vi.advanceTimersByTimeAsync(agentSubmitDelayMs(ISSUE_URL, 'codex'))
     // Competing paste on the same PTY: it must not open a frame the retry can land in.
     const competing = sendAgentDraftPasteContent(
       {},
@@ -170,7 +180,9 @@ describe('post-paste submit retry Enter', () => {
 
     const promise = startCodexSubmit()
     await signalCodexComposerReady()
-    await vi.advanceTimersByTimeAsync(POST_PASTE_SUBMIT_DELAY_MS + CODEX_SUBMIT_RETRY_DELAY_MS)
+    await vi.advanceTimersByTimeAsync(
+      agentSubmitDelayMs(ISSUE_URL, 'codex') + CODEX_SUBMIT_RETRY_DELAY_MS
+    )
 
     await expect(promise).resolves.toBe(true)
     expect(enterWrites()).toHaveLength(2)

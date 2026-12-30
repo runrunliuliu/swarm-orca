@@ -8,13 +8,15 @@ import {
   iterateAgentDraftPasteContentChunks,
   pasteDraftToAgentPtyWhenReady,
   pasteDraftWhenAgentReady,
-  POST_PASTE_SUBMIT_DELAY_MS,
   sendAgentDraftPasteContent,
   sendBracketedPasteToRunningAgent,
   submitPromptToAgentPty
 } from './agent-paste-draft'
 import { TUI_AGENT_CONFIG } from '../../../shared/tui-agent-config'
+import { resolveAgentPromptSubmitDelayForAgent } from '../../../shared/agent-prompt-injection'
+import type { TuiAgent } from '../../../shared/tui-agent'
 import { toWebTerminalSurfaceTabId } from '../../../shared/terminal-surface-id'
+import { getCatalogPlatform } from './agent-catalog-platform'
 import { runTerminalPtyInputTransaction } from '@/components/terminal-pane/terminal-pty-input-transaction'
 
 const testState = vi.hoisted(() => ({
@@ -77,6 +79,12 @@ const CODEX_DYNAMIC_COMPOSER_PROMPT_RENDER = '\x1b[?1049h\x1b[1m›\x1b[0m Imple
 const ISSUE_URL = 'https://github.com/stablyai/orca/issues/123'
 const PASTED_ISSUE_URL = `\x1b[200~${ISSUE_URL}\x1b[201~`
 const CODEX_SUBMIT_RETRY_DELAY_MS = TUI_AGENT_CONFIG.codex.submitRetryDelayMs ?? 0
+
+// Why: the post-paste Enter wait is the ingest-aware agent-prompt delay, not a flat
+// 50ms; resolve it through the same shared function so the assertions hold on every host.
+function agentSubmitDelayMs(content: string, agent?: TuiAgent): number {
+  return resolveAgentPromptSubmitDelayForAgent(getCatalogPlatform(), content, agent)
+}
 
 describe('pasteDraftWhenAgentReady', () => {
   beforeEach(() => {
@@ -179,7 +187,9 @@ describe('pasteDraftWhenAgentReady', () => {
       'pty-1',
       PASTED_ISSUE_URL
     )
-    await vi.advanceTimersByTimeAsync(POST_PASTE_SUBMIT_DELAY_MS + CODEX_SUBMIT_RETRY_DELAY_MS)
+    await vi.advanceTimersByTimeAsync(
+      agentSubmitDelayMs(ISSUE_URL, 'codex') + CODEX_SUBMIT_RETRY_DELAY_MS
+    )
     await expect(promise).resolves.toBe(true)
     expect(testState.sendRuntimePtyInputVerified).toHaveBeenNthCalledWith(2, {}, 'pty-1', '\r')
     expect(testState.unsubscribe).toHaveBeenCalledTimes(1)
@@ -389,7 +399,7 @@ describe('pasteDraftWhenAgentReady', () => {
     testState.ptyObserver?.(DECSET_BRACKETED_PASTE)
     await vi.advanceTimersByTimeAsync(1500)
     await vi.advanceTimersByTimeAsync(1000)
-    await vi.advanceTimersByTimeAsync(POST_PASTE_SUBMIT_DELAY_MS)
+    await vi.advanceTimersByTimeAsync(agentSubmitDelayMs(ISSUE_URL, 'claude'))
 
     await expect(promise).resolves.toBe(true)
     expect(onUnconfirmedDelivery).toHaveBeenCalledTimes(1)
@@ -419,7 +429,7 @@ describe('pasteDraftWhenAgentReady', () => {
     testState.ptyObserver?.(DECSET_BRACKETED_PASTE)
     await vi.advanceTimersByTimeAsync(1500)
     await vi.advanceTimersByTimeAsync(1000)
-    await vi.advanceTimersByTimeAsync(POST_PASTE_SUBMIT_DELAY_MS)
+    await vi.advanceTimersByTimeAsync(agentSubmitDelayMs(ISSUE_URL, 'claude'))
 
     await expect(promise).resolves.toBe(true)
     expect(onUnconfirmedDelivery).not.toHaveBeenCalled()
@@ -467,7 +477,8 @@ describe('pasteDraftWhenAgentReady', () => {
       'pty-1',
       PASTED_ISSUE_URL
     )
-    await vi.advanceTimersByTimeAsync(49)
+    const submitDelayMs = agentSubmitDelayMs(ISSUE_URL, 'claude')
+    await vi.advanceTimersByTimeAsync(submitDelayMs - 1)
     expect(testState.sendRuntimePtyInputVerified).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(1)
     await expect(promise).resolves.toBe(true)
@@ -654,7 +665,7 @@ describe('pasteDraftWhenAgentReady', () => {
     }
     testState.ptyObserver?.(DECSET_BRACKETED_PASTE)
     await vi.advanceTimersByTimeAsync(1500)
-    await vi.advanceTimersByTimeAsync(POST_PASTE_SUBMIT_DELAY_MS)
+    await vi.advanceTimersByTimeAsync(agentSubmitDelayMs(ISSUE_URL, 'claude'))
     await flushMicrotasks()
 
     await expect(promise).resolves.toBe(true)
@@ -727,7 +738,7 @@ describe('pasteDraftWhenAgentReady', () => {
 
     releaseBlocker()
     await blocker
-    await vi.advanceTimersByTimeAsync(POST_PASTE_SUBMIT_DELAY_MS)
+    await vi.advanceTimersByTimeAsync(agentSubmitDelayMs(ISSUE_URL, 'claude'))
     await flushMicrotasks()
 
     await expect(promise).resolves.toBe(true)
@@ -757,7 +768,7 @@ describe('pasteDraftWhenAgentReady', () => {
     await flushMicrotasks()
     testState.ptyObserver?.(DECSET_BRACKETED_PASTE)
     await vi.advanceTimersByTimeAsync(1500)
-    await vi.advanceTimersByTimeAsync(POST_PASTE_SUBMIT_DELAY_MS)
+    await vi.advanceTimersByTimeAsync(agentSubmitDelayMs(ISSUE_URL, 'claude'))
     await flushMicrotasks()
 
     await expect(promise).resolves.toBe(true)
@@ -935,7 +946,8 @@ describe('pasteDraftWhenAgentReady', () => {
     )
 
     await flushMicrotasks()
-    await vi.advanceTimersByTimeAsync(49)
+    const submitDelayMs = agentSubmitDelayMs(ISSUE_URL)
+    await vi.advanceTimersByTimeAsync(submitDelayMs - 1)
     expect(testState.sendRuntimePtyInputVerified).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(1)
 
@@ -964,7 +976,7 @@ describe('pasteDraftWhenAgentReady', () => {
     await flushMicrotasks(10)
     expect(writes).toEqual([PASTED_ISSUE_URL])
 
-    await vi.advanceTimersByTimeAsync(POST_PASTE_SUBMIT_DELAY_MS)
+    await vi.advanceTimersByTimeAsync(agentSubmitDelayMs(ISSUE_URL))
     await expect(submit).resolves.toBe(true)
     await expect(competing).resolves.toBe(true)
 
@@ -991,7 +1003,7 @@ describe('pasteDraftWhenAgentReady', () => {
     })
 
     await flushMicrotasks()
-    await vi.advanceTimersByTimeAsync(50)
+    await vi.advanceTimersByTimeAsync(agentSubmitDelayMs(ISSUE_URL))
 
     await expect(promise).resolves.toBe(true)
     expect(testState.sendRuntimePtyInputVerified).toHaveBeenNthCalledWith(
@@ -1032,7 +1044,7 @@ describe('pasteDraftWhenAgentReady', () => {
       expect((call[2] as string).length).toBeLessThanOrEqual(AGENT_DRAFT_PASTE_CHUNK_MAX_BYTES)
     }
 
-    await vi.advanceTimersByTimeAsync(50)
+    await vi.advanceTimersByTimeAsync(agentSubmitDelayMs(content))
 
     await expect(promise).resolves.toBe(true)
     expect(testState.sendRuntimePtyInputVerified).toHaveBeenLastCalledWith({}, 'pty-1', '\r')
@@ -1049,7 +1061,7 @@ describe('pasteDraftWhenAgentReady', () => {
       'pty-1',
       '\x1b[200~line one\rline two\rline three\x1b[201~'
     )
-    await vi.advanceTimersByTimeAsync(50)
+    await vi.advanceTimersByTimeAsync(agentSubmitDelayMs('line one\r\nline two\nline three'))
     await expect(promise).resolves.toBe(true)
   })
 

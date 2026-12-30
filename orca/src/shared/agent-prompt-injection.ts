@@ -1,5 +1,9 @@
 import { countAgentTuiInputLines } from './agent-tui-input-clear'
-import { iterateTerminalInputChunks, TERMINAL_INPUT_CHUNK_MAX_BYTES } from './terminal-input'
+import {
+  getTerminalInputByteLength,
+  iterateTerminalInputChunks,
+  TERMINAL_INPUT_CHUNK_MAX_BYTES
+} from './terminal-input'
 import type { TuiAgent } from './tui-agent'
 import { TUI_AGENT_CONFIG } from './tui-agent-config'
 
@@ -97,7 +101,7 @@ export function resolveAgentPromptSubmitDelayForAgent(
   const config = agent ? TUI_AGENT_CONFIG[agent] : undefined
   return getAgentPromptSubmitDelayMs(
     platform,
-    Buffer.byteLength(buildAgentPromptPasteBytes(prompt), 'utf8'),
+    getTerminalInputByteLength(buildAgentPromptPasteBytes(prompt)),
     {
       lineSettleMsPerLine: config?.submitLineSettleMsPerLine,
       lineCount: countAgentTuiInputLines(prompt)
