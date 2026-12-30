@@ -56,9 +56,11 @@ export function CenterRail({
   const summary = runSummary(snapshot.runs, now)
   const runState = centerRunState(snapshot.runs, snapshot.stops, now)
   const { active, expired } = activePolicies(snapshot.policies, now)
-  const humanPending = snapshot.items.filter(
-    (item) => item.kind === 'decision' || item.kind === 'review'
-  ).length
+  const stops = uniqueStops(snapshot.stops)
+  // Usage percent exists only against a real cap (#718): an uncapped
+  // authorization shows starts used, never a fabricated percentage.
+  const usagePercent =
+    summary.max > 0 ? Math.min(100, Math.round((summary.used / summary.max) * 100)) : null
 
   return (
     <aside className="flex min-w-0 flex-col gap-3" data-testid="auto-evolve-rail">
@@ -100,30 +102,31 @@ export function CenterRail({
           </p>
         ) : (
           <>
-            <RunMetric
-              label={translate('auto.components.auto-evolve-center.rail.progress', 'Starts used')}
-              value={
-                summary.max > 0
-                  ? `${summary.used} / ${summary.max}`
-                  : translate('auto.components.auto-evolve-center.rail.unlimited', 'uncapped')
-              }
-            />
-            <RunMetric
-              label={translate(
-                'auto.components.auto-evolve-center.rail.remaining',
-                'Remaining authorization'
-              )}
-              value={
-                summary.remainingMs !== null ? formatCenterRemaining(summary.remainingMs) : '—'
-              }
-            />
-            <RunMetric
-              label={translate(
-                'auto.components.auto-evolve-center.rail.humanBacklog',
-                'Needs human'
-              )}
-              value={humanPending}
-            />
+            <div className="flex flex-col gap-1">
+              <RunMetric
+                label={translate('auto.components.auto-evolve-center.rail.progress', 'Starts used')}
+                value={
+                  summary.max > 0
+                    ? `${summary.used} / ${summary.max}`
+                    : translate('auto.components.auto-evolve-center.rail.unlimited', 'uncapped')
+                }
+              />
+              {usagePercent !== null ? (
+                <div
+                  className="ae-bar"
+                  role="progressbar"
+                  aria-valuenow={usagePercent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={translate(
+                    'auto.components.auto-evolve-center.rail.usage',
+                    'Authorization usage'
+                  )}
+                >
+                  <i style={{ width: `${usagePercent}%` }} />
+                </div>
+              ) : null}
+            </div>
             <RunMetric
               label={translate('auto.components.auto-evolve-center.rail.pausedRuns', 'Paused runs')}
               value={`${summary.pausedCount} / ${snapshot.runs.length}`}
@@ -141,27 +144,38 @@ export function CenterRail({
             ))}
           </>
         )}
-        {uniqueStops(snapshot.stops).map((stop, index) => (
-          <div
-            key={`${stop.scope}-${stop.target}-${stop.code}-${index}`}
-            className="ae-inner flex flex-col gap-0.5 rounded-md px-2.5 py-1.5"
-          >
-            <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-foreground/90">
-              <span className="font-medium">{stopScopeLabel(stop)}</span>
-              <span className="text-muted-foreground">·</span>
-              <span>{stopCodeLabel(stop.code)}</span>
-              {stop.scope === 'pool' && stop.poolAdmitted ? (
-                <span className="ae-pill ae-pill--xs ae-pill--success">
-                  {translate('auto.components.auto-evolve-center.stop.admitted', 'admitted')}
-                </span>
-              ) : null}
-            </span>
-            {stop.reason ? (
-              <span className="break-words text-[11px] text-muted-foreground">{stop.reason}</span>
-            ) : null}
-          </div>
-        ))}
       </section>
+
+      {stops.length > 0 ? (
+        <section
+          className="ae-card flex flex-col gap-2 px-4 py-3"
+          data-testid="auto-evolve-rail-stops"
+        >
+          <h3 className="text-xs font-semibold text-foreground">
+            {translate('auto.components.auto-evolve-center.rail.stops', 'Guardrail stops')}
+          </h3>
+          {stops.map((stop, index) => (
+            <div
+              key={`${stop.scope}-${stop.target}-${stop.code}-${index}`}
+              className="ae-inner flex flex-col gap-0.5 rounded-md px-2.5 py-1.5"
+            >
+              <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-foreground/90">
+                <span className="font-medium">{stopScopeLabel(stop)}</span>
+                <span className="text-muted-foreground">·</span>
+                <span>{stopCodeLabel(stop.code)}</span>
+                {stop.scope === 'pool' && stop.poolAdmitted ? (
+                  <span className="ae-pill ae-pill--xs ae-pill--success">
+                    {translate('auto.components.auto-evolve-center.stop.admitted', 'admitted')}
+                  </span>
+                ) : null}
+              </span>
+              {stop.reason ? (
+                <span className="break-words text-[11px] text-muted-foreground">{stop.reason}</span>
+              ) : null}
+            </div>
+          ))}
+        </section>
+      ) : null}
 
       {view === 'activity' ? <TickActivityRail snapshot={snapshot} now={now} /> : null}
 

@@ -213,6 +213,7 @@ def snapshot(mode):
             'policies': POLICIES, 'report': REPORT}
 
 mode = 'mixed'
+request = {}
 argv = sys.argv
 for i, arg in enumerate(argv):
     if arg == '--state-dir' and i + 1 < len(argv):
@@ -220,11 +221,101 @@ for i, arg in enumerate(argv):
             mode = open(os.path.join(argv[i + 1], 'mode')).read().strip() or 'mixed'
         except OSError:
             mode = 'mixed'
-        break
-print(json.dumps(snapshot(mode)))
+    if arg == '--request' and i + 1 < len(argv):
+        try:
+            request = json.loads(argv[i + 1])
+        except Exception:
+            request = {}
+
+out = snapshot(mode)
+# AD4 (issue #699): a manual Deliver submit takes the queue's shared claim
+# first; without a granted claimResult the submit refuses as already-delivering.
+if request.get('action') == 'delivery-claim':
+    out['deliveryClaimResult'] = {
+        'claimed': True,
+        'taskKey': 'swarm-orca#340',
+        'generation': 1,
+        'opKey': 'e2e-delivery-claim',
+    }
+print(json.dumps(out))
 `
 
 writeFileSync(STUB_PATH, STUB_SOURCE)
+
+// The Discovery settings view reads a second script that lives next to the
+// center stub (`<dir>/auto_evolve_live_config.py`); without it the view only
+// renders its error state. This stub answers every live request with one
+// valid configured snapshot — the spec only asserts the view mounts.
+const LIVE_STUB_PATH = path.join(fixtureDir, 'auto_evolve_live_config.py')
+const LIVE_STUB_SOURCE = `import json, sys, time
+now = int(time.time() * 1000)
+DAY = 24 * 60 * 1000
+out = {
+    'status': 'ok',
+    'snapshot': {
+        'configured': True,
+        'config': {
+            'schemaVersion': 1,
+            'paused': False,
+            'authorization': {
+                'repo': 'swarm-orca', 'enabled': True, 'paused': False,
+                'authorizedAt': now - 2 * DAY, 'expiresAt': now + 5 * DAY,
+                'dailyCap': 10, 'kinds': {'failure': True, 'efficiency': True},
+            },
+            'github': {'repo': 'runrunliuliu/swarm-orca'},
+            'reviewer': {
+                'agent': 'claude', 'model': None, 'reasoningEffort': 'high',
+                'timeoutSeconds': 600, 'rounds': 2, 'maxRevisions': 2,
+                'command': ['claude'],
+            },
+            'efficiency': {
+                'policy': {
+                    'version': 'v1', 'period': '1d', 'primaryMetric': 'time',
+                    'unit': 'minutes', 'floor': 0.5,
+                },
+                'newCosts': {
+                    'development': 'unknown', 'analysis': 'unknown',
+                    'review': 'unknown', 'maintenance': 'unknown',
+                },
+                'qualityRisk': {
+                    'verificationPlan': [],
+                    'checks': {
+                        'acceptanceCriteria': True,
+                        'relatedRegression': True,
+                        'noQualityDecline': True,
+                    },
+                },
+            },
+            'triage': {'labels': ['auto-evolve'], 'requireTriaged': False},
+            'sources': {
+                'sessionRoots': {}, 'discoverSessions': False,
+                'sessionScope': 'repository', 'allowedRepos': ['swarm-orca'],
+            },
+        },
+        'meta': {
+            'authorization': {
+                'state': 'active', 'effective': True, 'remainingDays': 5,
+                'expiresAt': now + 5 * DAY, 'authorizedAt': now - 2 * DAY,
+            },
+            'usage': {
+                'day': '2026-01-01', 'used': 2, 'failure': 0,
+                'efficiency': 1, 'cap': 10, 'remaining': 8,
+            },
+            'repo': 'swarm-orca',
+            'sources': [{
+                'agent': 'claude', 'configured': [], 'effective': [],
+                'defaultUsed': True, 'roots': [], 'missing': [],
+                'sessionCount': 0, 'status': 'unconfigured',
+            }],
+            'grossThreshold': None, 'costsKnown': False, 'formula': '',
+            'hostConfigName': 'host.json',
+        },
+        'recent': {'runs': [], 'latest': None},
+    },
+}
+print(json.dumps(out))
+`
+writeFileSync(LIVE_STUB_PATH, LIVE_STUB_SOURCE)
 
 function setMode(mode: string): void {
   writeFileSync(path.join(STATE_DIR, 'mode'), `${mode}\n`)
@@ -233,7 +324,10 @@ function setMode(mode: string): void {
 test.use({
   orcaAppExtraEnv: {
     ORCA_AUTO_EVOLVE_CENTER: STUB_PATH,
-    ORCA_AUTO_EVOLVE_STATE_DIRS: STATE_DIR
+    ORCA_AUTO_EVOLVE_STATE_DIRS: STATE_DIR,
+    // The stub prints a bare snapshot; pin the legacy one-shot path (#651
+    // worker protocol expects {ok,result} frames on --serve-stdio).
+    ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
   },
   launchEnv: {
     ...getGoldenStubAgentLaunchEnv(),
@@ -271,8 +365,57 @@ test('auto evolve center overview colors', async ({ orcaPage }, testInfo) => {
   )
   await openCenter(orcaPage)
 
-  // Mixed pending state: blue strip + review row, amber decision rows.
-  await expect(orcaPage.getByText('2 need you')).toBeVisible()
+  // #718: the metrics band owns the counts — one review + one decision group.
+  const metrics = orcaPage.getByTestId('auto-evolve-metrics')
+  await expect(metrics).toBeVisible()
+  await expect(metrics.getByText('Needs you')).toBeVisible()
+  const needsYou = orcaPage.getByTestId('auto-evolve-needs-you')
+  await expect(needsYou).toBeVisible()
+  await expect(needsYou.getByTestId('needs-you-review')).toBeVisible()
+  await expect(needsYou.getByTestId('needs-you-decision')).toBeVisible()
+
+  // #718 acceptance: each needs-you row opens its detail sheet in place and
+  // Esc returns focus to the row's action — nothing is pre-approved.
+  const reviewOpen = needsYou.getByTestId('needs-you-review').getByRole('button', {
+    name: 'Review'
+  })
+  await reviewOpen.click()
+  const reviewSheet = orcaPage.getByTestId('review-detail-sheet')
+  await expect(reviewSheet).toBeVisible()
+  await expect(reviewSheet.getByText('Auto Evolve Center overview redesign')).toBeVisible()
+  await orcaPage.keyboard.press('Escape')
+  await expect(reviewSheet).toHaveCount(0)
+  await expect(reviewOpen).toBeFocused()
+
+  const decideOpen = needsYou.getByTestId('needs-you-decision').getByRole('button', {
+    name: 'Decide'
+  })
+  await decideOpen.click()
+  const decisionSheet = orcaPage.getByTestId('decision-detail-sheet')
+  await expect(decisionSheet).toBeVisible()
+  await orcaPage.keyboard.press('Escape')
+  await expect(decisionSheet).toHaveCount(0)
+  await expect(decideOpen).toBeFocused()
+
+  // Nav switch: the metrics band and needs-you section are overview-only.
+  const centerNav = orcaPage.getByRole('navigation', { name: 'Auto Evolve' })
+  await centerNav.getByRole('button', { name: 'Goals' }).click()
+  await expect(orcaPage.getByTestId('auto-evolve-goals')).toBeVisible()
+  await expect(orcaPage.getByTestId('auto-evolve-metrics')).toHaveCount(0)
+  await expect(orcaPage.getByTestId('auto-evolve-needs-you')).toHaveCount(0)
+
+  // Low-frequency configuration lives in the settings menu, not the tabs.
+  await centerNav.getByRole('button', { name: 'Settings' }).click()
+  await orcaPage.getByRole('menuitem', { name: 'Delivery' }).click()
+  await expect(orcaPage.getByTestId('auto-evolve-delivery-settings')).toBeVisible()
+  await expect(orcaPage.getByTestId('auto-evolve-metrics')).toHaveCount(0)
+  await centerNav.getByRole('button', { name: 'Settings' }).click()
+  await orcaPage.getByRole('menuitem', { name: /Discovery/ }).click()
+  await expect(orcaPage.getByTestId('auto-evolve-discovery')).toBeVisible()
+
+  await centerNav.getByRole('button', { name: 'Overview' }).click()
+  await expect(orcaPage.getByTestId('auto-evolve-metrics')).toBeVisible()
+
   await screenshot(orcaPage, testInfo, 'overview-mixed-light.png')
 
   await orcaPage.evaluate(() =>
@@ -281,22 +424,34 @@ test('auto evolve center overview colors', async ({ orcaPage }, testInfo) => {
   await expect(orcaPage.locator('html')).toHaveClass(/dark/)
   await screenshot(orcaPage, testInfo, 'overview-mixed-dark.png')
 
-  // Decisions-only backlog: the strip and badge fall back to amber.
+  // Narrow viewport: the metrics band and needs-you rows must reflow, not clip.
+  const wideViewport = orcaPage.viewportSize()
+  await orcaPage.setViewportSize({ width: 900, height: 700 })
+  await screenshot(orcaPage, testInfo, 'overview-mixed-narrow-dark.png')
+  await orcaPage.setViewportSize(wideViewport ?? { width: 1280, height: 800 })
+
+  // Decisions-only backlog: one shared decision group, no review row.
   setMode('decisions')
   await orcaPage.reload()
   await orcaPage.evaluate(() =>
     window.__store?.getState().updateSettingsOrThrow({ theme: 'light' })
   )
   await openCenter(orcaPage)
-  await expect(orcaPage.getByText('1 need you')).toBeVisible()
+  await expect(
+    orcaPage.getByTestId('auto-evolve-needs-you').getByTestId('needs-you-decision')
+  ).toBeVisible()
+  await expect(
+    orcaPage.getByTestId('auto-evolve-needs-you').getByTestId('needs-you-review')
+  ).toHaveCount(0)
   await screenshot(orcaPage, testInfo, 'overview-decisions-amber.png')
 
-  // Empty pending state: quiet dashed strip, neutral pills only.
+  // Empty pending state: no needs-you section, recent list stays empty.
   setMode('empty')
   await orcaPage.reload()
   await openCenter(orcaPage)
+  await expect(orcaPage.getByTestId('auto-evolve-needs-you')).toHaveCount(0)
   await expect(
-    orcaPage.getByText('No pending decisions or reviews', { exact: false })
+    orcaPage.getByText('No Auto Evolve tasks recorded yet.', { exact: false })
   ).toBeVisible()
   await screenshot(orcaPage, testInfo, 'overview-empty.png')
 
@@ -419,8 +574,10 @@ test('auto evolve center accepted deliveries', async ({
         head?: string | null
       }[]
       const found = worktrees.find((worktree) => worktree.path !== mainPath)
-      return found
-        ? { id: found.id, path: found.path, head: found.head ?? '' }
+      // `head` populates asynchronously after the worktree row appears; the
+      // stub's reviewedHead must match the live HEAD or submit refuses on drift.
+      return found?.head
+        ? { id: found.id, path: found.path, head: found.head }
         : null
     },
     seededRepoPath,
@@ -458,7 +615,10 @@ test('auto evolve center accepted deliveries', async ({
   try {
     // The badge counts pending reviews only — the three delivery items must
     // not inflate it.
-    await orcaPage.getByRole('button', { name: 'Reviews 1' }).click()
+    await orcaPage
+      .getByTestId('auto-evolve-center')
+      .getByRole('button', { name: 'Reviews 1' })
+      .click()
     const stream = orcaPage.getByTestId('delivery-stream')
     await expect(stream).toBeVisible()
     // Pending + awaiting-merge only: the merged item left the column.

@@ -48,13 +48,17 @@ export function AutoEvolveRunStrip({
   model,
   onOpenDecisions,
   compact = false,
-  suppressRenewalBanners = false
+  suppressRenewalBanners = false,
+  minimal = false
 }: {
   model: AutoEvolveCenterModel
   onOpenDecisions?: () => void
   compact?: boolean
   /** The overview renders its own renewal banner; the strip must not duplicate it. */
   suppressRenewalBanners?: boolean
+  /** Center-page header (#718): status + pause only — the metrics band owns
+   *  the counts so the header never repeats them. */
+  minimal?: boolean
 }): React.JSX.Element | null {
   const { snapshot, now, pending, pause, renewAuthorization } = model
   if (!snapshot) {
@@ -111,7 +115,7 @@ export function AutoEvolveRunStrip({
           'One task at a time per project'
         )}
       </span>
-      {summary.max > 0 ? (
+      {minimal ? null : summary.max > 0 ? (
         <span className="tabular-nums">
           {translate('auto.components.auto-evolve-center.runStrip.authorization', 'authorized')}{' '}
           <b className="font-medium text-foreground">
@@ -119,7 +123,7 @@ export function AutoEvolveRunStrip({
           </b>
         </span>
       ) : null}
-      {summary.remainingMs !== null ? (
+      {minimal ? null : summary.remainingMs !== null ? (
         <span className="tabular-nums">
           {translate('auto.components.auto-evolve-center.runStrip.remaining', 'remaining')}{' '}
           <b className="font-medium text-foreground">
@@ -127,14 +131,14 @@ export function AutoEvolveRunStrip({
           </b>
         </span>
       ) : null}
-      {decisionCount + reviewCount > 0 ? (
+      {minimal ? null : decisionCount + reviewCount > 0 ? (
         <span className="tabular-nums">
           {translate('auto.components.auto-evolve-center.runStrip.needsHuman', 'needs you')}{' '}
           <b className="font-medium text-foreground">{decisionCount + reviewCount}</b>
         </span>
       ) : null}
       <span className="ml-auto flex items-center gap-1.5">
-        {onOpenDecisions && decisionCount + reviewCount > 0 ? (
+        {minimal ? null : onOpenDecisions && decisionCount + reviewCount > 0 ? (
           <Button size="xs" variant="secondary" onClick={onOpenDecisions}>
             {translate(
               'auto.components.auto-evolve-center.runStrip.openDecisions',

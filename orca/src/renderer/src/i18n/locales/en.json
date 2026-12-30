@@ -18319,7 +18319,9 @@
           "policyMeta": "v{{version}} · {{scope}} · {{projects}}",
           "expiredAt": "expired {{time}}",
           "expiresIn": "expires in {{time}}",
-          "revoke": "Revoke"
+          "revoke": "Revoke",
+          "usage": "Authorization usage",
+          "stops": "Guardrail stops"
         },
         "drawer": {
           "scopeOnceDesc": "Resume the blocked tasks once; writes no policy.",
@@ -18392,7 +18394,10 @@
         "view": {
           "overview": "Overview",
           "goals": "Goals",
-          "discovery": "Discovery & filing"
+          "discovery": "Discovery & filing",
+          "settings": "Settings",
+          "delivery": "Delivery",
+          "activity": "Tick activity"
         },
         "overview": {
           "merged": "Merged",
@@ -18561,7 +18566,35 @@
           "modeInvalid": "invalid",
           "modeUnconfigured": "not configured",
           "readOnly": "read-only"
-        }
+        },
+        "metrics": {
+          "title": "Overview metrics",
+          "delivered": "Delivered",
+          "deliveredToday": "Delivered today",
+          "deliveredSnapshot": "This snapshot",
+          "periodUnknown": "Period unknown",
+          "inFlight": "In flight",
+          "buckets": "{{running}} running · {{validating}} validating · {{queued}} queued",
+          "needsYou": "Needs you",
+          "needsYouBreakdown": "{{reviews}} reviews · {{decisions}} decisions",
+          "needsYouNone": "nothing pending",
+          "authLeft": "Authorization left",
+          "authNone": "no active authorization"
+        },
+        "needsYou": {
+          "title": "Needs you",
+          "review": "Review",
+          "decision": "Decision",
+          "decisionSub": "{{tasks}} tasks · valid {{time}} · {{repos}}",
+          "openReviews": "Reviews ({{count}})",
+          "openDecisions": "Decisions ({{count}})"
+        },
+        "reviewSheet": {
+          "kind": "Review",
+          "activeAgo": "active {{age}}",
+          "detailTitle": "Verification & context"
+        },
+        "retry": "Retry"
       }
     },
     "i18n": {

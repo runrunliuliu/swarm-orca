@@ -191,7 +191,10 @@ export function GoalsView({
 
   if (projects.length === 0) {
     return (
-      <div className="ae-card flex flex-col gap-1 px-4 py-6 text-center">
+      <div
+        className="ae-card flex flex-col gap-1 px-4 py-6 text-center"
+        data-testid="auto-evolve-goals"
+      >
         <p className="text-[12.5px] font-medium text-foreground/90">
           {translate(
             'auto.components.auto-evolve-center.goals.noProjects',

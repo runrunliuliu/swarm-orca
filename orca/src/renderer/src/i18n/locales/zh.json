@@ -17953,11 +17953,17 @@
           "remaining": "剩余授权",
           "revoke": "撤销",
           "revokeHint": "可随时撤销",
-          "unlimited": "不限"
+          "unlimited": "不限",
+          "usage": "授权用量",
+          "stops": "护栏停止"
         },
         "view": {
           "overview": "概览",
-          "discovery": "发现与提单"
+          "discovery": "发现与提单",
+          "settings": "设置",
+          "goals": "目标",
+          "delivery": "交付",
+          "activity": "运行活动"
         },
         "overview": {
           "merged": "已合并",
@@ -18036,7 +18042,35 @@
         "live": {
           "unconfigured": "此主机未配置 Auto Evolve。",
           "exported": "只读快照已导出。"
-        }
+        },
+        "metrics": {
+          "title": "概览指标",
+          "delivered": "已交付",
+          "deliveredToday": "今日交付",
+          "deliveredSnapshot": "本快照",
+          "periodUnknown": "周期未知",
+          "inFlight": "进行中",
+          "buckets": "{{running}} 运行中 · {{validating}} 验证中 · {{queued}} 排队中",
+          "needsYou": "需要你处理",
+          "needsYouBreakdown": "{{reviews}} 个审查 · {{decisions}} 个决策",
+          "needsYouNone": "暂无待处理",
+          "authLeft": "授权剩余",
+          "authNone": "无有效授权"
+        },
+        "needsYou": {
+          "title": "需要你处理",
+          "review": "审查",
+          "decision": "决策",
+          "decisionSub": "{{tasks}} 个任务 · 有效期 {{time}} · {{repos}}",
+          "openReviews": "审查（{{count}}）",
+          "openDecisions": "决策（{{count}}）"
+        },
+        "reviewSheet": {
+          "kind": "审查",
+          "activeAgo": "活跃 {{age}}",
+          "detailTitle": "验证与上下文"
+        },
+        "retry": "重试"
       }
     },
     "i18n": {

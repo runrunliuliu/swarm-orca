@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AutoEvolveCenterSnapshot,
@@ -160,7 +160,7 @@ describe('CenterOverview', () => {
     expect(screen.queryByTestId('auto-evolve-candidate-supply')).not.toBeInTheDocument()
   })
 
-  it('shows recent runs with model, pool, duration and state even with no decisions', () => {
+  it('lists pending items once in needs-you and keeps recent runs with model, pool, duration and state', () => {
     const snapshot = makeSnapshot({
       items: [
         makeItem(),
@@ -189,17 +189,22 @@ describe('CenterOverview', () => {
         ]
       }
     })
-    const onOpenStream = vi.fn()
-    render(
-      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={onOpenStream} />
-    )
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />)
 
-    expect(screen.getAllByText('Overview readability').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('Awaiting review').length).toBeGreaterThan(0)
-    expect(screen.getByText('devin:swe-2-flash')).toBeInTheDocument()
-    expect(screen.getByText('pool-a')).toBeInTheDocument()
-    expect(screen.getByText('9m 12s')).toBeInTheDocument()
+    // The pending review is listed once, in needs-you — never repeated below.
+    const needsYou = screen.getByTestId('auto-evolve-needs-you')
+    expect(within(needsYou).getByText('Overview readability')).toBeInTheDocument()
+    expect(screen.getByTestId('needs-you-review')).toHaveClass('ae-row--pending')
+    expect(screen.getAllByText('Overview readability')).toHaveLength(1)
+
+    expect(screen.getByText('Merged fix')).toBeInTheDocument()
+    expect(screen.getByText('codex:gpt-5')).toBeInTheDocument()
+    expect(screen.getByText('pool-b')).toBeInTheDocument()
+    expect(screen.getByText('2m')).toBeInTheDocument()
     expect(screen.getByText('Merged')).toBeInTheDocument()
+    // The morning report stays collapsed until the bar is opened.
+    expect(screen.queryByText(/晨报/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('auto-evolve-report-bar'))
     expect(screen.getByText(/晨报/)).toBeInTheDocument()
     // The project label replaces the raw repo id in run rows.
     expect(screen.getAllByText('example/project').length).toBeGreaterThan(0)
@@ -263,36 +268,42 @@ describe('CenterOverview', () => {
     decision: makeDecision()
   })
 
-  it.each([
-    { items: [review], target: 'reviews', tone: 'info' },
-    { items: [decision], target: 'decisions', tone: 'warning' },
-    { items: [decision, review], target: 'reviews', tone: 'info' }
-  ])(
-    'matches the pending strip to $target for $items.length item(s)',
-    ({ items, target, tone }) => {
-      const snapshot = makeSnapshot({ items })
-      const onOpenStream = vi.fn()
-      const { container } = render(
-        <CenterOverview
-          model={makeModel(snapshot)}
-          snapshot={snapshot}
-          onOpenView={onOpenStream}
-        />
-      )
-      const strip = container.querySelector('.ae-pending')
-      expect(strip?.querySelector('.ae-pill')).toHaveClass(`ae-pill--${tone}`)
-      expect(strip?.classList.contains('ae-pending--decision')).toBe(target === 'decisions')
-      for (const item of items) {
-        const row = screen
-          .getAllByText(`#${item.issue}`)
-          .find((el) => el.closest('li'))
-          ?.closest('li')
-        expect(row).toHaveClass(item.kind === 'review' ? 'ae-row--pending' : 'ae-row--decision')
-      }
-      fireEvent.click(screen.getByRole('button', { name: 'Open pending' }))
-      expect(onOpenStream).toHaveBeenCalledWith(target)
-    }
-  )
+  it('lists a pending review in needs-you and opens its detail sheet in place', async () => {
+    const snapshot = makeSnapshot({ items: [review] })
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />)
+
+    const row = screen.getByTestId('needs-you-review')
+    expect(row).toHaveClass('ae-row--pending')
+    expect(row.querySelector('.ae-pill')).toHaveClass('ae-pill--info')
+    fireEvent.click(within(row).getByRole('button', { name: 'Review' }))
+    expect(await screen.findByTestId('review-detail-sheet')).toBeInTheDocument()
+  })
+
+  it('lists a pending decision in needs-you and opens the decision sheet in place', async () => {
+    const snapshot = makeSnapshot({ items: [decision] })
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />)
+
+    const row = screen.getByTestId('needs-you-decision')
+    expect(row).toHaveClass('ae-row--decision')
+    expect(row.querySelector('.ae-pill')).toHaveClass('ae-pill--warning')
+    fireEvent.click(within(row).getByRole('button', { name: 'Decide' }))
+    expect(await screen.findByTestId('decision-detail-sheet')).toBeInTheDocument()
+  })
+
+  it('links the needs-you counts to the reviews and decisions streams', () => {
+    const snapshot = makeSnapshot({ items: [decision, review] })
+    const onOpenView = vi.fn()
+    render(
+      <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={onOpenView} />
+    )
+
+    expect(screen.getByTestId('needs-you-decision')).toBeInTheDocument()
+    expect(screen.getByTestId('needs-you-review')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reviews (1)' }))
+    expect(onOpenView).toHaveBeenCalledWith('reviews')
+    fireEvent.click(screen.getByRole('button', { name: 'Decisions (1)' }))
+    expect(onOpenView).toHaveBeenCalledWith('decisions')
+  })
 
   it('counts only live attention items — expired decisions stay out of "needs you"', () => {
     const expiredDecision = makeItem({
@@ -306,12 +317,13 @@ describe('CenterOverview', () => {
     render(
       <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />
     )
-    // One live decision group + one review = 2; the expired group is counted
-    // separately by attention and must not inflate the strip.
-    expect(screen.getByText('2 need you')).toBeInTheDocument()
+    // One live decision group + one review = 2 rows; the expired group is
+    // counted separately by attention and must not inflate the section.
+    expect(screen.getAllByTestId('needs-you-decision')).toHaveLength(1)
+    expect(screen.getAllByTestId('needs-you-review')).toHaveLength(1)
   })
 
-  it('collapses to a quiet note and still lists history when nothing is pending', () => {
+  it('shows no needs-you section and still lists history when nothing is pending', () => {
     const snapshot = makeSnapshot({
       items: [
         makeItem({ kind: 'notification', state: 'NeedsDecision', reason: 'decision_expired' })
@@ -320,8 +332,8 @@ describe('CenterOverview', () => {
     render(
       <CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />
     )
-    expect(screen.getByText(/No pending decisions or reviews/)).toBeInTheDocument()
-    expect(screen.getByRole('listitem')).not.toHaveClass('ae-row--decision')
+    expect(screen.queryByTestId('auto-evolve-needs-you')).not.toBeInTheDocument()
+    expect(screen.getByRole('listitem')).toBeInTheDocument()
   })
 
   it('shows a runtime rebind banner with explicit confirmation on restart config_mismatch', async () => {

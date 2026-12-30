@@ -1,5 +1,6 @@
 import type { TaskPageJiraIssueCreationModel } from './use-task-page-jira-issue-creation'
 import { useEffect } from 'react'
+import { hasVisibleOverlay } from '@/lib/visible-overlay'
 export function useTaskPageGlobalEffects(model: TaskPageJiraIssueCreationModel) {
   const {
     closeTaskPage,
@@ -55,6 +56,11 @@ export function useTaskPageGlobalEffects(model: TaskPageJiraIssueCreationModel) 
           '[data-slot="dropdown-menu-content"], [data-slot="popover-content"], [data-slot="select-content"], [role="menu"]'
         )
       ) {
+        return
+      }
+
+      // Why: dialogs/sheets rendered inside the page (e.g. Auto Evolve detail sheets) own Esc.
+      if (hasVisibleOverlay()) {
         return
       }
 

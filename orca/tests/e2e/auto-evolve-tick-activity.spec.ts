@@ -250,6 +250,9 @@ test.use({
   orcaAppExtraEnv: {
     ORCA_AUTO_EVOLVE_CENTER: STUB_PATH,
     ORCA_AUTO_EVOLVE_STATE_DIRS: STATE_DIR,
+    // The stub prints a bare snapshot; pin the legacy one-shot path (#651
+    // worker protocol expects {ok,result} frames on --serve-stdio).
+    ORCA_AUTO_EVOLVE_CENTER_WORKER: '0',
     ORCA_AUTO_EVOLVE_TICK_LOG: TICK_LOG_PATH
   }
 })
