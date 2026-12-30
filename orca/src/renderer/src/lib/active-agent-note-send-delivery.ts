@@ -1,11 +1,7 @@
 import type { RuntimeTerminalSend } from '../../../shared/runtime-types'
 import { sanitizeTerminalPasteText } from '@/components/terminal-pane/terminal-bracketed-paste'
 import { callRuntimeRpc } from '@/runtime/runtime-rpc-client'
-import {
-  BRACKETED_PASTE_BEGIN,
-  BRACKETED_PASTE_END,
-  POST_PASTE_SUBMIT_DELAY_MS
-} from './agent-paste-draft'
+import { BRACKETED_PASTE_BEGIN, BRACKETED_PASTE_END } from './agent-paste-draft'
 import type { ActiveAgentNotesSendResult } from './active-agent-note-send-result'
 import {
   ACTIVE_AGENT_SEND_RPC_TIMEOUT_MS,
@@ -16,6 +12,9 @@ import {
 import { codeForReadinessStatus, runtimeFailureCode } from './active-agent-note-send-diagnostics'
 
 const ORCA_DESKTOP_TERMINAL_CLIENT = { id: 'orca-desktop', type: 'desktop' as const }
+// Why: the guarded paste/enter RPC pair has no shared PTY transaction, so it keeps its own
+// short settle; the bracketed-paste write path uses the ingest-aware agent-prompt delay instead.
+const ACTIVE_AGENT_NOTE_SUBMIT_DELAY_MS = 50
 
 export async function sendPromptWithLegacyCombinedSend(
   runtimeTarget: Parameters<typeof callRuntimeRpc>[0],
@@ -102,7 +101,7 @@ export async function sendPromptWithGuardedPasteAndEnter(
     throw error
   }
 
-  await new Promise<void>((resolve) => setTimeout(resolve, POST_PASTE_SUBMIT_DELAY_MS))
+  await new Promise<void>((resolve) => setTimeout(resolve, ACTIVE_AGENT_NOTE_SUBMIT_DELAY_MS))
   try {
     const submitAgentStatus = await getTerminalAgentSendReadiness(
       runtimeTarget,

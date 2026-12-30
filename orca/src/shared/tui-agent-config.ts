@@ -113,6 +113,10 @@ const TUI_AGENT_CONFIG_SOURCE: Record<TuiAgent, TuiAgentConfigSource> = {
     requiredArgs: '--no-daemon',
     // Why: only fresh launches opt into Trae pre-trust at the spawn boundary; reattaches and restores ask.
     preflightTrust: 'trae',
+    // Why: the login shell and early traecli both emit DECSET 2004 before the composer exists;
+    // wait for the footer's shift+tab cycle hint instead of the default quiet window (#729).
+    draftPasteReadySignal: 'trae-composer-prompt',
+    draftPasteReadyTimeoutMs: 20_000,
     // Why: `traecli [prompt]` takes the task as a positional argv, same as Claude/Codex.
     promptInjectionMode: 'argv',
     // Why: separator so prompts starting with `help`/`config`/`-…` aren't parsed as a
