@@ -68,6 +68,8 @@
 4. 归档验证记录和日志，重算摘要，登记索引，写回并读回独立的 archived 行。缺根目录报告未完成，确实无证据才可声明 none 及原因。明确保留或释放会话并核验 receipt。按既有 Mentor 生命周期处理，不能在 Accepted 提前回收。
 5. 分列合并、发布、Issue、证据、会话和工作区结果。Task Workbench 的 archiveAfter 先报告再归档一次，失败单列告警，不改写已证明的交付结论。默认保留工作区。
 
+启用 Merge Train（AD8）时，上述顺序按 `pending_merge` 切为前后两段：前半段执行第 1–2 步与建 PR，将 PR 入队后即停在 `pending_merge` 并释放交付 Agent 执行槽，不提前执行 `record-merge`、证据归档、会话释放或 `worktree archive`；Merge Train 完成托管平台合并并写回真实结果（或对账确认 `merged`）后，后半段由 AD5 确定性收尾（`auto_evolve_delivery_closeout`）接管完成第 3 步的 `record-merge` 与第 4–5 步，无需重新拉起交付 Agent。若 Merge Train 判定冲突隔离、PR 换头、验证失败或撤权，则保留原 worktree 与会话并转入阻塞或重跑，不进入收尾。
+
 ## 5. 工作包与依赖
 
 AD1 完成后并行推进 AD2、AD3。AD6 可与 AD4 并行。AD7 是普通交付试点门槛。AD8 单独开关、单独验收；AD9 在 AD6 与 AD8 完成后补齐 Center 内的 Merge Train 队列视图。
@@ -134,7 +136,9 @@ AD1 完成后并行推进 AD2、AD3。AD6 可与 AD4 并行。AD7 是普通交�
 
 从 peer_swarm/merge_train.py 提取复用的候选、验证和发布边界。保留 Peer Board 来源，新增 PR 来源，按仓库与目标 ref 串行发布。使用托管平台支持的 PR 合并方式，按项写回真实结果，禁止直接推送绕开保护。
 
-验收要求为以下可观察结果。覆盖混合来源竞争、权限撤销、PR 换头、基线前移、冲突二分、部分成功与响应丢失。无法证明批次验证对应实际落地结果时重新验证或阻断。Peer 原有专项通过，关闭 Train 后新任务仍可走普通交付。
+与 `worktree-delivery` 及 AD5 的衔接按两段解耦：前半段完成预检、验证与建 PR 后入队并停在 `pending_merge`，释放交付 Agent 执行槽且保留原 worktree（不提前执行 `record-merge`、证据归档、会话释放或 `worktree archive`）；Merge Train 合入后按项写回真实合并 SHA 与 PR 结果并落盘 `integrator.jsonl`，响应丢失时由后台对账核验托管平台与账本兜底，推动状态进入 `merged`；进入 `merged` 后直接复用 AD5 确定性收尾路径（`claimed → closing → delivered`）完成 `record-merge`、证据归档读回、会话核验、交付报告与可选 `allow.archiveAfter` 工作区归档，不重新拉起交付 Agent。冲突二分隔离、PR 换头、验证失败或权限撤销均不进入 `closing`，保留原 worktree 与会话并转阻塞或重跑。AD8 实现落地时同步在 `worktree-delivery/SKILL.md` 补充 Merge Train 分段交付说明。
+
+验收要求为以下可观察结果。覆盖混合来源竞争、权限撤销、PR 换头、基线前移、冲突二分、部分成功与响应丢失。无法证明批次验证对应实际落地结果时重新验证或阻断。验证入队即释放执行槽、合入后自动衔接 AD5 完成证据归档与可选 `archiveAfter`、冲突隔离或失败项不提前归档。Peer 原有专项通过，关闭 Train 后新任务仍可走普通交付。
 
 ### AD9 · 在 Auto Evolve Center 增加 Merge Train 队列与验证池视图
 
