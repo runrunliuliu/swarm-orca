@@ -20255,5 +20255,47 @@
     "addTypedPath": "Add",
     "noDirectories": "No folders added yet.",
     "removePath": "Remove {{name}}"
+  },
+  "bot": {
+    "tasks": {
+      "label": "Tasks",
+      "unboundShort": "Unbound",
+      "unbound": "No task bound. This conversation is unsaved.",
+      "syncedNow": "Synced just now",
+      "syncedMinutes": "Synced {{count}}m ago",
+      "syncedHours": "Synced {{count}}h ago",
+      "syncedDays": "Synced {{count}}d ago",
+      "warning": "Review task memory",
+      "title": "Task title",
+      "new": "New task",
+      "capture": "Save chat as task",
+      "save": "Snapshot",
+      "snapshot": "Last snapshot",
+      "scope": "Save chat copies recent terminal text. Snapshots only save task files.",
+      "draft": "Paste recovery draft into terminal",
+      "noTerminal": "No active terminal.",
+      "noText": "No terminal text available to save.",
+      "pause": "Pause",
+      "resume": "Resume",
+      "archive": "Finish & archive",
+      "rename": "Rename",
+      "review": "Accept disk version",
+      "conflict": "Memory changed on disk. Check for edits from another tab before writing."
+    },
+    "proposal": {
+      "saveLabel": "Task suggestion",
+      "newTabLabel": "Avoid cross-talk",
+      "save": "Save as task",
+      "notNow": "Not now",
+      "openTab": "Open clean tab",
+      "justAnswer": "Just answer here",
+      "saved": "Saved as task — the header pill updates.",
+      "opened": "Opened a clean tab for the new topic.",
+      "dismissed": "Suggestion dismissed.",
+      "unavailable": "Task storage is unavailable.",
+      "noAgent": "No agent could launch a new tab.",
+      "boundNote": "This tab is bound to “{{task}}”.",
+      "boundGeneric": "This tab is bound to a task."
+    }
   }
 }

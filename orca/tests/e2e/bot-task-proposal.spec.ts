@@ -20,7 +20,14 @@ const SHOT_DIR = path.join(
   process.env.ORCA_BOT_SHOT_DIR ?? path.join(os.tmpdir(), 'orca-bot-proposal-shots')
 )
 
-test.use({ launchEnv: getGoldenStubAgentLaunchEnv() })
+test.use({
+  launchEnv: {
+    ...getGoldenStubAgentLaunchEnv(),
+    // Codex drafts ride a paste-after-ready fallback gated on the expected
+    // foreground process; the stub answers to `codex` so the blind write lands.
+    ORCA_E2E_STUB_PROCESS_TITLE: 'codex'
+  }
+})
 
 function claudeTranscriptRow(sessionId: string, index: number, text: string): string {
   return `${JSON.stringify({
@@ -136,6 +143,54 @@ async function botTabCount(page: Page): Promise<number> {
   )
 }
 
+async function newestBotTabId(page: Page): Promise<string> {
+  const id = await page.evaluate((worktree) => {
+    const tabs = window.__store?.getState().tabsByWorktree?.[worktree] ?? []
+    return tabs.at(-1)?.id ?? null
+  }, BOT_WORKTREE)
+  if (!id) {
+    throw new Error('No BOT tab found')
+  }
+  return id
+}
+
+async function botContextStatus(page: Page, tabId: string): Promise<unknown> {
+  return page.evaluate(async (id) => {
+    const result = await window.api?.app?.botContext?.(id, { kind: 'status' })
+    if (!result) {
+      throw new Error(`bot.context status unavailable for ${id}`)
+    }
+    return {
+      current: result.current,
+      revision: result.revision,
+      lastSnapshotAt: result.lastSnapshotAt,
+      conflict: result.conflict
+    }
+  }, tabId)
+}
+
+async function terminalBufferText(page: Page, tabId: string): Promise<string> {
+  return page.evaluate((id) => {
+    const manager = window.__paneManagers?.get(id)
+    const pane = manager?.getActivePane?.() ?? manager?.getPanes?.()[0]
+    const buffers = pane?.terminal?.buffer
+    if (!buffers) {
+      return ''
+    }
+    // The TUI draws on the alt screen; the launch command and its scrollback
+    // stay in the normal buffer, so read both.
+    const parts: string[] = []
+    for (const buffer of [buffers.normal, buffers.active]) {
+      let text = ''
+      for (let i = 0; i < buffer.length; i += 1) {
+        text += `${buffer.getLine(i)?.translateToString(true) ?? ''}\n`
+      }
+      parts.push(text)
+    }
+    return parts.join('\n')
+  }, tabId)
+}
+
 async function shot(page: Page, name: string): Promise<void> {
   const { mkdirSync } = await import('node:fs')
   mkdirSync(SHOT_DIR, { recursive: true })
@@ -149,7 +204,7 @@ test('BOT proposal card saves a task and the pill flips live', async ({ orcaPage
   await ensureTerminalVisible(orcaPage)
   await configureGoldenStubAgent(orcaPage)
   await orcaPage.evaluate(async () => {
-    await window.__store?.getState().updateSettingsOrThrow({ theme: 'dark' })
+    await window.__store?.getState().updateSettingsOrThrow({ theme: 'dark', uiLanguage: 'zh' })
   })
   const enableChat = async () => {
     await orcaPage.evaluate(async () => {
@@ -179,18 +234,20 @@ test('BOT proposal card saves a task and the pill flips live', async ({ orcaPage
   await seedClaudeSession(orcaPage, { paneKey, sessionId, transcriptPath })
   await toggleBotTabToChat(orcaPage, tabId)
 
-  // Scenario 1: unbound pill + save-task card.
+  // Scenario 1: unbound pill + save-task card (zh locale).
   const pill = orcaPage.locator('button', { hasText: 'Tasks' }).first()
-  await expect(pill).toContainText('Unbound', { timeout: 15_000 })
+  await expect(pill).toContainText('未绑定', { timeout: 15_000 })
   const card = orcaPage.locator('[data-bot-proposal-card="save-task"]')
   await expect(card).toBeVisible({ timeout: 30_000 })
-  await expect(card).toContainText('Task suggestion')
+  await expect(card).toContainText('任务建议')
   await expect(card).toContainText('OIDC migration plan')
+  await expect(card.getByRole('button', { name: '存为任务' })).toBeVisible()
+  await expect(card.getByRole('button', { name: '暂不' })).toBeVisible()
   await shot(orcaPage, '01-unbound-save-card.png')
 
-  await card.getByRole('button', { name: 'Save as task' }).click()
+  await card.getByRole('button', { name: '存为任务' }).click()
   await expect(card).toHaveCount(0)
-  await expect(orcaPage.getByText('Saved as task')).toBeVisible({ timeout: 15_000 })
+  await expect(orcaPage.getByText('已保存为任务')).toBeVisible({ timeout: 15_000 })
   // The broadcast flips the pill without waiting for the 5s poll.
   await expect(pill).toContainText('OIDC migration plan', { timeout: 15_000 })
   await shot(orcaPage, '02-bound-pill-after-save.png')
@@ -215,20 +272,37 @@ test('BOT proposal card saves a task and the pill flips live', async ({ orcaPage
   )
   const tabCard = orcaPage.locator('[data-bot-proposal-card="new-tab"]')
   await expect(tabCard).toBeVisible({ timeout: 30_000 })
-  await expect(tabCard).toContainText('Avoid cross-talk')
+  await expect(tabCard).toContainText('避免串味')
   await expect(tabCard).toContainText('OIDC migration plan')
+  await expect(tabCard.getByRole('button', { name: '新开干净 Tab 承接' })).toBeVisible()
+  await expect(tabCard.getByRole('button', { name: '仅临时插一句' })).toBeVisible()
   await shot(orcaPage, '03-bound-new-tab-card.png')
 
   // The original binding is untouched: the pill still shows the OIDC task.
   await expect(pill).toContainText('OIDC migration plan')
+  const boundContextBefore = await botContextStatus(orcaPage, tabId)
 
   const tabCountBefore = await botTabCount(orcaPage)
-  await tabCard.getByRole('button', { name: 'Open clean tab' }).click()
+  await tabCard.getByRole('button', { name: '新开干净 Tab 承接' }).click()
   // Opening the clean tab activates it, so the header pill now describes the
   // fresh unbound tab — the DOM proof that a clean tab took over.
   await expect
     .poll(async () => botTabCount(orcaPage), { timeout: 30_000 })
     .toBeGreaterThan(tabCountBefore)
-  await expect(pill).toContainText('Unbound', { timeout: 15_000 })
+  const newTabId = await newestBotTabId(orcaPage)
+  await expect(pill).toContainText('未绑定', { timeout: 15_000 })
+
+  // Scenario 2 acceptance: the new tab is unbound and the topic arrived as
+  // its initial draft prompt; the original tab's binding and task memory
+  // (revision / snapshot stamp) are byte-identical.
+  await expect
+    .poll(async () => botContextStatus(orcaPage, newTabId), { timeout: 30_000 })
+    .toMatchObject({ current: null })
+  // The paste-after-ready fallback waits out the agent's readiness timeout
+  // (~20s for codex) before the expected-process blind write, so allow for it.
+  await expect
+    .poll(async () => terminalBufferText(orcaPage, newTabId), { timeout: 60_000 })
+    .toContain('Q3 pricing FAQ')
+  expect(await botContextStatus(orcaPage, tabId)).toEqual(boundContextBefore)
   await shot(orcaPage, '04-after-open-clean-tab.png')
 })
