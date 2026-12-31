@@ -21,6 +21,7 @@ from pathlib import Path
 SCHEMA_VERSION = 1
 STATE_POLICY_NAME = 'delivery-policy.json'
 ALLOW_KEYS = ('commit', 'pushSource', 'createPr', 'merge', 'closeIssue', 'archiveAfter')
+FORGEJO_KEYS = frozenset({'apiUrl', 'repository', 'bearerFile', 'timeoutSeconds'})
 INTEGRATION_MODES = ('pr', 'local-merge', 'squash')
 SOURCE_PROJECT = 'deliveryPolicy'
 SOURCE_DEFAULT = 'default'
@@ -141,7 +142,28 @@ def normalize_policy(value, source=SOURCE_PROJECT):
         _require(allow.get('merge') is True and allow.get('createPr') is True,
                  'delivery_policy_invalid',
                  'mergeTrain requires allow.merge and allow.createPr')
-    return {
+    # Issue #752: optional Forgejo/Gitea endpoint for deliveries whose task
+    # providerIdentity is 'gitea'. Same credential boundary as the issue
+    # source: ``bearerFile`` only, never a plaintext token; the key is carried
+    # only when configured so existing policies keep their normalized shape.
+    forgejo = None
+    if value.get('forgejo') is not None:
+        raw_forgejo = value['forgejo']
+        _require(isinstance(raw_forgejo, dict), 'delivery_policy_invalid',
+                 'forgejo')
+        unknown = sorted(set(raw_forgejo) - set(FORGEJO_KEYS))
+        _require(not unknown, 'delivery_policy_invalid',
+                 'unknown forgejo key: ' + ','.join(unknown))
+        forgejo = {key: _text(raw_forgejo.get(key), 'delivery_policy_invalid',
+                              'forgejo.' + key)
+                   for key in ('apiUrl', 'repository', 'bearerFile')}
+        timeout = raw_forgejo.get('timeoutSeconds')
+        if timeout is not None:
+            _require(isinstance(timeout, (int, float))
+                     and not isinstance(timeout, bool) and timeout > 0,
+                     'delivery_policy_invalid', 'forgejo.timeoutSeconds')
+            forgejo['timeoutSeconds'] = timeout
+    normalized = {
         'schemaVersion': SCHEMA_VERSION,
         'revision': revision,
         'enabled': enabled,
@@ -155,6 +177,9 @@ def normalize_policy(value, source=SOURCE_PROJECT):
         'mergeTrain': merge_train,
         'source': resolved_source,
     }
+    if forgejo is not None:
+        normalized['forgejo'] = forgejo
+    return normalized
 
 
 def merge_train_block(policy):

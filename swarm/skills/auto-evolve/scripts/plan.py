@@ -24,6 +24,7 @@ if str(CODE_ROOT) not in sys.path:
 
 import auto_evolve_goal_judge as goal_judge
 import auto_evolve_goals as goals_module
+import auto_evolve_issue_source as issue_source
 import auto_evolve_live_config as live_config
 import auto_evolve_plan as planner
 import auto_evolve_scheduler as scheduler
@@ -150,7 +151,8 @@ def _referenced_dependency_numbers(issue_records):
 
 
 def _refresh_dependency_states(transport, args, repo, issue_records, cached_states,
-                               *, auth_states, at, cache_root, write_cache):
+                               *, auth_states, at, cache_root, write_cache,
+                               probe=None):
     """Probe referenced dependencies that left the open listing (issue #534).
 
     A prerequisite that closed disappears from ``github.listWorkItems``, so
@@ -179,13 +181,26 @@ def _refresh_dependency_states(transport, args, repo, issue_records, cached_stat
                         and str(number) not in authorized)
     if not candidates:
         return dict(cached_states), None
+    if probe is None:
+        def probe(number):
+            return _read(transport, args, 'github.workItem',
+                         {'repo': repo, 'type': 'issue', 'number': number})
     observations = []
     refreshed = {}
     failed = 0
     for number in candidates[:DEPENDENCY_REFRESH_LIMIT]:
         try:
-            item = _read(transport, args, 'github.workItem',
-                         {'repo': repo, 'type': 'issue', 'number': number})
+            item = probe(number)
+        except issue_source.IssueSourceError as error:
+            # Issue #752: on the gitea source an auth refusal or a transport
+            # failure blocks the whole collect — swallowing it into
+            # failed+=1 would report "unverified" for what is really "down".
+            # Per-issue 404s and malformed payloads never reach here: the
+            # probe maps them to None and they count as failed below.
+            if error.code in issue_source.BLOCKING_CODES:
+                raise RpcError(str(error), code=error.code)
+            failed += 1
+            continue
         except Exception:
             # A single refused/failed probe must never break collect or
             # fabricate a state; the dep stays unverified and retries next round.
@@ -208,12 +223,17 @@ def _refresh_dependency_states(transport, args, repo, issue_records, cached_stat
     return states, summary
 
 
-def _pr_record(pr, repo, transport, args):
+def _pr_record(pr, repo, transport, args, state_reader=None):
     try:
-        item = _read(transport, args, 'github.workItem',
-                     {'repo': repo, 'number': pr['number'], 'type': 'pr'})
+        if state_reader is not None:
+            item = state_reader(pr['number'])
+        else:
+            item = _read(transport, args, 'github.workItem',
+                         {'repo': repo, 'number': pr['number'], 'type': 'pr'})
     except RpcError:
         item = None
+    except issue_source.IssueSourceError as error:
+        raise RpcError(str(error), code=error.code)
     if isinstance(item, dict):
         return {**pr, 'title': item.get('title', pr.get('title')),
                 'url': item.get('url', pr.get('url')),
@@ -856,14 +876,29 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     repo = authorization.get('repo')
     if not isinstance(repo, str) or not repo.startswith('id:'):
         raise RpcError('explicit_repo_id_required')
-    query = authorization.get('query')
-    if not isinstance(query, str) or not query.strip():
-        raise RpcError('authorization_query_required')
     identity = authorization.get('providerIdentity')
     if not isinstance(identity, dict) or not all(
             isinstance(identity.get(key), str) and identity[key].strip()
             for key in ('provider', 'host', 'owner', 'repo')):
         raise RpcError('authorization_provider_identity_required')
+    # Issue #752: providerIdentity.provider selects the issue backend. Only
+    # `github` (the Orca github.* RPCs, unchanged) and `gitea` (the Forgejo/
+    # Gitea HTTP source) are supported; anything else refuses before any RPC.
+    try:
+        source = issue_source.GiteaSource.for_authorization(authorization)
+    except issue_source.IssueSourceError as error:
+        raise RpcError(str(error), code=error.code)
+    except ValueError as error:
+        raise RpcError(str(error), code=getattr(error, 'code', None))
+    query = authorization.get('query')
+    if source is None:
+        if not isinstance(query, str) or not query.strip():
+            raise RpcError('authorization_query_required')
+    elif isinstance(query, str) and query.strip():
+        # The GitHub search syntax has no gitea equivalent; labels, exclusions
+        # and priority still filter at plan time. A non-empty query on a gitea
+        # authorization is a config error, never silently ignored.
+        raise RpcError('authorization_query_unsupported_for_provider')
     expires_at = authorization.get('expiresAt')
     if expires_at is not None:
         if type(expires_at) is not int:
@@ -885,18 +920,30 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
         goals_error = None
 
     status = _read(transport, args, 'status.get', {})
-    listing = _read(transport, args, 'github.listWorkItems',
-                    {'repo': repo, 'query': query, 'limit': args.limit,
-                     'page': args.page, 'noCache': True})
-    if not isinstance(listing, dict) or not isinstance(listing.get('items'), list):
-        raise RpcError('work_item_listing_invalid')
-    errors = listing.get('errors') or {}
-    if errors.get('issues'):
-        raise RpcError('issue_query_failed: %s' % errors['issues'])
-    issues = [item for item in listing['items']
+    issues_truncated = pulls_truncated = False
+    if source is None:
+        listing = _read(transport, args, 'github.listWorkItems',
+                        {'repo': repo, 'query': query, 'limit': args.limit,
+                         'page': args.page, 'noCache': True})
+        if not isinstance(listing, dict) or not isinstance(listing.get('items'), list):
+            raise RpcError('work_item_listing_invalid')
+        errors = listing.get('errors') or {}
+        if errors.get('issues'):
+            raise RpcError('issue_query_failed: %s' % errors['issues'])
+        listing_items = listing['items']
+    else:
+        try:
+            gitea_issues, gitea_pulls, issues_truncated, pulls_truncated = \
+                source.list_items()
+        except issue_source.IssueSourceError as error:
+            raise RpcError(str(error), code=error.code)
+        listing_items = gitea_issues + gitea_pulls
+    issues = [item for item in listing_items
               if isinstance(item, dict) and item.get('type') == 'issue']
-    pull_requests = [item for item in listing['items']
+    pull_requests = [item for item in listing_items
                      if isinstance(item, dict) and item.get('type') == 'pr']
+    if source is None:
+        issues_truncated = len(issues) >= args.limit
 
     worktrees = _read(transport, args, 'worktree.list',
                       {'repo': repo, 'limit': args.worktree_limit,
@@ -909,14 +956,20 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     for item in pull_requests:
         _merge_pull_request(pull_request_index, item)
     for item in issues[:args.details_limit]:
-        try:
-            details = _read(transport, args, 'github.workItemDetails',
-                            {'repo': repo, 'number': item.get('number'),
-                             'type': 'issue'})
-        except RpcError:
-            # A refused detail read is a fact about that one issue, not a gap in
-            # the query: the record carries `detailUnavailable` and waits.
-            details = None
+        if source is None:
+            try:
+                details = _read(transport, args, 'github.workItemDetails',
+                                {'repo': repo, 'number': item.get('number'),
+                                 'type': 'issue'})
+            except RpcError:
+                # A refused detail read is a fact about that one issue, not a gap in
+                # the query: the record carries `detailUnavailable` and waits.
+                details = None
+        else:
+            try:
+                details = source.issue_details(item['number'])
+            except issue_source.IssueSourceError as error:
+                raise RpcError(str(error), code=error.code)
         issue_records.append(_issue_record(item, details))
         for pr in _timeline_pull_requests(details, item['number'], identity):
             _merge_pull_request(pull_request_index, pr)
@@ -930,7 +983,9 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
     # GitHub calls; an unread PR keeps its own state (timeline rows start as
     # `unknown`, which still excludes the issue rather than hiding the link).
     ordered_prs = [pr for _, pr in sorted(pull_request_index.items())]
-    pr_records = [_pr_record(pr, repo, transport, args) if index < args.pr_limit else pr
+    pr_records = [_pr_record(pr, repo, transport, args,
+                             state_reader=(source.pull_state if source else None))
+                  if index < args.pr_limit else pr
                   for index, pr in enumerate(ordered_prs)]
     recommend_params = quota_params(plan_authorization, status.get('capabilities') or [])
     quota = _read(transport, args, 'agent.quota.recommend', recommend_params)
@@ -959,21 +1014,24 @@ def collect_snapshot(args, transport=call, clock=time.time, goals=_UNSET,
         for key, state in list(cached_states.items()):
             if state == 'open':
                 cached_states.pop(key)
+        dep_probe = None
+        if source is not None:
+            dep_probe = lambda number: {'state': source.issue_state(number)}
         cached_states, dependency_refresh = _refresh_dependency_states(
             transport, args, repo, issue_records, cached_states,
             auth_states=raw_auth_states, at=at, cache_root=cache_root,
-            write_cache=write_cache)
+            write_cache=write_cache, probe=dep_probe)
     dependency_states = scheduler.merge_dependency_states(
         raw_auth_states if raw_auth_states is not None else {}, cached_states)
 
     coverage = {
-        'issues': {'truncated': len(issues) >= args.limit, 'page': args.page,
+        'issues': {'truncated': issues_truncated, 'page': args.page,
                    'limit': args.limit,
                    'detailsTruncated': len(issues) > args.details_limit},
         # The listing query ran and its PR set is complete for that query; a
         # failed per-issue detail read is reported on the issue record instead
         # of blocking the whole plan for every candidate.
-        'pullRequests': {'truncated': False, 'queried': True},
+        'pullRequests': {'truncated': pulls_truncated, 'queried': True},
         'worktrees': {
             'truncated': bool(worktrees.get('truncated')),
             'totalCount': worktrees.get('totalCount'),

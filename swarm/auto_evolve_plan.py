@@ -265,6 +265,31 @@ def _normalize_mentored(value):
     return result
 
 
+FORGEJO_KEYS = frozenset({'apiUrl', 'repository', 'bearerFile', 'timeoutSeconds'})
+
+
+def _normalize_forgejo(value):
+    """The gitea issue source's endpoint block (issue #752).
+
+    Strict whitelist: ``bearerFile`` is the only credential shape — a
+    plaintext token/password/bearer key is an unknown key and refuses, so no
+    secret can ever ride the authorization document into a snapshot digest.
+    """
+    require(isinstance(value, dict), 'authorization_forgejo_invalid')
+    unknown = sorted(set(value) - FORGEJO_KEYS)
+    require(not unknown, 'authorization_forgejo_invalid', unknown)
+    result = {}
+    for key in ('apiUrl', 'repository', 'bearerFile'):
+        result[key] = _text(value.get(key), 'authorization_forgejo_invalid')
+    timeout = value.get('timeoutSeconds')
+    if timeout is not None:
+        require(isinstance(timeout, (int, float))
+                and not isinstance(timeout, bool) and timeout > 0,
+                'authorization_forgejo_invalid', 'timeoutSeconds')
+        result['timeoutSeconds'] = timeout
+    return result
+
+
 def _normalize_authorization(value):
     require(isinstance(value, dict), 'authorization_object_required')
     concurrency = concurrency_limits(value)
@@ -325,6 +350,12 @@ def _normalize_authorization(value):
     # present, so replay keeps the exact decision context.
     if isinstance(value.get('mentoredFallback'), dict):
         normalized['mentoredFallback'] = dict(value['mentoredFallback'])
+    # Issue #752: the forgejo endpoint block exists only on the gitea path, so
+    # a github authorization keeps its pre-#752 normalized shape — and its
+    # inputDigest — byte-identical.
+    if (normalized.get('providerIdentity') or {}).get('provider') == 'gitea' \
+            and value.get('forgejo') is not None:
+        normalized['forgejo'] = _normalize_forgejo(value['forgejo'])
     return normalized
 
 
@@ -493,17 +524,17 @@ def _normalize_pull_request(value):
     }
 
 
-def _worktree_issue_number(worktree):
+def _worktree_issue_number(worktree, provider='github'):
     item = worktree.get('linkedWorkItem')
-    if isinstance(item, dict) and item.get('provider') == 'github' \
+    if isinstance(item, dict) and item.get('provider') == provider \
             and item.get('type') == 'issue' and type(item.get('number')) is int:
         return item['number']
     return worktree.get('linkedIssue')
 
 
-def _worktree_pr_number(worktree):
+def _worktree_pr_number(worktree, provider='github'):
     item = worktree.get('linkedWorkItem')
-    if isinstance(item, dict) and item.get('provider') == 'github' \
+    if isinstance(item, dict) and item.get('provider') == provider \
             and item.get('type') == 'pr' and type(item.get('number')) is int:
         return item['number']
     return worktree.get('linkedPR')
@@ -854,16 +885,16 @@ def _role_candidate(row, reason):
             'summary': row.get('summary'), 'reason': reason}
 
 
-def _worktree_index(worktrees):
+def _worktree_index(worktrees, provider='github'):
     by_issue = {}
     by_pr = {}
     for worktree in worktrees:
         if worktree['isArchived']:
             continue
-        issue = _worktree_issue_number(worktree)
+        issue = _worktree_issue_number(worktree, provider)
         if type(issue) is int and issue > 0:
             by_issue.setdefault(issue, []).append(worktree)
-        pr = _worktree_pr_number(worktree)
+        pr = _worktree_pr_number(worktree, provider)
         if type(pr) is int and pr > 0:
             by_pr.setdefault(pr, []).append(worktree)
     return by_issue, by_pr
@@ -1056,7 +1087,10 @@ def build_plan(value, goals=None, goals_error=None, *, exclude_issues=None,
     issues_by_number = {issue['number']: issue for issue in unique}
     indexes = {
         'issues': issues_by_number,
-        'worktrees': _worktree_index(snapshot['worktrees']),
+        'worktrees': _worktree_index(
+            snapshot['worktrees'],
+            (authorization.get('providerIdentity') or {}).get('provider')
+            or 'github'),
         'pull_requests': _pull_request_index(snapshot['pullRequests']),
         'dependency_states': snapshot['dependencyStates'],
         # Scheduler-checked issues stay in the dependency graph — an excluded
