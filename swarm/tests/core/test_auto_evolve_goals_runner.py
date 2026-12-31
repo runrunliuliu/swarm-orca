@@ -143,6 +143,38 @@ class EvaluateProjectTests(LifecycleCase):
         self.assertEqual(outcomes[0]['status'], 'error')
         self.assertEqual(outcomes[1]['status'], 'skipped')
 
+    def test_runner_surfaces_distinct_planner_error_codes_without_leaks(self):
+        _write_snapshot(self.root, snapshot(issues=[
+            issue(10, labels=['agent-ready', 'core']),
+        ]))
+        cases = [
+            ('   \n', 'planner_empty_output'),
+            ('{not-valid-json', 'planner_output_invalid'),
+            (json.dumps({'summary': 'secret untrusted /Users/leak/path',
+                         'goals': []}),
+             'proposal_draft_goals_invalid'),
+        ]
+        for idx, (raw_output, expected_code) in enumerate(cases, start=1):
+            with mock.patch.object(goals_planner, '_invoke_planner_agent',
+                                   return_value=raw_output):
+                result = goals_runner.evaluate_project(
+                    self.root, repo=REPO, repo_root='/Users/secret/repo',
+                    manual=True, live=True, agent='agy', at=NOW + idx * 1000)
+            self.assertEqual(result['status'], 'error')
+            self.assertEqual(result['error'], expected_code)
+            state = goals_runner.project_run_state(self.root)
+            self.assertEqual(state['lastResult'], 'error')
+            self.assertEqual(state['lastError'], expected_code)
+            self.assertNotIn('/Users/secret/repo', state['lastError'])
+            self.assertNotIn('/Users/leak/path', state['lastError'])
+        logs = sorted((self.root / 'goals-planner-logs').glob('*.log'))
+        self.assertEqual(len(logs), len(cases))
+        logged_errors = [
+            json.loads(p.read_text(encoding='utf-8'))['payload']['error']
+            for p in logs
+        ]
+        self.assertEqual(logged_errors, [code for _, code in cases])
+
 
 class RequestEvaluateTests(LifecycleCase):
     def setUp(self):
