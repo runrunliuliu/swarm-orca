@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-types'
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
+import { collectActiveAgentTerminals } from './agent-model-resolver'
 import { verifyAutoEvolveInFlight } from './auto-evolve-in-flight'
 import {
   collectPoolActivityEvidence,
@@ -487,5 +488,95 @@ describe('collectPoolActivityEvidence', () => {
         }
       }
     )
+  })
+
+  describe('missing terminalHandle resolution from paneKey (issue #795)', () => {
+    const inFlightLaunch = { clientMutationId: 'mut-1', terminalHandle: 'term-auto-1' }
+    const httpHookRow: AgentStatusIpcPayload = {
+      ...historical,
+      paneKey: 'auto-pane',
+      state: 'working',
+      model: 'swe-2-flash'
+    }
+
+    it('resolves missing terminalHandle for live local HTTP-hook rows across evidence, isAutoEvolveRow, and active terminals', () => {
+      const resolveHandle = (paneKey: string) =>
+        paneKey === 'auto-pane' ? inFlightLaunch.terminalHandle : undefined
+      const activity = collectPoolActivityEvidence({
+        getStatusRows: () => [httpHookRow],
+        getCandidates: () => twoDevinPoolCandidates,
+        isAutoEvolveRow: (row) => row.terminalHandle === inFlightLaunch.terminalHandle,
+        getLivePtyIdForPaneKey: (paneKey) => (paneKey === 'auto-pane' ? 'pty-auto' : null),
+        getTerminalHandleForPaneKey: resolveHandle,
+        getLastDrivingInputAt: () => null,
+        getLastOutputAt: () => null
+      })
+      expect(activity.byPool.get('flash')).toEqual({
+        evidenceAvailable: true,
+        nonAutoAgentActive: false,
+        ptyActivity: [{ inputAt: null, outputAt: null }]
+      })
+      expect(activity.livePtysByTerminalByPool?.get('flash')?.get(inFlightLaunch.terminalHandle)).toBe(
+        'pty-auto'
+      )
+
+      const terminals = collectActiveAgentTerminals([httpHookRow], resolveHandle)
+      expect(terminals[0]?.terminalHandle).toBe(inFlightLaunch.terminalHandle)
+      expect(
+        verifyAutoEvolveInFlight(
+          { poolId: 'flash', launches: [inFlightLaunch] },
+          activity,
+          terminals,
+          [inFlightLaunch.clientMutationId],
+          twoDevinPoolCandidates,
+          () => true
+        )
+      ).toEqual([inFlightLaunch])
+    })
+
+    it.each([
+      {
+        name: 'remote SSH row',
+        rows: [{ ...httpHookRow, connectionId: 'ssh-1' }],
+        resolveHandle: () => inFlightLaunch.terminalHandle
+      },
+      {
+        name: 'restoredUnconfirmed row',
+        rows: [{ ...httpHookRow, restoredUnconfirmed: true }],
+        resolveHandle: () => inFlightLaunch.terminalHandle
+      },
+      {
+        name: 'unresolved terminalHandle',
+        rows: [httpHookRow],
+        resolveHandle: () => undefined
+      },
+      {
+        name: 'unmanaged same-pool terminal alongside verified launch',
+        rows: [httpHookRow, { ...httpHookRow, paneKey: 'manual-pane' }],
+        resolveHandle: (paneKey: string) =>
+          paneKey === 'auto-pane' ? inFlightLaunch.terminalHandle : 'term-manual'
+      }
+    ])('stays fail-closed when $name', ({ rows, resolveHandle }) => {
+      const activity = collectPoolActivityEvidence({
+        getStatusRows: () => rows,
+        getCandidates: () => twoDevinPoolCandidates,
+        isAutoEvolveRow: (row) => row.terminalHandle === inFlightLaunch.terminalHandle,
+        getLivePtyIdForPaneKey: (paneKey) => `pty-${paneKey}`,
+        getTerminalHandleForPaneKey: resolveHandle,
+        getLastDrivingInputAt: () => null,
+        getLastOutputAt: () => null
+      })
+      const terminals = collectActiveAgentTerminals(rows, resolveHandle)
+      expect(
+        verifyAutoEvolveInFlight(
+          { poolId: 'flash', launches: [inFlightLaunch] },
+          activity,
+          terminals,
+          [inFlightLaunch.clientMutationId],
+          twoDevinPoolCandidates,
+          () => true
+        )
+      ).toBeUndefined()
+    })
   })
 })

@@ -2354,6 +2354,82 @@ describe('AgentQuotaRoutingService auto soft-budget midnight refresh (issue #377
     expect(full.selectedCandidateId).toBeNull()
   })
 
+  it('verifies same-pool Devin in-flight launches when HTTP-hook rows omit terminalHandle (issue #795)', async () => {
+    userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
+    writeFileSync(
+      join(userDataDir, 'agent-quota-routing.json'),
+      JSON.stringify(SOFT_DAILY_CONFIG)
+    )
+    const now = AFTER_MIDNIGHT
+    const poolId = 'devin_free_models'
+    const candidateId = 'devin:free-flash'
+    const model = 'swe-2-flash'
+    const handleByPane = new Map<string, string>()
+    const paneByHandle = new Map<string, string>()
+    const terminals: AgentStatusIpcPayload[] = []
+    const service: AgentQuotaRoutingService = new AgentQuotaRoutingService({
+      userDataDir,
+      getActiveAgentTerminals: () =>
+        collectActiveAgentTerminals(terminals, (paneKey) => handleByPane.get(paneKey)),
+      findAgentStatusRow: (handle) =>
+        findAgentStatusRowForHandle(terminals, handle, paneByHandle.get(handle) ?? null),
+      readDefaultLaunchIdentity: () => ({ profile: model, modelId: model }),
+      getPoolActivityEvidence: () =>
+        collectPoolActivityEvidence({
+          getStatusRows: () => terminals,
+          getCandidates: () => service.getCandidates(),
+          isAutoEvolveRow: (status) =>
+            service.autoEvolve.isAutoEvolveLaunchHandle(status.terminalHandle),
+          getLivePtyIdForPaneKey: (paneKey) => (handleByPane.has(paneKey) ? `pty-${paneKey}` : null),
+          getTerminalHandleForPaneKey: (paneKey) => handleByPane.get(paneKey),
+          getLastDrivingInputAt: () => null,
+          getLastOutputAt: () => null
+        }),
+      getDevinUsageReader: () => ({
+        getScanState: () => ({
+          enabled: true,
+          lastScanCompletedAt: now,
+          lastScanError: null,
+          hasAnyData: true
+        }),
+        getCachedDailyAggregates: () => [
+          { day: '2026-12-20', model, eventCount: 1, totalTokens: 200_000 }
+        ]
+      })
+    })
+    const first = { clientMutationId: 'first', terminalHandle: 'term-1' }
+    await service.recommend({ mode: 'auto', clientMutationId: first.clientMutationId }, now)
+    const bound = await service.takeAutoEvolveRecommendation(first.clientMutationId, now)
+    if (!bound) {
+      throw new Error('Expected the first launch to be admitted')
+    }
+    handleByPane.set('pane-term-1', first.terminalHandle)
+    paneByHandle.set(first.terminalHandle, 'pane-term-1')
+    terminals.push({
+      paneKey: 'pane-term-1',
+      connectionId: null,
+      agentType: 'devin',
+      state: 'working',
+      model,
+      prompt: '',
+      receivedAt: now,
+      stateStartedAt: now
+    })
+    service.autoEvolve.noteAutoEvolveLaunch({ ...bound, terminalHandle: first.terminalHandle })
+    expect(service.autoEvolve.recordLaunchOutcome(first)).toMatchObject({ status: 'verified' })
+
+    const decision = await service.recommend(
+      { mode: 'auto', autoEvolvePoolConstraint: { poolId, launches: [first] } },
+      now
+    )
+    expect(decision.selectedCandidateId).toBe(candidateId)
+    expect(decision.poolSnapshots[poolId]).toMatchObject({
+      activeInFlight: 1,
+      autoEvolveInFlight: [first],
+      admission: { status: 'admitted' }
+    })
+  })
+
   it('stays fail-closed with quota_unobserved and backs off when midnight soft-budget refresh fails', async () => {
     userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
     writeFileSync(
