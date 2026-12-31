@@ -54,6 +54,55 @@ async function callCompute<TResult>(
     : ctx.client.call<TResult>(method, params)
 }
 
+function envValue(name: string): string | undefined {
+  const value = process.env[name]?.trim()
+  return value ? value : undefined
+}
+
+/**
+ * Best-effort Run binding of the calling terminal. Owner metadata is advisory,
+ * so every failure (no handle, older runtime, non-coordinator terminal) omits
+ * the field rather than failing `up`.
+ */
+async function callerRunId(ctx: HandlerContext): Promise<string | undefined> {
+  const from = envValue('ORCA_TERMINAL_HANDLE')
+  if (!from) {
+    return undefined
+  }
+  try {
+    const response = await ctx.client.call<{ run?: { id?: unknown } | null }>(
+      'orchestration.runCurrent',
+      { from },
+      { timeoutMs: 10_000 }
+    )
+    const id = response.result?.run?.id
+    return typeof id === 'string' && id.trim() ? id : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Explicit --owner-* flags win; unset fields fall back to the caller's Orca/Swarm context. */
+async function resolveOwner(
+  ctx: HandlerContext,
+  flags: { worktree?: string; run?: string; task?: string }
+): Promise<Record<string, string> | undefined> {
+  const owner: Record<string, string> = {}
+  const worktreeId = flags.worktree ?? envValue('ORCA_WORKTREE_ID')
+  const taskId = flags.task ?? envValue('ORCA_TASK_ID')
+  const runId = flags.run ?? envValue('ORCA_RUN_ID') ?? (await callerRunId(ctx))
+  if (worktreeId) {
+    owner.worktreeId = worktreeId
+  }
+  if (runId) {
+    owner.runId = runId
+  }
+  if (taskId) {
+    owner.taskId = taskId
+  }
+  return Object.keys(owner).length > 0 ? owner : undefined
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -135,19 +184,16 @@ export const COMPUTE_HANDLERS: Record<string, CommandHandler> = {
   'compute up': async (ctx) => {
     const name = flagValue(ctx, 'name')
     const workdir = flagValue(ctx, 'workdir')
-    const worktree = flagValue(ctx, 'owner-worktree')
-    const run = flagValue(ctx, 'owner-run')
-    const task = flagValue(ctx, 'owner-task')
-    const owner = {
-      ...(worktree ? { worktreeId: worktree } : {}),
-      ...(run ? { runId: run } : {}),
-      ...(task ? { taskId: task } : {})
-    }
+    const owner = await resolveOwner(ctx, {
+      worktree: flagValue(ctx, 'owner-worktree'),
+      run: flagValue(ctx, 'owner-run'),
+      task: flagValue(ctx, 'owner-task')
+    })
     const params = withProvider(ctx, {
       tier: requiredFlag(ctx, 'tier'),
       ...(name ? { name } : {}),
       ...(workdir ? { workdir } : {}),
-      ...(Object.keys(owner).length > 0 ? { owner } : {})
+      ...(owner ? { owner } : {})
     })
     const response = await callCompute(ctx, 'compute.up', params, LONG_RUNNING_TIMEOUT_MS)
     printResult(response, ctx.json, formatSessions)

@@ -60,7 +60,8 @@ export const COMPUTE_COMMAND_SPECS: CommandSpec[] = [
       'orca compute up --provider colab --tier L4 --json'
     ],
     notes: [
-      'Guardrails (allowedTiers, maxConcurrentSessions, budgetLimit) are enforced before allocation.'
+      'Guardrails (allowedTiers, maxConcurrentSessions, budgetLimit) are enforced before allocation.',
+      'Owner defaults to the caller context: ORCA_WORKTREE_ID, the Run bound to this terminal (orchestration.runCurrent), and ORCA_TASK_ID/ORCA_RUN_ID when set; --owner-worktree/--owner-run/--owner-task override per field.'
     ]
   },
   {

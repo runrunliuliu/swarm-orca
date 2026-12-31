@@ -26,8 +26,10 @@ Provider 是外部插件（`~/.orca/compute/providers/<id>/`），平台只认�
 4. **不在远端留密钥**。OAuth 凭据、token、`.env` 只在本机；`sync` 前检查排除规则
    （colab 不支持 `excludes` 参数，用 `.colabignore`），不把凭据文件推到远端。
    `localPath`/`pull` 的本地路径按**调用方 cwd** 解析，相对路径安全但建议传绝对路径。
-5. **归属要写**。`compute_up` 的 `owner` 填当前 `worktreeId`/`runId`/`taskId`，
-   供生命周期回收与审计。
+5. **归属要写**。`compute_up` 的 `owner` 填当前 `worktreeId`/`runId`/`taskId`；
+   不传时 CLI 会自动注入 `ORCA_WORKTREE_ID`、本终端绑定的 Run
+   （`orchestration run-current`）与 `ORCA_TASK_ID`/`ORCA_RUN_ID`，显式
+   `--owner-*` 参数逐字段优先。归属供 `compute_lifecycle.py` 收尾回收与审计。
 
 ## 标准流程
 
@@ -40,9 +42,41 @@ compute_job_submit {providerSessionId: id, command}   → jobId
 compute_job_wait  {providerSessionId: id, jobId, timeoutSec}  → 终态
    （短命令可用 compute_run 一步拿 stdout/stderr/exitCode）
 compute_job_logs / compute_pull   → 取回日志与产物
-归档：产物 + 日志复制到任务 archive 目录，写 SHA256 清单（见 worktree-delivery §5）
+归档：compute_evidence.py archive 把产物目录封进证据归档（SHA256 清单）
 compute_down {providerSessionId: id}  → 确认 released
+收尾：compute_lifecycle.py reclaim 按 Run/Worktree 归属兜底回收（见下）
 ```
+
+归档不要手工 `cp`：把 `pull` 回来的目录（训练日志、指标、权重摘要）交给
+`compute_evidence.py`，它复用 `delivery_archive.py` 写证据目录与逐文件 SHA256
+清单，并附 `compute/summary.json`（session、remote path、文件清单）：
+
+```bash
+python3 -B <swarm>/compute_evidence.py archive \
+  --root <archive root> --issue <n> --title "<task title>" \
+  --worktree <repoId>::<path> --report <report.md> \
+  --artifacts-dir <pulled dir> --session <id> --remote-path <remote path>
+python3 -B <swarm>/compute_evidence.py verify --directory <archive dir>
+```
+
+`verify` 重算 manifest 里每个文件的 SHA256；与 `delivery_archive.py lookup`
+一起构成归档校验。空产物目录会被拒绝（`artifacts_empty`），不会产出一个
+内容为空的归档。
+
+## 收尾回收（Run/Worktree 归属）
+
+交付、worktree 清理或 Run 退休前，跑一次归属兜底回收——`compute_down` 失败、
+会话被平台回收成 zombie、或 Worker 异常退出时，`ownership.json` 里可能仍有
+`!released` 记录在计费：
+
+```bash
+python3 -B <swarm>/compute_lifecycle.py owned   --run <run_id>          # 只读列出
+python3 -B <swarm>/compute_lifecycle.py reclaim --run <run_id> --dry-run # 只看计划
+python3 -B <swarm>/compute_lifecycle.py reclaim --run <run_id>          # 执行释放
+```
+
+`keepAlive` 会话只报告不释放；有任何会话未确认 `released` 时退出码为 1，
+必须先处理再继续收尾（见 worktree-delivery §5）。
 
 ## 失败处理
 
