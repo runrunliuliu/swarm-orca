@@ -2,9 +2,11 @@
 
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import auto_evolve_goal_judge as goal_judge
 import auto_evolve_goals as goals_module
@@ -529,6 +531,99 @@ class FutureLeadsReadOnlyTests(LifecycleCase):
         self.assertEqual(len(leads), 1)
         self.assertEqual(leads[0]['status'], 'intent')
         self.assertEqual(leads[0]['mechanism'], 'timeout')
+
+
+class PromptAndOutputDiagnosticsTests(LifecycleCase):
+    def setUp(self):
+        super().setUp()
+        goals_module.save(self.root, [_goal('g-core', priority='P0', labels=['core'])],
+                          at=NOW, repo=REPO)
+        _write_snapshot(self.root, snapshot(issues=[
+            issue(10, labels=['agent-ready', 'core'],
+                  goalJudgement={'goalId': 'g-core', 'reason': 'hit', 'goalsVersion': 1}),
+        ]))
+
+    def test_prompt_forbids_tools_commands_files_and_names_required_keys(self):
+        inputs = goals_planner.collect_planner_inputs(self.root, repo=REPO)
+        prompt = goals_planner.build_planner_prompt(inputs)
+        lowered = prompt.lower()
+        self.assertIn('never invoke tools', lowered)
+        self.assertIn('shell commands', lowered)
+        self.assertIn('read local files', lowered)
+        for key in ('"summary"', '"draftGoals"', '"changes"',
+                    '"evidenceIssues"', '"evidencePoolIds"', '"proposedMatches"'):
+            self.assertIn(key, prompt)
+
+    def test_collect_planner_inputs_strips_version_stats_tasks_and_bounds_history(self):
+        large_rows = [
+            {
+                'version': ver,
+                'label': 'v%d' % ver,
+                'at': NOW + ver * 1000,
+                'sampleSize': 50,
+                'completed': 40,
+                'failed': 10,
+                'inProgress': 0,
+                'completionRate': 0.8,
+                'avgDurationMs': 12345.0,
+                'durationUnknown': 0,
+                'interventionRate': 0.1,
+                'interventionUnknown': 0,
+                'tasks': [
+                    {'taskKey': 'issue-%d-%d' % (ver, idx), 'title': 'huge ' * 20}
+                    for idx in range(50)
+                ],
+            }
+            for ver in range(1, 9)
+        ]
+        large_rows.append({
+            'version': None,
+            'label': 'pre-goals',
+            'at': None,
+            'sampleSize': 100,
+            'completed': 90,
+            'failed': 10,
+            'inProgress': 0,
+            'completionRate': 0.9,
+            'avgDurationMs': 9999.0,
+            'durationUnknown': 0,
+            'interventionRate': 0.05,
+            'interventionUnknown': 0,
+            'tasks': [{'taskKey': 'pre-%d' % idx} for idx in range(100)],
+        })
+        with mock.patch.object(goals_module, 'version_stats',
+                               return_value={'stats': large_rows}):
+            inputs = goals_planner.collect_planner_inputs(self.root, repo=REPO)
+        projected = inputs['trustedConfig']['versionStats']
+        # Keeps current version (1) + most recent versions within cap + pre-goals aggregate.
+        versioned = [row for row in projected if row.get('version') is not None]
+        self.assertEqual(len(versioned), goals_planner.MAX_VERSION_STATS)
+        self.assertIn(1, [row['version'] for row in versioned])
+        self.assertEqual(len([row for row in projected if row.get('version') is None]), 1)
+        for row in projected:
+            self.assertNotIn('tasks', row)
+            self.assertIn('sampleSize', row)
+            self.assertIn('completionRate', row)
+        prompt = goals_planner.build_planner_prompt(inputs)
+        self.assertNotIn('"tasks"', prompt)
+        self.assertNotIn('pre-99', prompt)
+
+    def test_empty_stdout_raises_planner_empty_output_distinct_from_invalid_json(self):
+        fake_empty = subprocess.CompletedProcess(
+            args=['agy'], returncode=0, stdout='   \n\t  ', stderr='')
+        with mock.patch.object(goals_planner.subprocess, 'run',
+                               return_value=fake_empty):
+            with self.assertRaises(goals_planner.GoalsPlannerError) as ctx:
+                goals_planner._invoke_planner_agent('prompt', agent='agy')
+        self.assertEqual(ctx.exception.code, 'planner_empty_output')
+
+        with self.assertRaises(goals_planner.GoalsPlannerError) as empty_ctx:
+            goals_planner._strip_json_fences('   ')
+        self.assertEqual(empty_ctx.exception.code, 'planner_empty_output')
+
+        with self.assertRaises(goals_planner.GoalsPlannerError) as bad_ctx:
+            goals_planner._strip_json_fences('{not-json')
+        self.assertEqual(bad_ctx.exception.code, 'planner_output_invalid')
 
 
 if __name__ == '__main__':

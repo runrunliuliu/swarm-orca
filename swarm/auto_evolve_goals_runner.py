@@ -171,20 +171,23 @@ def _empty_state(repo=None):
     }
 
 
-def _sanitize_error(error, root):
+def _sanitize_error(error, root, *, repo_root=None):
     """Stable, host-path-free error string for the projected run state."""
+    def _scrub(text):
+        cleaned = text.replace(str(Path(root)), '<state>')
+        if repo_root is not None:
+            cleaned = cleaned.replace(str(Path(repo_root)), '<repo>')
+        return ' '.join(cleaned.split())
+
     if isinstance(error, (GoalsPlannerError, goals_module.GoalsError,
                           GoalsRunnerError)):
         code = getattr(error, 'code', None) or type(error).__name__
         detail = getattr(error, 'detail', None)
-        text = str(code)
-        if detail is not None:
-            detail_text = str(detail).replace(str(Path(root)), '<state>')
-            detail_text = ' '.join(detail_text.split())[:120]
-            text = '%s: %s' % (code, detail_text)
-        return text[:MAX_LAST_ERROR_CHARS]
+        if isinstance(detail, int) and not isinstance(detail, bool):
+            return ('%s: %d' % (code, detail))[:MAX_LAST_ERROR_CHARS]
+        return str(code)[:MAX_LAST_ERROR_CHARS]
     name = type(error).__name__
-    message = ' '.join(str(error).split())[:120].replace(str(Path(root)), '<state>')
+    message = _scrub(str(error))[:120]
     return ('%s: %s' % (name, message))[:MAX_LAST_ERROR_CHARS] if message else name
 
 
@@ -343,7 +346,8 @@ def evaluate_project(root, *, repo=None, repo_root=None, manual=False,
                 min_unmatched=min_unmatched)
         except Exception as error:  # per-project isolation boundary
             result = {'status': 'error',
-                      'error': _sanitize_error(error, root),
+                      'error': _sanitize_error(error, root,
+                                               repo_root=repo_root),
                       'proposal': None}
         finished_at = lifecycle.now_ms()
         last_result = result.get('status') if isinstance(result, dict) else 'error'
