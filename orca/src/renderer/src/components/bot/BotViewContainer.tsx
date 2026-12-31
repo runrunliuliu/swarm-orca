@@ -32,11 +32,13 @@ export default function BotViewContainer({
     tabs,
     activeTabId,
     lifecycleByTabId,
+    titleInfoByTabId,
     pendingCloseTabId,
     pendingRestartTabId,
     restartingTabId,
     launchNotice,
     createTab,
+    createTabWithAgent,
     activateTab,
     switchTab,
     requestClose,
@@ -47,6 +49,7 @@ export default function BotViewContainer({
     cancelRestart
   } = useBotSessions(isActive)
   const configuredBotCwd = useAppStore((state) => state.settings?.botCwd)
+  const setTabCustomTitle = useAppStore((state) => state.setTabCustomTitle)
   const updateSettings = useAppStore((state) => state.updateSettings)
   const openQuotaRoutingPage = useAppStore((state) => state.openQuotaRoutingPage)
   const openSettingsPage = useAppStore((state) => state.openSettingsPage)
@@ -208,12 +211,14 @@ export default function BotViewContainer({
         tabs={tabs}
         activeTabId={activeTabId}
         lifecycleByTabId={lifecycleByTabId}
+        titleInfoByTabId={titleInfoByTabId}
         pendingCloseTabId={pendingCloseTabId}
         onActivate={activateTab}
-        onNewTab={createTab}
+        onNewTab={(agent) => void createTabWithAgent(agent)}
         onRequestClose={requestClose}
         onConfirmClose={confirmClose}
         onCancelClose={cancelClose}
+        onSetCustomTitle={setTabCustomTitle}
       />
       {tabs.length > 0 ? (
         <BotHeaderBar

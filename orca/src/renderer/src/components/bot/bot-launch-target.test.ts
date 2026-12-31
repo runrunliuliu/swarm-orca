@@ -8,6 +8,7 @@ import type {
 import type { TuiAgent } from '../../../../shared/tui-agent'
 import {
   releaseBotLaunchReservation,
+  resolveBotAgentLaunchTarget,
   resolveBotLaunchTarget,
   type BotQuotaRoutingClient,
   type BotRecommendedTarget
@@ -581,5 +582,87 @@ describe('releaseBotLaunchReservation', () => {
       { releaseLaunch }
     )
     expect(releaseLaunch).not.toHaveBeenCalled()
+  })
+})
+
+describe('resolveBotAgentLaunchTarget', () => {
+  it('launches the picked agent on its ranked candidate and reserves the pool', async () => {
+    const picked = candidate({
+      candidateId: 'gemini:pro',
+      agent: 'gemini',
+      modelId: 'gemini-3-pro'
+    })
+    const other = candidate({ candidateId: 'codex:deep', agent: 'codex' })
+    const qr = qrClient({
+      decisions: {
+        heavy: decision({ tier: 'heavy', candidates: [other, picked] }),
+        standard: emptyDecision('standard')
+      }
+    })
+
+    const target = await resolveBotAgentLaunchTarget({
+      agent: 'gemini',
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+
+    expect(target.kind).toBe('recommended')
+    if (target.kind !== 'recommended') {
+      throw new Error(`expected recommended target, got ${target.kind}`)
+    }
+    expect(target.agent).toBe('gemini')
+    expect(target.model).toBe('gemini-3-pro')
+    expect(qr.reserveLaunch).toHaveBeenCalledWith('gemini_pool', expect.any(String))
+  })
+
+  it('still launches the picked agent when its pools are all cooling down', async () => {
+    const cooling = candidate({
+      candidateId: 'gemini:pro',
+      agent: 'gemini',
+      eligible: false,
+      skipReasons: ['pool_cooldown']
+    })
+    const qr = qrClient({
+      decisions: {
+        heavy: decision({ tier: 'heavy', candidates: [cooling] }),
+        standard: decision({ tier: 'standard', candidates: [cooling] })
+      },
+      status: loadedStatus()
+    })
+
+    const target = await resolveBotAgentLaunchTarget({
+      agent: 'gemini',
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+
+    // A manual pick is never vetoed by pool availability the way the routed
+    // default-agent path is; it launches on the agent's own defaults.
+    expect(target).toEqual({ kind: 'agent', agent: 'gemini' })
+    expect(qr.reserveLaunch).not.toHaveBeenCalled()
+  })
+
+  it('reports unavailable when the picked agent is not detected locally', async () => {
+    const qr = qrClient({})
+    const target = await resolveBotAgentLaunchTarget({
+      agent: 'gemini',
+      detectedAgents: ['claude'],
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    expect(target).toEqual({ kind: 'unavailable', reason: 'no-local-agent', detail: null })
+    expect(qr.recommend).not.toHaveBeenCalled()
+  })
+
+  it('launches on agent defaults when quota routing is absent', async () => {
+    const target = await resolveBotAgentLaunchTarget({
+      agent: 'claude',
+      detectedAgents: DETECTED,
+      quotaRouting: null,
+      now: () => NOW
+    })
+    expect(target).toEqual({ kind: 'agent', agent: 'claude' })
   })
 })

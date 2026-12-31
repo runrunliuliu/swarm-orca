@@ -57,7 +57,12 @@ async function openBotPage(page: Page): Promise<void> {
 }
 
 async function createBotTab(page: Page): Promise<string> {
+  // The "+" button opens the agent picker; the golden stub exposes Codex and
+  // Claude, and the spec configures Codex as the stub agent.
   await page.getByRole('button', { name: 'New BOT session' }).first().click({ force: true })
+  const launchOption = page.getByRole('menuitem', { name: /^Codex(?:\s|$)/i }).first()
+  await expect(launchOption).toBeVisible({ timeout: 15_000 })
+  await launchOption.click({ force: true })
   let tabId: string | null = null
   await expect
     .poll(
