@@ -323,5 +323,10 @@ export const HANDLER_GROUPS: readonly HandlerGroup[] = [
       'incident prune'
     ],
     load: async () => (await import('./handlers/incident.js')).INCIDENT_HANDLERS
+  },
+  {
+    name: 'compute',
+    keys: ['compute mcp'],
+    load: async () => (await import('./handlers/compute.js')).COMPUTE_HANDLERS
   }
 ]

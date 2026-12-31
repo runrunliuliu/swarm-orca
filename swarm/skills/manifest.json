@@ -1,6 +1,6 @@
 {
   "core": ["orca-cli", "orchestration", "worktree-delivery", "swarm-orchestration"],
   "general": ["test-discipline", "mentor-mode", "auto-evolve", "issue-retrospective", "incident-triage"],
-  "domain": ["software-development"],
+  "domain": ["software-development", "compute-gpu"],
   "host": ["orca-local-redeploy"]
 }

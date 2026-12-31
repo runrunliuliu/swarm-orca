@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "colab",
+  "displayName": "Google Colab GPU",
+  "version": "0.4.5",
+  "transport": "oneshot",
+  "command": ["node", "./adapter.mjs"],
+  "idleShutdownSeconds": 300
+}
