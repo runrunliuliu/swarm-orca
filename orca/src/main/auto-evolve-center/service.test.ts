@@ -444,6 +444,74 @@ describe('executeAutoEvolveCenterRequest', () => {
     })
   })
 
+  it('preserves morning-report cockpit stats across the Center snapshot decoder', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-cockpit-'))
+    cleanup.push(dir)
+    const script = path.join(dir, 'center.py')
+    const cockpit = {
+      generatedAt: 5000,
+      day: {
+        delivered: 2,
+        merged: 1,
+        ended: 3,
+        failed: 1,
+        cancelled: 0,
+        takeover: 0,
+        zeroTouch: 1,
+        assisted: 1,
+        unknownTouch: 0,
+        leadTimes: [60000, 120000]
+      },
+      week: {
+        delivered: 9,
+        merged: 4,
+        ended: 12,
+        failed: 2,
+        cancelled: 1,
+        takeover: 0,
+        zeroTouch: 5,
+        assisted: 4,
+        unknownTouch: 0,
+        leadTimes: [60000]
+      },
+      daily: [
+        {
+          delivered: 1,
+          ended: 2,
+          failed: 0,
+          zeroTouch: 1,
+          lead: { p50Ms: 60000, meanMs: 60000, p90Ms: 60000, n: 1 }
+        }
+      ],
+      topFailures: [{ code: 'pytest_timeout', count: 1, issue: 42, taskKey: 'task-1' }],
+      attention: {
+        count: 1,
+        longestWaitMs: 64800000,
+        overdueCount: 1,
+        overdue: [{ taskKey: 'task-9', issue: 9, waitedMs: 64800000 }]
+      }
+    }
+    const snapshot = {
+      runs: [],
+      items: [],
+      policies: [],
+      report: {
+        generatedAt: 5000,
+        reports: [{ repo: 'id:repo-1', project: 'repo-1', markdown: '# report', cockpit }]
+      }
+    }
+    await writeFile(script, `print(${JSON.stringify(JSON.stringify(snapshot))})\n`)
+    const env = {
+      ORCA_AUTO_EVOLVE_CENTER: script,
+      ORCA_AUTO_EVOLVE_STATE_DIRS: dir,
+      ORCA_AUTO_EVOLVE_CENTER_WORKER: '0'
+    }
+    await expect(executeAutoEvolveCenterRequest({ action: 'snapshot' }, env)).resolves.toEqual({
+      status: 'ok',
+      snapshot
+    })
+  })
+
   it('rejects a snapshot whose nested items do not match the wire contract', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'auto-evolve-center-'))
     cleanup.push(dir)

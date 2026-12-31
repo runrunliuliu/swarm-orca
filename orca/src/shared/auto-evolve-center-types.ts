@@ -626,10 +626,74 @@ export type AutoEvolvePolicy = {
   revoked: boolean
 }
 
+/** Windowed cockpit counters from `auto_evolve_ops.cockpit_stats` (#783).
+ *  Every rate keeps raw counts so the client can aggregate across projects
+ *  without re-deriving percentages; `leadTimes` are the raw samples behind
+ *  the percentiles. */
+export type AutoEvolveCockpitWindow = {
+  /** Attempts reaching `Accepted` with a delivery/terminal stamp in window. */
+  delivered: number
+  /** Delivered attempts whose merge evidence reports `merged: true`. */
+  merged: number
+  /** Attempts whose terminal transition lands in the window. */
+  ended: number
+  /** Ended attempts in Failed/Rejected (Cancelled/Takeover counted apart). */
+  failed: number
+  cancelled: number
+  takeover: number
+  /** Delivered attempts split by recorded human-intervention count. */
+  zeroTouch: number
+  assisted: number
+  unknownTouch: number
+  /** Lead times (startedAt→deliveredAt/endedAt) in ms, one per delivery. */
+  leadTimes: number[]
+}
+
+export type AutoEvolveCockpitDay = {
+  delivered: number
+  ended: number
+  failed: number
+  zeroTouch: number
+  lead: { p50Ms: number | null; meanMs: number | null; p90Ms: number | null; n: number }
+}
+
+export type AutoEvolveCockpitFailure = {
+  code: string
+  count: number
+  issue: number | null
+  taskKey: string | null
+}
+
+export type AutoEvolveCockpitAttention = {
+  count: number
+  longestWaitMs: number | null
+  overdueCount: number
+  overdue: { taskKey: string | null; issue: number | null; waitedMs: number }[]
+}
+
+export type AutoEvolveCockpitStats = {
+  generatedAt: number
+  /** 24h window ending at generatedAt. */
+  day: AutoEvolveCockpitWindow
+  /** 7d window ending at generatedAt. */
+  week: AutoEvolveCockpitWindow
+  /** Seven daily buckets, oldest first — sparkline source. */
+  daily: AutoEvolveCockpitDay[]
+  /** Top failure codes over the 7d window. */
+  topFailures: AutoEvolveCockpitFailure[]
+  attention: AutoEvolveCockpitAttention
+}
+
 export type AutoEvolveCenterReport = {
   /** Epoch ms the report was generated. */
   generatedAt: number
-  reports: { repo: string; project: string; markdown: string }[]
+  reports: {
+    repo: string
+    project: string
+    markdown: string
+    /** Structured cockpit metrics (#783); absent on older backends. */
+    cockpit?: AutoEvolveCockpitStats
+  }[]
 }
 
 // AE-14: project goals are read-only ranking hints. They reorder already

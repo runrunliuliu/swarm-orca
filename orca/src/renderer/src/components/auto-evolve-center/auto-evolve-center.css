@@ -1916,3 +1916,277 @@ input.ae-field[type='number'],
   border-radius: 0;
   border-top: 1px solid var(--ae-line);
 }
+
+/* Morning-report cockpit (issue #783, design-21): 4-KPI strip, anomaly band
+   and per-project table inside the expanded report panel. */
+.ae-cockpit {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--ae-line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--ae-surface-inner);
+}
+.ae-cockpit-window-switch {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 10px 0;
+}
+.ae-cockpit-window-btn {
+  height: 21px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  font-size: 11px;
+  color: var(--ae-muted-2);
+  cursor: pointer;
+}
+.ae-cockpit-window-btn--active {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+.ae-cockpit-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-bottom: 1px solid var(--ae-line);
+}
+@media (max-width: 900px) {
+  .ae-cockpit-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ae-cockpit-kpis .ae-cockpit-cell:nth-child(odd) {
+    border-left: none;
+  }
+  .ae-cockpit-kpis .ae-cockpit-cell:nth-child(n + 3) {
+    border-top: 1px solid var(--ae-line);
+  }
+}
+.ae-cockpit-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+}
+.ae-cockpit-cell + .ae-cockpit-cell {
+  border-left: 1px solid var(--ae-line);
+}
+.ae-cockpit-cell--alert {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--destructive) 7%, transparent) 0%,
+    color-mix(in srgb, var(--destructive) 2%, transparent) 100%
+  );
+}
+.ae-cockpit-cell-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ae-cockpit-label {
+  font-size: 11px;
+  color: var(--ae-muted-2);
+  font-weight: 500;
+}
+.ae-cockpit-delta {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ae-cockpit-delta--good {
+  background: var(--status-success-background);
+  color: var(--status-success);
+}
+.ae-cockpit-delta--bad {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: var(--destructive);
+}
+.ae-cockpit-delta--warn {
+  background: var(--status-warning-background);
+  color: var(--ae-warning-text);
+}
+.ae-cockpit-cell-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ae-cockpit-val-group {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+.ae-cockpit-val {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--foreground);
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+.ae-cockpit-frac {
+  font-size: 11px;
+  color: var(--ae-muted-2);
+  font-weight: 500;
+}
+.ae-cockpit-spark {
+  width: 60px;
+  height: 20px;
+  flex: none;
+}
+.ae-cockpit-foot {
+  font-size: 10.5px;
+  color: var(--ae-muted-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ae-cockpit-anomaly {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 12px;
+  background: color-mix(in srgb, var(--status-warning) 6%, transparent);
+  border-bottom: 1px solid var(--ae-line);
+}
+.ae-cockpit-anomaly-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+}
+.ae-cockpit-anomaly-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ae-warning-text);
+  font-weight: 600;
+}
+.ae-cockpit-anomaly-hint {
+  font-size: 10.5px;
+  color: var(--ae-muted-2);
+}
+.ae-cockpit-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.ae-cockpit-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 23px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--ae-fg-soft);
+  background: var(--ae-surface);
+  box-shadow: inset 0 0 0 1px var(--ae-ring);
+  cursor: pointer;
+}
+.ae-cockpit-chip-code {
+  color: var(--destructive);
+  font-weight: 600;
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: 10.5px;
+}
+.ae-cockpit-chip-code--warn {
+  color: var(--ae-warning-text);
+}
+.ae-cockpit-chip-act {
+  color: var(--ae-info);
+  font-weight: 550;
+  margin-left: 2px;
+}
+.ae-cockpit-section {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ae-cockpit-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ae-fg-soft);
+}
+.ae-cockpit-section-hint {
+  font-size: 10.5px;
+  color: var(--ae-muted-2);
+  font-weight: 450;
+}
+.ae-cockpit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.ae-cockpit-table th {
+  text-align: left;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ae-muted-2);
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--ae-line);
+  white-space: nowrap;
+}
+.ae-cockpit-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 4%, transparent);
+  color: var(--ae-fg-soft);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.ae-cockpit-table tr:last-child td {
+  border-bottom: none;
+}
+.ae-cockpit-row--summary td {
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+  border-bottom: 1px solid var(--ae-line);
+}
+.ae-cockpit-sub {
+  color: var(--ae-muted-2);
+  font-size: 10.5px;
+  font-weight: 450;
+}
+.ae-cockpit-danger-text {
+  color: var(--destructive);
+}
+.ae-cockpit-warn-text {
+  color: var(--ae-warning-text);
+}
+.ae-cockpit-status {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.ae-cockpit-status--green {
+  background: var(--status-success-background);
+  color: var(--status-success);
+}
+.ae-cockpit-status--amber {
+  background: var(--status-warning-background);
+  color: var(--ae-warning-text);
+}
+.ae-cockpit-status--red {
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: var(--destructive);
+}
