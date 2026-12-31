@@ -44,6 +44,9 @@ const PortsStatusSegment = lazyWithRetry(() =>
 const SshStatusSegment = lazyWithRetry(() =>
   import('./SshStatusSegment').then((module) => ({ default: module.SshStatusSegment }))
 )
+const ComputeStatusSegment = lazyWithRetry(() =>
+  import('./ComputeStatusSegment').then((module) => ({ default: module.ComputeStatusSegment }))
+)
 
 export type StatusBarProps = {
   floatingTerminalOpen: boolean
@@ -84,6 +87,7 @@ export function StatusBarSurface({
     showEmptyUsageCta,
     showFloatingTerminalToggle,
     showFloatingWorkspaceAttentionDot,
+    showCompute,
     showPorts,
     showResourceUsage,
     showSsh,
@@ -282,6 +286,7 @@ export function StatusBarSurface({
             {showPorts ? (
               <PortsStatusSegment compact={compact} iconOnly={segmentsIconOnly} />
             ) : null}
+            {showCompute ? <ComputeStatusSegment iconOnly={segmentsIconOnly} /> : null}
             {showSsh ? <SshStatusSegment compact={compact} iconOnly={segmentsIconOnly} /> : null}
           </React.Suspense>
           {showFloatingTerminalToggle && (

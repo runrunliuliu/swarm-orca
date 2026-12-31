@@ -2,46 +2,27 @@ import { ipcMain } from 'electron'
 import { ComputeServiceError } from '../compute/compute-service'
 import { getSharedComputeService } from '../compute/compute-service-instance'
 import { parseOwnershipGuardrails } from '../compute/compute-ownership-schema'
-import type { ComputeActionParams } from '../../shared/compute-types'
+import {
+  COMPUTE_INVOKE_ACTION_METHODS,
+  type ComputeActionParams,
+  type ComputeInvokeMethod,
+  type ComputeInvokeRequest,
+  type ComputeInvokeResponse
+} from '../../shared/compute-types'
 
 export const COMPUTE_INVOKE_CHANNEL = 'compute:invoke'
 
-const COMPUTE_ACTION_METHODS = [
-  'capabilities',
-  'doctor',
-  'auth',
-  'up',
-  'list',
-  'down',
-  'sync',
-  'run',
-  'job',
-  'pull',
-  'quota'
-] as const
-
-export type ComputeInvokeMethod = (typeof COMPUTE_ACTION_METHODS)[number] | 'providers' | 'ownership' | 'guardrails.get' | 'guardrails.set'
-
-export type ComputeInvokeRequest = {
-  method: ComputeInvokeMethod
-  params?: ComputeActionParams
-}
-
-export type ComputeInvokeResponse =
-  | { ok: true; result: unknown }
-  | { ok: false; error: { code: string; message: string; remediation?: string } }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 const COMPUTE_INVOKE_METHOD_SET: ReadonlySet<string> = new Set<ComputeInvokeMethod>([
-  ...COMPUTE_ACTION_METHODS,
+  ...COMPUTE_INVOKE_ACTION_METHODS,
   'providers',
   'ownership',
   'guardrails.get',
   'guardrails.set'
 ])
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 
 function parseRequest(value: unknown): ComputeInvokeRequest {
   if (!isRecord(value) || typeof value.method !== 'string') {
@@ -114,7 +95,8 @@ export function registerComputeHandlers(): void {
           error: {
             code: error.detail.code,
             message: error.detail.message,
-            remediation: error.detail.remediation
+            remediation: error.detail.remediation,
+            authRequired: error.detail.authRequired
           }
         }
         return response

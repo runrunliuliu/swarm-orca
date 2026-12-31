@@ -1,5 +1,14 @@
 import { useMemo } from 'react'
-import { Plug, Files, GitBranch, ListChecks, Workflow, AlertTriangle, Activity } from 'lucide-react'
+import {
+  Plug,
+  Files,
+  GitBranch,
+  ListChecks,
+  Workflow,
+  AlertTriangle,
+  Activity,
+  Cpu
+} from 'lucide-react'
 import { useAppStore } from '@/store'
 import { useRepoById } from '@/store/selectors'
 import { isFolderRepo } from '../../../../shared/repo-kind'
@@ -136,6 +145,15 @@ export function useRightSidebarActivityItems({
         title: translate(
           'auto.components.right.sidebar.use.right.sidebar.activity.items.autoEvolve',
           'Auto Evolve'
+        ),
+        shortcut: ''
+      },
+      {
+        id: 'compute',
+        icon: Cpu,
+        title: translate(
+          'auto.components.right.sidebar.use.right.sidebar.activity.items.compute',
+          'Compute'
         ),
         shortcut: ''
       },

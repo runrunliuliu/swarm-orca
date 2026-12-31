@@ -166,7 +166,8 @@
         "antigravityToggleDescription": "Show Antigravity subscription usage for the active workspace.",
         "grokToggleDescription": "Show Grok subscription credit usage when signed in via Grok CLI.",
         "cursorToggleDescription": "Show Cursor plan usage when signed in through cursor-agent or Cursor IDE.",
-        "zcodeToggleDescription": "Show ZCode Coding Plan quota usage."
+        "zcodeToggleDescription": "Show ZCode Coding Plan quota usage.",
+        "computeToggleDescription": "Show live remote compute sessions. Click it to open the Compute panel."
       },
       "menuBarIcon": {
         "title": "Show Menu Bar Icon",
@@ -3849,7 +3850,8 @@
             "codexSignInError": "Codex sign-in failed. Please try again.",
             "cursorUsageMenu": "Cursor Usage",
             "hiddenUsageProviders": "Also: {{value0}}",
-            "zcodeUsageMenu": "ZCode Usage"
+            "zcodeUsageMenu": "ZCode Usage",
+            "compute": "Compute"
           },
           "StatusBarUsageEmptyCta": {
             "828c764a79": "Connect an account",
@@ -4146,6 +4148,11 @@
             "resumingAriaOne": "Resuming 1 chat. Click to open details.",
             "resumingAria": "Resuming {{value0}} chats. Click to open details.",
             "resumingTooltip": "Restoring interrupted chats and asking them to carry on…"
+          },
+          "ComputeStatusSegment": {
+            "label": "Compute — {{value0}} live GPU {{value1}}",
+            "session": "session",
+            "sessions": "sessions"
           }
         }
       },
@@ -9731,7 +9738,12 @@
               "kw": {
                 "cursor": "cursor"
               }
-            }
+            },
+            "computeTitle": "Compute",
+            "computeDescription": "Show live remote compute session count in the status bar.",
+            "computeKeyword": "compute",
+            "gpuKeyword": "gpu",
+            "remoteKeyword": "remote"
           }
         },
         "auto": {
@@ -13682,7 +13694,8 @@
               "sidebar": {
                 "activity": {
                   "items": {
-                    "0ba7be3f04": "Incidents"
+                    "0ba7be3f04": "Incidents",
+                    "compute": "Compute"
                   }
                 }
               }
@@ -14267,6 +14280,32 @@
                 "f17f788ce3": "Unknown · {{reason}}"
               }
             }
+          },
+          "compute": {
+            "unavailable": "Compute is unavailable.",
+            "title": "Compute",
+            "refresh": "Refresh",
+            "loading": "Loading compute…",
+            "noProviders": "No compute providers installed.",
+            "noProvidersHint": "Install a provider under ~/.orca/compute/providers/<id>/provider.json.",
+            "signIn": "Sign in",
+            "quota": "Quota",
+            "noSessions": "No sessions.",
+            "keepAlive": "keepAlive",
+            "stopSession": "Stop session",
+            "jobs": "Jobs",
+            "loadingJobs": "Loading jobs…",
+            "noJobs": "No jobs on this session.",
+            "stopJob": "Stop job",
+            "loadingLogs": "Loading logs…",
+            "noLogs": "No logs yet.",
+            "guardrails": "Guardrails",
+            "allowedTiers": "Allowed tiers",
+            "maxConcurrent": "Max concurrent",
+            "idleStop": "Idle auto-stop (min)",
+            "saving": "Saving…",
+            "saveGuardrails": "Save guardrails",
+            "saved": "Saved."
           }
         }
       },

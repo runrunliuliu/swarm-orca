@@ -69,6 +69,7 @@ import type { PluginsApi } from './api/plugin-host-api'
 import type { PreflightApi } from './api/preflight-api'
 import type { PtyApi } from './api/pty-api'
 import type { AutoEvolveCenterApi } from './api/auto-evolve-center-api'
+import type { ComputeApi } from './api/compute-api'
 import type { QuotaRoutingApi } from './api/quota-routing-api'
 import type { ProjectGroupsApi, ProjectsApi, RepositoryApi } from './api/repository-api'
 import type { RuntimeApi } from './api/runtime-api'
@@ -195,6 +196,7 @@ export type PreloadApi = {
   rateLimits: RateLimitsApi
   quotaRouting: QuotaRoutingApi
   autoEvolveCenter: AutoEvolveCenterApi
+  compute: ComputeApi
   minimaxCredentials: MinimaxCredentialsApi
   grokAccounts: GrokAccountsApi
   cursorAccounts: CursorAccountsApi

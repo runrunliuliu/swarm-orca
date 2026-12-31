@@ -49,7 +49,8 @@
         "portsToggleDescription": "显示实时工作区端口。点击可查看工作区范围的端口和外部监听器。",
         "antigravityToggleDescription": "显示当前工作区的 Antigravity 订阅使用情况。",
         "grokToggleDescription": "通过 Grok CLI 登录后显示 Grok 订阅额度使用情况。",
-        "cursorToggleDescription": "通过 cursor-agent 或 Cursor IDE 登录后显示 Cursor 套餐用量。"
+        "cursorToggleDescription": "通过 cursor-agent 或 Cursor IDE 登录后显示 Cursor 套餐用量。",
+        "computeToggleDescription": "显示远程算力实例。点击打开算力面板。"
       },
       "menuBarIcon": {
         "title": "显示菜单栏图标",
@@ -3643,7 +3644,8 @@
             "codexSignInSuccess": "已登录 Codex",
             "codexSignInError": "Codex 登录失败，请重试。",
             "cursorUsageMenu": "Cursor 用量",
-            "hiddenUsageProviders": "另有：{{value0}}"
+            "hiddenUsageProviders": "另有：{{value0}}",
+            "compute": "算力"
           },
           "StatusBarUsageEmptyCta": {
             "828c764a79": "连接账户",
@@ -3929,6 +3931,11 @@
             "resumingAriaOne": "正在恢复 1 个聊天。点击查看详情。",
             "resumingAria": "正在恢复 {{value0}} 个聊天。点击查看详情。",
             "resumingTooltip": "正在恢复中断的聊天并请它们继续…"
+          },
+          "ComputeStatusSegment": {
+            "label": "算力 — {{value0}} 个存活 GPU {{value1}}",
+            "session": "实例",
+            "sessions": "实例"
           }
         }
       },
@@ -9235,7 +9242,12 @@
                 "cursor": "cursor"
               },
               "title": "Cursor 用量"
-            }
+            },
+            "computeTitle": "算力",
+            "computeDescription": "在状态栏显示远程算力实例数量。",
+            "computeKeyword": "算力",
+            "gpuKeyword": "gpu",
+            "remoteKeyword": "远程"
           }
         },
         "auto": {
@@ -13236,7 +13248,8 @@
               "sidebar": {
                 "activity": {
                   "items": {
-                    "0ba7be3f04": "事故"
+                    "0ba7be3f04": "事故",
+                    "compute": "算力"
                   }
                 }
               }
@@ -13821,6 +13834,32 @@
                 "f17f788ce3": "未知 · {{reason}}"
               }
             }
+          },
+          "compute": {
+            "unavailable": "算力功能不可用。",
+            "title": "算力",
+            "refresh": "刷新",
+            "loading": "正在加载算力…",
+            "noProviders": "未安装算力 Provider。",
+            "noProvidersHint": "请在 ~/.orca/compute/providers/<id>/provider.json 下安装 Provider。",
+            "signIn": "登录",
+            "quota": "配额",
+            "noSessions": "暂无实例。",
+            "keepAlive": "keepAlive",
+            "stopSession": "停止实例",
+            "jobs": "任务",
+            "loadingJobs": "正在加载任务…",
+            "noJobs": "该实例暂无任务。",
+            "stopJob": "停止任务",
+            "loadingLogs": "正在加载日志…",
+            "noLogs": "暂无日志。",
+            "guardrails": "护栏",
+            "allowedTiers": "允许的卡型",
+            "maxConcurrent": "最大并发",
+            "idleStop": "空闲自动停机（分钟）",
+            "saving": "保存中…",
+            "saveGuardrails": "保存护栏",
+            "saved": "已保存。"
           }
         }
       },

@@ -78,6 +78,7 @@ export type StatusBarItem =
   | 'ssh'
   | 'resource-usage'
   | 'ports'
+  | 'compute'
 export type FloatingTerminalTriggerLocation = 'floating-button' | 'status-bar'
 
 export type TaskResumeState = {
@@ -112,6 +113,7 @@ export type RightSidebarTab =
   // the routing, persistence and visibility rules would all have to learn about separately.
   | 'incidents'
   | 'auto-evolve'
+  | 'compute'
   // Plugin-contributed panels are keyed `plugin:<pluginId>/<panelId>` so the
   // static union stays closed while plugin tabs remain type-representable.
   | `plugin:${string}`

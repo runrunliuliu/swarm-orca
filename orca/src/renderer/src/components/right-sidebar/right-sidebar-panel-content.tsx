@@ -9,6 +9,7 @@ const ChecksPanel = lazy(() => import('./ChecksPanel'))
 const PortsPanel = lazy(() => import('./PortsPanel'))
 const IncidentPanel = lazy(() => import('./incidents/IncidentPanel'))
 const AutoEvolveActivityPanel = lazy(() => import('./AutoEvolveActivityPanel'))
+const ComputePanel = lazy(() => import('./ComputePanel'))
 const AiVaultPanel = lazy(() => import('./AiVaultPanel'))
 const FolderWorkspaceWorktreesPanel = lazy(() => import('./FolderWorkspaceWorktreesPanel'))
 const FolderWorkspacePrChecksPanel = lazy(() => import('./FolderWorkspacePrChecksPanel'))
@@ -44,6 +45,9 @@ export function RightSidebarPanelContent({
           <AutoEvolveActivityPanel
             isVisible={rightSidebarOpen && effectiveTab === 'auto-evolve'}
           />
+        )}
+        {effectiveTab === 'compute' && (
+          <ComputePanel isVisible={rightSidebarOpen && effectiveTab === 'compute'} />
         )}
         {effectiveTab === 'vault' && <AiVaultPanel />}
         {effectiveTab === 'workspaces' && <FolderWorkspaceWorktreesPanel />}
