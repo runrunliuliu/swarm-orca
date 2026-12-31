@@ -127,6 +127,7 @@ export class OrcaRuntimeWithOnPtyData extends OrcaRuntimeWithPreparePtyExecution
         }
       }
       this.scheduleWaitBlockedCheck(ptyId, normalized.text, at)
+      this.devinEmptyResponseRetry.observePtyOutput(ptyId, this.getPtyAgent(ptyId), normalized.text)
     }
 
     for (const leaf of this.getLeavesForPty(ptyId)) {
