@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Auto Evolve · 决策中心晨报座舱统计指标（design-21）</title>
+<link rel="stylesheet" href="./base.css" />
+<style>
+  :root {
+    --accent: #9ce6b5;
+    --muted: #a1a1aa;
+    --muted-2: #76767f;
+    --p1: #34d399; --p1-bg: rgba(52, 211, 153, 0.11); --p1-ring: rgba(52, 211, 153, 0.28);
+    --p2: #818cf8; --p2-bg: rgba(129, 140, 248, 0.13); --p2-ring: rgba(129, 140, 248, 0.32);
+    --p3: #c084fc; --p3-bg: rgba(192, 132, 252, 0.12); --p3-ring: rgba(192, 132, 252, 0.30);
+  }
+  html, body { height: auto; overflow: auto; }
+  .main { height: auto; overflow: visible; padding: 18px 24px 24px; gap: 14px; position: relative; }
+
+  .center-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .center-title strong { color: var(--fg); font-size: 20px; letter-spacing: -0.4px; }
+  .push { margin-left: auto; }
+
+  .project-switcher {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    font-weight: 550;
+    color: var(--fg);
+    background: var(--surface-strong);
+    box-shadow: inset 0 0 0 1px var(--ring-strong);
+  }
+  .project-switcher .dots { display: inline-flex; align-items: center; gap: 3px; }
+  .project-switcher .dots i { width: 6px; height: 6px; border-radius: 50%; display: block; }
+  .project-switcher .chev { color: var(--muted); font-size: 11px; margin-left: 2px; }
+
+  .proj-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 550;
+    white-space: nowrap;
+    flex: none;
+  }
+  .proj-badge i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+  .proj-badge.p1 { background: var(--p1-bg); color: var(--p1); box-shadow: inset 0 0 0 1px var(--p1-ring); }
+  .proj-badge.p1 i { background: var(--p1); }
+  .proj-badge.p2 { background: var(--p2-bg); color: var(--p2); box-shadow: inset 0 0 0 1px var(--p2-ring); }
+  .proj-badge.p2 i { background: var(--p2); }
+  .proj-badge.p3 { background: var(--p3-bg); color: var(--p3); box-shadow: inset 0 0 0 1px var(--p3-ring); }
+  .proj-badge.p3 i { background: var(--p3); }
+
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 550;
+    background: var(--accent-bg); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px;
+    border-radius: var(--radius-sm); font-size: 12px; font-weight: 500;
+    color: var(--fg-soft); background: var(--surface-strong); box-shadow: inset 0 0 0 1px var(--ring); white-space: nowrap;
+  }
+  .btn.ghost { background: transparent; box-shadow: none; color: var(--muted); height: 24px; padding: 0 7px; font-size: 11.5px; }
+  .btn.sm { height: 24px; padding: 0 9px; font-size: 11.5px; }
+
+  .sub-tabs { border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 4px; }
+  .sub-tab {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 9px;
+    font-size: 12.5px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
+  }
+  .sub-tab.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
+
+  /* Existing Overview Metrics Band */
+  .metrics {
+    display: grid; grid-template-columns: repeat(4, 1fr);
+    border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .metric-cell { padding: 10px 16px; display: flex; flex-direction: column; gap: 2px; }
+  .metric-cell + .metric-cell { border-left: 1px solid var(--line); }
+  .metric-label { font-size: 11px; color: var(--muted); }
+  .metric-val { font-size: 19px; font-weight: 650; color: var(--fg); line-height: 1.2; }
+  .metric-val.green { color: var(--accent); }
+  .metric-val.amber { color: var(--attention); }
+  .metric-sub { font-size: 11px; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .body-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+  .main-col, .rail-col { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+
+  .panel {
+    border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .panel.cockpit-focus {
+    box-shadow: inset 0 0 0 1px rgba(156, 230, 181, 0.24), 0 10px 30px rgba(0, 0, 0, 0.28);
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-bottom: 1px solid var(--line); gap: 10px;
+  }
+  .panel-title { font-size: 13px; font-weight: 600; color: var(--fg); display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .panel-sub { font-size: 11.5px; color: var(--muted); font-weight: 450; }
+
+  .filter-pills { display: inline-flex; align-items: center; gap: 3px; background: rgba(255,255,255,0.03); padding: 2px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--line); }
+  .pill-btn {
+    display: inline-flex; align-items: center; gap: 4px; height: 21px; padding: 0 8px;
+    border-radius: 5px; font-size: 11px; color: var(--muted); background: transparent; white-space: nowrap;
+  }
+  .pill-btn.active { background: rgba(255, 255, 255, 0.10); color: var(--fg); font-weight: 600; }
+
+  /* Cockpit 4-KPI Strip inside Morning Report */
+  .cockpit-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border-bottom: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .ck-cell {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+  .ck-cell + .ck-cell { border-left: 1px solid var(--line); }
+  .ck-cell.alert {
+    background: linear-gradient(180deg, rgba(248, 113, 113, 0.075) 0%, rgba(248, 113, 113, 0.02) 100%);
+  }
+  .ck-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .ck-label { font-size: 11px; color: var(--muted); font-weight: 500; }
+  .ck-delta {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .ck-delta.good { background: var(--accent-bg); color: var(--accent); }
+  .ck-delta.bad { background: var(--danger-bg); color: var(--danger); }
+  .ck-delta.warn { background: var(--attention-bg); color: var(--attention); }
+  .ck-main {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ck-val-group { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+  .ck-val { font-size: 21px; font-weight: 700; color: var(--fg); letter-spacing: -0.02em; line-height: 1.15; }
+  .ck-val.green { color: var(--accent); }
+  .ck-val.red { color: var(--danger); }
+  .ck-frac { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+  .spark { width: 64px; height: 22px; flex: none; overflow: visible; }
+  .ck-foot { font-size: 11px; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ck-foot strong { color: var(--fg-soft); font-weight: 550; }
+
+  /* Exception-first attribution banner */
+  .anomaly-band {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 14px;
+    background: rgba(245, 158, 11, 0.055);
+    border-bottom: 1px solid var(--line);
+  }
+  .anomaly-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .anomaly-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--attention);
+    font-weight: 600;
+  }
+  .anomaly-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .cause-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    color: var(--fg-soft);
+    background: rgba(15, 15, 18, 0.72);
+    box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .cause-chip .code { color: var(--danger); font-weight: 600; }
+  .cause-chip .code.amber { color: var(--attention); }
+  .cause-chip .act { color: var(--info); font-weight: 550; margin-left: 2px; }
+
+  /* Multi-project cockpit comparison table */
+  .cockpit-section {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--fg-soft);
+  }
+  .sec-hint { font-size: 11px; color: var(--muted-2); font-weight: 450; }
+
+  .ck-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .ck-table th {
+    text-align: left;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--muted-2);
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  .ck-table td {
+    padding: 8px 8px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    color: var(--fg-soft);
+    vertical-align: middle;
+    white-space: nowrap;
+  }
+  .ck-table tr:last-child td { border-bottom: none; }
+  .ck-table tr.summary-row td {
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--fg);
+    font-weight: 600;
+    border-bottom: 1px solid var(--line);
+  }
+  .sub-num { color: var(--muted-2); font-size: 11px; font-weight: 450; }
+  .state-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+  .state-chip.green { background: var(--accent-bg); color: var(--accent); }
+  .state-chip.amber { background: var(--attention-bg); color: var(--attention); }
+  .state-chip.red { background: var(--danger-bg); color: var(--danger); }
+
+  /* Rendered Markdown bullets inside Morning Report */
+  .md-wrap {
+    border-top: 1px solid var(--line);
+    padding: 11px 14px 12px;
+    background: rgba(255, 255, 255, 0.012);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .md-list {
+    margin: 0;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--fg-soft);
+  }
+  .md-list code {
+    font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--fg);
+  }
+
+  /* Collapsed reference bar */
+  .collapsed-ref {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 14px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .collapsed-ref .title { color: var(--fg); font-weight: 600; white-space: nowrap; }
+  .collapsed-ref .summary { min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
+  .ref-tag {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(96, 165, 250, 0.12);
+    color: var(--info);
+    font-weight: 600;
+    flex: none;
+  }
+
+  /* Right rail */
+  .rail-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; font-size: 12px; }
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .kv .k { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  .kv .v { color: var(--fg); font-weight: 550; white-space: nowrap; }
+  .pm-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .divider { height: 1px; background: var(--line); margin: 2px 0; }
+  .rule-list {
+    margin: 0;
+    padding-left: 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .rule-list strong { color: var(--fg-soft); font-weight: 550; }
+  .stop-card {
+    padding: 8px 10px; border-radius: var(--radius-sm);
+    background: rgba(248, 113, 113, 0.05); box-shadow: inset 0 0 0 1px var(--danger-ring);
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .stop-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; }
+  .stop-reason { font-size: 11px; color: var(--muted); }
+  .caption { font-size: 11px; color: var(--muted-2); text-align: right; margin-top: 2px; }
+</style>
+</head>
+<body>
+<div class="main">
+  <!-- Top run strip -->
+  <div class="center-title">
+    <strong>Auto Evolve</strong>
+    <div class="project-switcher">
+      <span class="dots">
+        <i style="background:var(--p1)"></i>
+        <i style="background:var(--p2)"></i>
+        <i style="background:var(--p3)"></i>
+      </span>
+      <span>全部项目 (3)</span>
+      <span class="chev">▾</span>
+    </div>
+    <span class="status-pill"><span class="dot green"></span>2 个运行中 · 1 个暂停</span>
+    <span class="push"></span>
+    <span class="btn">⏸ 暂停全部新任务</span>
+  </div>
+
+  <!-- Sub tabs -->
+  <div class="sub-tabs">
+    <div class="sub-tab active">概览</div>
+    <div class="sub-tab">目标</div>
+    <div class="sub-tab">决策 <span class="badge amber">2</span></div>
+    <div class="sub-tab">审查 <span class="badge blue">1</span></div>
+    <div class="sub-tab">Merge Train</div>
+    <div class="sub-tab">通知 <span class="badge muted">9</span></div>
+    <div class="sub-tab">运行记录</div>
+    <span class="push"></span>
+    <div class="sub-tab">设置 ▾</div>
+  </div>
+
+  <!-- Existing Overview Metrics Band (instant snapshot) -->
+  <section class="metrics tnum">
+    <div class="metric-cell">
+      <span class="metric-label">今日已交付</span>
+      <span class="metric-val green">6</span>
+      <span class="metric-sub">swarm-orca 4 · AutoFA 2 · em-discovery-agent 0</span>
+    </div>
+    <div class="metric-cell">
+      <span class="metric-label">进行中</span>
+      <span class="metric-val">3</span>
+      <span class="metric-sub">2 运行中 · 1 验证中 · 跨 2 个项目</span>
+    </div>
+    <div class="metric-cell">
+      <span class="metric-label">待你处理</span>
+      <span class="metric-val amber">3</span>
+      <span class="metric-sub">1 项审查 · 2 项决策（最长等待 18h）</span>
+    </div>
+    <div class="metric-cell">
+      <span class="metric-label">最近到期授权</span>
+      <span class="metric-val">1d 06h</span>
+      <span class="metric-sub">AutoFA 最早到期（共 3 个项目）</span>
+    </div>
+  </section>
+
+  <!-- Main + Rail -->
+  <div class="body-grid">
+    <div class="main-col">
+      <!-- Expanded Morning Report Cockpit -->
+      <section class="panel cockpit-focus">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>▾ 晨报 · 座舱统计</span>
+            <span class="badge green">平台汇总 · 3 项目</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <div class="filter-pills tnum">
+              <span class="pill-btn active">24h vs 7d 基线</span>
+              <span class="pill-btn">7d 滚动汇总</span>
+            </div>
+            <span class="panel-sub tnum">生成于 12m 前</span>
+            <span class="btn ghost">复制 MD</span>
+          </div>
+        </div>
+
+        <!-- 4-Column Cockpit KPI Strip with honest fractions + 7d sparklines -->
+        <div class="cockpit-kpis tnum">
+          <div class="ck-cell">
+            <div class="ck-top">
+              <span class="ck-label">Issue 吞吐率</span>
+              <span class="ck-delta good">↑ +28%</span>
+            </div>
+            <div class="ck-main">
+              <div class="ck-val-group">
+                <span class="ck-val green">6</span>
+                <span class="ck-frac">/ 24h</span>
+              </div>
+              <svg class="spark" viewBox="0 0 64 22" fill="none">
+                <polyline points="2,17 12,15 22,16 32,12 42,10 52,8 62,4" stroke="#9ce6b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="62" cy="4" r="2.4" fill="#9ce6b5"/>
+              </svg>
+            </div>
+            <div class="ck-foot">7d 日均 <strong>4.7</strong> · 净消化 <strong>+2</strong>（增4/完6）</div>
+          </div>
+
+          <div class="ck-cell alert">
+            <div class="ck-top">
+              <span class="ck-label">任务失败率</span>
+              <span class="ck-delta bad">↑ +10pp</span>
+            </div>
+            <div class="ck-main">
+              <div class="ck-val-group">
+                <span class="ck-val red">22%</span>
+                <span class="ck-frac">(2/9)</span>
+              </div>
+              <svg class="spark" viewBox="0 0 64 22" fill="none">
+                <polyline points="2,16 12,17 22,15 32,16 42,13 52,11 62,5" stroke="#f87171" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="62" cy="5" r="2.4" fill="#f87171"/>
+              </svg>
+            </div>
+            <div class="ck-foot">7d 基线 <strong>12% (5/41)</strong> · 高于阈值 15%</div>
+          </div>
+
+          <div class="ck-cell">
+            <div class="ck-top">
+              <span class="ck-label">一次通过率（Zero-touch）</span>
+              <span class="ck-delta warn">↓ -5pp</span>
+            </div>
+            <div class="ck-main">
+              <div class="ck-val-group">
+                <span class="ck-val">67%</span>
+                <span class="ck-frac">(4/6)</span>
+              </div>
+              <svg class="spark" viewBox="0 0 64 22" fill="none">
+                <polyline points="2,8 12,9 22,7 32,8 42,10 52,11 62,12" stroke="#f59e0b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="62" cy="12" r="2.4" fill="#f59e0b"/>
+              </svg>
+            </div>
+            <div class="ck-foot">7d 基线 <strong>72%</strong> · 人工接管 <strong>2</strong> 次</div>
+          </div>
+
+          <div class="ck-cell">
+            <div class="ck-top">
+              <span class="ck-label">交付耗时（Lead Time）</span>
+              <span class="ck-delta good">↓ -4m</span>
+            </div>
+            <div class="ck-main">
+              <div class="ck-val-group">
+                <span class="ck-val">18m</span>
+                <span class="ck-frac">P50</span>
+              </div>
+              <svg class="spark" viewBox="0 0 64 22" fill="none">
+                <polyline points="2,6 12,8 22,9 32,11 42,12 52,14 62,16" stroke="#9ce6b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="62" cy="16" r="2.4" fill="#9ce6b5"/>
+              </svg>
+            </div>
+            <div class="ck-foot">均值 <strong>24m</strong> · P90 <strong>41m</strong>（n=6）</div>
+          </div>
+        </div>
+
+        <!-- Exception-first attribution band -->
+        <div class="anomaly-band">
+          <div class="anomaly-head">
+            <span class="anomaly-title">⚠ 异常归因（仅越过阈值时展开）</span>
+            <span class="panel-sub">点击原因直接筛选对应任务或打开处理面板</span>
+          </div>
+          <div class="anomaly-chips tnum">
+            <span class="cause-chip">
+              <span class="code mono">pytest_timeout</span>
+              <span>1 次 (50%) · em-discovery-agent #42</span>
+              <span class="act">定位 ↗</span>
+            </span>
+            <span class="cause-chip">
+              <span class="code mono">snapshot_diff</span>
+              <span>1 次 (50%) · swarm-orca #728</span>
+              <span class="act">定位 ↗</span>
+            </span>
+            <span class="cause-chip">
+              <span class="code amber">等待超时 &gt;12h</span>
+              <span>AutoFA 待决策 #118（已等 18h）</span>
+              <span class="act">去决策 ↗</span>
+            </span>
+          </div>
+        </div>
+
+        <!-- Cross-project breakdown table -->
+        <div class="cockpit-section">
+          <div class="sec-head">
+            <span>分项目座舱指标（24h 窗口 · 括号内为 7d 滚动基线）</span>
+            <span class="sec-hint">样本 n=0 时诚实降级为 —</span>
+          </div>
+          <table class="ck-table tnum">
+            <thead>
+              <tr>
+                <th>项目</th>
+                <th>吞吐 (7d 日均)</th>
+                <th>失败率 (24h / 7d)</th>
+                <th>一次通过率</th>
+                <th>P50 耗时</th>
+                <th>待处理 · 最长等待</th>
+                <th>态势</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="summary-row">
+                <td>全部项目（汇总）</td>
+                <td style="color:var(--accent)">6 <span class="sub-num">(4.7)</span></td>
+                <td style="color:var(--danger)">22% (2/9) <span class="sub-num">· 7d 12%</span></td>
+                <td>67% <span class="sub-num">(4/6)</span></td>
+                <td>18m</td>
+                <td>3 <span class="sub-num">· 18h</span></td>
+                <td><span class="state-chip amber">关注失败率</span></td>
+              </tr>
+              <tr>
+                <td><span class="proj-badge p1"><i></i>swarm-orca</span></td>
+                <td>4 <span class="sub-num">(2.9)</span></td>
+                <td>17% (1/6) <span class="sub-num">· 7d 11%</span></td>
+                <td>75% <span class="sub-num">(3/4)</span></td>
+                <td>16m</td>
+                <td>2 <span class="sub-num">· 12m</span></td>
+                <td><span class="state-chip green">健康</span></td>
+              </tr>
+              <tr>
+                <td><span class="proj-badge p2"><i></i>AutoFA</span></td>
+                <td>2 <span class="sub-num">(1.3)</span></td>
+                <td style="color:var(--accent)">0% (0/2) <span class="sub-num">· 7d 9%</span></td>
+                <td>50% <span class="sub-num">(1/2)</span></td>
+                <td>22m</td>
+                <td style="color:var(--attention)">1 <span class="sub-num">· 18h</span></td>
+                <td><span class="state-chip amber">待决策积压</span></td>
+              </tr>
+              <tr>
+                <td><span class="proj-badge p3"><i></i>em-discovery-agent</span></td>
+                <td>0 <span class="sub-num">(0.5)</span></td>
+                <td style="color:var(--danger)">100% (1/1) <span class="sub-num">· 7d 25%</span></td>
+                <td class="sub-num">— (n=0)</td>
+                <td class="sub-num">—</td>
+                <td class="sub-num">0 · —</td>
+                <td><span class="state-chip red">已熔断暂停</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Rendered Markdown summary beneath cockpit stats -->
+        <div class="md-wrap">
+          <div class="sec-head">
+            <span>晨报摘要（Markdown 正文）</span>
+            <span class="sec-hint">与 <code>morning_report()</code> CLI 输出同源</span>
+          </div>
+          <ul class="md-list">
+            <li>过去 24h 共交付 <code>6</code> 项（高于 7d 日均 4.7），<code>swarm-orca</code> 完成 <code>#758</code> / <code>#753</code> 等 4 项，主线测试全绿。</li>
+            <li><code>em-discovery-agent #42</code> 因 mock server 超时触发连续失败熔断；<code>AutoFA #118</code> 权限决策已等待 <code>18h</code>，建议优先处理。</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Collapsed bar preview (how it looks before expanding) -->
+      <section class="panel">
+        <div class="collapsed-ref tnum">
+          <span class="ref-tag">折叠态示例</span>
+          <span class="title">▸ 晨报</span>
+          <span class="summary">
+            吞吐 <strong style="color:var(--accent)">6/24h</strong> (7d均 4.7) ·
+            失败率 <strong style="color:var(--danger)">22% (2/9 ↑)</strong> ·
+            一次通过 67% · P50 18m · 1 项异常归因
+          </span>
+          <span class="panel-sub">生成于 12m 前</span>
+        </div>
+      </section>
+    </div>
+
+    <!-- Right rail -->
+    <aside class="rail-col">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">授权与护栏</div>
+          <span class="badge green">2 运行 · 1 暂停</span>
+        </div>
+        <div class="rail-body tnum">
+          <div class="kv"><span class="k">总计已用启动</span><span class="v">11 / 30</span></div>
+          <div class="bar"><i style="width:37%"></i></div>
+          <div class="divider"></div>
+          <div class="kv">
+            <span class="k"><span class="pm-dot" style="background:var(--p1)"></span>swarm-orca</span>
+            <span class="v">4/10 · 2d 14h</span>
+          </div>
+          <div class="kv">
+            <span class="k"><span class="pm-dot" style="background:var(--p2)"></span>AutoFA</span>
+            <span class="v">5/10 · 1d 06h</span>
+          </div>
+          <div class="kv">
+            <span class="k"><span class="pm-dot" style="background:var(--p3)"></span>em-discovery-agent</span>
+            <span class="v" style="color:var(--attention)">2/10 · 已暂停</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">护栏停止</div>
+          <span class="badge red">1</span>
+        </div>
+        <div class="rail-body">
+          <div class="stop-card">
+            <div class="stop-head">
+              <span class="proj-badge p3"><i></i>em-discovery-agent</span>
+              <span style="font-weight:600;color:var(--fg)">连续失败熔断</span>
+            </div>
+            <div class="stop-reason">连续 2 次验证失败（pytest_timeout），已暂停自动派发新任务。</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">座舱口径规范</div>
+          <span class="badge blue">#783</span>
+        </div>
+        <div class="rail-body">
+          <ul class="rule-list">
+            <li><strong>诚实分子分母</strong>：所有百分比强制附原始计数，如 <code>22% (2/9)</code>，避免小样本误导。</li>
+            <li><strong>7 日滚动基线</strong>：单日波动大，必须并列展示 7d 均值/基线与趋势方向。</li>
+            <li><strong>异常驱动展开</strong>：仅失败率 &gt; 15% 或等待 &gt; 12h 时高亮归因横条，正常态保持静默。</li>
+            <li><strong>平台级通用</strong>：统一由 <code>auto_evolve_ops</code> + <code>auto_evolve_center</code> 计算，零项目配置。</li>
+          </ul>
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <div class="caption">design-21 · Auto Evolve 决策中心「晨报 · 座舱统计指标」原型（Issue #783 · 含展开态座舱、异常归因、分项目对比表与折叠态摘要栏）</div>
+</div>
+</body>
+</html>
