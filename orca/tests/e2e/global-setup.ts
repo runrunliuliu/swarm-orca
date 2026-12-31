@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 
 import path from 'node:path'
 import os from 'node:os'
 import { prepareDockerSshRelayImage } from './helpers/docker-ssh-relay-image'
+import { e2ePnpmEnv } from './e2e-dependency-safety'
 
 export const E2E_TEST_REPO_PATH_FILE_ENV = 'ORCA_E2E_TEST_REPO_PATH_FILE'
 /** Temp file where the test repo path is stored for the fixture to read. */
@@ -34,6 +35,7 @@ export default function globalSetup(): void {
   const outCli = path.join(root, 'out', 'cli', 'index.js')
   const outWeb = path.join(root, 'out', 'web', 'web-index.html')
   const outLinuxRelay = path.join(root, 'out', 'relay', 'linux-x64', 'relay.js')
+  const commandEnv = e2ePnpmEnv(root)
 
   // ── 1. Build the Electron app ──────────────────────────────────────
   if (process.env.SKIP_BUILD && existsSync(outMain)) {
@@ -43,7 +45,7 @@ export default function globalSetup(): void {
     // the explicit env var keeps older local overrides working too.
     console.error('[e2e] Building Electron app with electron-vite build --mode e2e...')
     execSync('npx electron-vite build --mode e2e', {
-      env: { ...process.env, VITE_EXPOSE_STORE: 'true' },
+      env: { ...commandEnv, VITE_EXPOSE_STORE: 'true' },
       cwd: root,
       stdio: 'inherit',
       // Why: Windows renderer builds can exceed 120s on local/CI hosts even
@@ -57,6 +59,7 @@ export default function globalSetup(): void {
     // Artifact downloads lose executable bits; each runner still needs its local dev launcher.
     execSync('pnpm run prepare:cli-output', {
       cwd: root,
+      env: commandEnv,
       stdio: 'inherit',
       timeout: CLI_E2E_BUILD_TIMEOUT_MS
     })
@@ -64,6 +67,7 @@ export default function globalSetup(): void {
     console.error('[e2e] Building bundled CLI...')
     execSync('pnpm run build:cli', {
       cwd: root,
+      env: commandEnv,
       stdio: 'inherit',
       timeout: CLI_E2E_BUILD_TIMEOUT_MS
     })
@@ -76,7 +80,7 @@ export default function globalSetup(): void {
       // Why: paired-browser specs need the web bundle served by the runtime; ordinary Electron E2E does not.
       console.error('[e2e] Building paired runtime web client...')
       execSync('pnpm run build:web', {
-        env: { ...process.env, VITE_EXPOSE_STORE: 'true' },
+        env: { ...commandEnv, VITE_EXPOSE_STORE: 'true' },
         cwd: root,
         stdio: 'inherit',
         timeout: WEB_E2E_BUILD_TIMEOUT_MS
@@ -97,6 +101,7 @@ export default function globalSetup(): void {
       console.error('[e2e] Building SSH relay bundle for SSH E2E...')
       execSync('pnpm run build:relay', {
         cwd: root,
+        env: commandEnv,
         stdio: 'inherit',
         timeout: 120_000
       })

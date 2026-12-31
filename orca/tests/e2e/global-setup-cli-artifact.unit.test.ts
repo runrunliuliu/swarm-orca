@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const fixture = vi.hoisted(() => ({
   exec: vi.fn(),
   exists: vi.fn(),
-  write: vi.fn()
+  write: vi.fn(),
+  pnpmEnv: vi.fn(),
+  env: { PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false' }
 }))
 
 vi.mock('node:child_process', () => ({ execSync: fixture.exec }))
@@ -16,12 +18,14 @@ vi.mock('node:fs', () => ({
   writeFileSync: fixture.write
 }))
 vi.mock('./helpers/docker-ssh-relay-image', () => ({ prepareDockerSshRelayImage: vi.fn() }))
+vi.mock('./e2e-dependency-safety', () => ({ e2ePnpmEnv: fixture.pnpmEnv }))
 
 import globalSetup from './global-setup'
 
 beforeEach(() => {
   vi.resetAllMocks()
   fixture.exists.mockReturnValue(true)
+  fixture.pnpmEnv.mockReturnValue(fixture.env)
   for (const name of [
     'SKIP_BUILD',
     'ORCA_E2E_WEB_CLIENT',
@@ -51,9 +55,11 @@ describe('E2E shared CLI artifact', () => {
     expect(commands()).toContain('git init')
     expect(fixture.exec.mock.calls.find(([command]) => command === prepare)?.[1]).toEqual({
       cwd: process.cwd(),
+      env: fixture.env,
       stdio: 'inherit',
       timeout: 120_000
     })
+    expect(fixture.pnpmEnv).toHaveBeenCalledWith(process.cwd())
   })
 
   it('builds a missing CLI even when the other artifacts exist', () => {
@@ -64,6 +70,9 @@ describe('E2E shared CLI artifact', () => {
     globalSetup()
     expect(commands()).toContain('pnpm run build:cli')
     expect(commands().some((command) => command.includes('prepare:cli-output'))).toBe(false)
+    expect(
+      fixture.exec.mock.calls.find(([command]) => command === 'pnpm run build:cli')?.[1]
+    ).toMatchObject({ cwd: process.cwd(), env: fixture.env })
   })
 
   it('rebuilds existing artifacts when reuse is not requested', () => {

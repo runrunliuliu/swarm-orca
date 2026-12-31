@@ -8,6 +8,12 @@ E2E tests read Zustand state via `window.__store`. That global is only assigned 
 - Fast iteration: `pnpm exec electron-vite build --mode e2e` once, then `SKIP_BUILD=1 pnpm run test:e2e …`.
 - If **every** E2E test times out at the `window.__store` line, do **not** assume the harness is broken. The `out/` build is almost certainly stale or was produced without `--mode e2e`. Rebuild with `--mode e2e` and retry before changing test code.
 
+## Linked Worktrees and Shared `node_modules`
+
+`globalSetup` detects `orca/node_modules` symlinked outside the worktree and runs its pnpm commands with `PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false`, so pnpm cannot rewrite the shared install during `build:cli` / `prepare:cli-output` / web / relay builds. That is safe reuse, not isolation: it does not install or repair dependencies.
+
+The outer `pnpm run test:e2e` still runs pnpm's dependency check before `globalSetup`. In a linked worktree that shares `node_modules`, either install independent dependencies (`pnpm install --frozen-lockfile` in that worktree), run Playwright directly (`node node_modules/@playwright/test/cli.js test --config tests/playwright.config.ts --project=electron-headless`), or prefix the whole command with `PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN=false` when you intentionally reuse the shared install read-only.
+
 ## Prefer a Store-Slice Unit Test When the Logic Is Pure
 
 An E2E spec that calls `store.getState().someAction(...)` inside `page.evaluate` is a unit test paying the cost of an Electron launch (~1.5s) for no extra coverage. Before adding one, check `src/renderer/src/store/slices/*.test.ts` — most store-level behavior (tab moves, splits, reorders, merges, no-op guards) is already covered there with `createTestAppStore()`.
