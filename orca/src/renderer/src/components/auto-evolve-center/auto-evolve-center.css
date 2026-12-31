@@ -1196,6 +1196,15 @@ input.ae-field[type='number'],
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+/* Goals direction card (#794): a long read-only summary collapses to ~4 lines
+   with a bottom fade until the operator expands it. */
+.ae-direction-summary--collapsed {
+  max-height: 5.75rem;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, black 55%, transparent);
+  mask-image: linear-gradient(to bottom, black 55%, transparent);
+}
 .ae-report-table-wrap {
   width: 100%;
   overflow-x: auto;

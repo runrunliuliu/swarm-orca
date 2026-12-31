@@ -18220,7 +18220,12 @@
           "noDocs": "未配置",
           "updated": "最近更新：{{age}}",
           "empty": "尚未记录项目方向；Goals planner 将回退到 issue 标题与标签。",
-          "cacheHint": "独立存储于 goals-direction.json：编辑方向不会提升 goals.vN，也不会清除 issue 判定缓存。"
+          "cacheHint": "独立存储于 goals-direction.json：编辑方向不会提升 goals.vN，也不会清除 issue 判定缓存。",
+          "expandSummary": "展开全文（{{total}} 字）",
+          "collapseSummary": "收起",
+          "moreDocs": "+{{total}} 篇",
+          "charCount": "{{total}} / {{max}}",
+          "summaryTooLong": "摘要超过 {{max}} 字符上限。"
         }
       }
     },
