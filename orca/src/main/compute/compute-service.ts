@@ -20,6 +20,7 @@ import {
   settleFailedUpReservation,
   type RemoteSessionIndex
 } from './compute-guardrails'
+import { assertUpFrontGuardrails } from './guardrails'
 import {
   denormalizeSessionRefs,
   mergeListedSession,
@@ -108,7 +109,17 @@ export class ComputeService {
   }
 
   private transportFor(entry: ComputeProviderEntry): ComputeTransport {
-    const key = `${entry.id}${entry.manifest.command.join(' ')}`
+    // The manifest fields that shape the transport are part of the key: a
+    // provider.json edited in place (transport/serveCommand/idle window) must
+    // not keep serving through a stale worker configuration.
+    const { manifest } = entry
+    const key = [
+      entry.id,
+      manifest.transport,
+      manifest.command.join(' '),
+      manifest.serveCommand?.join(' ') ?? '',
+      manifest.idleShutdownSeconds ?? ''
+    ].join('')
     let transport = this.transports.get(key)
     if (!transport) {
       transport = this.transportFactory(entry)
@@ -180,6 +191,7 @@ export class ComputeService {
     const owner = isRecord(params.owner) ? (params.owner as ComputeSessionOwner) : undefined
     const { provider: _provider, owner: _owner, ...rest } = params
     return this.serialize(async () => {
+      assertUpFrontGuardrails(this.store, params)
       await checkBudgetGuardrail(this.store, entry.id, () => this.quota({ provider: entry.id }))
       const reservationId = reserveSessionSlot(this.store, entry.id, params, owner, this.now())
       const baseline = await this.remoteSessionBaseline(entry)
@@ -268,20 +280,49 @@ export class ComputeService {
     })
   }
 
+  /**
+   * Refresh `lastActivityAt` on the ownership record a session-scoped action
+   * names, so the idle watchdog does not reap a session that is actively
+   * running jobs. Unknown or already-released refs are a no-op.
+   */
+  private touchSessionActivity(entry: ComputeProviderEntry, params: ComputeActionParams): void {
+    const ref = asString(params.providerSessionId) ?? asString(params.sessionId)
+    if (!ref) {
+      return
+    }
+    const bare = ref.startsWith(`${entry.id}:`) ? ref.slice(entry.id.length + 1) : ref
+    this.store.markActivity(unifiedSessionId(entry.id, bare), {
+      lastActivityAt: this.now()
+    })
+  }
+
+  private async sessionAction(
+    action: 'sync' | 'run' | 'job' | 'pull',
+    params: ComputeActionParams
+  ): Promise<unknown> {
+    const { entry, data } = await this.forward(action, params)
+    // A `job list` probe (e.g. the idle watchdog) is not user activity; touching
+    // here would keep a session whose down() failed busy forever.
+    if (!(action === 'job' && params.op === 'list')) {
+      this.touchSessionActivity(entry, params)
+    }
+    return data
+  }
+
   async sync(params: ComputeActionParams = {}): Promise<unknown> {
-    return (await this.forward('sync', params)).data
+    return this.sessionAction('sync', params)
   }
 
   async run(params: ComputeActionParams = {}): Promise<unknown> {
-    return (await this.forward('run', params)).data
+    return this.sessionAction('run', params)
   }
 
   async job(params: ComputeActionParams = {}): Promise<unknown> {
-    return (await this.forward('job', params)).data
+    return this.sessionAction('job', params)
   }
 
   async pull(params: ComputeActionParams = {}): Promise<unknown> {
-    return (await this.forward('pull', params)).data
+    return this.sessionAction('pull', params)
   }
 
   ownership(): ComputeOwnershipRecord[] {
@@ -294,5 +335,14 @@ export class ComputeService {
 
   setGuardrails(guardrails: Parameters<ComputeOwnershipStore['setGuardrails']>[0]): void {
     this.store.setGuardrails(guardrails)
+  }
+
+  /** Kill persistent provider workers; safe to call more than once. */
+  async dispose(): Promise<void> {
+    const transports = [...this.transports.values()]
+    this.transports.clear()
+    await Promise.all(
+      transports.map((transport) => transport.dispose?.().catch(() => undefined))
+    )
   }
 }

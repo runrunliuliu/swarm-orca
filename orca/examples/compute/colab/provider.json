@@ -3,7 +3,8 @@
   "id": "colab",
   "displayName": "Google Colab GPU",
   "version": "0.4.5",
-  "transport": "oneshot",
+  "transport": "stdio-rpc",
   "command": ["node", "./adapter.mjs"],
+  "serveCommand": ["node", "./adapter.mjs", "--serve"],
   "idleShutdownSeconds": 300
 }

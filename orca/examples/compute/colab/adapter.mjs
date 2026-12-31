@@ -1,12 +1,20 @@
 #!/usr/bin/env node
 // Compute provider adapter: Google Colab via a pinned orca-colab upstream checkout.
-// Contract (see swarm/docs/design/compute-platform.md §3.2): argv is `<action> --json`,
-// params arrive as one JSON object on stdin, stdout carries exactly one envelope:
-//   { "ok": true, "data": ... } | { "ok": false, "error": { code, message, retryable?, authRequired?, remediation? } }
+// Contract (see swarm/docs/design/compute-platform.md §3.2):
+//   oneshot: `<action> --json` on argv, one JSON params object on stdin, one
+//            `{ "ok": true, "data": ... } | { "ok": false, "error": {...} }`
+//            envelope on stdout.
+//   --serve: newline-delimited JSON-RPC 2.0 on stdin/stdout; `method` is the
+//            action name, `params` the action params, `result` the same
+//            envelope. `{"method":"event","params":{"type":...}}` notifications
+//            may be emitted for streaming updates. The process self-exits after
+//            `idleShutdownSeconds` (provider.json) without a request.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import os from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PROVIDER_DIR = dirname(fileURLToPath(import.meta.url));
 // Test hook: point at a fake upstream CLI; production installs leave this unset.
@@ -49,13 +57,11 @@ const ACTION_TIMEOUT_MS = {
 };
 
 function ok(data) {
-  process.stdout.write(`${JSON.stringify({ ok: true, data })}\n`);
+  return { ok: true, data };
 }
 
 function fail(code, message, extra = {}) {
-  process.stdout.write(
-    `${JSON.stringify({ ok: false, error: { code, message, ...extra } })}\n`,
-  );
+  return { ok: false, error: { code, message, ...extra } };
 }
 
 function isRecord(value) {
@@ -74,11 +80,103 @@ function readStdin() {
 
 const MAX_UPSTREAM_OUTPUT_BYTES = 8 * 1024 * 1024;
 
-/** Run the pinned upstream CLI and return {code, json, stderr, outputTruncated}. */
-function runUpstream(args, { timeoutMs = 120_000 } = {}) {
+function captureSink() {
+  let text = "";
+  return {
+    get text() {
+      return text;
+    },
+    write(chunk) {
+      const next = text + String(chunk);
+      text = next.length > MAX_UPSTREAM_OUTPUT_BYTES ? next.slice(0, MAX_UPSTREAM_OUTPUT_BYTES) : next;
+      return true;
+    },
+    on() {},
+    once() {},
+  };
+}
+
+const SERVE_MODE = process.argv[2] === "--serve";
+
+// In --serve mode the pinned upstream is imported once and its `main()` runs
+// in-process, so OAuth tokens, the HTTPS agent pool and open WSS channels are
+// reused across calls instead of respawned per request. Oneshot keeps the
+// spawn path: the adapter process is fresh per call, so in-process reuse buys
+// nothing and would change the upstream's process isolation. A test-hook
+// upstream without an exported `main` falls back to spawning per call.
+let upstreamMain = null;
+let upstreamMainResolved = false;
+
+async function resolveUpstreamMain() {
+  if (upstreamMainResolved) return upstreamMain;
+  upstreamMainResolved = true;
+  try {
+    const mod = await import(pathToFileURL(UPSTREAM_CLI).href);
+    if (typeof mod.main === "function") upstreamMain = mod.main;
+  } catch {
+    upstreamMain = null;
+  }
+  return upstreamMain;
+}
+
+function parseUpstreamJson(stdout, outputTruncated) {
+  const trimmed = stdout.trim();
+  if (!trimmed || outputTruncated) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const lastLine = trimmed.split("\n").findLast((line) => line.trim()) ?? "";
+    try {
+      return JSON.parse(lastLine);
+    } catch {
+      return null;
+    }
+  }
+}
+
+/** In-process upstream call through the pinned CLI's exported main(). */
+async function runUpstreamInProcess(args, { timeoutMs = 120_000 } = {}) {
+  const main = await resolveUpstreamMain();
+  const stdout = captureSink();
+  const stderr = captureSink();
+  // `--json` is a global flag only before the `--` separator; upstream treats
+  // everything after it as positional command args.
+  const sep = args.indexOf("--");
+  const fullArgs =
+    sep === -1 ? [...args, "--json"] : [...args.slice(0, sep), "--json", ...args.slice(sep)];
+  let timedOut = false;
+  const run = main(fullArgs, {
+    stdout,
+    stderr,
+    env: process.env,
+    cwd: process.cwd(),
+    homeDir: os.homedir(),
+  }).then(
+    (code) => ({ code: typeof code === "number" ? code : 0, timedOut: false }),
+    (err) => ({ code: null, spawnError: err, timedOut: false }),
+  );
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ code: null, timedOut: true }), timeoutMs);
+  });
+  const outcome = await Promise.race([run, timeout]);
+  clearTimeout(timer);
+  if (outcome.timedOut) timedOut = true;
+  const outputTruncated = stdout.text.length >= MAX_UPSTREAM_OUTPUT_BYTES;
+  const json = timedOut || outputTruncated ? null : parseUpstreamJson(stdout.text, false);
+  return {
+    code: outcome.code ?? null,
+    timedOut,
+    spawnError: outcome.spawnError,
+    json,
+    stderr: stderr.text,
+    outputTruncated,
+  };
+}
+
+/** Spawn the pinned upstream CLI (oneshot fallback and fake-upstream tests). */
+function spawnUpstream(args, { timeoutMs = 120_000 } = {}) {
   return new Promise((resolve) => {
-    // `--json` is a global flag only before the `--` separator; upstream treats
-    // everything after it as positional command args.
     const sep = args.indexOf("--");
     const fullArgs =
       sep === -1 ? [...args, "--json"] : [...args.slice(0, sep), "--json", ...args.slice(sep)];
@@ -112,18 +210,17 @@ function runUpstream(args, { timeoutMs = 120_000 } = {}) {
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      let json = null;
-      const trimmed = stdout.trim();
-      if (trimmed && !outputTruncated) {
-        try {
-          json = JSON.parse(trimmed);
-        } catch {
-          json = null;
-        }
-      }
-      resolve({ code, timedOut: false, json, stderr, outputTruncated });
+      resolve({ code, timedOut: false, json: parseUpstreamJson(stdout, outputTruncated), stderr, outputTruncated });
     });
   });
+}
+
+/** Run the pinned upstream CLI and return {code, json, stderr, outputTruncated}. */
+async function runUpstream(args, options = {}) {
+  if (SERVE_MODE && (await resolveUpstreamMain())) {
+    return runUpstreamInProcess(args, options);
+  }
+  return spawnUpstream(args, options);
 }
 
 function upstreamErrorText(result) {
@@ -286,18 +383,17 @@ function toComputeJob(raw, providerSessionId) {
 const SESSION_OPTION = (params) => ["--session", params.providerSessionId];
 
 async function handleCapabilities() {
-  ok(CAPABILITIES);
+  return ok(CAPABILITIES);
 }
 
 async function handleDoctor() {
   const doctor = await callUpstreamOrFail(["doctor"], { timeoutMs: ACTION_TIMEOUT_MS.doctor });
   if (doctor.error) {
-    fail(doctor.error.code, doctor.error.message, {
+    return fail(doctor.error.code, doctor.error.message, {
       retryable: doctor.error.retryable,
       authRequired: doctor.error.authRequired,
       remediation: doctor.error.remediation,
     });
-    return;
   }
   const auth = await runUpstream(["auth", "status"], { timeoutMs: ACTION_TIMEOUT_MS.auth });
   const authJson = isRecord(auth.json) ? auth.json : null;
@@ -307,7 +403,7 @@ async function handleDoctor() {
       ? false
       : authJson?.authenticated === true || (authJson?.authenticated === undefined && authJson?.ok === true);
   const doctorJson = isRecord(doctor.result.json) ? doctor.result.json : {};
-  ok({
+  return ok({
     ready: doctor.result.code === 0 && authenticated,
     authStatus: authJson ? { authenticated, account: authJson.account ?? authJson.email ?? null } : { authenticated: false },
     checks: doctorJson.checks ?? doctorJson,
@@ -319,8 +415,7 @@ async function handleAuth(params) {
   const action = str(params.action) ?? "status";
   const allowed = new Set(["status", "login", "logout", "list", "switch"]);
   if (!allowed.has(action)) {
-    fail("ACTION_NOT_SUPPORTED", `auth action '${action}' is not supported (status|login|logout|list|switch)`);
-    return;
+    return fail("ACTION_NOT_SUPPORTED", `auth action '${action}' is not supported (status|login|logout|list|switch)`);
   }
   const args = ["auth", action];
   const account = str(params.account);
@@ -328,21 +423,19 @@ async function handleAuth(params) {
   else if (account) args.push("--account", account);
   const res = await callUpstreamOrFail(args, { timeoutMs: ACTION_TIMEOUT_MS.auth });
   if (res.error) {
-    fail(res.error.code, res.error.message, {
+    return fail(res.error.code, res.error.message, {
       retryable: res.error.retryable,
       authRequired: res.error.authRequired,
       remediation: res.error.remediation,
     });
-    return;
   }
-  ok(res.result.json ?? { ok: true });
+  return ok(res.result.json ?? { ok: true });
 }
 
 async function handleUp(params) {
   const tier = str(params.tier);
   if (!tier) {
-    fail("INVALID_RESPONSE", "up requires params.tier");
-    return;
+    return fail("INVALID_RESPONSE", "up requires params.tier");
   }
   const args = ["up", "--gpu", tier];
   const name = str(params.name);
@@ -355,64 +448,58 @@ async function handleUp(params) {
   if (account) args.push("--account", account);
   const res = await callUpstreamOrFail(args, { timeoutMs: ACTION_TIMEOUT_MS.up });
   if (res.error) {
-    fail(res.error.code, res.error.message, {
+    return fail(res.error.code, res.error.message, {
       retryable: res.error.retryable,
       authRequired: res.error.authRequired,
       remediation: res.error.remediation,
     });
-    return;
   }
   // .name is authoritative: upstream prefixes `orca-colab-` onto --name.
   const session = toComputeSession(isRecord(res.result.json) ? res.result.json : {});
   if (!session) {
-    fail("INVALID_RESPONSE", "up succeeded but the response lacks a session name");
-    return;
+    return fail("INVALID_RESPONSE", "up succeeded but the response lacks a session name");
   }
-  ok(session);
+  return ok(session);
 }
 
 async function handleList() {
   const res = await callUpstreamOrFail(["status"], { timeoutMs: ACTION_TIMEOUT_MS.list });
   if (res.error) {
-    fail(res.error.code, res.error.message, {
+    return fail(res.error.code, res.error.message, {
       retryable: res.error.retryable,
       authRequired: res.error.authRequired,
       remediation: res.error.remediation,
     });
-    return;
   }
   const json = isRecord(res.result.json) ? res.result.json : {};
   const sessions = Array.isArray(json.sessions) ? json.sessions : [];
-  ok(sessions.map(toComputeSession).filter(Boolean));
+  return ok(sessions.map(toComputeSession).filter(Boolean));
 }
 
 async function handleDown(params) {
   const id = str(params.providerSessionId);
   if (!id) {
-    fail("INVALID_RESPONSE", "down requires params.providerSessionId");
-    return;
+    return fail("INVALID_RESPONSE", "down requires params.providerSessionId");
   }
   const res = await callUpstreamOrFail(["down", "--session", id], {
     timeoutMs: ACTION_TIMEOUT_MS.down,
   });
   if (res.error) {
-    fail(res.error.code, res.error.message, {
+    return fail(res.error.code, res.error.message, {
       retryable: res.error.retryable,
       authRequired: res.error.authRequired,
       remediation: res.error.remediation,
     });
-    return;
   }
   const json = isRecord(res.result.json) ? res.result.json : {};
-  ok({ released: json.released === true, state: "stopped", upstream: json });
+  return ok({ released: json.released === true, state: "stopped", upstream: json });
 }
 
 async function handleSync(params) {
   const id = str(params.providerSessionId);
   const localPath = str(params.localPath);
   if (!id || !localPath) {
-    fail("INVALID_RESPONSE", "sync requires providerSessionId and localPath");
-    return;
+    return fail("INVALID_RESPONSE", "sync requires providerSessionId and localPath");
   }
   // Upstream sync honors .gitignore/.colabignore only; it has no excludes flag,
   // so accepting a list here would silently upload excluded files. Anything
@@ -421,15 +508,13 @@ async function handleSync(params) {
   const excludes = params.excludes;
   if (excludes !== undefined && excludes !== null) {
     if (!Array.isArray(excludes)) {
-      fail("INVALID_RESPONSE", "sync excludes must be an array of strings");
-      return;
+      return fail("INVALID_RESPONSE", "sync excludes must be an array of strings");
     }
     if (excludes.length > 0) {
-      fail(
+      return fail(
         "ACTION_NOT_SUPPORTED",
         "sync excludes are not supported by the colab upstream; use a .colabignore file in localPath instead",
       );
-      return;
     }
   }
   const args = ["sync", ...SESSION_OPTION({ providerSessionId: id })];
@@ -438,23 +523,21 @@ async function handleSync(params) {
   args.push(localPath);
   const res = await callUpstreamOrFail(args, { timeoutMs: ACTION_TIMEOUT_MS.sync });
   if (res.error) {
-    fail(res.error.code, res.error.message, {
+    return fail(res.error.code, res.error.message, {
       retryable: res.error.retryable,
       authRequired: res.error.authRequired,
       remediation: res.error.remediation,
     });
-    return;
   }
   const json = isRecord(res.result.json) ? res.result.json : {};
-  ok({ filesSynced: null, bytes: null, session: json.session, remoteRoot: json.remoteRoot, method: json.method, upstream: json });
+  return ok({ filesSynced: null, bytes: null, session: json.session, remoteRoot: json.remoteRoot, method: json.method, upstream: json });
 }
 
 async function handleRun(params) {
   const id = str(params.providerSessionId);
   const command = str(params.command);
   if (!id || !command) {
-    fail("INVALID_RESPONSE", "run requires providerSessionId and command");
-    return;
+    return fail("INVALID_RESPONSE", "run requires providerSessionId and command");
   }
   const args = ["run", ...SESSION_OPTION({ providerSessionId: id })];
   const cwd = str(params.cwd);
@@ -465,15 +548,14 @@ async function handleRun(params) {
     timeoutMs: timeoutSec ? Math.min(timeoutSec * 1000 + 60_000, ACTION_TIMEOUT_MS.run) : ACTION_TIMEOUT_MS.run,
   });
   if (res.error) {
-    fail(res.error.code, res.error.message, {
+    return fail(res.error.code, res.error.message, {
       retryable: res.error.retryable,
       authRequired: res.error.authRequired,
       remediation: res.error.remediation,
     });
-    return;
   }
   const json = isRecord(res.result.json) ? res.result.json : {};
-  ok({
+  return ok({
     exitCode: num(json.exitCode) ?? res.result.code ?? null,
     stdout: str(json.stdout) ?? "",
     stderr: str(json.stderr) ?? "",
@@ -486,15 +568,13 @@ async function handleJob(params) {
   const id = str(params.providerSessionId);
   const jobId = str(params.jobId);
   if (!id) {
-    fail("INVALID_RESPONSE", "job requires providerSessionId");
-    return;
+    return fail("INVALID_RESPONSE", "job requires providerSessionId");
   }
 
   if (op === "submit") {
     const command = str(params.command);
     if (!command) {
-      fail("INVALID_RESPONSE", "job submit requires command");
-      return;
+      return fail("INVALID_RESPONSE", "job submit requires command");
     }
     const args = ["job", "submit", ...SESSION_OPTION({ providerSessionId: id })];
     const name = str(params.name);
@@ -504,22 +584,19 @@ async function handleJob(params) {
     args.push("--", command);
     const res = await callUpstreamOrFail(args, { timeoutMs: ACTION_TIMEOUT_MS.job });
     if (res.error) {
-      fail(res.error.code, res.error.message, {
+      return fail(res.error.code, res.error.message, {
         retryable: res.error.retryable,
         authRequired: res.error.authRequired,
         remediation: res.error.remediation,
       });
-      return;
     }
     const json = isRecord(res.result.json) ? res.result.json : {};
     const task = isRecord(json.task) ? json.task : json;
     const job = toComputeJob(task, id);
     if (!job || !job.id) {
-      fail("INVALID_RESPONSE", "job submit succeeded but the response lacks a job id");
-      return;
+      return fail("INVALID_RESPONSE", "job submit succeeded but the response lacks a job id");
     }
-    ok(job);
-    return;
+    return ok(job);
   }
 
   if (op === "list") {
@@ -527,45 +604,39 @@ async function handleJob(params) {
       timeoutMs: ACTION_TIMEOUT_MS.job,
     });
     if (res.error) {
-      fail(res.error.code, res.error.message, {
+      return fail(res.error.code, res.error.message, {
         retryable: res.error.retryable,
         authRequired: res.error.authRequired,
         remediation: res.error.remediation,
       });
-      return;
     }
     const json = isRecord(res.result.json) ? res.result.json : {};
     const tasks = Array.isArray(json.tasks) ? json.tasks : [];
-    ok(tasks.map((t) => toComputeJob(t, id)).filter(Boolean));
-    return;
+    return ok(tasks.map((t) => toComputeJob(t, id)).filter(Boolean));
   }
 
   if (op === "logs") {
     if (!jobId) {
-      fail("INVALID_RESPONSE", "job logs requires jobId");
-      return;
+      return fail("INVALID_RESPONSE", "job logs requires jobId");
     }
     const args = ["job", "logs", jobId];
     const tail = num(params.tail);
     if (tail) args.push("--tail", String(tail));
     const res = await callUpstreamOrFail(args, { timeoutMs: ACTION_TIMEOUT_MS.job });
     if (res.error) {
-      fail(res.error.code, res.error.message, {
+      return fail(res.error.code, res.error.message, {
         retryable: res.error.retryable,
         authRequired: res.error.authRequired,
         remediation: res.error.remediation,
       });
-      return;
     }
     const json = isRecord(res.result.json) ? res.result.json : {};
-    ok({ logs: str(json.output) ?? "", task: json.task, truncated: json.truncated === true });
-    return;
+    return ok({ logs: str(json.output) ?? "", task: json.task, truncated: json.truncated === true });
   }
 
   if (op === "wait") {
     if (!jobId) {
-      fail("INVALID_RESPONSE", "job wait requires jobId");
-      return;
+      return fail("INVALID_RESPONSE", "job wait requires jobId");
     }
     const deadline = Date.now() + Math.min(num(params.timeoutSec) ?? 600, 1800) * 1000;
     for (;;) {
@@ -573,12 +644,11 @@ async function handleJob(params) {
         timeoutMs: ACTION_TIMEOUT_MS.job,
       });
       if (res.error) {
-        fail(res.error.code, res.error.message, {
+        return fail(res.error.code, res.error.message, {
           retryable: res.error.retryable,
           authRequired: res.error.authRequired,
           remediation: res.error.remediation,
         });
-        return;
       }
       const json = isRecord(res.result.json) ? res.result.json : {};
       const tasks = Array.isArray(json.tasks) ? json.tasks : [];
@@ -586,15 +656,13 @@ async function handleJob(params) {
       if (task) {
         const status = mapTaskStatus(str(task.status));
         if (status !== "queued" && status !== "running") {
-          ok(toComputeJob(task, id) ?? { id: jobId, sessionId: id, provider: "colab", status });
-          return;
+          return ok(toComputeJob(task, id) ?? { id: jobId, sessionId: id, provider: "colab", status });
         }
       }
       if (Date.now() >= deadline) {
-        fail("TIMEOUT", `job ${jobId} did not reach a terminal state within the wait window`, {
+        return fail("TIMEOUT", `job ${jobId} did not reach a terminal state within the wait window`, {
           retryable: true,
         });
-        return;
       }
       await new Promise((resolve) => setTimeout(resolve, 2000));
     }
@@ -602,26 +670,23 @@ async function handleJob(params) {
 
   if (op === "stop") {
     if (!jobId) {
-      fail("INVALID_RESPONSE", "job stop requires jobId");
-      return;
+      return fail("INVALID_RESPONSE", "job stop requires jobId");
     }
     const res = await callUpstreamOrFail(["job", "stop", jobId], {
       timeoutMs: ACTION_TIMEOUT_MS.job,
     });
     if (res.error) {
-      fail(res.error.code, res.error.message, {
+      return fail(res.error.code, res.error.message, {
         retryable: res.error.retryable,
         authRequired: res.error.authRequired,
         remediation: res.error.remediation,
       });
-      return;
     }
     const json = isRecord(res.result.json) ? res.result.json : {};
-    ok(toComputeJob(isRecord(json.task) ? json.task : {}, id) ?? { id: jobId, sessionId: id, provider: "colab", status: "stopped" });
-    return;
+    return ok(toComputeJob(isRecord(json.task) ? json.task : {}, id) ?? { id: jobId, sessionId: id, provider: "colab", status: "stopped" });
   }
 
-  fail("ACTION_NOT_SUPPORTED", `job op '${op}' is not supported (submit|list|logs|wait|stop)`);
+  return fail("ACTION_NOT_SUPPORTED", `job op '${op}' is not supported (submit|list|logs|wait|stop)`);
 }
 
 async function handlePull(params) {
@@ -629,37 +694,34 @@ async function handlePull(params) {
   const remotePath = str(params.remotePath);
   const localPath = str(params.localPath);
   if (!id || !remotePath || !localPath) {
-    fail("INVALID_RESPONSE", "pull requires providerSessionId, remotePath and localPath");
-    return;
+    return fail("INVALID_RESPONSE", "pull requires providerSessionId, remotePath and localPath");
   }
   const res = await callUpstreamOrFail(
     ["pull", ...SESSION_OPTION({ providerSessionId: id }), remotePath, localPath],
     { timeoutMs: ACTION_TIMEOUT_MS.pull },
   );
   if (res.error) {
-    fail(res.error.code, res.error.message, {
+    return fail(res.error.code, res.error.message, {
       retryable: res.error.retryable,
       authRequired: res.error.authRequired,
       remediation: res.error.remediation,
     });
-    return;
   }
   const json = isRecord(res.result.json) ? res.result.json : {};
-  ok({ filesPulled: null, bytes: null, localPath: json.localPath ?? localPath, method: json.method, upstream: json });
+  return ok({ filesPulled: null, bytes: null, localPath: json.localPath ?? localPath, method: json.method, upstream: json });
 }
 
 async function handleQuota() {
   const res = await callUpstreamOrFail(["credits"], { timeoutMs: ACTION_TIMEOUT_MS.quota });
   if (res.error) {
-    fail(res.error.code, res.error.message, {
+    return fail(res.error.code, res.error.message, {
       retryable: res.error.retryable,
       authRequired: res.error.authRequired,
       remediation: res.error.remediation,
     });
-    return;
   }
   const json = isRecord(res.result.json) ? res.result.json : {};
-  ok({
+  return ok({
     provider: "colab",
     unit: "CCU",
     remaining: num(json.estimatedBalanceCu) ?? null,
@@ -688,7 +750,106 @@ const HANDLERS = {
   quota: handleQuota,
 };
 
+/** One action -> one envelope; shared by oneshot stdout and --serve results. */
+async function dispatchAction(action, params) {
+  if (!isRecord(params)) params = {};
+  if (!action || !(action in HANDLERS)) {
+    return fail("ACTION_NOT_SUPPORTED", `unknown action '${action ?? ""}'`);
+  }
+  if (action !== "capabilities" && !existsSync(UPSTREAM_CLI)) {
+    return fail(
+      "PROVIDER_UNAVAILABLE",
+      `orca-colab upstream not installed at ${UPSTREAM_CLI}; install the pinned upstream checkout into the provider directory`,
+    );
+  }
+  try {
+    return await HANDLERS[action](params);
+  } catch (err) {
+    return fail("INTERNAL", err instanceof Error ? err.message : String(err));
+  }
+}
+
+function writeEnvelope(envelope) {
+  process.stdout.write(`${JSON.stringify(envelope)}\n`);
+}
+
+function idleShutdownMs() {
+  try {
+    const manifest = JSON.parse(readFileSync(join(PROVIDER_DIR, "provider.json"), "utf-8"));
+    const seconds = manifest?.idleShutdownSeconds;
+    return typeof seconds === "number" && seconds > 0 ? seconds * 1000 : 300_000;
+  } catch {
+    return 300_000;
+  }
+}
+
+/**
+ * `--serve`: NDJSON JSON-RPC 2.0 on stdio. Requests are serialized through one
+ * queue because the in-process upstream keeps shared OAuth/WSS state; `event`
+ * notifications are emitted as `{jsonrpc:'2.0',method:'event',params}` lines.
+ */
+async function serveStdioRpc() {
+  const IDLE_MS = idleShutdownMs();
+  let lastActivityAt = Date.now();
+  let inFlight = 0;
+  const idleTimer = setInterval(() => {
+    if (inFlight === 0 && Date.now() - lastActivityAt >= IDLE_MS) {
+      process.exit(0);
+    }
+  }, Math.min(IDLE_MS, 30_000));
+  idleTimer.unref?.();
+
+  const lines = createInterface({ input: process.stdin, terminal: false });
+  let queue = Promise.resolve();
+  const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+
+  for await (const line of lines) {
+    if (!line.trim()) continue;
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } });
+      continue;
+    }
+    if (!isRecord(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
+      send({
+        jsonrpc: "2.0",
+        id: isRecord(message) ? (message.id ?? null) : null,
+        error: { code: -32600, message: "invalid JSON-RPC request" },
+      });
+      continue;
+    }
+    const id = message.id;
+    // Notifications (no id) never run side-effecting actions.
+    if (id === undefined || id === null) continue;
+    lastActivityAt = Date.now();
+    const params = isRecord(message.params) ? message.params : {};
+    queue = queue.then(async () => {
+      inFlight += 1;
+      try {
+        const envelope = await dispatchAction(message.method, params);
+        send({ jsonrpc: "2.0", id, result: envelope });
+      } catch (err) {
+        send({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
+        });
+      } finally {
+        inFlight -= 1;
+        lastActivityAt = Date.now();
+      }
+    });
+  }
+  await queue;
+}
+
 async function main() {
+  if (process.argv[2] === "--serve") {
+    await serveStdioRpc();
+    return;
+  }
   const action = process.argv[2];
   const raw = await readStdin();
   let params = {};
@@ -696,27 +857,11 @@ async function main() {
     try {
       params = JSON.parse(raw);
     } catch {
-      fail("INVALID_RESPONSE", "stdin params are not valid JSON");
+      writeEnvelope(fail("INVALID_RESPONSE", "stdin params are not valid JSON"));
       return;
     }
   }
-  if (!isRecord(params)) params = {};
-  if (!action || !(action in HANDLERS)) {
-    fail("ACTION_NOT_SUPPORTED", `unknown action '${action ?? ""}'`);
-    return;
-  }
-  if (action !== "capabilities" && !existsSync(UPSTREAM_CLI)) {
-    fail(
-      "PROVIDER_UNAVAILABLE",
-      `orca-colab upstream not installed at ${UPSTREAM_CLI}; install the pinned upstream checkout into the provider directory`,
-    );
-    return;
-  }
-  try {
-    await HANDLERS[action](params);
-  } catch (err) {
-    fail("INTERNAL", err instanceof Error ? err.message : String(err));
-  }
+  writeEnvelope(await dispatchAction(action, params));
 }
 
 main();

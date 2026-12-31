@@ -1,5 +1,5 @@
 import { it, expect, beforeEach, afterEach } from 'vitest'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -239,4 +239,94 @@ it('sync rejects a non-array excludes value before any upstream call', () => {
   expect(envelope.ok).toBe(false)
   expect(envelope.error.code).toBe('INVALID_RESPONSE')
   expect(existsSync(upstreamLog)).toBe(false)
+})
+
+// Fake upstream with an exported main(): the --serve in-process path imports
+// it once and calls main() per request instead of spawning per call.
+const FAKE_UPSTREAM_MAIN = `import { appendFileSync } from "node:fs";
+export async function main(argv, overrides = {}) {
+  const log = process.env.FAKE_UPSTREAM_LOG;
+  if (log) appendFileSync(log, JSON.stringify(argv) + "\\n");
+  const stdout = overrides.stdout ?? process.stdout;
+  const cmd = argv.find((a) => !a.startsWith("-"));
+  const payload = cmd === "status"
+    ? { sessions: [{ name: "orca-colab-sess1", state: "active" }] }
+    : cmd === "up"
+      ? { name: "orca-colab-sess1", gpu: { name: "T4" }, state: "active" }
+      : { ok: true };
+  stdout.write(JSON.stringify(payload) + "\\n");
+  return 0;
+}
+`
+
+/** Spawn `adapter.mjs --serve`, run requests over NDJSON JSON-RPC, kill it. */
+async function runServe(requests, env = {}) {
+  const child = spawn(process.execPath, [ADAPTER, '--serve'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      ORCA_COLAB_ADAPTER_UPSTREAM: upstreamCli,
+      FAKE_UPSTREAM_LOG: upstreamLog,
+      ...env
+    }
+  })
+  let buffer = ''
+  const responses = []
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk
+    let index
+    while ((index = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, index)
+      buffer = buffer.slice(index + 1)
+      if (line.trim()) {
+        const message = JSON.parse(line)
+        // Importing a fake upstream without a main-guard prints one stray
+        // line; only JSON-RPC frames belong to the protocol.
+        if (message && message.jsonrpc === '2.0' && 'id' in message) responses.push(message)
+      }
+    }
+  })
+  for (const [id, method, params] of requests) {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+  }
+  const deadline = Date.now() + 15_000
+  while (responses.length < requests.length && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  child.kill('SIGKILL')
+  await new Promise((resolve) => child.once('close', resolve))
+  return responses
+}
+
+it('--serve answers NDJSON JSON-RPC requests with the oneshot envelopes', async () => {
+  const responses = await runServe([
+    [1, 'capabilities', {}],
+    [2, 'up', { tier: 'T4', name: 'smoke' }],
+    [3, 'list', {}]
+  ])
+  expect(responses).toHaveLength(3)
+  expect(responses[0].result.ok).toBe(true)
+  expect(responses[0].result.data.id).toBe('colab')
+  expect(responses[1].result.data.providerSessionId).toBe('orca-colab-sess1')
+  expect(responses[2].result.data[0].providerSessionId).toBe('orca-colab-sess1')
+  // The spawn-fallback upstream saw one process per call (the import-time
+  // evaluation logs a bare ['--serve'] argv entry first).
+  const argv = upstreamArgv().filter((args) => args[0] !== '--serve')
+  expect(argv[0]).toEqual(['up', '--gpu', 'T4', '--name', 'smoke', '--json'])
+  expect(argv[1]).toEqual(['status', '--json'])
+})
+
+it('--serve imports an upstream exporting main() and reuses it in-process', async () => {
+  writeFileSync(upstreamCli, FAKE_UPSTREAM_MAIN)
+  const responses = await runServe([
+    [1, 'up', { tier: 'T4' }],
+    [2, 'list', {}]
+  ])
+  expect(responses).toHaveLength(2)
+  expect(responses[0].result.data.providerSessionId).toBe('orca-colab-sess1')
+  expect(responses[1].result.data[0].providerSessionId).toBe('orca-colab-sess1')
+  // In-process calls still record argv, proving main() ran inside the adapter.
+  const argv = upstreamArgv().filter((args) => args[0] !== 'up' || args.includes('--json'))
+  expect(argv.some((args) => args.includes('up'))).toBe(true)
+  expect(argv.some((args) => args.includes('status'))).toBe(true)
 })

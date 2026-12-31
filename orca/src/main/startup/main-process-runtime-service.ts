@@ -33,6 +33,11 @@ import {
   AgentStatusObservedPaneIdentities,
   recordObservedAgentStatusPaneIdentity
 } from '../runtime/agent-status-observed-pane-identity'
+import {
+  getSharedComputeService,
+  disposeSharedComputeService
+} from '../compute/compute-service-instance'
+import { startComputeIdleWatchdog } from '../compute/idle-watchdog'
 
 export function getDesktopWindowStatus(): RuntimeDesktopWindowStatus {
   const activation = state.desktopActivationGate
@@ -163,6 +168,13 @@ export function initializeMainProcessRuntime(): OrcaRuntimeService {
     getScopeCatalog: () => sessionSearchScopeCatalogFromStore(store, LOCAL_EXECUTION_HOST_ID)
   })
   app.once('will-quit', () => sessionSearch?.dispose())
+  // Why here: desktop and headless `orca serve` share this initializer, so the
+  // idle watchdog and the provider workers' shutdown cover both surfaces.
+  const stopComputeWatchdog = startComputeIdleWatchdog(getSharedComputeService())
+  app.once('will-quit', () => {
+    stopComputeWatchdog()
+    void disposeSharedComputeService()
+  })
   state.runtime = runtime
   agentHookServer.subscribeEnrichedStatus((enriched) =>
     recordObservedAgentStatusPaneIdentity(observedPaneIdentities, enriched.paneKey, runtime)
