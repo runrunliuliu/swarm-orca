@@ -289,9 +289,18 @@ repository-relative”并指向 `swarm/docs/entry-paths.md`；在产物里这个
 
 `code/skills/manifest.json` 的 core 与 general 默认启用。domain 与 host 按名称重复传
 `--enable-skill <name>` 启用。下次省略会撤下对应的受管链接，包括旧版默认的本机重部署技能。
-默认同步到 `~/.agents/skills`，以及已存在的 Trae、Codex、Claude 用户目录中的 `skills/`。
-用户目录分别取 `TRAE_HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`，默认是 `~/.trae`、`~/.codex`、`~/.claude`。
-Trae 与 Codex 使用 `AGENTS.md`（Codex 已有 `AGENTS.override.md` 时优先），Claude 使用 `CLAUDE.md`。
+默认同步到 `~/.agents/skills`，以及宿主上已存在的各 Agent CLI 用户目录中的 `skills/` 与全局规则文件。
+各 Agent 的能力矩阵（全局 skills 目录、规则文件、SessionStart 注入协议、项目级 `AGENTS.md` 支持）
+以 [agent-baseline-matrix.md](agent-baseline-matrix.md) 为准，由 `deploy/sync_skills.py` 的
+`AGENTS` 注册表落地：仅当该 Agent 的用户配置根目录（或其任一探测目录）已存在时才同步，
+不在未安装的机器上制造空配置目录；共享规则路径按 `resolve()` 去重。
+用户目录分别取 `TRAE_HOME`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`PI_CODING_AGENT_DIR`、
+`OMP_CODING_AGENT_DIR`、`PRIME_AGENT_CODING_AGENT_DIR`、`GROK_HOME`、`HERMES_HOME`、
+`COPILOT_HOME`、`QODER_CONFIG_DIR` 与 `XDG_CONFIG_HOME`，
+默认是 `~/.trae`、`~/.codex`、`~/.claude` 等（见矩阵文档）。
+Trae 与 Codex 使用 `AGENTS.md`（Codex 已有 `AGENTS.override.md` 时优先），Claude 使用 `CLAUDE.md`，
+CodeBuddy 使用 `CODEBUDDY.md`，Copilot 使用 `copilot-instructions.md`；无用户级全局规则文件的
+Agent 只扇出 skills。
 只更新 `code/policy/platform-baseline.md` 对应的 ORCA-PLATFORM-POLICY 区块。
 指定非默认技能目录时仅管理该目录，`--skip-skills` 同时跳过链接与规则。
 新启动的本机和 SSH 原生终端按启动目录探测 `ORCA_CHECKOUT_KIND`，从工作树标识提取 `ORCA_REPO_ID`。
@@ -370,7 +379,7 @@ readiness 不创建 worktree、不建 Run、不启动 Agent、不写任何状态
 | `--project <dir>`（必需） | 报告对象；不搜索父目录，不根据 cwd 猜测 |
 | `--control-plane <dir>` | 显式产物目录或开发源根；给定时跳过指针 |
 | `--pointer <path>` | 指针路径，默认 `$SWARM_POINTER` 或 `$SWARM_ARTIFACT_ROOT/current`（未设时 `/opt/swarm/current`） |
-| `--agent <agents\|pi\|claude\|codex\|trae>` | 报告哪个 agent 的技能安装（默认 `agents`；`agents`/`pi` 在未传 `--skills-dir` 时读取 `SWARM_SKILLS_DIR`） |
+| `--agent <agents\|pi\|claude\|codex\|trae\|…>` | 报告哪个 agent 的技能安装（默认 `agents`；取值为 `deploy/sync_skills.py` `AGENTS` 注册表全量，见 [agent-baseline-matrix.md](agent-baseline-matrix.md)；`agents`/`pi` 在未传 `--skills-dir` 时读取 `SWARM_SKILLS_DIR`） |
 | `--skills-dir <dir>` | 覆盖技能目录，用于审计与测试 |
 | `--artifacts <dir>` | 产物/证据根必须先存在，否则阻断；优先于 host override |
 | `--host-override <path>` | 本机值文件；默认 `$SWARM_HOST_OVERRIDE_DIR/<host>.json` 或 `$SWARM_ARTIFACT_ROOT/hosts/<host>.json`；显式给出则缺失/非法即阻断 |

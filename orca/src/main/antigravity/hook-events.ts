@@ -1,6 +1,13 @@
 export const ANTIGRAVITY_HOOK_BUNDLE_NAME = 'orca-status'
 
 export const ANTIGRAVITY_EVENTS = [
+  // SessionStart is a flat direct-command event whose stdout is strict protojson;
+  // the managed script answers it with injectSteps (see hook-script.ts).
+  {
+    eventName: 'SessionStart',
+    schema: 'direct',
+    windowsWrapperFileName: 'antigravity-session-start.cmd'
+  },
   {
     eventName: 'PreInvocation',
     schema: 'direct',

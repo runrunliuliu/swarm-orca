@@ -1,4 +1,5 @@
 import { getSharedManagedScriptPath } from '../agent-hooks/installer-utils'
+import { CHECKOUT_CONTEXT_MESSAGE } from '../agent-hooks/checkout-context'
 import {
   buildPosixHookPayloadCapture,
   buildPosixHookSpoolLines,
@@ -16,7 +17,11 @@ export function getManagedScriptPath(): string {
 export function getManagedScript(target: 'local' | 'posix' = 'local'): string {
   if (target === 'local' && process.platform === 'win32') {
     return [
-      "Write-Output '{}'",
+      'if ($env:ORCA_COPILOT_HOOK_EVENT -eq \'SessionStart\' -and $env:ORCA_CHECKOUT_KIND -eq \'primary\' -and $env:ORCA_PANE_KEY) {',
+      `  Write-Output '${JSON.stringify({ additionalContext: CHECKOUT_CONTEXT_MESSAGE })}'`,
+      '} else {',
+      "  Write-Output '{}'",
+      '}',
       // Why: endpoint.cmd is cmd syntax, not PowerShell. Parse its `set KEY=...`
       // lines so surviving PTYs can refresh to the current Orca server.
       'if ($env:ORCA_AGENT_HOOK_ENDPOINT -and (Test-Path -LiteralPath $env:ORCA_AGENT_HOOK_ENDPOINT)) {',
@@ -55,7 +60,13 @@ export function getManagedScript(target: 'local' | 'posix' = 'local'): string {
 
   return [
     '#!/bin/sh',
-    "printf '{}\\n'",
+    // Why: Copilot CLI sessionStart consumes a flat {"additionalContext": ...};
+    // every other event (and non-primary panes) gets the empty object.
+    'if [ "$ORCA_COPILOT_HOOK_EVENT" = SessionStart ] && [ "$ORCA_CHECKOUT_KIND" = primary ] && [ -n "$ORCA_PANE_KEY" ]; then',
+    `  printf '%s\\n' '${JSON.stringify({ additionalContext: CHECKOUT_CONTEXT_MESSAGE })}'`,
+    'else',
+    "  printf '{}\\n'",
+    'fi',
     ...buildPosixHookPayloadCapture(),
     ...buildPosixHookSpoolLines('copilot'),
     // Why: Copilot consumes stdout for some hooks, so stdout is emitted before

@@ -1,3 +1,4 @@
+import { CHECKOUT_CONTEXT_MESSAGE } from '../agent-hooks/checkout-context'
 import {
   buildPosixHookPayloadCapture,
   buildPosixHookSpoolLines,
@@ -7,6 +8,13 @@ import {
 } from '../agent-hooks/hook-stdin-contract'
 import { buildWindowsAgentHookPostCommand } from '../agent-hooks/installer-utils'
 import { ANTIGRAVITY_PRE_TOOL_USE_DECISION } from './hook-events'
+
+// Why: Antigravity SessionStart stdout is strict protojson — unknown fields fail
+// deserialization, so the primary-checkout reminder rides injectSteps, not the
+// Claude-family hookSpecificOutput shape.
+const ANTIGRAVITY_SESSION_START_INJECT_STEPS = JSON.stringify({
+  injectSteps: [{ systemMessage: { systemMessage: CHECKOUT_CONTEXT_MESSAGE } }]
+})
 
 // Why (#15117): PowerShell cost ~300ms of startup per event, which is what made the console
 // the agent allocates for each hook last long enough to see.
@@ -26,6 +34,12 @@ export function getManagedScript(target: 'local' | 'posix' = 'local'): string {
       '  echo {"decision":""}',
       ') else if /I "%ORCA_ANTIGRAVITY_EVENT%"=="PreToolUse" (',
       `  echo ${ANTIGRAVITY_PRE_TOOL_USE_DECISION}`,
+      ') else if /I "%ORCA_ANTIGRAVITY_EVENT%"=="SessionStart" (',
+      '  if /I "%ORCA_CHECKOUT_KIND%"=="primary" if defined ORCA_PANE_KEY (',
+      `    echo ${ANTIGRAVITY_SESSION_START_INJECT_STEPS}`,
+      '  ) else (',
+      '    echo {}',
+      '  )',
       ') else (',
       '  echo {}',
       ')',
@@ -41,6 +55,13 @@ export function getManagedScript(target: 'local' | 'posix' = 'local'): string {
   return [
     '#!/bin/sh',
     'case "$ORCA_ANTIGRAVITY_EVENT" in',
+    '  SessionStart)',
+    '    if [ "$ORCA_CHECKOUT_KIND" = primary ] && [ -n "$ORCA_PANE_KEY" ]; then',
+    `      printf '%s\\n' '${ANTIGRAVITY_SESSION_START_INJECT_STEPS}'`,
+    '    else',
+    '      printf "{}\\n"',
+    '    fi',
+    '    ;;',
     '  Stop)',
     '    printf \'{"decision":""}\\n\'',
     '    ;;',
@@ -102,6 +123,12 @@ export function getWindowsWrapperScript(eventName: string): string {
     '  echo {"decision":""}',
     ') else if /I "%ORCA_ANTIGRAVITY_EVENT%"=="PreToolUse" (',
     `  echo ${ANTIGRAVITY_PRE_TOOL_USE_DECISION}`,
+    ') else if /I "%ORCA_ANTIGRAVITY_EVENT%"=="SessionStart" (',
+    '  if /I "%ORCA_CHECKOUT_KIND%"=="primary" if defined ORCA_PANE_KEY (',
+    `    echo ${ANTIGRAVITY_SESSION_START_INJECT_STEPS}`,
+    '  ) else (',
+    '    echo {}',
+    '  )',
     ') else (',
     '  echo {}',
     ')',

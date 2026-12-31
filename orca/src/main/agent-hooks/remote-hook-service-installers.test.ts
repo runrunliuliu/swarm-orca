@@ -345,7 +345,7 @@ describe('remote hook service installers', () => {
         { matcher?: string; command?: string; hooks?: { command: string }[] }[]
       >
     }
-    for (const eventName of ['PreInvocation', 'PostInvocation', 'Stop']) {
+    for (const eventName of ['SessionStart', 'PreInvocation', 'PostInvocation', 'Stop']) {
       const command = antigravityConfig['orca-status'][eventName]?.[0]?.command
       expect(command).toContain('/home/dev/.orca/agent-hooks/antigravity-hook.sh')
       expect(command).toContain(`ORCA_ANTIGRAVITY_EVENT='${eventName}'`)

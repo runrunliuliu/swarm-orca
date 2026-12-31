@@ -1,10 +1,12 @@
 // Parse only a candidate SessionStart. Never treat nested tool input as a hook event.
+export const CHECKOUT_CONTEXT_MESSAGE =
+  'This primary checkout is read-only. Before edits, use a dedicated authorized Orca worktree. Ask for repo ID, base ref and name if unapproved. Search only within this checkout. Commit, push, merge, deploy and worktree deletion each require separate authorization.'
+
 export function checkoutContextLines(neutral = false): string[] {
   const response = JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'SessionStart',
-      additionalContext:
-        'This primary checkout is read-only. Before edits, use a dedicated authorized Orca worktree. Ask for repo ID, base ref and name if unapproved. Search only within this checkout. Commit, push, merge, deploy and worktree deletion each require separate authorization.'
+      additionalContext: CHECKOUT_CONTEXT_MESSAGE
     }
   })
   return [

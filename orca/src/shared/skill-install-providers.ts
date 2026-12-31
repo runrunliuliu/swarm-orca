@@ -17,6 +17,15 @@ export type SkillInstallProviderId =
   | 'aug'
   | 'muse'
   | 'zcode'
+  | 'opencode'
+  | 'pi'
+  | 'omp'
+  | 'prime-agent'
+  | 'antigravity'
+  | 'qoder'
+  | 'codebuddy'
+  | 'copilot'
+  | 'amp'
 
 export type SkillInstallProviderDefinition = {
   id: SkillInstallProviderId
@@ -96,6 +105,68 @@ export const SKILL_INSTALL_PROVIDERS: readonly SkillInstallProviderDefinition[] 
     id: 'zcode',
     displayName: 'ZCode',
     globalSegments: ['.zcode', 'skills'],
+    workspaceSegments: null
+  },
+  // Why: OpenCode keeps global skills under the XDG config root and reads the
+  // canonical `.agents/skills` root inside a project.
+  {
+    id: 'opencode',
+    displayName: 'OpenCode',
+    globalSegments: ['.config', 'opencode', 'skills'],
+    workspaceSegments: null
+  },
+  // Why: the Pi family keeps skills under `<agent-dir>/skills` and reads the
+  // canonical `.agents/skills` root in projects.
+  {
+    id: 'pi',
+    displayName: 'Pi',
+    globalSegments: ['.pi', 'agent', 'skills'],
+    workspaceSegments: null
+  },
+  {
+    id: 'omp',
+    displayName: 'OMP',
+    globalSegments: ['.omp', 'agent', 'skills'],
+    workspaceSegments: null
+  },
+  {
+    id: 'prime-agent',
+    displayName: 'Prime Agent',
+    globalSegments: ['.prime', 'agent', 'skills'],
+    workspaceSegments: null
+  },
+  // Why: `~/.gemini/config/skills` is the only global root shared by the
+  // Antigravity App, CLI and IDE; workspace skills are canonical `.agents/skills`.
+  {
+    id: 'antigravity',
+    displayName: 'Antigravity',
+    globalSegments: ['.gemini', 'config', 'skills'],
+    workspaceSegments: null
+  },
+  {
+    id: 'qoder',
+    displayName: 'Qoder',
+    globalSegments: ['.qoder', 'skills'],
+    workspaceSegments: ['.qoder', 'skills']
+  },
+  {
+    id: 'codebuddy',
+    displayName: 'CodeBuddy',
+    globalSegments: ['.codebuddy', 'skills'],
+    workspaceSegments: ['.codebuddy', 'skills']
+  },
+  // Why: Copilot reads `~/.copilot/skills` personally and `.agents/skills` in projects.
+  {
+    id: 'copilot',
+    displayName: 'Copilot',
+    globalSegments: ['.copilot', 'skills'],
+    workspaceSegments: null
+  },
+  // Why: Amp reads the canonical `.agents/skills` root at both scopes.
+  {
+    id: 'amp',
+    displayName: 'Amp',
+    globalSegments: null,
     workspaceSegments: null
   }
 ]

@@ -33,10 +33,22 @@ export function resolveEnvironmentSkillProviderRoots(
   const claudeConfig = normalizedRoot(env.CLAUDE_CONFIG_DIR)
   const traeHome = normalizedRoot(env.TRAE_HOME)
   const grokHome = normalizedRoot(env.GROK_HOME)
+  const piAgentDir = normalizedRoot(env.PI_CODING_AGENT_DIR)
+  const ompAgentDir = normalizedRoot(env.OMP_CODING_AGENT_DIR)
+  const primeAgentDir = normalizedRoot(env.PRIME_AGENT_CODING_AGENT_DIR)
+  const qoderConfigDir = normalizedRoot(env.QODER_CONFIG_DIR)
+  const copilotHome = normalizedRoot(env.COPILOT_HOME)
+  const xdgConfigHome = normalizedRoot(env.XDG_CONFIG_HOME)
   return {
     ...(claudeConfig ? { claude: join(claudeConfig, 'skills') } : {}),
     ...(traeHome ? { trae: join(traeHome, 'skills') } : {}),
-    ...(grokHome ? { grok: join(grokHome, 'skills') } : {})
+    ...(grokHome ? { grok: join(grokHome, 'skills') } : {}),
+    ...(piAgentDir ? { pi: join(piAgentDir, 'skills') } : {}),
+    ...(ompAgentDir ? { omp: join(ompAgentDir, 'skills') } : {}),
+    ...(primeAgentDir ? { 'prime-agent': join(primeAgentDir, 'skills') } : {}),
+    ...(qoderConfigDir ? { qoder: join(qoderConfigDir, 'skills') } : {}),
+    ...(copilotHome ? { copilot: join(copilotHome, 'skills') } : {}),
+    ...(xdgConfigHome ? { opencode: join(xdgConfigHome, 'opencode', 'skills') } : {})
   }
 }
 

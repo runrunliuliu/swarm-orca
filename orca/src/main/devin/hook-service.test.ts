@@ -70,6 +70,12 @@ describe('DevinHookService', () => {
     expect(script).toContain('printf \'%s\' "$payload" | curl')
     expect(script).toContain('--data-urlencode "payload@-"')
     expect(script).not.toContain('--data-urlencode "payload=${payload}"')
+    if (process.platform !== 'win32') {
+      // Why: Devin CLI SessionStart consumes hookSpecificOutput.additionalContext;
+      // the shared emitter must be mounted in the managed POSIX script.
+      expect(script).toContain('ORCA_CHECKOUT_KIND')
+      expect(script).toContain('hookSpecificOutput')
+    }
   })
 
   it('preserves unrelated keys in Devin config when installing hooks', () => {
