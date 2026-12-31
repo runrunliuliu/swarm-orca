@@ -1343,6 +1343,230 @@ def unattributed_occupancy(status):
 # ------------------------------------------------------------- morning report
 
 
+COCKPIT_DAY_MS = 24 * 60 * 60 * 1000
+COCKPIT_WEEK_MS = 7 * COCKPIT_DAY_MS
+COCKPIT_TOP_FAILURES = 5
+COCKPIT_OVERDUE_LIMIT = 5
+# Terminal states that count as a failed attempt for the cockpit failure rate;
+# Cancelled (operator action) and ManualTakeover (human handoff) end the
+# attempt without being a failure, and stay visible as their own counters.
+COCKPIT_FAILED_STATES = frozenset({'Failed', 'Rejected'})
+
+
+def _percentile(sorted_values, q):
+    """Nearest-rank percentile of an ascending list; None when empty.
+
+    Half-up rounding matches the renderer's ``Math.round`` so the Markdown
+    report and the cockpit UI never disagree on the same samples.
+    """
+    if not sorted_values:
+        return None
+    index = min(len(sorted_values) - 1,
+                max(0, int(q * (len(sorted_values) - 1) + 0.5)))
+    return sorted_values[index]
+
+
+def _lead_ms(attempt):
+    """End-to-end lead time for a delivered attempt, or None when unrecorded."""
+    timeline = attempt.get('timeline') or {}
+    start = timeline.get('startedAt')
+    if not _number(start):
+        start = timeline.get('createdAt')
+    end = timeline.get('deliveredAt')
+    if not _number(end):
+        end = timeline.get('endedAt')
+    if not (_number(start) and _number(end)) or end < start:
+        return None
+    return end - start
+
+
+def _attempt_delivered(attempt):
+    return attempt.get('state') == 'Accepted'
+
+
+def _window_rows(rows, start, end):
+    """Ledger rows with a terminal or delivery event in [start, end]."""
+    out = []
+    for row in rows:
+        timeline = (row[2].get('timeline') or {})
+        stamps = [timeline.get('endedAt'), timeline.get('deliveredAt')]
+        if any(_number(stamp) and start <= stamp <= end for stamp in stamps):
+            out.append(row)
+    return out
+
+
+def _window_stats(rows, start, end):
+    """Windowed cockpit counters; every rate keeps its raw numerator/denominator."""
+    stats = {'delivered': 0, 'merged': 0, 'ended': 0, 'failed': 0,
+             'cancelled': 0, 'takeover': 0,
+             'zeroTouch': 0, 'assisted': 0, 'unknownTouch': 0,
+             'leadTimes': []}
+    for _key, _task, attempt in _window_rows(rows, start, end):
+        state = attempt.get('state')
+        timeline = attempt.get('timeline') or {}
+        ended = _number(timeline.get('endedAt'))
+        if ended and start <= timeline['endedAt'] <= end:
+            stats['ended'] += 1
+            if state in COCKPIT_FAILED_STATES:
+                stats['failed'] += 1
+            elif state == 'Cancelled':
+                stats['cancelled'] += 1
+            elif state == 'ManualTakeover':
+                stats['takeover'] += 1
+        if _attempt_delivered(attempt):
+            delivered_at = timeline.get('deliveredAt')
+            stamp = delivered_at if _number(delivered_at) else timeline.get('endedAt')
+            if not (_number(stamp) and start <= stamp <= end):
+                continue
+            stats['delivered'] += 1
+            merge = ((attempt.get('evidence') or {}).get('merge') or {})
+            if (merge.get('summary') or {}).get('merged') is True:
+                stats['merged'] += 1
+            human = attempt.get('humanInterventions') or {}
+            count = human.get('count')
+            if count == 0:
+                stats['zeroTouch'] += 1
+            elif _number(count) and count > 0:
+                stats['assisted'] += 1
+            else:
+                stats['unknownTouch'] += 1
+            lead = _lead_ms(attempt)
+            if lead is not None:
+                stats['leadTimes'].append(lead)
+    return stats
+
+
+def _lead_summary(lead_times):
+    values = sorted(lead_times)
+    return {'p50Ms': _percentile(values, 0.5),
+            'meanMs': (sum(values) / len(values)) if values else None,
+            'p90Ms': _percentile(values, 0.9),
+            'n': len(values)}
+
+
+def _daily_stats(rows, at):
+    """Seven day buckets ending at ``at``, oldest first, for sparklines."""
+    days = []
+    for index in range(6, -1, -1):
+        end = at - index * COCKPIT_DAY_MS
+        start = end - COCKPIT_DAY_MS
+        stats = _window_stats(rows, start, end)
+        days.append({'delivered': stats['delivered'],
+                     'ended': stats['ended'],
+                     'failed': stats['failed'],
+                     'zeroTouch': stats['zeroTouch'],
+                     'lead': _lead_summary(stats['leadTimes'])})
+    return days
+
+
+def cockpit_stats(status, *, at=None):
+    """Structured cockpit metrics over the unified ledger, for report + Center.
+
+    Pure read over an already-collected ``collect_status`` result: windows are
+    ``day`` (24h) and ``week`` (7d) ending at ``at``; ``daily`` holds the seven
+    day buckets behind the sparklines; ``topFailures`` and ``attention`` feed
+    the exception-first band. Every rate ships its raw counts so callers can
+    aggregate across projects without re-deriving percentages.
+    """
+    at = _resolve_at(at)
+    reports = ((status or {}).get('ledger') or {}).get('tasks') or {}
+    rows = [(key, report.get('task') or {}, attempt)
+            for key, report in reports.items()
+            for attempt in (report.get('attempts') or [])]
+
+    week_start = at - COCKPIT_WEEK_MS
+    failures = {}
+    for key, task, attempt in _window_rows(rows, week_start, at):
+        if attempt.get('state') not in COCKPIT_FAILED_STATES:
+            continue
+        code = ((attempt.get('failure') or {}).get('code')) or 'unknown'
+        entry = failures.setdefault(code, {'code': code, 'count': 0,
+                                           'issue': None, 'taskKey': None})
+        entry['count'] += 1
+        if entry['issue'] is None:
+            entry['issue'] = task.get('issue')
+            entry['taskKey'] = key
+    top_failures = sorted(failures.values(),
+                          key=lambda item: (-item['count'], item['code']))
+
+    attention_count = 0
+    longest_wait = None
+    overdue = []
+    for entry in (status or {}).get('tasks') or []:
+        if entry.get('state') not in HUMAN_ATTENTION_STATES:
+            continue
+        attention_count += 1
+        if entry.get('state') != 'NeedsDecision':
+            continue
+        request = _last_transition(entry.get('ledger'), 'NeedsDecision') or {}
+        entered = request.get('at')
+        if not _number(entered):
+            continue
+        waited = at - entered
+        longest_wait = waited if longest_wait is None else max(longest_wait, waited)
+        if waited >= DECISION_REMINDER_MS:
+            overdue.append({'taskKey': entry.get('taskKey'),
+                            'issue': entry.get('issue'),
+                            'waitedMs': waited})
+    overdue.sort(key=lambda item: -item['waitedMs'])
+
+    return {'generatedAt': at,
+            'day': _window_stats(rows, at - COCKPIT_DAY_MS, at),
+            'week': _window_stats(rows, week_start, at),
+            'daily': _daily_stats(rows, at),
+            'topFailures': top_failures[:COCKPIT_TOP_FAILURES],
+            'attention': {'count': attention_count,
+                          'longestWaitMs': longest_wait,
+                          'overdueCount': len(overdue),
+                          'overdue': overdue[:COCKPIT_OVERDUE_LIMIT]}}
+
+
+def _pct(part, whole):
+    return '%d%%（%d/%d）' % (round(part * 100 / whole), part, whole) \
+        if whole else '—（0/0）'
+
+
+def _cockpit_duration(ms):
+    return _duration(ms) if _number(ms) else '—'
+
+
+def _cockpit_lines(cockpit):
+    """Markdown bullets for the cockpit block; '—' whenever a sample is empty."""
+    day, week = cockpit['day'], cockpit['week']
+    day_lead = _lead_summary(day['leadTimes'])
+    week_lead = _lead_summary(week['leadTimes'])
+    lines = ['## 运行座舱（24h 窗口 · 对比 7d 基线）', '']
+    lines.append('- Issue 吞吐：24h 完成（Accepted）**%d** 项，7d 合计 %d（日均 %.1f）'
+                 % (day['delivered'], week['delivered'], week['delivered'] / 7))
+    lines.append('- 任务失败率（24h）：**%s**；7d 基线 %s（结束 %d 中失败 %d）'
+                 % (_pct(day['failed'], day['ended']),
+                    _pct(week['failed'], week['ended']),
+                    week['ended'], week['failed']))
+    touch_den = day['zeroTouch'] + day['assisted'] + day['unknownTouch']
+    lines.append('- 一次通过率（Zero-touch）：**%s**（交付 %d：零干预 %d · 人工 %d · 未知 %d）；'
+                 '人工接管终态 24h %d 次 / 7d %d 次'
+                 % (_pct(day['zeroTouch'], touch_den), day['delivered'],
+                    day['zeroTouch'], day['assisted'], day['unknownTouch'],
+                    day['takeover'], week['takeover']))
+    lines.append('- 交付耗时（24h 交付）：P50 %s · 均值 %s · P90 %s（n=%d）；'
+                 '7d：P50 %s · 均值 %s · P90 %s（n=%d）'
+                 % (_cockpit_duration(day_lead['p50Ms']),
+                    _cockpit_duration(day_lead['meanMs']),
+                    _cockpit_duration(day_lead['p90Ms']), day_lead['n'],
+                    _cockpit_duration(week_lead['p50Ms']),
+                    _cockpit_duration(week_lead['meanMs']),
+                    _cockpit_duration(week_lead['p90Ms']), week_lead['n']))
+    causes = ['`%s` ×%d' % (item['code'], item['count'])
+              for item in cockpit['topFailures']]
+    attention = cockpit['attention']
+    if attention['overdue']:
+        causes.append('等待超时 ≥12h ×%d' % attention['overdueCount'])
+    if causes:
+        lines.append('- 异常归因（7d 窗口）：%s' % ' · '.join(causes))
+    lines.append('')
+    return lines
+
+
 def _pull_request_index(document):
     """issue number -> linked pull requests, from a plan snapshot document."""
     if not isinstance(document, dict):
@@ -1636,6 +1860,8 @@ def morning_report(state_dir, *, snapshot=None, at=None, status=None, policy=Non
     if mismatched:
         lines.append('- 警告：%d 个任务两侧状态不一致，已在 `status` 中列出' % len(mismatched))
     lines.append('')
+
+    lines.extend(_cockpit_lines(cockpit_stats(status, at=at)))
 
     for name, title in REPORT_SECTIONS:
         rows = grouped[name]

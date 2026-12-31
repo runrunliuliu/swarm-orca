@@ -792,6 +792,13 @@ class StatusReportTests(OpsCase):
         report = ops.morning_report(self.root, snapshot=linked, at=self.at)
         self.assertIn('[PR #7](https://github.com/example/project/pull/7)', report)
 
+    def test_report_includes_cockpit_section_with_counts(self):
+        self.review_ready()
+        report = ops.morning_report(self.root, at=self.at)
+        self.assertIn('## 运行座舱（24h 窗口 · 对比 7d 基线）', report)
+        self.assertIn('Issue 吞吐：24h 完成（Accepted）**0** 项', report)
+        self.assertIn('任务失败率（24h）：**—（0/0）**', report)
+
     def test_decision_wait_reminders_never_extend_authorization(self):
         ref = self.paired()
         ops.request_decision(self.root, 'attempt-1', question='q?', at=self.at)
@@ -942,6 +949,128 @@ class CliTests(OpsCase):
         revoked = json.loads(out)
         self.assertTrue(revoked['revoked'])
         self.assertIsNone(self.store.authorization())
+
+
+class CockpitStatsTests(unittest.TestCase):
+    """Issue #783: windowed cockpit metrics over a collect_status result."""
+
+    DAY = 24 * 3_600_000
+    WEEK = 7 * DAY
+    AT = 200 * DAY
+
+    def status(self, tasks, entries=None):
+        return {'ledger': {'tasks': tasks}, 'tasks': entries or [],
+                'diagnostics': []}
+
+    def report(self, issue, attempts):
+        return {'task': {'issue': issue, 'repo': 'id:repo-test',
+                         'title': 't%d' % issue},
+                'attempts': attempts}
+
+    def attempt(self, state, ended, interventions=0, **timeline):
+        record = {'state': state,
+                  'timeline': {'endedAt': ended, **timeline},
+                  'failure': {'code': 'boom', 'detail': 'd', 'at': ended},
+                  'humanInterventions': {'count': interventions},
+                  'evidence': {}}
+        return record
+
+    def test_empty_status_reports_zero_windows_and_seven_days(self):
+        stats = ops.cockpit_stats(self.status({}), at=self.AT)
+        for window in (stats['day'], stats['week']):
+            self.assertEqual(window['delivered'], 0)
+            self.assertEqual(window['ended'], 0)
+            self.assertEqual(window['failed'], 0)
+            self.assertEqual(window['leadTimes'], [])
+        self.assertEqual(len(stats['daily']), 7)
+        self.assertEqual(stats['topFailures'], [])
+        self.assertEqual(stats['attention']['count'], 0)
+        self.assertIsNone(stats['attention']['longestWaitMs'])
+
+    def test_window_boundaries_and_failure_accounting(self):
+        at = self.AT
+        tasks = {
+            'k-edge': self.report(1, [
+                # Exactly at the 24h boundary counts; one ms older does not.
+                self.attempt('Failed', at - self.DAY),
+                self.attempt('Failed', at - self.DAY - 1)]),
+            'k-old': self.report(2, [
+                # Inside the 7d window but outside 24h.
+                self.attempt('Failed', at - 3 * self.DAY)]),
+            'k-cancel': self.report(3, [
+                self.attempt('Cancelled', at - 1000)]),
+            'k-takeover': self.report(4, [
+                self.attempt('ManualTakeover', at - 2000)]),
+        }
+        stats = ops.cockpit_stats(self.status(tasks), at=at)
+        self.assertEqual(stats['day']['ended'], 3)
+        self.assertEqual(stats['day']['failed'], 1)
+        self.assertEqual(stats['day']['cancelled'], 1)
+        self.assertEqual(stats['day']['takeover'], 1)
+        self.assertEqual(stats['week']['ended'], 5)
+        self.assertEqual(stats['week']['failed'], 3)
+
+    def test_delivered_zero_touch_and_lead_times(self):
+        at = self.AT
+        accepted = lambda ended, interventions: self.attempt(
+            'Accepted', ended, interventions=interventions,
+            startedAt=ended - 3600_000, deliveredAt=ended)
+        tasks = {'k1': self.report(10, [
+            accepted(at - 3600_000, 0),
+            accepted(at - 7200_000, 2),
+            accepted(at - 8000_000, None)])}
+        stats = ops.cockpit_stats(self.status(tasks), at=at)
+        day = stats['day']
+        self.assertEqual(day['delivered'], 3)
+        self.assertEqual(day['zeroTouch'], 1)
+        self.assertEqual(day['assisted'], 1)
+        self.assertEqual(day['unknownTouch'], 1)
+        self.assertEqual(sorted(day['leadTimes']),
+                         [3600_000, 3600_000, 3600_000])
+        # An attempt still running is not ended and not delivered.
+        tasks['k2'] = self.report(11, [
+            {'state': 'Running', 'timeline': {}, 'failure': None,
+             'humanInterventions': {'count': None}, 'evidence': {}}])
+        stats = ops.cockpit_stats(self.status(tasks), at=at)
+        self.assertEqual(stats['day']['ended'], 3)
+
+    def test_top_failures_and_overdue_attention(self):
+        at = self.AT
+        tasks = {'k1': self.report(20, [
+            self.attempt('Failed', at - 3600_000),
+            self.attempt('Rejected', at - 7200_000)])}
+        entries = [
+            {'state': 'NeedsDecision', 'taskKey': 'k9', 'issue': 99,
+             'ledger': {'transitions': [
+                 {'to': 'NeedsDecision', 'at': at - 13 * 3600_000}]}},
+            {'state': 'ReadyForReview', 'taskKey': 'k8', 'issue': 98,
+             'ledger': {'transitions': []}},
+            {'state': 'Running', 'taskKey': 'k7', 'issue': 97,
+             'ledger': {'transitions': []}},
+        ]
+        stats = ops.cockpit_stats(self.status(tasks, entries), at=at)
+        self.assertEqual(stats['topFailures'][0]['code'], 'boom')
+        self.assertEqual(stats['topFailures'][0]['count'], 2)
+        self.assertEqual(stats['topFailures'][0]['issue'], 20)
+        attention = stats['attention']
+        self.assertEqual(attention['count'], 2)
+        self.assertEqual(attention['overdueCount'], 1)
+        self.assertEqual(attention['longestWaitMs'], 13 * 3600_000)
+        self.assertEqual(attention['overdue'][0]['issue'], 99)
+
+    def test_daily_buckets_align_oldest_first(self):
+        at = self.AT
+        tasks = {'k1': self.report(30, [
+            self.attempt('Accepted', at - 3600_000,
+                         startedAt=at - 2 * 3600_000, deliveredAt=at - 3600_000),
+            self.attempt('Failed', at - 5 * self.DAY + 1000)])}
+        stats = ops.cockpit_stats(self.status(tasks), at=at)
+        daily = stats['daily']
+        self.assertEqual([day['delivered'] for day in daily],
+                         [0, 0, 0, 0, 0, 0, 1])
+        self.assertEqual([day['failed'] for day in daily],
+                         [0, 0, 1, 0, 0, 0, 0])
+        self.assertEqual(daily[-1]['lead']['p50Ms'], 3600_000)
 
 
 if __name__ == '__main__':

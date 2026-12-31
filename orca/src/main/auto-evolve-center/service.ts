@@ -808,9 +808,71 @@ const AutoEvolveTickLogSchema = z.object({
   )
 })
 
+const AutoEvolveCockpitWindowSchema = z.object({
+  delivered: z.number(),
+  merged: z.number(),
+  ended: z.number(),
+  failed: z.number(),
+  cancelled: z.number(),
+  takeover: z.number(),
+  zeroTouch: z.number(),
+  assisted: z.number(),
+  unknownTouch: z.number(),
+  leadTimes: z.array(z.number())
+})
+
+const AutoEvolveCockpitLeadSchema = z.object({
+  p50Ms: z.number().nullable(),
+  meanMs: z.number().nullable(),
+  p90Ms: z.number().nullable(),
+  n: z.number()
+})
+
+const AutoEvolveCockpitStatsSchema = z.object({
+  generatedAt: z.number(),
+  day: AutoEvolveCockpitWindowSchema,
+  week: AutoEvolveCockpitWindowSchema,
+  daily: z.array(
+    z.object({
+      delivered: z.number(),
+      ended: z.number(),
+      failed: z.number(),
+      zeroTouch: z.number(),
+      lead: AutoEvolveCockpitLeadSchema
+    })
+  ),
+  topFailures: z.array(
+    z.object({
+      code: z.string(),
+      count: z.number(),
+      issue: z.number().nullable(),
+      taskKey: z.string().nullable()
+    })
+  ),
+  attention: z.object({
+    count: z.number(),
+    longestWaitMs: z.number().nullable(),
+    overdueCount: z.number(),
+    overdue: z.array(
+      z.object({
+        taskKey: z.string().nullable(),
+        issue: z.number().nullable(),
+        waitedMs: z.number()
+      })
+    )
+  })
+})
+
 const AutoEvolveCenterReportSchema = z.object({
   generatedAt: z.number(),
-  reports: z.array(z.object({ repo: z.string(), project: z.string(), markdown: z.string() }))
+  reports: z.array(
+    z.object({
+      repo: z.string(),
+      project: z.string(),
+      markdown: z.string(),
+      cockpit: AutoEvolveCockpitStatsSchema.optional()
+    })
+  )
 })
 
 const AutoEvolveHealthProjectSchema = z.object({

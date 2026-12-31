@@ -52,6 +52,18 @@ export function CenterMetricsBand({
   const attention = model.attention ?? centerAttention(snapshot, now)
   const needsYou = attention.confirmableCount + attention.pendingCount + attention.reviewCount
   const decisionCount = attention.confirmableCount + attention.pendingCount
+  // #783: the cockpit's decision-wait signal rides the morning report; take the
+  // longest wait across the (already project-filtered) report entries.
+  const longestWaitMs = (snapshot.report?.reports ?? []).reduce<number | null>(
+    (longest, report) => {
+      const waited = report.cockpit?.attention.longestWaitMs ?? null
+      if (waited === null) {
+        return longest
+      }
+      return longest === null ? waited : Math.max(longest, waited)
+    },
+    null
+  )
   const summary = runSummary(snapshot.runs, now)
   const earliestLive = snapshot.runs
     .filter((run) => !run.paused && run.deadlineAt > now)
@@ -95,11 +107,22 @@ export function CenterMetricsBand({
         valueClassName={needsYou > 0 ? '[color:var(--ae-warning-text)]' : undefined}
         sub={
           needsYou > 0
-            ? translate(
-                'auto.components.auto-evolve-center.metrics.needsYouBreakdown',
-                '{{reviews}} reviews · {{decisions}} decisions',
-                { reviews: attention.reviewCount, decisions: decisionCount }
-              )
+            ? [
+                translate(
+                  'auto.components.auto-evolve-center.metrics.needsYouBreakdown',
+                  '{{reviews}} reviews · {{decisions}} decisions',
+                  { reviews: attention.reviewCount, decisions: decisionCount }
+                ),
+                longestWaitMs !== null
+                  ? translate(
+                      'auto.components.auto-evolve-center.metrics.longestWait',
+                      'longest wait {{time}}',
+                      { time: formatCenterRemaining(longestWaitMs) }
+                    )
+                  : null
+              ]
+                .filter(Boolean)
+                .join(' · ')
             : translate(
                 'auto.components.auto-evolve-center.metrics.needsYouNone',
                 'nothing pending'

@@ -1318,13 +1318,15 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
         try:
             markdown = ops.morning_report(
                 root, at=at, status=source, policy=policies_by_root[root])
+            cockpit = ops.cockpit_stats(source, at=at)
         except (ValueError, OSError, KeyError, TypeError):
             continue
         auth = ((source['scheduler']['status'] or {}).get('authorization')) or {}
         repo = auth.get('repo') or ''
         reports.append({'repo': repo,
                         'project': _project_label(repo, auth.get('providerIdentity')),
-                        'markdown': markdown})
+                        'markdown': markdown,
+                        'cockpit': cockpit})
     _diag_mark(_diag, 'snapshot.reports', stage, reports=len(reports))
     stage = time.perf_counter()
     goals = []

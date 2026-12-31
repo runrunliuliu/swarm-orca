@@ -19,6 +19,13 @@ import { centerAttention } from './auto-evolve-attention-model'
 import { goalVersionLabel } from './auto-evolve-goals-model'
 import { MorningReportMarkdown, NeedsYouRow } from './CenterOverviewRows'
 import { CenterOverviewRecentRuns } from './CenterOverviewRecentRuns'
+import { CenterMorningCockpit } from './CenterMorningCockpit'
+import {
+  aggregateMorningCockpit,
+  cockpitFailureRate,
+  cockpitLeadSummary,
+  cockpitZeroTouchRate
+} from './auto-evolve-morning-cockpit'
 import { CandidateSupplyBanner } from './CandidateSupplyBanner'
 import { RuntimeRebindBanner } from './RuntimeRebindConfirm'
 import { AuthorizationRenewBanner } from './AuthorizationRenewConfirm'
@@ -77,6 +84,12 @@ export function CenterOverview({
   const nonPendingItems = snapshot.items.filter((item) => !pendingIds.has(item.id))
   const kpis = reportKpis(snapshot)
   const reports = snapshot.report?.reports ?? []
+  // #783: the collapsed bar prefers the structured cockpit summary; older
+  // backends without `cockpit` keep the snapshot-derived KPI fallback.
+  const cockpit = aggregateMorningCockpit(reports)
+  const stoppedRepos = new Set(
+    (snapshot.stops ?? []).map((stop) => stop.repo).filter((repo) => repo !== '')
+  )
   const rebindableStops = (snapshot.stops ?? []).filter(
     (stop) => stop.rebindable === true && Boolean(stop.repo)
   )
@@ -288,19 +301,46 @@ export function CenterOverview({
               {translate('auto.components.auto-evolve-center.overview.report', 'Morning report')}
             </h3>
             <span className="min-w-0 flex-1 truncate text-[11px] tabular-nums text-muted-foreground">
-              {translate('auto.components.auto-evolve-center.metrics.delivered', 'Delivered')}:{' '}
-              {kpis.delivered} ·{' '}
-              {translate(
-                'auto.components.auto-evolve-center.overview.kpiPendingReview',
-                'Awaiting review'
+              {cockpit ? (
+                translate(
+                  'auto.components.auto-evolve-center.cockpit.collapsedSummary',
+                  'Throughput {{throughput}}/24h (7d avg {{avg}}) · failure {{failure}} · first-pass {{touch}} · P50 {{lead}}',
+                  {
+                    throughput: cockpit.day.delivered,
+                    avg: (cockpit.week.delivered / 7).toFixed(1),
+                    failure: (() => {
+                      const rate = cockpitFailureRate(cockpit.day)
+                      return rate === null
+                        ? '—'
+                        : `${Math.round(rate * 100)}% (${cockpit.day.failed}/${cockpit.day.ended})`
+                    })(),
+                    touch: (() => {
+                      const rate = cockpitZeroTouchRate(cockpit.day).rate
+                      return rate === null ? '—' : `${Math.round(rate * 100)}%`
+                    })(),
+                    lead: (() => {
+                      const p50 = cockpitLeadSummary(cockpit.day.leadTimes).p50Ms
+                      return p50 === null ? '—' : formatCenterDuration(p50)
+                    })()
+                  }
+                )
+              ) : (
+                <>
+                  {translate('auto.components.auto-evolve-center.metrics.delivered', 'Delivered')}:{' '}
+                  {kpis.delivered} ·{' '}
+                  {translate(
+                    'auto.components.auto-evolve-center.overview.kpiPendingReview',
+                    'Awaiting review'
+                  )}
+                  : {kpis.pendingReview}
+                  {kpis.avgDurationMs !== null
+                    ? ` · ${translate('auto.components.auto-evolve-center.overview.kpiAvgDuration', 'Avg duration')}: ${formatCenterDuration(kpis.avgDurationMs)}`
+                    : ''}
+                  {kpis.zeroTouchPercent !== null
+                    ? ` · ${translate('auto.components.auto-evolve-center.overview.kpiZeroTouch', 'Zero-touch')}: ${kpis.zeroTouchPercent}%`
+                    : ''}
+                </>
               )}
-              : {kpis.pendingReview}
-              {kpis.avgDurationMs !== null
-                ? ` · ${translate('auto.components.auto-evolve-center.overview.kpiAvgDuration', 'Avg duration')}: ${formatCenterDuration(kpis.avgDurationMs)}`
-                : ''}
-              {kpis.zeroTouchPercent !== null
-                ? ` · ${translate('auto.components.auto-evolve-center.overview.kpiZeroTouch', 'Zero-touch')}: ${kpis.zeroTouchPercent}%`
-                : ''}
             </span>
             <span className="text-[11px] tabular-nums text-muted-foreground">
               {translate(
@@ -311,17 +351,25 @@ export function CenterOverview({
             </span>
           </button>
           {reportOpen ? (
-            <div className="scrollbar-sleek flex max-h-80 flex-col gap-3 overflow-y-auto border-t border-[var(--ae-line)] px-4 py-3">
-              {reports.map((report, index) => (
-                <div key={report.repo || index} className="flex flex-col gap-1.5">
-                  {reports.length > 1 ? (
-                    <span className="text-[10.5px] font-medium text-muted-foreground">
-                      {report.project || report.repo}
-                    </span>
-                  ) : null}
-                  <MorningReportMarkdown markdown={report.markdown} />
-                </div>
-              ))}
+            <div className="flex flex-col gap-3 border-t border-[var(--ae-line)] px-4 py-3">
+              <CenterMorningCockpit
+                reports={reports}
+                onOpenView={onOpenView}
+                stoppedRepos={stoppedRepos}
+                showProjectBadges={showProjectBadges}
+              />
+              <div className="scrollbar-sleek flex max-h-64 flex-col gap-3 overflow-y-auto">
+                {reports.map((report, index) => (
+                  <div key={report.repo || index} className="flex flex-col gap-1.5">
+                    {reports.length > 1 ? (
+                      <span className="text-[10.5px] font-medium text-muted-foreground">
+                        {report.project || report.repo}
+                      </span>
+                    ) : null}
+                    <MorningReportMarkdown markdown={report.markdown} />
+                  </div>
+                ))}
+              </div>
             </div>
           ) : null}
         </section>
