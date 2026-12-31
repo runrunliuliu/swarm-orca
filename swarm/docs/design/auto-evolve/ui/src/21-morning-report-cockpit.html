@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Auto Evolve · 决策中心晨报座舱统计指标（design-21）</title>
+<title>Auto Evolve · 决策中心概览（含晨报座舱统计，design-21）</title>
 <link rel="stylesheet" href="./base.css" />
 <style>
   :root {
@@ -75,6 +75,7 @@
     border-radius: var(--radius-sm); font-size: 12px; font-weight: 500;
     color: var(--fg-soft); background: var(--surface-strong); box-shadow: inset 0 0 0 1px var(--ring); white-space: nowrap;
   }
+  .btn.primary { background: #ececef; color: #0d0d0f; box-shadow: none; font-weight: 600; }
   .btn.ghost { background: transparent; box-shadow: none; color: var(--muted); height: 24px; padding: 0 7px; font-size: 11.5px; }
   .btn.sm { height: 24px; padding: 0 9px; font-size: 11.5px; }
 
@@ -85,7 +86,7 @@
   }
   .sub-tab.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
 
-  /* Existing Overview Metrics Band */
+  /* Overview Metrics Band */
   .metrics {
     display: grid; grid-template-columns: repeat(4, 1fr);
     border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring);
@@ -99,28 +100,82 @@
   .metric-sub { font-size: 11px; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   .body-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
-  .main-col, .rail-col { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+  .main-col, .rail-col { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 
   .panel {
     border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring);
     display: flex; flex-direction: column; overflow: hidden;
   }
-  .panel.cockpit-focus {
-    box-shadow: inset 0 0 0 1px rgba(156, 230, 181, 0.24), 0 10px 30px rgba(0, 0, 0, 0.28);
-  }
   .panel-head {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 14px; border-bottom: 1px solid var(--line); gap: 10px;
+    padding: 9px 14px; border-bottom: 1px solid var(--line); gap: 10px;
   }
   .panel-title { font-size: 13px; font-weight: 600; color: var(--fg); display: flex; align-items: center; gap: 8px; min-width: 0; }
   .panel-sub { font-size: 11.5px; color: var(--muted); font-weight: 450; }
 
-  .filter-pills { display: inline-flex; align-items: center; gap: 3px; background: rgba(255,255,255,0.03); padding: 2px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--line); }
+  .filter-pills { display: inline-flex; align-items: center; gap: 4px; }
   .pill-btn {
-    display: inline-flex; align-items: center; gap: 4px; height: 21px; padding: 0 8px;
-    border-radius: 5px; font-size: 11px; color: var(--muted); background: transparent; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+    border-radius: 999px; font-size: 11px; color: var(--muted); background: transparent; white-space: nowrap;
   }
-  .pill-btn.active { background: rgba(255, 255, 255, 0.10); color: var(--fg); font-weight: 600; }
+  .pill-btn.active { background: rgba(255, 255, 255, 0.09); color: var(--fg); font-weight: 550; }
+  .pill-btn .cnt { color: var(--muted-2); font-size: 10.5px; }
+
+  .seg-pills { display: inline-flex; align-items: center; gap: 3px; background: rgba(255,255,255,0.03); padding: 2px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--line); }
+  .seg-btn {
+    display: inline-flex; align-items: center; height: 21px; padding: 0 8px;
+    border-radius: 5px; font-size: 11px; color: var(--muted); white-space: nowrap;
+  }
+  .seg-btn.active { background: rgba(255, 255, 255, 0.10); color: var(--fg); font-weight: 600; }
+
+  /* Needs you rows */
+  .ny-row {
+    display: grid; grid-template-columns: 60px minmax(0, 1fr) auto; align-items: center;
+    gap: 12px; padding: 9px 14px; border-bottom: 1px solid var(--line);
+  }
+  .ny-row:last-child { border-bottom: none; }
+  .ny-row.review { background: rgba(96, 165, 250, 0.045); }
+  .ny-row.decision { background: rgba(245, 158, 11, 0.045); }
+  .tag {
+    display: inline-flex; align-items: center; justify-content: center; height: 20px; padding: 0 7px;
+    border-radius: 999px; font-size: 10.5px; font-weight: 600;
+  }
+  .tag.blue { background: var(--info-bg); color: var(--info); box-shadow: inset 0 0 0 1px var(--info-ring); }
+  .tag.amber { background: var(--attention-bg); color: var(--attention); box-shadow: inset 0 0 0 1px var(--attention-ring); }
+  .ny-line1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .ny-title { font-size: 12.5px; font-weight: 550; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ny-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  /* Recent runs & deliveries */
+  .group-bar {
+    display: flex; align-items: center; justify-content: space-between; padding: 5px 14px;
+    background: rgba(255, 255, 255, 0.02); border-bottom: 1px solid var(--line);
+    font-size: 11px; font-weight: 600; color: var(--muted);
+  }
+  .run-row {
+    display: grid; grid-template-columns: 78px minmax(0, 1fr) 156px 84px; align-items: center;
+    gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line);
+  }
+  .run-row:last-child { border-bottom: none; }
+  .run-row.live { background: rgba(96, 165, 250, 0.03); }
+  .run-row.failed { background: rgba(248, 113, 113, 0.035); }
+  .col-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 550; white-space: nowrap; }
+  .col-status.green { color: var(--accent); }
+  .col-status.blue { color: var(--info); }
+  .col-status.red { color: var(--danger); }
+  .col-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .row-line1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .issue-id { font-size: 11px; color: var(--muted); flex: none; }
+  .row-title { font-size: 12.5px; font-weight: 550; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-line2 { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); min-width: 0; }
+  .row-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .col-model { display: flex; flex-direction: column; gap: 1px; min-width: 0; font-size: 11px; }
+  .model-name { color: var(--fg-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pool-name { font-size: 10.5px; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .col-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; font-size: 11px; white-space: nowrap; }
+  .meta-age { color: var(--fg-soft); }
+  .meta-dur { font-size: 10.5px; color: var(--muted-2); }
+  .pr-link { font-size: 11px; color: var(--accent); text-decoration: none; }
 
   /* Cockpit 4-KPI Strip inside Morning Report */
   .cockpit-kpis {
@@ -130,202 +185,91 @@
     background: rgba(255, 255, 255, 0.015);
   }
   .ck-cell {
-    padding: 12px 14px;
+    padding: 11px 14px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
   }
   .ck-cell + .ck-cell { border-left: 1px solid var(--line); }
   .ck-cell.alert {
     background: linear-gradient(180deg, rgba(248, 113, 113, 0.075) 0%, rgba(248, 113, 113, 0.02) 100%);
   }
-  .ck-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-  }
+  .ck-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .ck-label { font-size: 11px; color: var(--muted); font-weight: 500; }
   .ck-delta {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    height: 18px;
-    padding: 0 6px;
-    border-radius: 999px;
-    font-size: 10.5px;
-    font-weight: 600;
-    white-space: nowrap;
+    display: inline-flex; align-items: center; height: 17px; padding: 0 6px;
+    border-radius: 999px; font-size: 10px; font-weight: 600; white-space: nowrap;
   }
   .ck-delta.good { background: var(--accent-bg); color: var(--accent); }
   .ck-delta.bad { background: var(--danger-bg); color: var(--danger); }
   .ck-delta.warn { background: var(--attention-bg); color: var(--attention); }
-  .ck-main {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-  }
+  .ck-main { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   .ck-val-group { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
-  .ck-val { font-size: 21px; font-weight: 700; color: var(--fg); letter-spacing: -0.02em; line-height: 1.15; }
+  .ck-val { font-size: 20px; font-weight: 700; color: var(--fg); letter-spacing: -0.02em; line-height: 1.15; }
   .ck-val.green { color: var(--accent); }
   .ck-val.red { color: var(--danger); }
-  .ck-frac { font-size: 11.5px; color: var(--muted); font-weight: 500; }
-  .spark { width: 64px; height: 22px; flex: none; overflow: visible; }
-  .ck-foot { font-size: 11px; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ck-frac { font-size: 11px; color: var(--muted); font-weight: 500; }
+  .spark { width: 60px; height: 20px; flex: none; overflow: visible; }
+  .ck-foot { font-size: 10.5px; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ck-foot strong { color: var(--fg-soft); font-weight: 550; }
 
   /* Exception-first attribution banner */
   .anomaly-band {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 10px 14px;
-    background: rgba(245, 158, 11, 0.055);
-    border-bottom: 1px solid var(--line);
+    display: flex; flex-direction: column; gap: 7px; padding: 9px 14px;
+    background: rgba(245, 158, 11, 0.055); border-bottom: 1px solid var(--line);
   }
-  .anomaly-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    font-size: 12px;
-  }
-  .anomaly-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--attention);
-    font-weight: 600;
-  }
-  .anomaly-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 7px;
-  }
+  .anomaly-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11.5px; }
+  .anomaly-title { display: inline-flex; align-items: center; gap: 6px; color: var(--attention); font-weight: 600; }
+  .anomaly-chips { display: flex; flex-wrap: wrap; gap: 7px; }
   .cause-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 24px;
-    padding: 0 9px;
-    border-radius: 6px;
-    font-size: 11.5px;
-    color: var(--fg-soft);
-    background: rgba(15, 15, 18, 0.72);
-    box-shadow: inset 0 0 0 1px var(--ring);
+    display: inline-flex; align-items: center; gap: 6px; height: 23px; padding: 0 9px;
+    border-radius: 6px; font-size: 11px; color: var(--fg-soft);
+    background: rgba(15, 15, 18, 0.72); box-shadow: inset 0 0 0 1px var(--ring);
   }
   .cause-chip .code { color: var(--danger); font-weight: 600; }
   .cause-chip .code.amber { color: var(--attention); }
   .cause-chip .act { color: var(--info); font-weight: 550; margin-left: 2px; }
 
   /* Multi-project cockpit comparison table */
-  .cockpit-section {
-    padding: 12px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .sec-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--fg-soft);
-  }
-  .sec-hint { font-size: 11px; color: var(--muted-2); font-weight: 450; }
-
-  .ck-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 12px;
-  }
+  .cockpit-section { padding: 11px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .sec-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 600; color: var(--fg-soft); }
+  .sec-hint { font-size: 10.5px; color: var(--muted-2); font-weight: 450; }
+  .ck-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
   .ck-table th {
-    text-align: left;
-    font-size: 10.5px;
-    font-weight: 600;
-    color: var(--muted-2);
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--line);
-    white-space: nowrap;
+    text-align: left; font-size: 10.5px; font-weight: 600; color: var(--muted-2);
+    padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap;
   }
   .ck-table td {
-    padding: 8px 8px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-    color: var(--fg-soft);
-    vertical-align: middle;
-    white-space: nowrap;
+    padding: 7px 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+    color: var(--fg-soft); vertical-align: middle; white-space: nowrap;
   }
   .ck-table tr:last-child td { border-bottom: none; }
   .ck-table tr.summary-row td {
-    background: rgba(255, 255, 255, 0.03);
-    color: var(--fg);
-    font-weight: 600;
-    border-bottom: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.03); color: var(--fg); font-weight: 600; border-bottom: 1px solid var(--line);
   }
-  .sub-num { color: var(--muted-2); font-size: 11px; font-weight: 450; }
+  .sub-num { color: var(--muted-2); font-size: 10.5px; font-weight: 450; }
   .state-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: 999px;
-    font-size: 10.5px;
-    font-weight: 600;
+    display: inline-flex; align-items: center; height: 19px; padding: 0 7px;
+    border-radius: 999px; font-size: 10.5px; font-weight: 600;
   }
   .state-chip.green { background: var(--accent-bg); color: var(--accent); }
   .state-chip.amber { background: var(--attention-bg); color: var(--attention); }
   .state-chip.red { background: var(--danger-bg); color: var(--danger); }
 
-  /* Rendered Markdown bullets inside Morning Report */
+  /* Rendered Markdown summary */
   .md-wrap {
-    border-top: 1px solid var(--line);
-    padding: 11px 14px 12px;
-    background: rgba(255, 255, 255, 0.012);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+    border-top: 1px solid var(--line); padding: 10px 14px 11px;
+    background: rgba(255, 255, 255, 0.012); display: flex; flex-direction: column; gap: 5px;
   }
   .md-list {
-    margin: 0;
-    padding-left: 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 12px;
-    color: var(--fg-soft);
+    margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px;
+    font-size: 11.5px; color: var(--fg-soft);
   }
-  .md-list code {
+  .md-list code, .sec-hint code {
     font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
-    font-size: 11px;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--fg);
-  }
-
-  /* Collapsed reference bar */
-  .collapsed-ref {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 9px 14px;
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .collapsed-ref .title { color: var(--fg); font-weight: 600; white-space: nowrap; }
-  .collapsed-ref .summary { min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
-  .ref-tag {
-    font-size: 10px;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: rgba(96, 165, 250, 0.12);
-    color: var(--info);
-    font-weight: 600;
-    flex: none;
+    font-size: 10.5px; padding: 1px 5px; border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06); color: var(--fg);
   }
 
   /* Right rail */
@@ -335,16 +279,6 @@
   .kv .v { color: var(--fg); font-weight: 550; white-space: nowrap; }
   .pm-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
   .divider { height: 1px; background: var(--line); margin: 2px 0; }
-  .rule-list {
-    margin: 0;
-    padding-left: 15px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: 11.5px;
-    color: var(--muted);
-  }
-  .rule-list strong { color: var(--fg-soft); font-weight: 550; }
   .stop-card {
     padding: 8px 10px; border-radius: var(--radius-sm);
     background: rgba(248, 113, 113, 0.05); box-shadow: inset 0 0 0 1px var(--danger-ring);
@@ -352,7 +286,13 @@
   }
   .stop-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; }
   .stop-reason { font-size: 11px; color: var(--muted); }
-  .caption { font-size: 11px; color: var(--muted-2); text-align: right; margin-top: 2px; }
+  .policy-card {
+    padding: 8px 10px; border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.025); box-shadow: inset 0 0 0 1px var(--line);
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .policy-q { font-size: 11.5px; color: var(--fg-soft); font-weight: 550; }
+  .policy-meta { font-size: 10.5px; color: var(--muted-2); }
 </style>
 </head>
 <body>
@@ -387,7 +327,7 @@
     <div class="sub-tab">设置 ▾</div>
   </div>
 
-  <!-- Existing Overview Metrics Band (instant snapshot) -->
+  <!-- Overview Metrics Band -->
   <section class="metrics tnum">
     <div class="metric-cell">
       <span class="metric-label">今日已交付</span>
@@ -414,24 +354,168 @@
   <!-- Main + Rail -->
   <div class="body-grid">
     <div class="main-col">
-      <!-- Expanded Morning Report Cockpit -->
-      <section class="panel cockpit-focus">
+      <!-- 1. Needs you -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">待你处理 <span class="badge amber">3</span></div>
+          <div class="filter-pills">
+            <span class="btn ghost">审查 (1)</span>
+            <span class="btn ghost">决策 (2)</span>
+          </div>
+        </div>
+        <div class="ny-row review">
+          <span class="tag blue">待审查</span>
+          <div class="col-main">
+            <div class="ny-line1">
+              <span class="proj-badge p1"><i></i>swarm-orca</span>
+              <span class="issue-id mono">#753</span>
+              <div class="ny-title">fix(e2e): 防止 linked worktree 的 Electron 测试改写共享 node_modules</div>
+            </div>
+            <div class="ny-sub">验证已通过（vitest 18/18） · 12 分钟前</div>
+          </div>
+          <span class="btn primary sm">审查</span>
+        </div>
+        <div class="ny-row decision">
+          <span class="tag amber">待决策</span>
+          <div class="col-main">
+            <div class="ny-line1">
+              <span class="proj-badge p2"><i></i>AutoFA</span>
+              <div class="ny-title">允许测试阶段安装 Playwright 浏览器二进制依赖？</div>
+            </div>
+            <div class="ny-sub">涉及 2 个任务（#118, #121） · 已等待 18h · 剩余有效期 6h</div>
+          </div>
+          <span class="btn sm">查看决策</span>
+        </div>
+        <div class="ny-row decision">
+          <span class="tag amber">待决策</span>
+          <div class="col-main">
+            <div class="ny-line1">
+              <span class="proj-badge p1"><i></i>swarm-orca</span>
+              <span class="proj-badge p3"><i></i>em-discovery-agent</span>
+              <div class="ny-title">合并冲突交由交付 Agent 自动 rebase？</div>
+            </div>
+            <div class="ny-sub">跨 2 个项目 · 涉及 2 个任务 · 剩余有效期 23h</div>
+          </div>
+          <span class="btn sm">查看决策</span>
+        </div>
+      </section>
+
+      <!-- 2. Recent runs & deliveries -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">最近运行与交付</div>
+          <div class="filter-pills tnum">
+            <span class="pill-btn active">全部 <span class="cnt">6</span></span>
+            <span class="pill-btn">进行中 <span class="cnt">2</span></span>
+            <span class="pill-btn">已交付 <span class="cnt">3</span></span>
+            <span class="pill-btn">异常 <span class="cnt">1</span></span>
+          </div>
+        </div>
+        <div class="group-bar">
+          <span>进行中 (2)</span>
+          <span>实时同步</span>
+        </div>
+        <div class="run-row live">
+          <span class="col-status blue"><span class="dot blue"></span>运行中</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="proj-badge p2"><i></i>AutoFA</span>
+              <span class="issue-id mono">#124</span>
+              <span class="row-title">feat(pipeline): 支持多账号并发回测任务调度</span>
+            </div>
+            <div class="row-line2"><span class="row-summary">正在执行单元测试与回归验证</span></div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">codex:gpt-5.4</span>
+            <span class="pool-name">pool-codex-main</span>
+          </div>
+          <div class="col-meta tnum">
+            <span class="meta-age">2m 前</span>
+            <span class="meta-dur">已耗时 9m</span>
+          </div>
+        </div>
+        <div class="run-row live">
+          <span class="col-status blue"><span class="dot blue"></span>验证中</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="proj-badge p1"><i></i>swarm-orca</span>
+              <span class="issue-id mono">#759</span>
+              <span class="row-title">feat(auto-evolve): 按 design-15 重构通知页可读性</span>
+            </div>
+            <div class="row-line2"><span class="row-summary">npm run typecheck &amp;&amp; vitest 运行中</span></div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">claude:opus-4.6</span>
+            <span class="pool-name">pool-claude-pro</span>
+          </div>
+          <div class="col-meta tnum">
+            <span class="meta-age">刚刚</span>
+            <span class="meta-dur">已耗时 14m</span>
+          </div>
+        </div>
+
+        <div class="group-bar">
+          <span>最近历史（待处理项已置顶展示）</span>
+          <span>按最新活动排序</span>
+        </div>
+        <div class="run-row">
+          <span class="col-status green"><span class="dot green"></span>已合并</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="proj-badge p1"><i></i>swarm-orca</span>
+              <span class="issue-id mono">#758</span>
+              <span class="row-title">feat(auto-evolve): 按 design-14 重构概览页可读性</span>
+            </div>
+            <div class="row-line2"><span class="row-summary">已自动合并到 main</span></div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">claude:opus-4.6</span>
+            <span class="pool-name">pool-claude-pro</span>
+          </div>
+          <div class="col-meta tnum">
+            <a class="pr-link" href="#">PR #761 ↗</a>
+            <span class="meta-dur">18m · 1h 前</span>
+          </div>
+        </div>
+        <div class="run-row failed">
+          <span class="col-status red"><span class="dot red"></span>失败</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="proj-badge p3"><i></i>em-discovery-agent</span>
+              <span class="issue-id mono">#42</span>
+              <span class="row-title">fix(crawler): 修复反爬超时重试逻辑</span>
+            </div>
+            <div class="row-line2"><span class="row-summary" style="color:var(--danger)">pytest 2 failed: TimeoutError on mock server</span></div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">codex:gpt-5.4</span>
+            <span class="pool-name">pool-codex-main</span>
+          </div>
+          <div class="col-meta tnum">
+            <span class="meta-age">45m 前</span>
+            <span class="meta-dur">6m 12s</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Morning Report (Expanded with Cockpit Metrics) -->
+      <section class="panel">
         <div class="panel-head">
           <div class="panel-title">
-            <span>▾ 晨报 · 座舱统计</span>
-            <span class="badge green">平台汇总 · 3 项目</span>
+            <span>▾ 晨报</span>
+            <span class="panel-sub tnum">· 吞吐 6/24h (7d均4.7) · 失败率 <strong style="color:var(--danger)">22% (2/9)</strong> · 一次通过 67% · P50 18m</span>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <div class="filter-pills tnum">
-              <span class="pill-btn active">24h vs 7d 基线</span>
-              <span class="pill-btn">7d 滚动汇总</span>
+          <div style="display:flex;align-items:center;gap:8px;flex:none;">
+            <div class="seg-pills tnum">
+              <span class="seg-btn active">24h vs 7d</span>
+              <span class="seg-btn">7d 汇总</span>
             </div>
             <span class="panel-sub tnum">生成于 12m 前</span>
             <span class="btn ghost">复制 MD</span>
           </div>
         </div>
 
-        <!-- 4-Column Cockpit KPI Strip with honest fractions + 7d sparklines -->
+        <!-- 4-Column Cockpit KPI Strip -->
         <div class="cockpit-kpis tnum">
           <div class="ck-cell">
             <div class="ck-top">
@@ -443,9 +527,9 @@
                 <span class="ck-val green">6</span>
                 <span class="ck-frac">/ 24h</span>
               </div>
-              <svg class="spark" viewBox="0 0 64 22" fill="none">
-                <polyline points="2,17 12,15 22,16 32,12 42,10 52,8 62,4" stroke="#9ce6b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                <circle cx="62" cy="4" r="2.4" fill="#9ce6b5"/>
+              <svg class="spark" viewBox="0 0 60 20" fill="none">
+                <polyline points="2,16 11,14 21,15 30,11 40,9 49,7 58,4" stroke="#9ce6b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="58" cy="4" r="2.2" fill="#9ce6b5"/>
               </svg>
             </div>
             <div class="ck-foot">7d 日均 <strong>4.7</strong> · 净消化 <strong>+2</strong>（增4/完6）</div>
@@ -461,9 +545,9 @@
                 <span class="ck-val red">22%</span>
                 <span class="ck-frac">(2/9)</span>
               </div>
-              <svg class="spark" viewBox="0 0 64 22" fill="none">
-                <polyline points="2,16 12,17 22,15 32,16 42,13 52,11 62,5" stroke="#f87171" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                <circle cx="62" cy="5" r="2.4" fill="#f87171"/>
+              <svg class="spark" viewBox="0 0 60 20" fill="none">
+                <polyline points="2,15 11,16 21,14 30,15 40,12 49,10 58,4" stroke="#f87171" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="58" cy="4" r="2.2" fill="#f87171"/>
               </svg>
             </div>
             <div class="ck-foot">7d 基线 <strong>12% (5/41)</strong> · 高于阈值 15%</div>
@@ -479,9 +563,9 @@
                 <span class="ck-val">67%</span>
                 <span class="ck-frac">(4/6)</span>
               </div>
-              <svg class="spark" viewBox="0 0 64 22" fill="none">
-                <polyline points="2,8 12,9 22,7 32,8 42,10 52,11 62,12" stroke="#f59e0b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                <circle cx="62" cy="12" r="2.4" fill="#f59e0b"/>
+              <svg class="spark" viewBox="0 0 60 20" fill="none">
+                <polyline points="2,7 11,8 21,6 30,7 40,9 49,10 58,11" stroke="#f59e0b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="58" cy="11" r="2.2" fill="#f59e0b"/>
               </svg>
             </div>
             <div class="ck-foot">7d 基线 <strong>72%</strong> · 人工接管 <strong>2</strong> 次</div>
@@ -497,9 +581,9 @@
                 <span class="ck-val">18m</span>
                 <span class="ck-frac">P50</span>
               </div>
-              <svg class="spark" viewBox="0 0 64 22" fill="none">
-                <polyline points="2,6 12,8 22,9 32,11 42,12 52,14 62,16" stroke="#9ce6b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                <circle cx="62" cy="16" r="2.4" fill="#9ce6b5"/>
+              <svg class="spark" viewBox="0 0 60 20" fill="none">
+                <polyline points="2,5 11,7 21,8 30,10 40,11 49,13 58,15" stroke="#9ce6b5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="58" cy="15" r="2.2" fill="#9ce6b5"/>
               </svg>
             </div>
             <div class="ck-foot">均值 <strong>24m</strong> · P90 <strong>41m</strong>（n=6）</div>
@@ -509,8 +593,8 @@
         <!-- Exception-first attribution band -->
         <div class="anomaly-band">
           <div class="anomaly-head">
-            <span class="anomaly-title">⚠ 异常归因（仅越过阈值时展开）</span>
-            <span class="panel-sub">点击原因直接筛选对应任务或打开处理面板</span>
+            <span class="anomaly-title">⚠ 异常归因</span>
+            <span class="panel-sub">点击原因直接定位对应任务或决策</span>
           </div>
           <div class="anomaly-chips tnum">
             <span class="cause-chip">
@@ -531,11 +615,11 @@
           </div>
         </div>
 
-        <!-- Cross-project breakdown table -->
+        <!-- Cross-project cockpit breakdown table -->
         <div class="cockpit-section">
           <div class="sec-head">
-            <span>分项目座舱指标（24h 窗口 · 括号内为 7d 滚动基线）</span>
-            <span class="sec-hint">样本 n=0 时诚实降级为 —</span>
+            <span>分项目座舱指标（24h · 括号内为 7d 基线）</span>
+            <span class="sec-hint">样本 n=0 显示 —</span>
           </div>
           <table class="ck-table tnum">
             <thead>
@@ -590,30 +674,16 @@
           </table>
         </div>
 
-        <!-- Rendered Markdown summary beneath cockpit stats -->
+        <!-- Rendered Markdown summary -->
         <div class="md-wrap">
           <div class="sec-head">
-            <span>晨报摘要（Markdown 正文）</span>
-            <span class="sec-hint">与 <code>morning_report()</code> CLI 输出同源</span>
+            <span>晨报摘要</span>
+            <span class="sec-hint">与 <code>morning_report()</code> 输出同源</span>
           </div>
           <ul class="md-list">
             <li>过去 24h 共交付 <code>6</code> 项（高于 7d 日均 4.7），<code>swarm-orca</code> 完成 <code>#758</code> / <code>#753</code> 等 4 项，主线测试全绿。</li>
             <li><code>em-discovery-agent #42</code> 因 mock server 超时触发连续失败熔断；<code>AutoFA #118</code> 权限决策已等待 <code>18h</code>，建议优先处理。</li>
           </ul>
-        </div>
-      </section>
-
-      <!-- Collapsed bar preview (how it looks before expanding) -->
-      <section class="panel">
-        <div class="collapsed-ref tnum">
-          <span class="ref-tag">折叠态示例</span>
-          <span class="title">▸ 晨报</span>
-          <span class="summary">
-            吞吐 <strong style="color:var(--accent)">6/24h</strong> (7d均 4.7) ·
-            失败率 <strong style="color:var(--danger)">22% (2/9 ↑)</strong> ·
-            一次通过 67% · P50 18m · 1 项异常归因
-          </span>
-          <span class="panel-sub">生成于 12m 前</span>
         </div>
       </section>
     </div>
@@ -662,22 +732,19 @@
 
       <section class="panel">
         <div class="panel-head">
-          <div class="panel-title">座舱口径规范</div>
-          <span class="badge blue">#783</span>
+          <div class="panel-title">显式策略</div>
+          <span class="panel-sub">可随时撤销</span>
         </div>
         <div class="rail-body">
-          <ul class="rule-list">
-            <li><strong>诚实分子分母</strong>：所有百分比强制附原始计数，如 <code>22% (2/9)</code>，避免小样本误导。</li>
-            <li><strong>7 日滚动基线</strong>：单日波动大，必须并列展示 7d 均值/基线与趋势方向。</li>
-            <li><strong>异常驱动展开</strong>：仅失败率 &gt; 15% 或等待 &gt; 12h 时高亮归因横条，正常态保持静默。</li>
-            <li><strong>平台级通用</strong>：统一由 <code>auto_evolve_ops</code> + <code>auto_evolve_center</code> 计算，零项目配置。</li>
-          </ul>
+          <div class="policy-card">
+            <div class="policy-q">standard_pool 预算不足时自动暂停新任务</div>
+            <div class="policy-meta">v1 · 仅作用于 swarm-orca · 4 天后到期</div>
+            <div><span class="btn sm">撤销</span></div>
+          </div>
         </div>
       </section>
     </aside>
   </div>
-
-  <div class="caption">design-21 · Auto Evolve 决策中心「晨报 · 座舱统计指标」原型（Issue #783 · 含展开态座舱、异常归因、分项目对比表与折叠态摘要栏）</div>
 </div>
 </body>
 </html>
