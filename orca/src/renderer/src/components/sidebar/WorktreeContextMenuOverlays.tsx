@@ -48,7 +48,10 @@ export function WorktreeContextMenuOverlays({ model }: { model: WorktreeContextM
           {...(model.deliverDefaultTargetBranch !== undefined
             ? { defaultTargetBranch: model.deliverDefaultTargetBranch }
             : {})}
-          attention={model.deliverProjection.attention}
+          attention={model.deliverAttention}
+          {...(model.deliverDirtyTree === undefined
+            ? {}
+            : { dirtyTree: model.deliverDirtyTree })}
           {...(model.deliverHeadDrift !== undefined
             ? { headDrift: model.deliverHeadDrift }
             : {})}

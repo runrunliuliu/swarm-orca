@@ -125,6 +125,57 @@ describe('buildTaskWorkbenchDeliverInstruction — write grant scoping (issue #6
     expect(text).toContain('Merge the existing pull request #42')
     expect(text).toContain('`gh pr merge 42 --merge`')
   })
+
+  // Issue #728: the dirty-tree tick produces this exact shape — commit scoped
+  // by the tick while push and PR creation stay authorized.
+  it('states commit authorized when the dirty-tree tick was granted', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: true, pushSource: true, createPr: true }
+      })
+    )
+    expect(text).toContain('commit authorized')
+    expect(text).toContain('push source branch authorized')
+    expect(text).toContain('create pull request authorized')
+    expect(text).toContain('Integrate only through a pull request')
+    // An identical grant without the provenance marker — what an automatic
+    // launch can print — must not carry the operator-tick line.
+    expect(text).not.toContain('Commit authorization provenance')
+  })
+
+  it('marks the commit authorization as the operator tick only when flagged', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: true, pushSource: true, createPr: true, operatorCommitOptIn: true }
+      })
+    )
+    expect(text).toContain('commit authorized')
+    expect(text).toContain(
+      'Commit authorization provenance: the operator ticked the commit option in the manual Deliver confirmation for this launch.'
+    )
+  })
+
+  it('never prints the provenance line on a commit NOT authorized grant', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: false, pushSource: true, createPr: true, operatorCommitOptIn: true }
+      })
+    )
+    expect(text).toContain('commit NOT authorized')
+    expect(text).not.toContain('Commit authorization provenance')
+  })
+
+  it('states commit NOT authorized when the tick was offered but left off', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        grant: { commit: false, pushSource: true, createPr: true }
+      })
+    )
+    expect(text).toContain('commit NOT authorized — do not create commits')
+    expect(text).toContain('push source branch authorized')
+    expect(text).toContain('create pull request authorized')
+    expect(text).toContain('Integrate only through a pull request')
+  })
 })
 
 describe('TaskWorkbenchDeliverInstructionParams — RPC grant boundary (issue #699)', () => {
@@ -148,6 +199,14 @@ describe('TaskWorkbenchDeliverInstructionParams — RPC grant boundary (issue #6
       grant: { commit: false, pushSource: false, createPr: false }
     })
     expect(parsed.success).toBe(true)
+  })
+
+  it('rejects the operator opt-in flag at the RPC boundary — only the renderer-local builder may carry it', () => {
+    const parsed = TaskWorkbenchDeliverInstructionParams.safeParse({
+      ...baseParams,
+      grant: { commit: true, pushSource: true, createPr: true, operatorCommitOptIn: true }
+    })
+    expect(parsed.success).toBe(false)
   })
 })
 

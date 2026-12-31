@@ -33,6 +33,12 @@ export type TaskWorkbenchDeliverSubmitValue = {
   agent?: TuiAgent
   model?: string
   modelAgent?: TuiAgent
+  /** Issue #728: the operator's commit decision, present only when the
+   *  confirmation offered the dirty-tree tick. `true` scopes the launch to an
+   *  authorized commit+push+PR; `false` states "commit NOT authorized"
+   *  explicitly; absent keeps the unrestricted manual semantics (a clean or
+   *  unread tree never produces this key). */
+  commitAuthorized?: boolean
 }
 
 export type TaskWorkbenchDeliverSubmitResult =
@@ -217,6 +223,24 @@ export async function submitTaskWorkbenchDeliver(args: {
     ...(value.agent === undefined ? {} : { agent: value.agent }),
     ...(value.model === undefined ? {} : { model: value.model }),
     ...(value.modelAgent === undefined ? {} : { modelAgent: value.modelAgent }),
+    // Issue #728: only the dirty-tree tick produces a grant. Push and PR
+    // creation stay authorized either way — the tick scopes the commit step
+    // alone, so an unticked dirty tree gets an explicit "commit NOT
+    // authorized" instead of the unrestricted silence a missing grant would
+    // leave the delivery agent to interpret.
+    ...(value.commitAuthorized === undefined
+      ? {}
+      : {
+          grant: {
+            commit: value.commitAuthorized,
+            pushSource: true,
+            createPr: true,
+            // Issue #728: provenance marker — only the manual tick sets it,
+            // so the instruction can tell this authorization apart from an
+            // automatic launch's identical `commit: true` grant.
+            ...(value.commitAuthorized ? { operatorCommitOptIn: true } : {})
+          }
+        }),
     ...(args.deliveryReceipt === undefined
       ? {}
       : {

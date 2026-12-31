@@ -86,6 +86,15 @@ vi.mock('@/components/auto-evolve-center/use-auto-evolve-delivery-receipt', () =
   })
 }))
 
+// Issue #728: the panel-open dirty-tree read is a data edge (store + runtime
+// git status); the host test drives its answers through this seam while the
+// real attention builder still produces the notice copy.
+const dirtyTreeModule = vi.hoisted(() => ({ read: vi.fn() }))
+vi.mock('@/lib/task-workbench/task-workbench-deliver-dirty-tree', async (importActual) => {
+  const actual = await importActual<object>()
+  return { ...actual, readTaskWorkbenchDeliverDirtyTree: dirtyTreeModule.read }
+})
+
 const WORKING_REASON = 'A working agent already owns this workspace; delivery waits for one writer.'
 const DELIVER_LABEL = 'Deliver…'
 const OPEN_TERMINAL_LABEL = 'Open terminal'
@@ -194,6 +203,8 @@ beforeEach(() => {
   aeReceiptModule.state.lookup = { status: 'none' }
   aeReceiptModule.resolve.mockReset()
   aeReceiptModule.resolve.mockReturnValue({ status: 'none' })
+  dirtyTreeModule.read.mockReset()
+  dirtyTreeModule.read.mockResolvedValue(undefined)
   Object.defineProperty(window, 'api', {
     configurable: true,
     value: { ui: { writeClipboardText: vi.fn() }, runtime: { call: vi.fn() } }
@@ -894,5 +905,98 @@ describe('sidebar deliver entry — Auto Evolve receipt (issue #538)', () => {
     )
     expect(launchModule.launchTaskWorkbenchDeliver).not.toHaveBeenCalled()
     expect(screen.queryByTestId('task-workbench-deliver-confirm')).toBeNull()
+  })
+})
+
+// Issue #728: a dirty read on this host states the counts, offers the commit
+// tick default-off, and scopes the launch grant to the operator's answer —
+// while a read that answers for a different workspace, or a target change
+// while the panel is open, must offer nothing.
+describe('sidebar deliver entry — dirty-tree commit tick (issue #728)', () => {
+  const DIRTY = { worktreeId: WORKTREE_ID, modified: 2, untracked: 1, complete: true }
+
+  it('states the counts, defaults the tick off, and submits commit NOT authorized', async () => {
+    launchModule.launchTaskWorkbenchDeliver.mockReturnValue({ ok: true, tabId: 'tab-deliver' })
+    dirtyTreeModule.read.mockResolvedValue(DIRTY)
+    allWorktreesModule.rows = [mainWorktreeFixture(), worktreeFixture()]
+    openMenu()
+
+    clickMenuItem(DELIVER_LABEL)
+    await act(async () => {})
+
+    expect(screen.getByTestId('task-workbench-deliver-confirm-attention')).toHaveTextContent(
+      'This workspace has uncommitted changes: 2 modified, 1 untracked.'
+    )
+    const tick = screen.getByTestId('task-workbench-deliver-commit-uncommitted')
+    expect(tick).toHaveAttribute('data-state', 'unchecked')
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    })
+
+    expect(launchModule.launchTaskWorkbenchDeliver).toHaveBeenCalledTimes(1)
+    expect(launchModule.launchTaskWorkbenchDeliver.mock.calls[0][0]).toMatchObject({
+      worktreeId: WORKTREE_ID,
+      grant: { commit: false, pushSource: true, createPr: true }
+    })
+  })
+
+  it('submits commit authorized only after the operator ticks it', async () => {
+    launchModule.launchTaskWorkbenchDeliver.mockReturnValue({ ok: true, tabId: 'tab-deliver' })
+    dirtyTreeModule.read.mockResolvedValue(DIRTY)
+    allWorktreesModule.rows = [mainWorktreeFixture(), worktreeFixture()]
+    openMenu()
+
+    clickMenuItem(DELIVER_LABEL)
+    await act(async () => {})
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-commit-uncommitted'))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    })
+
+    // Issue #728: the operator tick is the only path that mints the
+    // provenance marker an automatic launch's identical grant cannot carry.
+    const input = launchModule.launchTaskWorkbenchDeliver.mock.calls[0][0]
+    expect(input).toMatchObject({ worktreeId: WORKTREE_ID, source: 'sidebar' })
+    expect(input.grant).toEqual({
+      commit: true,
+      pushSource: true,
+      createPr: true,
+      operatorCommitOptIn: true
+    })
+  })
+
+  it('offers no tick or notice when the read answers for a different workspace', async () => {
+    dirtyTreeModule.read.mockResolvedValue({ ...DIRTY, worktreeId: 'repo::wt-other' })
+    allWorktreesModule.rows = [mainWorktreeFixture(), worktreeFixture()]
+    openMenu()
+
+    clickMenuItem(DELIVER_LABEL)
+    await act(async () => {})
+
+    expect(screen.queryByTestId('task-workbench-deliver-commit-uncommitted')).toBeNull()
+    expect(screen.queryByTestId('task-workbench-deliver-confirm-attention')).toBeNull()
+  })
+
+  it('drops the tick when the menu target changes while the panel is open', async () => {
+    dirtyTreeModule.read.mockResolvedValue(DIRTY)
+    allWorktreesModule.rows = [mainWorktreeFixture(), worktreeFixture()]
+    const { rerender } = openMenu()
+
+    clickMenuItem(DELIVER_LABEL)
+    await act(async () => {})
+    expect(screen.getByTestId('task-workbench-deliver-commit-uncommitted')).toBeInTheDocument()
+
+    rerender(
+      worktreeFixture({
+        id: 'repo::wt-2',
+        displayName: 'Other workspace',
+        branch: 'refs/heads/feature/other',
+        path: '/path/to/wt-2'
+      })
+    )
+
+    expect(screen.queryByTestId('task-workbench-deliver-commit-uncommitted')).toBeNull()
+    expect(screen.queryByTestId('task-workbench-deliver-confirm-attention')).toBeNull()
   })
 })

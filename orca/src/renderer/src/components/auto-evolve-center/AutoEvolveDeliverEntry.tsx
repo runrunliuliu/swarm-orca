@@ -13,6 +13,11 @@ import {
 } from '@/components/sidebar/worktree-context-menu-deliver'
 import { resolveDashboardCardContext } from '@/components/dashboard/dashboard-card-context'
 import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
+import { useTaskWorkbenchDeliverDirtyTree } from '@/hooks/use-task-workbench-deliver-dirty-tree'
+import {
+  taskWorkbenchDeliverDirtyTreeAttention,
+  type TaskWorkbenchDeliverDirtyTree
+} from '@/lib/task-workbench/task-workbench-deliver-dirty-tree'
 import {
   DELIVERY_TERMINAL_MISSING_NOTICE,
   MENTOR_RELEASE_FAILED_NOTICE,
@@ -77,6 +82,10 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
   const entryRef = React.useRef<HTMLSpanElement | null>(null)
   const { agentField, refresh: refreshAgentField, retry: retryAgentField, close: closeAgentField } =
     useTaskWorkbenchDeliverAgentField()
+  // Issue #728: this is still a manual Deliver click, so the same dirty-tree
+  // notice and commit tick apply; the automatic AD path is a different launch.
+  const { dirtyTree, refresh: refreshDirtyTree, close: closeDirtyTree } =
+    useTaskWorkbenchDeliverDirtyTree()
 
   // The same per-worktree row pipeline the sidebar cards run; `active` stays
   // true while the entry is mounted because the projection is rendered, not
@@ -151,14 +160,16 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
     setSubmitting(false)
     if (worktreeId !== '') {
       refreshAgentField(worktreeId)
+      refreshDirtyTree(worktreeId)
     }
     setConfirmOpen(true)
-  }, [refreshAgentField, worktreeId])
+  }, [refreshAgentField, refreshDirtyTree, worktreeId])
   const closeConfirm = React.useCallback(() => {
     closeAgentField()
+    closeDirtyTree()
     setConfirmOpen(false)
     setSubmitting(false)
-  }, [closeAgentField])
+  }, [closeAgentField, closeDirtyTree])
 
   const revealDeliverSession = React.useCallback(() => {
     const targetId = projection.workspaceId ?? (worktreeId === '' ? undefined : worktreeId)
@@ -303,13 +314,22 @@ export function AutoEvolveDeliverEntry({ item }: { item: AutoEvolveItem }): Reac
     return { reviewedHead, liveHead }
   }, [delivery?.reviewedHead, worktree?.head])
 
+  // Issue #728: honor the read only for the workspace it answered.
+  const matchedDirtyTree: TaskWorkbenchDeliverDirtyTree | undefined =
+    dirtyTree !== undefined && dirtyTree.worktreeId === worktreeId ? dirtyTree : undefined
+  const confirmAttention =
+    matchedDirtyTree === undefined
+      ? projection.attention
+      : [...projection.attention, taskWorkbenchDeliverDirtyTreeAttention(matchedDirtyTree)]
+
   const confirm =
     confirmOpen && projection.action.kind !== 'none' && projection.workspaceId !== undefined ? (
       <TaskWorkbenchDeliverConfirm
         heading={confirmHeading}
         {...(defaultTargetBranch !== undefined ? { defaultTargetBranch } : {})}
         issueNumber={item.issue}
-        attention={projection.attention}
+        attention={confirmAttention}
+        {...(matchedDirtyTree === undefined ? {} : { dirtyTree: matchedDirtyTree })}
         {...(headDrift !== undefined ? { headDrift } : {})}
         {...(agentField === null ? {} : { agentField })}
         submitting={submitting}

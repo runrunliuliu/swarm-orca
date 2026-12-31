@@ -20,6 +20,12 @@ export type TaskWorkbenchDeliverGrant = {
   pushSource: boolean
   /** May the delivery create a pull request. */
   createPr: boolean
+  /** Issue #728: provenance for `commit: true` — set only by the manual
+   *  Deliver confirmation's operator tick. An automatic launch's identical
+   *  `commit: true` grant never carries it, so the instruction's provenance
+   *  line (and the worktree-delivery SKILL's dirty-tree exception) can tell
+   *  the two apart. Meaningless unless `commit` is true. */
+  operatorCommitOptIn?: boolean
 }
 
 /** An open pull request the pre-check already reconciled to this change
@@ -248,7 +254,15 @@ export function buildTaskWorkbenchDeliverInstruction(
   })()
   const grantFacts = scopedGrant
     ? [
-        `Write authorization for this launch: commit ${commitAuthorized ? 'authorized' : 'NOT authorized — do not create commits'}, push source branch ${pushSourceAuthorized ? 'authorized' : 'NOT authorized — do not push'}, create pull request ${createPrAuthorized ? 'authorized' : 'NOT authorized — do not open a PR'}.`
+        `Write authorization for this launch: commit ${commitAuthorized ? 'authorized' : 'NOT authorized — do not create commits'}, push source branch ${pushSourceAuthorized ? 'authorized' : 'NOT authorized — do not push'}, create pull request ${createPrAuthorized ? 'authorized' : 'NOT authorized — do not open a PR'}.`,
+        // Issue #728: the dirty-tree commit exception in worktree-delivery
+        // SKILL §1 keys on this provenance line, not on the grant booleans an
+        // automatic launch can print identically.
+        ...(commitAuthorized && grant?.operatorCommitOptIn === true
+          ? [
+              'Commit authorization provenance: the operator ticked the commit option in the manual Deliver confirmation for this launch.'
+            ]
+          : [])
       ]
     : []
   // Issue #699: a receipt that names the attempt's archive directory also
@@ -354,6 +368,9 @@ const DeliverInstructionGrant = z
     commit: z.boolean(),
     pushSource: z.boolean(),
     createPr: z.boolean()
+    // `operatorCommitOptIn` is deliberately absent: strict() rejects it, so no
+    // RPC caller — including the automatic launch — can forge the manual
+    // tick's provenance. Only the renderer-local builder path may carry it.
   })
   .strict()
 

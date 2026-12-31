@@ -2,8 +2,13 @@ import { useCallback, useMemo, useState, type CSSProperties, type RefObject } fr
 import { toast } from 'sonner'
 import type { Repo } from '../../../../shared/repo-types'
 import type { Worktree } from '../../../../shared/worktree/types'
-import type { TaskWorkbenchDeliverConfirmValue } from '@/components/task-workbench/task-workbench-deliver-confirm'
+import type {
+  TaskWorkbenchDeliverConfirmNotice,
+  TaskWorkbenchDeliverConfirmValue
+} from '@/components/task-workbench/task-workbench-deliver-confirm'
 import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
+import { useTaskWorkbenchDeliverDirtyTree } from '@/hooks/use-task-workbench-deliver-dirty-tree'
+import { taskWorkbenchDeliverDirtyTreeAttention } from '@/lib/task-workbench/task-workbench-deliver-dirty-tree'
 import {
   DELIVERY_TERMINAL_MISSING_NOTICE,
   MENTOR_RELEASE_FAILED_NOTICE,
@@ -111,6 +116,10 @@ export function useWorktreeContextMenuDeliver(
   // a stale host answer after the panel closed, reopened or retried.
   const { agentField, refresh: refreshAgentField, retry: retryAgentField, close: closeAgentField } =
     useTaskWorkbenchDeliverAgentField()
+  // Issue #728: the panel-open dirty-tree read for this row's worktree; the
+  // tick and notice appear only on a non-empty read.
+  const { dirtyTree, refresh: refreshDirtyTree, close: closeDirtyTree } =
+    useTaskWorkbenchDeliverDirtyTree()
   const active = menuOpen || confirmOpen
   const { projection, latestProjectionInput } = useWorktreeContextMenuDeliverProjection(
     worktree,
@@ -159,17 +168,28 @@ export function useWorktreeContextMenuDeliver(
     return branch === '' ? undefined : branch
   }, [allWorktrees, confirmOpen, worktree.repoId])
 
+  // Issue #728: honor the read only for the workspace it answered — a late
+  // answer for a previous target must not offer its tick or notice here.
+  const matchedDirtyTree =
+    dirtyTree !== undefined && dirtyTree.worktreeId === worktree.id ? dirtyTree : undefined
+  const deliverAttention: readonly TaskWorkbenchDeliverConfirmNotice[] =
+    matchedDirtyTree === undefined
+      ? projection.attention
+      : [...projection.attention, taskWorkbenchDeliverDirtyTreeAttention(matchedDirtyTree)]
+
   const openConfirm = useCallback(() => {
     setConfirmStyle(deliverConfirmPlacement(scopeRef.current, menuPoint))
     setSubmitting(false)
     refreshAgentField(worktree.id)
+    refreshDirtyTree(worktree.id)
     setConfirmOpen(true)
-  }, [menuPoint, refreshAgentField, scopeRef, worktree.id])
+  }, [menuPoint, refreshAgentField, refreshDirtyTree, scopeRef, worktree.id])
   const handleDeliverCancel = useCallback(() => {
     closeAgentField()
+    closeDirtyTree()
     setConfirmOpen(false)
     setSubmitting(false)
-  }, [closeAgentField])
+  }, [closeAgentField, closeDirtyTree])
   const handleDeliver = useCallback(() => {
     const action = projection.action
     if (action.kind === 'none') {
@@ -355,6 +375,8 @@ export function useWorktreeContextMenuDeliver(
     deliverConfirmStyle: confirmStyle,
     deliverDefaultTargetBranch: defaultTargetBranch,
     deliverAgentField: agentField,
+    deliverAttention,
+    deliverDirtyTree: matchedDirtyTree,
     deliverHeadDrift,
     deliverModelRetry: retryAgentField,
     deliverProjection: projection,

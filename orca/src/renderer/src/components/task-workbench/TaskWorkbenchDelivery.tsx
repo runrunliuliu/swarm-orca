@@ -16,6 +16,11 @@ import {
   submitTaskWorkbenchDeliver
 } from '@/lib/task-workbench/task-workbench-deliver-submit'
 import { useTaskWorkbenchDeliverAgentField } from '@/hooks/use-task-workbench-deliver-agent-field'
+import { useTaskWorkbenchDeliverDirtyTree } from '@/hooks/use-task-workbench-deliver-dirty-tree'
+import {
+  taskWorkbenchDeliverDirtyTreeAttention,
+  type TaskWorkbenchDeliverDirtyTree
+} from '@/lib/task-workbench/task-workbench-deliver-dirty-tree'
 import { useAutoEvolveDeliveryReceipt } from '../auto-evolve-center/use-auto-evolve-delivery-receipt'
 import {
   DeliveryQueueStageBadge,
@@ -208,6 +213,11 @@ export function TaskWorkbenchDelivery({
   // merges the executing host's configured models when the read lands.
   const { agentField, refresh: refreshAgentField, retry: retryAgentField, close: closeAgentField } =
     useTaskWorkbenchDeliverAgentField()
+  // Issue #728: the panel-open dirty-tree read. `undefined` covers pending,
+  // clean, failed and non-git reads alike — none of them may offer the commit
+  // tick, so they all render exactly like before this feature existed.
+  const { dirtyTree, refresh: refreshDirtyTree, close: closeDirtyTree } =
+    useTaskWorkbenchDeliverDirtyTree()
 
   // Why measured: the facts strip clips its children (`overflow-hidden` in
   // TaskWorkbenchFacts.tsx), so the panel is placed with `position: fixed`
@@ -215,6 +225,7 @@ export function TaskWorkbenchDelivery({
   // be cut off at the strip's edge.
   const openConfirm = React.useCallback((): void => {
     refreshAgentField(projection.workspaceId)
+    refreshDirtyTree(projection.workspaceId)
     const rect = entryRef.current?.getBoundingClientRect()
     setConfirmStyle(
       rect
@@ -226,13 +237,14 @@ export function TaskWorkbenchDelivery({
         : undefined
     )
     setConfirmOpen(true)
-  }, [projection.workspaceId, refreshAgentField])
+  }, [projection.workspaceId, refreshAgentField, refreshDirtyTree])
 
   const closeConfirm = React.useCallback((): void => {
     closeAgentField()
+    closeDirtyTree()
     setConfirmOpen(false)
     setSubmitting(false)
-  }, [closeAgentField])
+  }, [closeAgentField, closeDirtyTree])
 
   const revealDeliverSession = React.useCallback((): void => {
     const workspaceId = projection.workspaceId
@@ -374,6 +386,17 @@ export function TaskWorkbenchDelivery({
         .filter((part) => part !== '')
         .join(' · ')
     : ''
+  // Issue #728: the read answers for the workspace it was started on; if the
+  // projection moved while the panel was open, a stale tree must not offer
+  // its tick or its notice for the new target.
+  const matchedDirtyTree: TaskWorkbenchDeliverDirtyTree | undefined =
+    dirtyTree !== undefined && dirtyTree.worktreeId === projection.workspaceId
+      ? dirtyTree
+      : undefined
+  const confirmAttention =
+    matchedDirtyTree === undefined
+      ? projection.attention
+      : [...projection.attention, taskWorkbenchDeliverDirtyTreeAttention(matchedDirtyTree)]
   // `open-terminal` is included on purpose: a failed reveal opens this panel
   // (K4), and submit re-projects before deciding whether to launch (K1).
   const confirm =
@@ -384,7 +407,8 @@ export function TaskWorkbenchDelivery({
           ? { defaultTargetBranch: view.targetBranchDefault }
           : {})}
         {...(issueNumber === undefined ? {} : { issueNumber })}
-        attention={projection.attention}
+        attention={confirmAttention}
+        {...(matchedDirtyTree === undefined ? {} : { dirtyTree: matchedDirtyTree })}
         {...(deliverHeadDrift !== undefined ? { headDrift: deliverHeadDrift } : {})}
         {...(agentField === null ? {} : { agentField })}
         submitting={submitting}
