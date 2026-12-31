@@ -1796,3 +1796,87 @@ class CenterTests(OpsCase):
         self.assertEqual(self.retry_item(view, ref)['retry']['authorized'], True)
         with self.assertRaisesRegex(ops.OpsError, 'stale_attempt'):
             self.retry_request(ref, attemptId='attempt-other')
+
+    def test_goals_direction_save_and_snapshot_do_not_bump_goals_version(self):
+        import auto_evolve_goal_judge as goal_judge
+        goals_module.save(self.root, [{
+            'id': 'g1', 'title': 'Core', 'priority': 'P0',
+            'match': {'labels': ['core'], 'keywords': []},
+        }], at=self.at, repo='id:repo-test')
+        goal_judge.save_cache(self.root, {
+            'k': {'goalId': 'g1', 'reason': 'ok', 'goalsVersion': 1,
+                  'repo': 'id:repo-test', 'judgedAt': self.at},
+        })
+        before_cache = goal_judge.cache_path(self.root).read_text(encoding='utf-8')
+
+        view = self.call('goals-direction-save', repo='id:repo-test',
+                         docPaths=['README.md#roadmap'],
+                         summary='North star direction')
+        self.assertEqual(goals_module.current(self.root)['version'], 1)
+        self.assertEqual(goal_judge.cache_path(self.root).read_text(encoding='utf-8'),
+                         before_cache)
+        self.assertEqual(len(view['goalDirections']), 1)
+        entry = view['goalDirections'][0]
+        self.assertEqual(entry['repo'], 'id:repo-test')
+        self.assertEqual(entry['docPaths'], ['README.md#roadmap'])
+        self.assertEqual(entry['summary'], 'North star direction')
+        self.assertNotIn(str(self.root), json.dumps(view['goalDirections']))
+
+    def test_goals_proposal_decide_and_rollback_work_when_paused_and_expired(self):
+        import auto_evolve_goals_planner as goals_planner
+        goals_module.save(self.root, [{
+            'id': 'g1', 'title': 'Core', 'priority': 'P0',
+            'match': {'labels': ['core'], 'keywords': []},
+        }], at=self.at, repo='id:repo-test')
+        proposal = {
+            'id': 'gp_test_001',
+            'repo': 'id:repo-test',
+            'status': 'pending',
+            'baseVersion': 1,
+            'targetVersion': 2,
+            'createdAt': self.at,
+            'trigger': {'reasons': ['manual'], 'unmatchedIssues': [10, 11, 12]},
+            'summary': 'Add observability goal',
+            'draftGoals': [
+                {'id': 'g1', 'title': 'Core', 'priority': 'P0',
+                 'match': {'labels': ['core'], 'keywords': []}},
+                {'id': 'g2', 'title': 'Obs', 'priority': 'P1',
+                 'match': {'labels': ['ops'], 'keywords': []}},
+            ],
+            'changes': {'keep': [{'id': 'g1'}], 'update': [], 'defer': [],
+                        'add': [{'id': 'g2'}], 'archive': []},
+            'proposedMatches': [],
+            'expectedImpact': {'previewMode': 'virtual_proposed_matches',
+                               'topItems': []},
+        }
+        goals_planner.save_proposal(self.root, proposal, repo='id:repo-test')
+
+        # Pause project AND advance clock past authorization deadline (expired!).
+        ops.pause(self.root, scope='global', reason='maintenance', at=self.at)
+        self.at = self.at + 48 * HOUR
+
+        snap = self.call('snapshot')
+        self.assertEqual(len(snap['goalProposals']), 1)
+        self.assertEqual(snap['goalProposals'][0]['pending']['id'], 'gp_test_001')
+        self.assertNotIn(str(self.root), json.dumps(snap['goalProposals']))
+
+        # Optimistic lock mismatch is refused via OpsError.
+        with self.assertRaisesRegex(ops.OpsError, 'goals_version_conflict'):
+            self.call('goals-proposal-decide', repo='id:repo-test',
+                      proposalId='gp_test_001', baseVersion=99,
+                      mode='authoritative')
+
+        # Approve while paused & expired -> succeeds and appends v2.
+        decided = self.call('goals-proposal-decide', repo='id:repo-test',
+                            proposalId='gp_test_001', baseVersion=1,
+                            mode='observe')
+        self.assertIsNone(decided['goalProposals'][0]['pending'])
+        self.assertEqual(goals_module.current(self.root)['version'], 2)
+        self.assertFalse(goals_module.current(self.root)['authoritative'])
+
+        # Rollback to v1 while paused & expired -> appends v3 + suppression.
+        rolled = self.call('goals-rollback', repo='id:repo-test', targetVersion=1)
+        self.assertEqual(goals_module.current(self.root)['version'], 3)
+        self.assertEqual(goals_module.current(self.root)['updatedBy'],
+                         'operator:rollback:v1')
+        self.assertEqual(rolled['goalProposals'][0]['suppressed'][0]['goalsVersion'], 3)

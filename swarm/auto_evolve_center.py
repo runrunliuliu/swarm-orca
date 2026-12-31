@@ -17,6 +17,7 @@ import auto_evolve_delivery_policy as delivery_policy
 import auto_evolve_delivery_queue as delivery_queue
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
+import auto_evolve_goals_planner as goals_planner
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_live_config as live_config
 import auto_evolve_merge_train_view as merge_train_view
@@ -1326,17 +1327,42 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
     _diag_mark(_diag, 'snapshot.reports', stage, reports=len(reports))
     stage = time.perf_counter()
     goals = []
+    goal_proposals = []
+    goal_directions = []
     for root, source in sources:
         auth = ((source['scheduler']['status'] or {}).get('authorization')) or {}
         repo = auth.get('repo') or ''
         try:
             summary = goals_module.project_summary(root, repo=repo or None)
         except (ValueError, OSError, KeyError, TypeError):
-            continue
-        goals.append({**summary, 'repo': repo or summary.get('repo') or '',
-                      'project': _project_label(
-                          repo or summary.get('repo') or '',
-                          auth.get('providerIdentity'))})
+            summary = None
+        effective_repo = repo or (summary.get('repo') if isinstance(summary, dict) else None) or ''
+        if not effective_repo:
+            effective_repo = _goals_root_repo(root, at) or ''
+        project_label = _project_label(effective_repo, auth.get('providerIdentity'))
+        if summary is not None:
+            goals.append({**summary, 'repo': effective_repo,
+                          'project': project_label})
+        try:
+            prop_summary = goals_planner.project_proposals_summary(
+                root, repo=effective_repo or None)
+            goal_proposals.append({
+                **_sanitize_detail(prop_summary),
+                'repo': effective_repo or prop_summary.get('repo') or '',
+                'project': project_label,
+            })
+        except (ValueError, OSError, KeyError, TypeError):
+            pass
+        try:
+            dir_summary = goals_planner.project_direction_summary(
+                root, repo=effective_repo or None)
+            goal_directions.append({
+                **_sanitize_detail(dir_summary),
+                'repo': effective_repo or dir_summary.get('repo') or '',
+                'project': project_label,
+            })
+        except (ValueError, OSError, KeyError, TypeError):
+            pass
     _diag_mark(_diag, 'snapshot.goals', stage, goals=len(goals))
     stage = time.perf_counter()
     decision_records = _read_decision_records(
@@ -1344,7 +1370,9 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
     _diag_mark(_diag, 'snapshot.decision-records', stage,
                records=len(decision_records), **file_counts)
     return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops,
-            'goals': goals, 'ticks': ticks, 'decisionRecords': decision_records,
+            'goals': goals, 'goalProposals': goal_proposals,
+            'goalDirections': goal_directions,
+            'ticks': ticks, 'decisionRecords': decision_records,
             'delivery': delivery_entries,
             'mergeTrain': merge_train_entries,
             'health': {'generatedAt': at, 'projects': health_projects,
@@ -1376,6 +1404,26 @@ def _root_repo(root, at):
         except (goals_module.GoalsError, OSError, ValueError):
             repo = None
     return repo or None
+
+
+def _goals_root_repo(root, at):
+    """Repo id for goals actions: works even when authorization is expired."""
+    repo = _root_repo(root, at)
+    if repo:
+        return repo
+    try:
+        store = ops._store(root, at=at)
+        latest = store.latest_authorization() if store is not None else None
+    except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+        latest = None
+    return (latest or {}).get('repo') or None
+
+
+def _goals_repo_root(roots, repo, at, ambiguous_code):
+    matches = [root for root in roots if _goals_root_repo(root, at) == repo]
+    require(matches, 'project_not_found', repo)
+    require(len(matches) == 1, ambiguous_code, repo)
+    return matches[0]
 
 
 def _repo_root(roots, repo, at, ambiguous_code):
@@ -1520,6 +1568,56 @@ def _apply(roots, request, history, now, *, runtime_id=None,
                               actor='operator', repo=repo,
                               authoritative=request.get('authoritative'))
         except goals_module.GoalsError as error:
+            raise ops.OpsError(error.code, error.detail) from error
+        return None
+    if action == 'goals-proposal-decide':
+        # Issue #769: repo-level Goals proposal approval/dismissal. Allowed
+        # even when the project is paused or its authorization is expired.
+        repo = request.get('repo')
+        require(isinstance(repo, str) and repo.strip(), 'goals_repo_required')
+        root = _goals_repo_root(roots, repo.strip(), at, 'goals_proposal_ambiguous')
+        try:
+            goals_planner.decide_proposal(
+                root,
+                repo=repo.strip(),
+                proposal_id=request.get('proposalId'),
+                base_version=request.get('baseVersion'),
+                mode=request.get('mode'),
+                edited_goals=request.get('editedGoals'),
+                at=at,
+            )
+        except (goals_planner.GoalsPlannerError, goals_module.GoalsError) as error:
+            raise ops.OpsError(error.code, error.detail) from error
+        return None
+    if action == 'goals-direction-save':
+        # Issue #769: persist goals-direction.json without bumping goals.version.
+        repo = request.get('repo')
+        require(isinstance(repo, str) and repo.strip(), 'goals_repo_required')
+        root = _goals_repo_root(roots, repo.strip(), at, 'goals_direction_ambiguous')
+        try:
+            goals_planner.save_direction(
+                root,
+                doc_paths=request.get('docPaths'),
+                summary=request.get('summary', ''),
+                repo=repo.strip(),
+                at=at,
+            )
+        except (goals_planner.GoalsPlannerError, goals_module.GoalsError) as error:
+            raise ops.OpsError(error.code, error.detail) from error
+        return None
+    if action == 'goals-rollback':
+        # Issue #769: append a copy of targetVersion + record Planner suppression.
+        repo = request.get('repo')
+        require(isinstance(repo, str) and repo.strip(), 'goals_repo_required')
+        root = _goals_repo_root(roots, repo.strip(), at, 'goals_rollback_ambiguous')
+        try:
+            goals_planner.rollback_goals(
+                root,
+                repo=repo.strip(),
+                target_version=request.get('targetVersion'),
+                at=at,
+            )
+        except (goals_planner.GoalsPlannerError, goals_module.GoalsError) as error:
             raise ops.OpsError(error.code, error.detail) from error
         return None
     if action == 'delivery-save':
