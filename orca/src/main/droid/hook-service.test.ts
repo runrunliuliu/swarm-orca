@@ -78,6 +78,14 @@ describe('DroidHookService', () => {
     )
     if (process.platform !== 'win32') {
       expect(config.hooks.PreToolUse[0].hooks[0].command).toContain(join(homeDir, '.orca'))
+      // Why: Factory SessionStart consumes hookSpecificOutput.additionalContext;
+      // the shared emitter must be mounted in the managed POSIX script.
+      const script = readFileSync(
+        join(homeDir, '.orca', 'agent-hooks', 'droid-hook.sh'),
+        'utf8'
+      )
+      expect(script).toContain('ORCA_CHECKOUT_KIND')
+      expect(script).toContain('hookSpecificOutput')
     }
     expect(config.hooks.PreToolUse[0].hooks[0].command).not.toContain(userDataDir)
   })

@@ -103,7 +103,7 @@ export function buildSkillDiscoverySources(
     source(
       'home-opencode',
       'OpenCode home',
-      pathApi.join(home, '.config', 'opencode', 'skills'),
+      providerRootOverrides.opencode ?? pathApi.join(home, '.config', 'opencode', 'skills'),
       'home',
       ['agent-skills'],
       'opencode'
@@ -111,7 +111,7 @@ export function buildSkillDiscoverySources(
     source(
       'home-pi',
       'Pi home',
-      pathApi.join(home, '.pi', 'agent', 'skills'),
+      providerRootOverrides.pi ?? pathApi.join(home, '.pi', 'agent', 'skills'),
       'home',
       ['agent-skills'],
       'pi'
@@ -119,7 +119,7 @@ export function buildSkillDiscoverySources(
     source(
       'home-omp',
       'OMP home',
-      pathApi.join(home, '.omp', 'agent', 'skills'),
+      providerRootOverrides.omp ?? pathApi.join(home, '.omp', 'agent', 'skills'),
       'home',
       ['agent-skills'],
       'omp'
@@ -128,7 +128,8 @@ export function buildSkillDiscoverySources(
     source(
       'home-prime-agent',
       'Prime Agent home',
-      pathApi.join(home, '.prime', 'agent', 'skills'),
+      providerRootOverrides['prime-agent'] ??
+        pathApi.join(home, '.prime', 'agent', 'skills'),
       'home',
       ['agent-skills'],
       'prime-agent'
@@ -141,10 +142,21 @@ export function buildSkillDiscoverySources(
       ['agent-skills'],
       'gemini'
     ),
+    // Why: `~/.gemini/config/skills` is the only global root shared by the
+    // Antigravity App, CLI and IDE; `~/.gemini/antigravity/skills` is read by
+    // none of them, while the CLI alone also scans `antigravity-cli/skills`.
     source(
       'home-antigravity',
       'Antigravity home',
-      pathApi.join(home, '.gemini', 'antigravity', 'skills'),
+      pathApi.join(home, '.gemini', 'config', 'skills'),
+      'home',
+      ['agent-skills'],
+      'antigravity'
+    ),
+    source(
+      'home-antigravity-cli',
+      'Antigravity CLI home',
+      pathApi.join(home, '.gemini', 'antigravity-cli', 'skills'),
       'home',
       ['agent-skills'],
       'antigravity'
@@ -209,6 +221,40 @@ export function buildSkillDiscoverySources(
       'home',
       ['agent-skills'],
       'zcode'
+    ),
+    source(
+      'home-qoder',
+      'Qoder home',
+      providerRootOverrides.qoder ?? pathApi.join(home, '.qoder', 'skills'),
+      'home',
+      ['agent-skills'],
+      'qoder'
+    ),
+    source(
+      'home-codebuddy',
+      'CodeBuddy home',
+      pathApi.join(home, '.codebuddy', 'skills'),
+      'home',
+      ['agent-skills'],
+      'codebuddy'
+    ),
+    source(
+      'home-copilot',
+      'Copilot home',
+      providerRootOverrides.copilot ?? pathApi.join(home, '.copilot', 'skills'),
+      'home',
+      ['agent-skills'],
+      'copilot'
+    ),
+    // Why: Amp reads `~/.config/amp/skills` below the canonical roots; project
+    // skills are the canonical `.agents/skills` root already covered.
+    source(
+      'home-amp',
+      'Amp home',
+      pathApi.join(home, '.config', 'amp', 'skills'),
+      'home',
+      ['agent-skills'],
+      'amp'
     )
   ]
 
@@ -275,6 +321,22 @@ export function buildSkillDiscoverySources(
         'repo',
         ['agent-skills'],
         'grok'
+      ),
+      source(
+        `repo-qoder-${stablePathId(repoPath)}`,
+        `${label} .qoder`,
+        pathApi.join(repoPath, '.qoder', 'skills'),
+        'repo',
+        ['agent-skills'],
+        'qoder'
+      ),
+      source(
+        `repo-codebuddy-${stablePathId(repoPath)}`,
+        `${label} .codebuddy`,
+        pathApi.join(repoPath, '.codebuddy', 'skills'),
+        'repo',
+        ['agent-skills'],
+        'codebuddy'
       ),
       source(
         `repo-aug-${stablePathId(repoPath)}`,

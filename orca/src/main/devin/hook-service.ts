@@ -17,6 +17,7 @@ import {
   buildWindowsHookEnvironmentGuardLines,
   buildWindowsHookStdinDrainEpilogue
 } from '../agent-hooks/hook-stdin-contract'
+import { checkoutContextLines } from '../agent-hooks/checkout-context'
 import {
   applyDevinManagedHooks,
   DEVIN_EVENTS,
@@ -56,6 +57,9 @@ function getManagedScript(target: 'local' | 'posix' = 'local'): string {
   return [
     '#!/bin/sh',
     ...buildPosixHookPayloadCapture(),
+    // Why: Devin CLI SessionStart consumes hookSpecificOutput.additionalContext
+    // on stdout; the shared emitter stays silent for other events and panes.
+    ...checkoutContextLines(),
     ...buildPosixHookSpoolLines('devin'),
     // Why: endpoint file holds the live port/token; PTYs that outlive an Orca restart carry stale env, so source it to reach the new server (else PTY env).
     // Why: silence the `.` builtin (2>/dev/null + `|| :`) so a TOCTOU race or CRLF-mangled line can't leak shell parse errors into agent transcripts (fail-open).

@@ -36,7 +36,7 @@ REQUIRED_CONFIG = ("coordinator-model.json", "worker-model-profiles.json")
 ADAPTER_CONFIG = ("coordinator-runtime.json", "trae-coordinator-tui-runtime.json",
                   "trae-coordinator-runtime.json")
 
-AGENTS = ("agents", "pi", *sync_skills.AGENTS)
+AGENTS = ("agents", *sync_skills.AGENTS)
 
 PROJECT_ROLE_SKILL_DIRS = (".agents/skills", ".trae/skills", ".claude/skills", ".codex/skills")
 
@@ -74,7 +74,9 @@ def skill_block(agent, override=None):
     if override or env_skills:
         candidates = [Path(override or env_skills).expanduser()]
     elif agent in sync_skills.AGENTS:
-        candidates = [sync_skills.agent_paths(agent)[0]]
+        skills_dir = sync_skills.agent_paths(agent)[0]
+        # Rules-only agents (skills=None) still read the canonical fan-out root.
+        candidates = [skills_dir] if skills_dir else [Path.home() / ".agents/skills"]
     else:
         candidates = [Path.home() / ".agents/skills"]
     directory = next((path for path in candidates if path.is_dir()), None)
@@ -101,13 +103,18 @@ def check_installed_skills(skills, code):
     baseline_code = Path(code) if code else sync_skills.CODE
     checks = {skills["agent"]: skills}
     installed = skills["installed"] = {}
+    checked_rules = set()
     for agent, directory, rules in sync_skills.installed_agents():
         if skills["agent"] not in ("agents", agent):
             continue
-        if agent not in checks:
-            check = installed[agent] = checks[agent] = skill_block(agent, str(directory))
+        if directory is not None and agent not in checks:
+            check = installed[agent] = checks[agent] = skill_block(
+                agent, str(directory))
             for name in check["missing"] + [item["name"] for item in check["mismatched"]]:
                 problems.append(f"skills-invalid: {agent}/{name}")
+        if rules is None or rules.resolve() in checked_rules:
+            continue
+        checked_rules.add(rules.resolve())
         try:
             text = rules.read_bytes().decode()
             if rules.is_symlink() or sync_skills.policy(text, baseline_code) != text:

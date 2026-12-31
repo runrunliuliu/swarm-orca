@@ -9,10 +9,58 @@ import sys
 import tempfile
 
 CODE = Path(__file__).resolve().parents[1]
+
+# Per-agent platform-baseline capability matrix (issue #792). Each entry names the
+# agent's user-level global skills directory and global rules file, relative to its
+# config home; either may be None when the CLI has no such surface (skills still
+# arrive through the canonical ~/.agents/skills fan-out). `detect` lists directories
+# relative to the home of which at least one must exist before anything is synced,
+# so uninstalled CLIs never gain empty config dirs. `env` names absolute-path env
+# overrides in precedence order; `base: "xdg"` resolves the home under
+# $XDG_CONFIG_HOME (default ~/.config) the way the CLI itself does.
 AGENTS = {
-    "trae": ("TRAE_HOME", "AGENTS.md"),
-    "codex": ("CODEX_HOME", "AGENTS.md"),
-    "claude": ("CLAUDE_CONFIG_DIR", "CLAUDE.md"),
+    "trae": {"env": ("TRAE_HOME",), "home": ".trae", "skills": "skills",
+             "rules": "AGENTS.md", "detect": ("",)},
+    "codex": {"env": ("CODEX_HOME",), "home": ".codex", "skills": "skills",
+              "rules": "AGENTS.md", "detect": ("",)},
+    "claude": {"env": ("CLAUDE_CONFIG_DIR",), "home": ".claude", "skills": "skills",
+               "rules": "CLAUDE.md", "detect": ("",)},
+    "openclaude": {"home": ".openclaude", "skills": "skills", "rules": None,
+                   "detect": ("",)},
+    "qoder": {"env": ("QODER_CONFIG_DIR",), "home": ".qoder", "skills": "skills",
+              "rules": "AGENTS.md", "detect": ("",)},
+    "codebuddy": {"home": ".codebuddy", "skills": "skills", "rules": "CODEBUDDY.md",
+                  "detect": ("",)},
+    "gemini": {"home": ".gemini", "skills": "skills", "rules": "GEMINI.md",
+               "detect": ("",)},
+    # Antigravity App/CLI/IDE share ~/.gemini/config; the CLI alone also reads
+    # ~/.gemini/antigravity-cli and the Desktop app ~/.gemini/antigravity.
+    "antigravity": {"home": ".gemini", "skills": "config/skills",
+                    "rules": "config/AGENTS.md",
+                    "detect": ("config", "antigravity-cli", "antigravity")},
+    "pi": {"env": ("PI_CODING_AGENT_DIR",), "home": ".pi/agent", "skills": "skills",
+           "rules": "AGENTS.md", "detect": ("",)},
+    "omp": {"env": ("OMP_CODING_AGENT_DIR",), "home": ".omp/agent", "skills": "skills",
+            "rules": "AGENTS.md", "detect": ("",)},
+    "prime-agent": {"env": ("PRIME_AGENT_CODING_AGENT_DIR",), "home": ".prime/agent",
+                    "skills": "skills", "rules": "AGENTS.md", "detect": ("",)},
+    "opencode": {"base": "xdg", "home": "opencode", "skills": "skills",
+                 "rules": "AGENTS.md", "detect": ("",)},
+    "muse": {"base": "xdg", "home": "muse", "skills": "skills", "rules": None,
+             "detect": ("",)},
+    "amp": {"base": "xdg", "home": "amp", "skills": None, "rules": "AGENTS.md",
+            "detect": ("",)},
+    "copilot": {"env": ("COPILOT_HOME",), "home": ".copilot", "skills": "skills",
+                "rules": "copilot-instructions.md", "detect": ("",)},
+    "grok": {"env": ("GROK_HOME",), "home": ".grok", "skills": "skills", "rules": None,
+             "detect": ("",)},
+    "cursor": {"home": ".cursor", "skills": "skills", "rules": None, "detect": ("",)},
+    "droid": {"home": ".factory", "skills": "skills", "rules": None, "detect": ("",)},
+    "continue": {"home": ".continue", "skills": "skills", "rules": None, "detect": ("",)},
+    "aug": {"home": ".augment", "skills": "skills", "rules": None, "detect": ("",)},
+    "zcode": {"home": ".zcode", "skills": "skills", "rules": None, "detect": ("",)},
+    "hermes": {"env": ("HERMES_HOME",), "home": ".hermes", "skills": "skills",
+               "rules": None, "detect": ("",)},
 }
 BEGIN = "<!-- BEGIN ORCA-PLATFORM-POLICY -->"
 END = "<!-- END -->"
@@ -33,21 +81,56 @@ def required(groups):
     return tuple(groups["core"] + groups["general"])
 
 
-def agent_paths(agent):
-    var, rules = AGENTS[agent]
-    home = Path(os.environ.get(var, "").strip() or Path.home() / ("." + agent)).expanduser()
-    if not home.is_absolute():
+def _env_absolute(var):
+    value = os.environ.get(var, "").strip()
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if not path.is_absolute():
         raise ValueError(f"{var} must be absolute")
-    if agent == "codex" and (home / "AGENTS.override.md").is_file():
-        rules = "AGENTS.override.md"
-    return home / "skills", home / rules
+    return path
+
+
+def _xdg_config_home():
+    override = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if override and Path(override).expanduser().is_absolute():
+        return Path(override).expanduser()
+    return Path.home() / ".config"
+
+
+def agent_home(agent):
+    spec = AGENTS[agent]
+    for var in spec.get("env", ()):
+        path = _env_absolute(var)
+        if path is not None:
+            return path
+    if spec.get("base") == "xdg":
+        return _xdg_config_home() / spec["home"]
+    return Path.home() / spec["home"]
+
+
+def agent_paths(agent):
+    spec = AGENTS[agent]
+    home = agent_home(agent)
+    skills = home / spec["skills"] if spec["skills"] else None
+    rules = home / spec["rules"] if spec["rules"] else None
+    if agent == "codex" and rules and (home / "AGENTS.override.md").is_file():
+        rules = home / "AGENTS.override.md"
+    return skills, rules
+
+
+def agent_installed(agent):
+    home = agent_home(agent)
+    for relative in AGENTS[agent].get("detect", ("",)):
+        if (home / relative).is_dir():
+            return True
+    return False
 
 
 def installed_agents():
     for agent in AGENTS:
-        directory, rules = agent_paths(agent)
-        if directory.parent.is_dir():
-            yield agent, directory, rules
+        if agent_installed(agent):
+            yield agent, *agent_paths(agent)
 
 
 def policy(text, code=CODE):
@@ -86,10 +169,12 @@ def plan(code, root, pointer, directory, optional):
     if directory.resolve() == (Path.home() / ".agents/skills").resolve():
         destinations.extend((d, r) for _, d, r in installed_agents())
     seen = set()
+    seen_rules = set()
     for skills, rules in destinations:
-        if ".system" in skills.resolve().parts or (rules and ".system" in rules.resolve().parts):
-            raise ValueError(f"refusing to manage system directory: {skills}")
-        if skills.resolve() not in seen:
+        managed = [path for path in (skills, rules) if path is not None]
+        if any(".system" in path.resolve().parts for path in managed):
+            raise ValueError(f"refusing to manage system directory: {skills or rules}")
+        if skills is not None and skills.resolve() not in seen:
             seen.add(skills.resolve())
             for name in names:
                 path = skills / name
@@ -108,7 +193,8 @@ def plan(code, root, pointer, directory, optional):
                             continue
                         raise ValueError(f"installer does not manage {path}")
                 yield str(path), old, wanted
-        if rules:
+        if rules and rules.resolve() not in seen_rules:
+            seen_rules.add(rules.resolve())
             old = snapshot(rules)
             if old and "link" in old:
                 raise ValueError(f"refusing to replace symlink {rules}")

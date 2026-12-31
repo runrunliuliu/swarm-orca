@@ -128,9 +128,47 @@ describe('resolveSkillProviderDestinations', () => {
       resolveSkillProviderDestinations({
         scope: 'global',
         homeDirectory: HOME,
-        detectedProviders: ['opencode', 'goose', 'not-an-agent']
+        detectedProviders: ['devin', 'kimi', 'goose', 'not-an-agent']
       })
     ).toEqual([])
+  })
+
+  // Why: the #792 matrix extended placement to the remaining verified global
+  // skills roots; this pins each new provider's global and workspace targets.
+  it.each([
+    ['opencode', join(HOME, '.config', 'opencode', 'skills'), join(WORKSPACE, '.agents', 'skills')],
+    ['pi', join(HOME, '.pi', 'agent', 'skills'), join(WORKSPACE, '.agents', 'skills')],
+    ['omp', join(HOME, '.omp', 'agent', 'skills'), join(WORKSPACE, '.agents', 'skills')],
+    [
+      'prime-agent',
+      join(HOME, '.prime', 'agent', 'skills'),
+      join(WORKSPACE, '.agents', 'skills')
+    ],
+    [
+      'antigravity',
+      join(HOME, '.gemini', 'config', 'skills'),
+      join(WORKSPACE, '.agents', 'skills')
+    ],
+    ['qoder', join(HOME, '.qoder', 'skills'), join(WORKSPACE, '.qoder', 'skills')],
+    ['codebuddy', join(HOME, '.codebuddy', 'skills'), join(WORKSPACE, '.codebuddy', 'skills')],
+    ['copilot', join(HOME, '.copilot', 'skills'), join(WORKSPACE, '.agents', 'skills')],
+    ['amp', join(HOME, '.agents', 'skills'), join(WORKSPACE, '.agents', 'skills')]
+  ] as const)('places %s at its verified roots', (provider, globalRoot, workspaceRoot) => {
+    expect(
+      resolveSkillProviderDestinations({
+        scope: 'global',
+        homeDirectory: HOME,
+        detectedProviders: [provider]
+      })[0]?.rootPath
+    ).toBe(globalRoot)
+    expect(
+      resolveSkillProviderDestinations({
+        scope: 'workspace',
+        homeDirectory: HOME,
+        workspaceDirectory: WORKSPACE,
+        detectedProviders: [provider]
+      })[0]?.rootPath
+    ).toBe(workspaceRoot)
   })
 
   it('requires a workspace directory for workspace scope', () => {

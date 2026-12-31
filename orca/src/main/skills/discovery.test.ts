@@ -414,17 +414,24 @@ describe('skill discovery', () => {
         '/home/test/.omp/agent/skills',
         '/home/test/.hermes/skills',
         '/home/test/.gemini/skills',
-        '/home/test/.gemini/antigravity/skills',
+        '/home/test/.gemini/config/skills',
+        '/home/test/.gemini/antigravity-cli/skills',
         '/home/test/.cursor/skills',
         '/home/test/.factory/skills',
         '/home/test/.continue/skills',
         '/home/test/.trae/skills',
         '/home/test/.augment/skills',
+        '/home/test/.qoder/skills',
+        '/home/test/.codebuddy/skills',
+        '/home/test/.copilot/skills',
+        '/home/test/.config/amp/skills',
         '/workspace/current/.factory/skills',
         '/workspace/current/.continue/skills',
         '/workspace/current/.trae/skills',
         '/workspace/current/.grok/skills',
-        '/workspace/current/.augment/skills'
+        '/workspace/current/.augment/skills',
+        '/workspace/current/.qoder/skills',
+        '/workspace/current/.codebuddy/skills'
       ])
     )
     // Why: these live outside ~/.agents/skills, so they must carry the shared

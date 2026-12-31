@@ -80,7 +80,7 @@ describe('AntigravityHookService', () => {
       >
     }
     expect(Object.keys(config['orca-status']).sort()).toEqual(
-      ['PostInvocation', 'PostToolUse', 'PreInvocation', 'PreToolUse', 'Stop'].sort()
+      ['PostInvocation', 'PostToolUse', 'PreInvocation', 'PreToolUse', 'SessionStart', 'Stop'].sort()
     )
     expect(config['orca-status'].PreToolUse[0].matcher).toBe('*')
     expect(config['orca-status'].PreToolUse[0].hooks?.[0]?.command).toContain(
@@ -154,6 +154,49 @@ describe('AntigravityHookService', () => {
       expect(result.status).toBe(0)
       // Why: Antigravity reads silence/`{}` on PreToolUse as a deny (#2426), so the exact payload is the contract.
       expect(result.stdout).toBe(`${PRE_TOOL_USE_DECISION}\n`)
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'injects the primary-checkout reminder on SessionStart only for primary panes',
+    () => {
+      new AntigravityHookService().install()
+      const script = join(homeDir, '.orca', 'agent-hooks', 'antigravity-hook.sh')
+      const run = (env: Record<string, string>) =>
+        spawnSync('/bin/sh', [script], {
+          env: {
+            ...process.env,
+            ORCA_ANTIGRAVITY_EVENT: 'SessionStart',
+            ORCA_AGENT_HOOK_ENDPOINT: '',
+            ORCA_AGENT_HOOK_PORT: '',
+            ORCA_AGENT_HOOK_TOKEN: '',
+            ORCA_PANE_KEY: '',
+            ...env
+          },
+          input: '{"conversationId":"c1"}',
+          encoding: 'utf8'
+        })
+
+      const primary = run({ ORCA_CHECKOUT_KIND: 'primary', ORCA_PANE_KEY: 'pane-1' })
+      expect(primary.status).toBe(0)
+      const injected = JSON.parse(primary.stdout) as {
+        injectSteps?: { systemMessage?: { systemMessage?: string } }[]
+      }
+      expect(injected.injectSteps?.[0]?.systemMessage?.systemMessage).toContain(
+        'primary checkout is read-only'
+      )
+      // Why: protojson rejects unknown fields, so the Claude-family
+      // hookSpecificOutput shape must never appear on this event.
+      expect(primary.stdout).not.toContain('hookSpecificOutput')
+
+      for (const env of [
+        { ORCA_CHECKOUT_KIND: 'worktree', ORCA_PANE_KEY: 'pane-1' },
+        { ORCA_CHECKOUT_KIND: 'primary', ORCA_PANE_KEY: '' }
+      ]) {
+        const result = run(env)
+        expect(result.status).toBe(0)
+        expect(result.stdout).toBe('{}\n')
+      }
     }
   )
 
@@ -252,6 +295,7 @@ describe('AntigravityHookService', () => {
       expect(config['orca-status'].PreToolUse).toHaveLength(1)
 
       const expectedWrappers = {
+        SessionStart: 'antigravity-session-start.cmd',
         PreInvocation: 'antigravity-pre-invocation.cmd',
         PostInvocation: 'antigravity-post-invocation.cmd',
         Stop: 'antigravity-stop.cmd',

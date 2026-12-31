@@ -121,6 +121,48 @@ describe('CopilotHookService', () => {
     }
   })
 
+  it.skipIf(process.platform === 'win32')(
+    'emits flat additionalContext only for primary SessionStart panes',
+    () => {
+      new CopilotHookService().install()
+      const script = join(tmpDir, '.orca', 'agent-hooks', 'copilot-hook.sh')
+      const run = (event: string, env: Record<string, string>) =>
+        spawnSync('/bin/sh', [script], {
+          env: {
+            ...process.env,
+            ORCA_COPILOT_HOOK_EVENT: event,
+            ORCA_AGENT_HOOK_ENDPOINT: '',
+            ORCA_AGENT_HOOK_PORT: '',
+            ORCA_AGENT_HOOK_TOKEN: '',
+            ORCA_PANE_KEY: '',
+            ...env
+          },
+          input: '{}',
+          encoding: 'utf8'
+        })
+
+      const primary = run('SessionStart', {
+        ORCA_CHECKOUT_KIND: 'primary',
+        ORCA_PANE_KEY: 'pane-1'
+      })
+      expect(primary.status).toBe(0)
+      const injected = JSON.parse(primary.stdout) as Record<string, unknown>
+      expect(injected.additionalContext).toContain('primary checkout is read-only')
+      // Why: Copilot CLI consumes a flat additionalContext; the Claude-family
+      // hookSpecificOutput wrapper must never appear.
+      expect(injected.hookSpecificOutput).toBeUndefined()
+
+      for (const result of [
+        run('SessionStart', { ORCA_CHECKOUT_KIND: 'worktree', ORCA_PANE_KEY: 'pane-1' }),
+        run('SessionStart', { ORCA_CHECKOUT_KIND: 'primary', ORCA_PANE_KEY: '' }),
+        run('Stop', { ORCA_CHECKOUT_KIND: 'primary', ORCA_PANE_KEY: 'pane-1' })
+      ]) {
+        expect(result.status).toBe(0)
+        expect(JSON.parse(result.stdout)).toEqual({})
+      }
+    }
+  )
+
   it('preserves user-authored hooks and sweeps stale managed entries', () => {
     const configPath = join(copilotHome, 'hooks', 'orca.json')
     mkdirSync(join(copilotHome, 'hooks'), { recursive: true })
