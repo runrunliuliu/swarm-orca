@@ -12,12 +12,19 @@ export const RepoPath = z.object({
 export const RepoCreate = z.object({
   parentPath: requiredString('Missing parent path'),
   name: requiredString('Missing repo name'),
-  kind: z.enum(['git', 'folder']).optional()
+  kind: z.enum(['git', 'folder']).optional(),
+  scaffold: z.boolean().optional()
 })
 
 export const RepoClone = z.object({
   url: requiredString('Missing clone URL'),
-  destination: requiredString('Missing clone destination')
+  destination: requiredString('Missing clone destination'),
+  scaffold: z.boolean().optional()
+})
+
+export const RepoScaffold = z.object({
+  repo: requiredString('Missing repo selector'),
+  includeOrcaYaml: z.boolean().optional()
 })
 
 export const RepoSetBaseRef = z.object({

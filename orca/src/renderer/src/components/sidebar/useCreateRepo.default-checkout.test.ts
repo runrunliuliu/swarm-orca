@@ -143,7 +143,8 @@ describe('useCreateRepo default-checkout handoff', () => {
     expect(mocks.createRepo).toHaveBeenCalledWith({
       parentPath: '/projects',
       name: 'created',
-      kind: 'git'
+      kind: 'git',
+      scaffold: true
     })
     expect(mocks.fetchWorktrees).toHaveBeenCalledWith(repo.id, {
       requireAuthoritative: true
@@ -215,7 +216,8 @@ describe('useCreateRepo default-checkout handoff', () => {
     expect(mocks.createRepo).toHaveBeenCalledWith({
       parentPath: '/projects',
       name: 'created',
-      kind: 'git'
+      kind: 'git',
+      scaffold: true
     })
     expect(mocks.fetchWorktrees).toHaveBeenCalledWith(repo.id)
     expect(mocks.activateAndRevealWorktree).toHaveBeenCalledWith(worktree.id, {
@@ -273,7 +275,8 @@ describe('useCreateRepo default-checkout handoff', () => {
       {
         parentPath: '/projects',
         name: 'created',
-        kind: 'git'
+        kind: 'git',
+        scaffold: true
       },
       { timeoutMs: 60_000 }
     )
@@ -330,7 +333,8 @@ describe('useCreateRepo default-checkout handoff', () => {
     })
     expect(mocks.cloneRepo).toHaveBeenCalledWith({
       url: 'http://forge/alice/created.git',
-      destination: '/projects'
+      destination: '/projects',
+      scaffold: true
     })
     expect(mocks.createRepo).not.toHaveBeenCalled()
     expect(mocks.fetchWorktrees).toHaveBeenCalledWith(repo.id)

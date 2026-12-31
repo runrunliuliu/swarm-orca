@@ -1,6 +1,15 @@
 import type { RuntimeRepoList, RuntimeRepoSearchRefs } from '../../shared/runtime-types'
 import type { CommandHandler } from '../dispatch'
-import { formatRepoList, formatRepoRefs, formatRepoShow, printResult } from '../format'
+import {
+  formatRepoList,
+  formatRepoRefs,
+  formatRepoScaffold,
+  formatRepoScaffoldDoctor,
+  formatRepoShow,
+  printResult,
+  type RepoScaffoldCliResult,
+  type RepoScaffoldDoctorCliResult
+} from '../format'
 import { getOptionalPositiveIntegerFlag, getRequiredStringFlag } from '../flags'
 import { resolveRepoPathArgument } from '../repo-path-arguments'
 
@@ -36,5 +45,18 @@ export const REPO_HANDLERS: Record<string, CommandHandler> = {
       limit: getOptionalPositiveIntegerFlag(flags, 'limit')
     })
     printResult(result, json, formatRepoRefs)
+  },
+  'repo scaffold': async ({ flags, client, json }) => {
+    const result = await client.call<RepoScaffoldCliResult>('repo.scaffold', {
+      repo: getRequiredStringFlag(flags, 'repo'),
+      includeOrcaYaml: flags.get('no-orca-yaml') !== true
+    })
+    printResult(result, json, formatRepoScaffold)
+  },
+  'repo doctor': async ({ flags, client, json }) => {
+    const result = await client.call<RepoScaffoldDoctorCliResult>('repo.scaffoldDoctor', {
+      repo: getRequiredStringFlag(flags, 'repo')
+    })
+    printResult(result, json, formatRepoScaffoldDoctor)
   }
 }

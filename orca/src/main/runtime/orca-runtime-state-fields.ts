@@ -147,6 +147,7 @@ export class OrcaRuntimeWithStateFields extends OrcaRuntimeWithLinearCommands {
       hostedReviews: this.hostedReviews,
       gitHubRepositoryQueries: this.gitHubRepositoryQueries,
       repositoryHooks: this.repositoryHooks,
+      repositoryScaffold: this.repositoryScaffold,
       repositoryIssueCommand: this.repositoryIssueCommand
     })
     installRuntimeReviewCommandSurface(runtime, {

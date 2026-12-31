@@ -18,6 +18,7 @@ import {
   RepoIssueCommandWrite,
   RepoPath,
   RepoReorder,
+  RepoScaffold,
   RepoSearchRefs,
   RepoSetBaseRef,
   RepoSparsePresetSave,
@@ -116,7 +117,9 @@ export const REPO_METHODS = [
     params: RepoCreate,
     handler: async (params, context) =>
       projectRepoResultVisibilityForClient(
-        await context.runtime.createRepo(params.parentPath, params.name, params.kind),
+        await context.runtime.createRepo(params.parentPath, params.name, params.kind, {
+          scaffold: params.scaffold
+        }),
         context
       )
   }),
@@ -130,10 +133,23 @@ export const REPO_METHODS = [
     params: RepoClone,
     handler: async (params, context) => ({
       repo: projectRepoVisibilityForClient(
-        await context.runtime.cloneRepo(params.url, params.destination),
+        await context.runtime.cloneRepo(params.url, params.destination, undefined, {
+          scaffold: params.scaffold
+        }),
         context
       )
     })
+  }),
+  defineMethod({
+    name: 'repo.scaffold',
+    params: RepoScaffold,
+    handler: async (params, { runtime }) =>
+      runtime.scaffoldRepo(params.repo, { includeOrcaYaml: params.includeOrcaYaml })
+  }),
+  defineMethod({
+    name: 'repo.scaffoldDoctor',
+    params: RepoSelector,
+    handler: async (params, { runtime }) => runtime.doctorRepoScaffold(params.repo)
   }),
   defineMethod({
     name: 'repo.show',

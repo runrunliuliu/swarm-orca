@@ -5,6 +5,7 @@ import type { RuntimeProjectGroupController } from './runtime-project-group-cont
 import type { RuntimeProjectHostSetupController } from './runtime-project-host-setup-controller'
 import type { RuntimeRepositoryCloneController } from './runtime-repository-clone-controller'
 import type { RuntimeRepositoryHooksCommands } from './runtime-repository-hooks-commands'
+import type { RuntimeRepositoryScaffoldCommands } from './runtime-repository-scaffold-commands'
 import type { RuntimeRepositoryIssueCommand } from './runtime-repository-issue-command'
 import type { RuntimeRepositoryRefQueries } from './runtime-repository-ref-queries'
 import type { RuntimeRepositoryRegistrationController } from './runtime-repository-registration-controller'
@@ -70,6 +71,8 @@ export type RuntimeRepositoryCommandSurface = {
   getRepoHooks: RuntimeRepositoryHooksCommands['getRepoHooks']
   checkRepoHooks: RuntimeRepositoryHooksCommands['checkRepoHooks']
   inspectRepoSetupScriptImports: RuntimeRepositoryHooksCommands['inspectRepoSetupScriptImports']
+  scaffoldRepo: RuntimeRepositoryScaffoldCommands['scaffoldRepo']
+  doctorRepoScaffold: RuntimeRepositoryScaffoldCommands['doctorRepoScaffold']
   readRepoIssueCommand: RuntimeRepositoryIssueCommand['read']
   writeRepoIssueCommand: RuntimeRepositoryIssueCommand['write']
 } & Pick<RuntimeHostedReviewCommands, HostedReviewCommandName> &
@@ -88,6 +91,7 @@ type RuntimeRepositoryCommandOwners = {
   hostedReviews: RuntimeHostedReviewCommands
   gitHubRepositoryQueries: RuntimeGitHubRepositoryQueryCommands
   repositoryHooks: RuntimeRepositoryHooksCommands
+  repositoryScaffold: RuntimeRepositoryScaffoldCommands
   repositoryIssueCommand: RuntimeRepositoryIssueCommand
 }
 
@@ -107,6 +111,7 @@ export function installRuntimeRepositoryCommandSurface(
   const reviews = owners.hostedReviews
   const queries = owners.gitHubRepositoryQueries
   const hooks = owners.repositoryHooks
+  const scaffold = owners.repositoryScaffold
   const issueCommand = owners.repositoryIssueCommand
   Object.assign(target, {
     listProjects: host.listProjects.bind(host),
@@ -163,6 +168,8 @@ export function installRuntimeRepositoryCommandSurface(
     getRepoHooks: hooks.getRepoHooks.bind(hooks),
     checkRepoHooks: hooks.checkRepoHooks.bind(hooks),
     inspectRepoSetupScriptImports: hooks.inspectRepoSetupScriptImports.bind(hooks),
+    scaffoldRepo: scaffold.scaffoldRepo.bind(scaffold),
+    doctorRepoScaffold: scaffold.doctorRepoScaffold.bind(scaffold),
     readRepoIssueCommand: issueCommand.read.bind(issueCommand),
     writeRepoIssueCommand: issueCommand.write.bind(issueCommand)
   })

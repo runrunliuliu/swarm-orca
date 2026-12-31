@@ -13,6 +13,7 @@ import { getRepoName, isGitRepo } from '../git/repo'
 import { invalidateAuthorizedRootsCache, isENOENT } from '../ipc/filesystem-auth'
 import { detectRepoIconAndUpstream } from '../repo-icon-autodetect'
 import { prepareLocalWorktreeRootForRepo } from '../worktree-root-preparation'
+import { writeRepoScaffold } from '../repo-scaffold/repo-scaffold'
 import type { RuntimeStore } from './runtime-store-contract'
 import { runtimePathsEqual } from './runtime-worktree-path-identity'
 import { runtimeRepoMatchesExecutionHost } from './runtime-worktree-selection'
@@ -89,7 +90,8 @@ export class RuntimeRepositoryRegistrationController {
   async create(
     parentPath: string,
     name: string,
-    kind: 'git' | 'folder' = 'git'
+    kind: 'git' | 'folder' = 'git',
+    options: { scaffold?: boolean } = {}
   ): Promise<{ repo: Repo } | { error: string }> {
     const store = this.requireStore()
     const trimmedName = name.trim()
@@ -167,6 +169,12 @@ export class RuntimeRepositoryRegistrationController {
     await prepareLocalWorktreeRootForRepo(store, repo)
     invalidateAuthorizedRootsCache()
     this.invalidate(repo.id)
+    if (options.scaffold) {
+      // Auxiliary files: a scaffold failure must not fail an already-registered repo.
+      await writeRepoScaffold(targetPath).catch((error: unknown) => {
+        console.warn('[runtime] repo scaffold write failed:', error)
+      })
+    }
     return { repo: store.getRepo(repo.id) ?? repo }
   }
 

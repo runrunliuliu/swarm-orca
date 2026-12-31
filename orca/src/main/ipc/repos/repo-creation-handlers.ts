@@ -21,6 +21,7 @@ import { addLocalRepoFromPath } from './local-repo-registration'
 import { addRemoteRepoFromPath } from './remote-repo-registration'
 import { createRemoteRepo } from './remote-repo-creation'
 import { createForgeRepository } from '../../gitea/repo-create'
+import { writeRepoScaffold } from '../../repo-scaffold/repo-scaffold'
 import type { GiteaCreateRepoInput, GiteaCreateRepoResult } from '../../../shared/gitea-types'
 
 const GIT_AVAILABILITY_TIMEOUT_MS = 1500
@@ -139,7 +140,7 @@ export function registerRepoCreationHandlers(mainWindow: BrowserWindow, store: S
     'repos:create',
     async (
       _event,
-      args: { parentPath: string; name: string; kind: 'git' | 'folder' }
+      args: { parentPath: string; name: string; kind: 'git' | 'folder'; scaffold?: boolean }
     ): Promise<{ repo: Repo } | { error: string }> => {
       const name = args.name?.trim() ?? ''
       const parentPath = args.parentPath?.trim() ?? ''
@@ -269,6 +270,13 @@ export function registerRepoCreationHandlers(mainWindow: BrowserWindow, store: S
         // Why: don't rm even if we made the dir — the race winner owns it; leaking an empty folder beats deleting a dir in use.
         emitRepoAdded('folder_picker', true, repoKind === 'git')
         return { repo: raceWinner }
+      }
+
+      // Auxiliary files: a scaffold failure must not fail an already-created repo.
+      if (args.scaffold) {
+        await writeRepoScaffold(targetPath).catch((error: unknown) => {
+          console.warn('[repos:create] scaffold write failed:', error)
+        })
       }
 
       const detected = await detectRepoIconAndUpstream({

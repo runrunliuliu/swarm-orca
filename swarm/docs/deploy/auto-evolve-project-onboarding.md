@@ -109,12 +109,14 @@ chmod 700 "$PRIVATE_DIR" "$PRIVATE_DIR/state" "$PRIVATE_DIR/work" "$PRIVATE_DIR/
   "baseRef": "origin/main",
   "workDir": "<PRIVATE_DIR>/work",
   "archiveDir": "<PRIVATE_DIR>/archive",
-  "startupPrompt": "请完成下方指定的 GitHub Issue。先核验当前 worktree（确认非主检出、基于指定 Base SHA）并阅读仓库 AGENTS.md 与冻结简报 issue-brief.md。\n验证要求：仅在当前 worktree 内改动并运行覆盖变更的最小定向测试（<替换为本项目的定向测试命令与环境约束>）。\n收尾要求：在当前 worktree 分支提交最终 commit（确保 git status --porcelain 干净）；将 report.md、测试日志与 verification.json 写入下方 Archive directory 并做只读 SHA256 回读校验（严禁全局 sync）。严禁创建 PR、合并、推送、部署、重启服务、关闭 Issue 或挑选下一题。",
+  "startupPrompt": "请完成下方指定的 GitHub Issue。先核验当前 worktree（确认非主检出、基于指定 Base SHA）并阅读仓库 AGENTS.md（重点 `## Verification` 章节：最小定向测试命令、全量检查命令与纯文档豁免）与冻结简报 issue-brief.md。\n验证要求：仅在当前 worktree 内改动并运行覆盖变更的最小定向测试（命令优先取自 AGENTS.md `## Verification`；该章节缺失、不完整或与本项目约束冲突时，回退到 <替换为本项目的定向测试命令与环境约束>）。\n收尾要求：在当前 worktree 分支提交最终 commit（确保 git status --porcelain 干净）；将 report.md、测试日志与 verification.json 写入下方 Archive directory 并做只读 SHA256 回读校验（严禁全局 sync）。严禁创建 PR、合并、推送、部署、重启服务、关闭 Issue 或挑选下一题。",
   "projectPolicy": { "<按下方 3.4 声明的项目级验证/交付策略>": "省略则该字段使用向后兼容默认值" }
 }
 ```
 
 > 说明：`verification.json` 的 JSON schema 与字段契约会由 `auto_evolve_tick.py` 自动追加到启动提示末尾，无需手写重复。
+>
+> `startupPrompt` 约定直接引用仓库根 `AGENTS.md` 的 `## Verification` 章节作为验证命令真源（配合 §3.5 的脚手架契约），接入时只需把 `<替换为…>` 兜底文案写成本项目的环境约束，不必逐项目手工拼接测试命令。
 
 ### 3.3 `$PRIVATE_DIR/host.json`（可选：启用 Goals LLM Judge）
 
@@ -207,6 +209,30 @@ prompt 在策略存在重启规则时会要求在交付报告附上对应清单�
 且 `orca/src/main/daemon/` 优先于 `orca/` 常规规则，命中合并后 Daemon 重启；纯文档走默认无重启）。
 `auto_evolve_live.py` 的 `MECHANISM_PATHS` 同样只是 `swarm-orca` 自身诊断的默认映射，
 其他项目可通过配置文件顶层 `mechanismPaths`（机制名 → 仓库相对路径前缀列表）注入自己的受控路径。
+
+### 3.5 仓库侧 `AGENTS.md` / `orca.yaml` 脚手架（可选但推荐）
+
+平台为业务仓库提供一份与宿主私有路径解耦的轻量 `AGENTS.md` 章节契约（`## Project & Layout`、
+`## Setup & Environment`、`## Verification`、`## Guardrails`），以及可选的最小 `orca.yaml`
+注释模板；两者均不含任何 `swarm-orca` 私有路径或凭据，可直接提交到业务仓库。
+
+- **新建项目**：Orca「新建项目」流程（本地建仓与 Forge 远端建仓 clone 落盘）自带
+  “Generate AGENTS.md scaffold” 开关，默认开启；已存在同名文件时绝不覆盖。
+- **存量已注册仓库**：用 CLI 非破坏性补齐缺失文件，并用 `doctor` 只读检查章节完整度：
+
+  ```bash
+  orca repo doctor --repo id:<repo-id>          # missing / ok / incomplete + 缺失章节
+  orca repo scaffold --repo id:<repo-id>        # 仅写入不存在的文件；--no-orca-yaml 跳过 orca.yaml
+  ```
+
+  SSH 连接的仓库暂不支持（返回 `unsupported`）；`doctor` 的 `incomplete` 只报告缺失章节，
+  不改写原文件，补齐由仓库 owner 决定。
+
+- **Agent 兼容性**：并非所有 Agent CLI 原生读取仓库根 `AGENTS.md`（例如部分 CLI 默认读
+  `CLAUDE.md`/`GEMINI.md` 或需额外配置）。接入前对照
+  [agent-baseline-matrix.md](agent-baseline-matrix.md) 的「项目级 `AGENTS.md`」列：对不读
+  `AGENTS.md` 的 CLI，保持业务仓库单一真源（在 `AGENTS.md` 写契约章节，用 `CLAUDE.md` 的
+  `@AGENTS.md` 等桥接方式引用），不要复制出第二份会漂移的规则文件。
 
 ---
 
