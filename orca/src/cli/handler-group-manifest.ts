@@ -326,7 +326,9 @@ export const HANDLER_GROUPS: readonly HandlerGroup[] = [
   },
   {
     name: 'compute',
-    keys: ['compute mcp'],
+    keys: ['compute mcp', 'compute provider', 'compute doctor', 'compute auth', 'compute up',
+      'compute list', 'compute down', 'compute sync', 'compute run', 'compute job', 'compute pull',
+      'compute quota'],
     load: async () => (await import('./handlers/compute.js')).COMPUTE_HANDLERS
   }
 ]

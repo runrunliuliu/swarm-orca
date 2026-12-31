@@ -8,15 +8,18 @@ import type {
   ComputeProviderResponse
 } from '../../shared/compute-types'
 import type { ComputeProviderEntry } from './provider-registry'
+import { StdioRpcWorker } from './stdio-rpc-worker'
 
 /**
  * Transport boundary between ComputeService and a provider plugin.
- * `stdio-rpc` is a reserved kind: Phase 1 ships only `oneshot`; a manifest that
- * asks for `stdio-rpc` gets a transport whose every call fails closed.
+ * `oneshot` spawns `<command> <action> --json` per call; `stdio-rpc` keeps one
+ * persistent `serveCommand` child per provider (see stdio-rpc-worker.ts).
  */
 export type ComputeTransport = {
   readonly kind: 'oneshot' | 'stdio-rpc'
   call(action: ComputeAction, params: ComputeActionParams, options?: TransportCallOptions): Promise<ComputeProviderResponse>
+  /** Persistent transports release their child here; oneshot has nothing to free. */
+  dispose?(): Promise<void>
 }
 
 export type TransportCallOptions = {
@@ -181,10 +184,46 @@ function unsupportedStdioRpc(entry: ComputeProviderEntry): ComputeTransport {
         ok: false,
         error: {
           code: 'ACTION_NOT_SUPPORTED',
-          message: `provider '${entry.id}' declares transport 'stdio-rpc', which is not implemented until Phase 2; reinstall with transport 'oneshot'`
+          message: `provider '${entry.id}' declares transport 'stdio-rpc' but has no serveCommand`
         }
       })
     }
+  }
+}
+
+/**
+ * `stdio-rpc` providers get one persistent worker per manifest; when no
+ * `serveCommand` is declared the transport fails closed. A provider that also
+ * ships a oneshot `command` can still be reached through `command` when the
+ * persistent worker cannot start — the service falls back per call.
+ */
+export function createStdioRpcTransport(entry: ComputeProviderEntry): ComputeTransport {
+  const { manifest } = entry
+  const idleShutdownMs =
+    typeof manifest.idleShutdownSeconds === 'number' ? manifest.idleShutdownSeconds * 1000 : undefined
+  const worker = new StdioRpcWorker({ entry, idleShutdownMs })
+  // Fallback is limited to spawn-time failure: a worker that died mid-call
+  // already rejected its pending requests, so retrying `up` through oneshot
+  // here cannot double-allocate — the service sees one logical call.
+  const oneshot = createOneshotTransport(entry)
+  return {
+    kind: 'stdio-rpc',
+    async call(action, params, options) {
+      const response = await worker.call(
+        action,
+        absolutizeCallerPaths(action, params ?? {}),
+        options
+      )
+      if (
+        !response.ok &&
+        response.error.code === 'PROVIDER_UNAVAILABLE' &&
+        worker.lastFailureWasSpawn
+      ) {
+        return oneshot.call(action, params ?? {}, options)
+      }
+      return response
+    },
+    dispose: () => worker.dispose()
   }
 }
 
@@ -193,6 +232,9 @@ export function createProviderTransport(
   manifest: ComputeProviderManifest = entry.manifest
 ): ComputeTransport {
   if (manifest.transport === 'stdio-rpc') {
+    if (manifest.serveCommand) {
+      return createStdioRpcTransport({ ...entry, manifest })
+    }
     return unsupportedStdioRpc(entry)
   }
   return createOneshotTransport({ ...entry, manifest })

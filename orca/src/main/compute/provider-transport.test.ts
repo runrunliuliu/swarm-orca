@@ -158,7 +158,7 @@ describe('createOneshotTransport', () => {
 })
 
 describe('createProviderTransport', () => {
-  it('fails closed for stdio-rpc manifests until Phase 2', async () => {
+  it('fails closed for stdio-rpc manifests without a serveCommand', async () => {
     const transport = createProviderTransport(entry({ transport: 'stdio-rpc' }))
     expect(transport.kind).toBe('stdio-rpc')
     const response = await transport.call('doctor', {})
@@ -166,5 +166,18 @@ describe('createProviderTransport', () => {
     if (!response.ok) {
       expect(response.error.code).toBe('ACTION_NOT_SUPPORTED')
     }
+  })
+
+  it('returns a persistent stdio-rpc transport when serveCommand is declared', async () => {
+    const transport = createProviderTransport(
+      entry({
+        transport: 'stdio-rpc',
+        serveCommand: ['node', './adapter.mjs', '--serve'],
+        idleShutdownSeconds: 300
+      })
+    )
+    expect(transport.kind).toBe('stdio-rpc')
+    // No child is spawned until the first call; dispose is a no-op then.
+    await transport.dispose?.()
   })
 })

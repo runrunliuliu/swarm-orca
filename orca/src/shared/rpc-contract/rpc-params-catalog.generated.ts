@@ -127,6 +127,11 @@ import {
   SaveImageAsTempFile,
   StartImageUpload
 } from './clipboard-params'
+import {
+  ComputeActionParams,
+  ComputeGuardrailsSetParams,
+  ComputeProvidersParams
+} from './compute-params'
 import { ComputerCapabilitiesParams, ComputerPermissionsStatusParams } from './computer-params'
 import {
   Click,
@@ -781,6 +786,21 @@ export const RPC_PARAMS_BY_METHOD = {
   'clipboard.commitImageUpload': CommitImageUpload,
   'clipboard.saveImageAsTempFile': SaveImageAsTempFile,
   'clipboard.startImageUpload': StartImageUpload,
+  'compute.auth': ComputeActionParams,
+  'compute.capabilities': ComputeActionParams,
+  'compute.doctor': ComputeActionParams,
+  'compute.down': ComputeActionParams,
+  'compute.guardrails.get': ComputeProvidersParams,
+  'compute.guardrails.set': ComputeGuardrailsSetParams,
+  'compute.job': ComputeActionParams,
+  'compute.list': ComputeActionParams,
+  'compute.ownership': ComputeProvidersParams,
+  'compute.providers': ComputeProvidersParams,
+  'compute.pull': ComputeActionParams,
+  'compute.quota': ComputeActionParams,
+  'compute.run': ComputeActionParams,
+  'compute.sync': ComputeActionParams,
+  'compute.up': ComputeActionParams,
   'computer.capabilities': ComputerCapabilitiesParams,
   'computer.click': Click,
   'computer.drag': DragOfComputerSchemasParams,
