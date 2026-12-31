@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ArrowLeft, Settings2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -20,7 +20,6 @@ import {
 import { partitionCenterItems } from './auto-evolve-center-model'
 import { notificationNeedsAttention } from './notification-stream-model'
 import { DecisionStream, type RequestedDecisionTarget } from './DecisionStream'
-import { centerAttention } from './auto-evolve-attention-model'
 import { DeliveryStream, ReviewStream } from './ItemStreams'
 import { NotificationStream } from './NotificationStream'
 import { CenterRail } from './CenterRail'
@@ -36,6 +35,8 @@ import {
   mergeTrainGroups,
   mergeTrainTabVisible
 } from './auto-evolve-merge-train-model'
+import { autoEvolveProjectKey } from './auto-evolve-project-filter'
+import { useAutoEvolveProjectSelection } from './use-auto-evolve-project-selection'
 import { useAutoEvolveLiveConfig } from './use-auto-evolve-live-config'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import './auto-evolve-center.css'
@@ -171,13 +172,28 @@ function CenterBody({
   returnLocation?: AutoEvolveReturnLocation | null
   onReturnToOrigin?: () => void
 }): React.JSX.Element {
-  const streams = partitionCenterItems(snapshot)
+  const {
+    projects,
+    selectedProject,
+    setSelectedProjectKey,
+    filteredSnapshot,
+    attention,
+    showProjectBadges
+  } = useAutoEvolveProjectSelection({
+    snapshot,
+    now: model.now,
+    baseAttention: model.attention,
+    goalsFocusRepoId,
+    activityStopRepo: activityStop?.repo,
+    requestedDecision
+  })
+  const centerModel = useMemo<AutoEvolveCenterModel>(
+    () => ({ ...model, snapshot: filteredSnapshot, attention }),
+    [attention, filteredSnapshot, model]
+  )
+  const streams = partitionCenterItems(filteredSnapshot)
   const discoveryModel = useAutoEvolveLiveConfig(view === 'discovery')
   const [trainKey, setTrainKey] = useState<string | null>(null)
-  // Stream badges read the shared attention summary (#392): the decisions
-  // count covers every listed group including expired ones (they keep their
-  // badge in the stream), reviews stay a separate count.
-  const attention = model.attention ?? centerAttention(snapshot, model.now)
   const notificationAttentionCount = streams.notifications.filter(notificationNeedsAttention).length
   const counts: Record<AutoEvolveCenterStream, number> = {
     decisions: attention.decisions.length,
@@ -186,16 +202,23 @@ function CenterBody({
       notificationAttentionCount > 0 ? notificationAttentionCount : streams.notifications.length
   }
   const trainCount = (() => {
-    const groups = mergeTrainGroups(snapshot)
+    const groups = mergeTrainGroups(filteredSnapshot)
     const selectedGroup = groups.find((group) => group.key === trainKey) ?? groups[0]
     return selectedGroup?.train.isolated?.length ?? 0
   })()
   // #717: the Merge Train tab occupies the reserved slot only when a train is
   // enabled or a queue/isolation list exists; otherwise ordinary single-PR
   // delivery is untouched and the tab stays hidden.
-  const navViews = mergeTrainTabVisible(snapshot)
+  const navViews = mergeTrainTabVisible(filteredSnapshot)
     ? AUTO_EVOLVE_CENTER_NAV_VIEWS
     : AUTO_EVOLVE_CENTER_NAV_VIEWS.filter((id) => id !== 'train')
+
+  const handleViewChange = (nextView: AutoEvolveCenterView, goalsRepoId?: string): void => {
+    if (goalsRepoId) {
+      setSelectedProjectKey(autoEvolveProjectKey(goalsRepoId))
+    }
+    onViewChange(nextView, goalsRepoId)
+  }
   return (
     <div
       className="ae-scope flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
@@ -222,7 +245,15 @@ function CenterBody({
           </Button>
         </div>
       ) : null}
-      <AutoEvolveRunStrip model={model} minimal suppressRenewalBanners={view === 'overview'} />
+      <AutoEvolveRunStrip
+        model={centerModel}
+        minimal
+        suppressRenewalBanners={view === 'overview'}
+        projects={projects}
+        selectedProject={selectedProject}
+        onSelectProject={setSelectedProjectKey}
+        showProjectSwitcher={projects.length > 1}
+      />
       <nav
         className="ae-hairline-b flex flex-wrap items-center gap-1"
         aria-label={translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
@@ -240,7 +271,7 @@ function CenterBody({
               key={id}
               type="button"
               aria-pressed={selected}
-              onClick={() => onViewChange(id)}
+              onClick={() => handleViewChange(id)}
               className={cn(
                 '-mb-px inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 text-xs transition-colors',
                 selected
@@ -286,7 +317,7 @@ function CenterBody({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {AUTO_EVOLVE_CENTER_SETTINGS_VIEWS.map((id) => (
-              <DropdownMenuItem key={id} onSelect={() => onViewChange(id)}>
+              <DropdownMenuItem key={id} onSelect={() => handleViewChange(id)}>
                 {viewLabel(id)}
               </DropdownMenuItem>
             ))}
@@ -298,7 +329,7 @@ function CenterBody({
       ) : view === 'train' ? (
         <div className="scrollbar-sleek min-h-0 min-w-0 flex-1 overflow-y-auto">
           <MergeTrainView
-            snapshot={snapshot}
+            snapshot={filteredSnapshot}
             onRefresh={() => void model.refresh()}
             onOperation={
               model.mergeTrain
@@ -311,40 +342,62 @@ function CenterBody({
         </div>
       ) : (
       <>
-      {view === 'overview' ? <CenterMetricsBand model={model} snapshot={snapshot} /> : null}
+      {view === 'overview' ? (
+        <CenterMetricsBand model={centerModel} snapshot={filteredSnapshot} />
+      ) : null}
       <div className="scrollbar-sleek flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto lg:grid lg:grid-cols-[minmax(0,1fr)_280px] lg:overflow-hidden">
         <div className="scrollbar-sleek shrink-0 pr-1 lg:min-h-0 lg:overflow-y-auto">
           {view === 'overview' ? (
-            <CenterOverview model={model} snapshot={snapshot} onOpenView={onViewChange} />
+            <CenterOverview
+              model={centerModel}
+              snapshot={filteredSnapshot}
+              detailSnapshot={snapshot}
+              onOpenView={handleViewChange}
+              showProjectBadges={showProjectBadges}
+            />
           ) : view === 'goals' ? (
-            <GoalsView model={model} snapshot={snapshot} focusRepoId={goalsFocusRepoId} />
+            <GoalsView
+              model={centerModel}
+              snapshot={filteredSnapshot}
+              focusRepoId={goalsFocusRepoId ?? selectedProject?.repo}
+            />
           ) : view === 'delivery' ? (
-            <DeliverySettingsView model={model} snapshot={snapshot} />
+            <DeliverySettingsView model={centerModel} snapshot={filteredSnapshot} />
           ) : view === 'decisions' ? (
             <DecisionStream
-              model={model}
-              snapshot={snapshot}
+              model={centerModel}
+              snapshot={filteredSnapshot}
+              detailSnapshot={snapshot}
+              showProjectBadges={showProjectBadges}
               requestedDecision={requestedDecision}
               onDismissRequestedDecision={onDismissRequestedDecision}
             />
           ) : view === 'reviews' ? (
             <div className="flex flex-col gap-4">
-              <ReviewStream model={model} items={streams.reviews} />
-              <DeliveryStream model={model} items={streams.deliveries} />
+              <ReviewStream
+                model={centerModel}
+                items={streams.reviews}
+                showProjectBadges={showProjectBadges}
+              />
+              <DeliveryStream
+                model={centerModel}
+                items={streams.deliveries}
+                showProjectBadges={showProjectBadges}
+              />
             </div>
           ) : view === 'activity' ? (
             <TickActivityView
-              model={model}
-              snapshot={snapshot}
+              model={centerModel}
+              snapshot={filteredSnapshot}
               focusStop={activityStop}
-              onOpenPlan={() => onViewChange('goals')}
+              onOpenPlan={() => handleViewChange('goals', activityStop?.repo)}
             />
           ) : (
-            <NotificationStream model={model} items={streams.notifications} />
+            <NotificationStream model={centerModel} items={streams.notifications} />
           )}
         </div>
         <div className="scrollbar-sleek shrink-0 lg:min-h-0 lg:overflow-y-auto">
-          <CenterRail model={model} snapshot={snapshot} view={view} />
+          <CenterRail model={centerModel} snapshot={filteredSnapshot} view={view} />
         </div>
       </div>
       </>

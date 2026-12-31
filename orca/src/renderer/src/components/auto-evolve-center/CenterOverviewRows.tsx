@@ -19,6 +19,7 @@ import {
   taskFlowReasonLabel
 } from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
+import { ProjectBadge } from './ProjectBadge'
 
 const IN_FLIGHT_STATES = new Set([
   'Starting',
@@ -145,11 +146,13 @@ function modelLabel(item: AutoEvolveItem): string {
 export function CenterRunRow({
   item,
   now,
-  onOpenStream
+  onOpenStream,
+  showProjectBadge = false
 }: {
   item: AutoEvolveItem
   now: number
   onOpenStream: (stream: AutoEvolveCenterStream) => void
+  showProjectBadge?: boolean
 }): React.JSX.Element {
   const [reasonExpanded, setReasonExpanded] = useState(false)
   const activityAt = item.activityAt ?? item.startedAt ?? null
@@ -217,6 +220,9 @@ export function CenterRunRow({
 
       <div className="ae-overview-col-main">
         <div className="ae-overview-row-line1">
+          {showProjectBadge ? (
+            <ProjectBadge repo={item.repo} project={item.project} compact />
+          ) : null}
           <span className="ae-overview-issue-id font-mono">
             {item.issue ? `#${item.issue}` : project}
           </span>
@@ -242,12 +248,12 @@ export function CenterRunRow({
               </span>
             )
           ) : null}
-          {summary && project ? (
-            <span className="ae-overview-sep" aria-hidden>
-              ·
-            </span>
+          {project && !showProjectBadge ? (
+            <>
+              {summary ? <span className="ae-overview-sep" aria-hidden>·</span> : null}
+              <span className="ae-overview-repo-tag">{project}</span>
+            </>
           ) : null}
-          {project ? <span className="ae-overview-repo-tag">{project}</span> : null}
         </div>
         {abnormal && summary && reasonExpanded ? (
           <p
@@ -381,7 +387,9 @@ export function NeedsYouRow({
   sub,
   actionLabel,
   onOpen,
-  testId
+  testId,
+  leading,
+  issue
 }: {
   kind: 'review' | 'decision'
   title: string
@@ -389,6 +397,8 @@ export function NeedsYouRow({
   actionLabel: string
   onOpen: (opener: HTMLElement) => void
   testId: string
+  leading?: React.ReactNode
+  issue?: number | null
 }): React.JSX.Element {
   return (
     <li
@@ -409,7 +419,11 @@ export function NeedsYouRow({
           : translate('auto.components.auto-evolve-center.needsYou.decision', 'Decision')}
       </span>
       <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="truncate text-[13px] font-medium text-foreground">{title}</span>
+        <div className="ae-overview-ny-line1">
+          {leading}
+          {issue ? <span className="ae-overview-issue-id font-mono">#{issue}</span> : null}
+          <span className="truncate text-[13px] font-medium text-foreground">{title}</span>
+        </div>
         <span className="truncate text-[11px] text-muted-foreground">{sub}</span>
       </div>
       <Button

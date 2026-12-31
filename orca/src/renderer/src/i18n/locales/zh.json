@@ -17913,6 +17913,7 @@
           "deny": "永不允许此选项"
         },
         "card": {
+          "acrossProjects": "跨 {{count}} 个项目",
           "benefit": "收益：{{value}}",
           "blocked": "阻塞 {{count}} 项",
           "blockedTasks": "已阻塞：",
@@ -17983,6 +17984,8 @@
           "validFor": "有效期 {{time}}"
         },
         "rail": {
+          "decisionsByProject": "各项目待决策分布",
+          "crossProjectDecisions": "{{count}} 项决策跨多个项目",
           "expiredAt": "已于 {{time}} 到期",
           "expiresIn": "{{time}} 后到期",
           "guardrails": "授权与护栏",
@@ -18040,6 +18043,14 @@
           "kpiAvgDuration": "平均时长",
           "kpiZeroTouch": "零干预",
           "noReport": "所配置状态目录暂无晨报。"
+        },
+        "project": {
+          "switcherLabel": "按项目筛选 Auto Evolve",
+          "all": "全部项目（{{count}}）",
+          "allShort": "全部项目",
+          "pending": "{{count}} 项待你处理",
+          "stopped": "已停止",
+          "clear": "显示全部项目"
         },
         "candidates": {
           "acceptanceMissing": "{{count}} 个 Issue 缺少验收标准",
