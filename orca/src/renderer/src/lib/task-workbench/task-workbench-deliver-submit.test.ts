@@ -212,6 +212,41 @@ describe('submitTaskWorkbenchDeliver', () => {
     expect(mocks.launchTaskWorkbenchDeliver).toHaveBeenCalled()
   })
 
+  // Issue #728: the dirty-tree tick is the only source of a grant on the
+  // manual path — host value in, scoped grant out, nothing otherwise.
+  it('scopes the launch grant to an authorized commit when the tick is on', async () => {
+    await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex', commitAuthorized: true }
+    })
+
+    expect(mocks.launchTaskWorkbenchDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        grant: { commit: true, pushSource: true, createPr: true, operatorCommitOptIn: true }
+      })
+    )
+  })
+
+  it('states commit NOT authorized when the tick was offered but left off', async () => {
+    await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex', commitAuthorized: false }
+    })
+
+    const input = mocks.launchTaskWorkbenchDeliver.mock.calls[0][0]
+    expect(input.grant).toEqual({ commit: false, pushSource: true, createPr: true })
+  })
+
+  it('keeps the unrestricted manual semantics when no tick was offered', async () => {
+    await submitTaskWorkbenchDeliver({
+      ...BASE,
+      value: { ...BASE, agent: 'codex' }
+    })
+
+    const input = mocks.launchTaskWorkbenchDeliver.mock.calls[0][0]
+    expect('grant' in input).toBe(false)
+  })
+
   it('propagates the launcher refusal reasons unchanged', async () => {
     for (const reason of ['no-agent', 'already-delivering', 'agent-unavailable'] as const) {
       mocks.launchTaskWorkbenchDeliver.mockReturnValue({ ok: false, reason })

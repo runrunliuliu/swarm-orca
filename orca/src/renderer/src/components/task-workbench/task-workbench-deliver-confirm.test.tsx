@@ -827,6 +827,118 @@ describe('task-workbench deliver confirm — HEAD drift confirmation (issue #381
   })
 })
 
+// Issue #728: the dirty-tree tick exists only when the host's read found
+// uncommitted paths, defaults off, and its consent is bound to the exact
+// dirtyTree object — a reopen or target switch must not inherit it.
+describe('task-workbench deliver confirm — the dirty-tree commit tick (issue #728)', () => {
+  const DIRTY = { modified: 3, untracked: 1, complete: true }
+
+  it('offers no tick and no commitAuthorized key without a dirty read', () => {
+    const { onSubmit } = renderConfirm({ defaultTargetBranch: 'main' })
+
+    expect(screen.queryByTestId('task-workbench-deliver-commit-uncommitted')).toBeNull()
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    const value = onSubmit.mock.calls[0][0]
+    expect('commitAuthorized' in (value ?? {})).toBe(false)
+  })
+
+  it('defaults the tick off on a dirty tree and submits commitAuthorized false', () => {
+    const { onSubmit } = renderConfirm({
+      defaultTargetBranch: 'main',
+      dirtyTree: DIRTY
+    })
+
+    const tick = screen.getByTestId('task-workbench-deliver-commit-uncommitted')
+    expect(tick).toHaveAttribute('data-state', 'unchecked')
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ commitAuthorized: false }))
+  })
+
+  it('submits commitAuthorized true only after the operator ticks it', () => {
+    const { onSubmit } = renderConfirm({
+      defaultTargetBranch: 'main',
+      dirtyTree: DIRTY
+    })
+
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-commit-uncommitted'))
+    expect(screen.getByTestId('task-workbench-deliver-commit-uncommitted')).toHaveAttribute(
+      'data-state',
+      'checked'
+    )
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ commitAuthorized: true }))
+  })
+
+  it('resets the tick when the dirtyTree object changes (reopen / target switch)', () => {
+    const onSubmit = vi.fn()
+    const props = {
+      heading: 'acme/web-app · feat/task-431',
+      defaultTargetBranch: 'main',
+      onSubmit,
+      onCancel: vi.fn(),
+      onClose: vi.fn()
+    }
+    const { rerender } = render(
+      <TaskWorkbenchDeliverConfirm {...props} dirtyTree={DIRTY} />
+    )
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-commit-uncommitted'))
+    expect(screen.getByTestId('task-workbench-deliver-commit-uncommitted')).toHaveAttribute(
+      'data-state',
+      'checked'
+    )
+
+    // A fresh read hands the panel a new object: the earlier consent must
+    // not carry over to it.
+    rerender(
+      <TaskWorkbenchDeliverConfirm {...props} dirtyTree={{ modified: 1, untracked: 0, complete: true }} />
+    )
+    expect(screen.getByTestId('task-workbench-deliver-commit-uncommitted')).toHaveAttribute(
+      'data-state',
+      'unchecked'
+    )
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ commitAuthorized: false }))
+  })
+
+  it('drops the commitAuthorized key when the dirty read goes away', () => {
+    const onSubmit = vi.fn()
+    const props = {
+      heading: 'acme/web-app · feat/task-431',
+      defaultTargetBranch: 'main',
+      onSubmit,
+      onCancel: vi.fn(),
+      onClose: vi.fn()
+    }
+    const { rerender } = render(<TaskWorkbenchDeliverConfirm {...props} dirtyTree={DIRTY} />)
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-commit-uncommitted'))
+
+    rerender(<TaskWorkbenchDeliverConfirm {...props} />)
+    expect(screen.queryByTestId('task-workbench-deliver-commit-uncommitted')).toBeNull()
+    fireEvent.click(screen.getByTestId('task-workbench-deliver-submit'))
+    const value = onSubmit.mock.calls[0][0]
+    expect('commitAuthorized' in (value ?? {})).toBe(false)
+  })
+
+  it('interpolates the dirty-tree counts into the attention notice', () => {
+    renderConfirm({
+      defaultTargetBranch: 'main',
+      attention: [
+        {
+          key: 'auto.components.TaskWorkbenchDeliver.dirtyWorktree',
+          fallback:
+            'This workspace has uncommitted changes: {{value0}} modified, {{value1}} untracked.',
+          values: { value0: '3', value1: '1' }
+        }
+      ]
+    })
+
+    expect(screen.getByTestId('task-workbench-deliver-confirm-attention')).toHaveTextContent(
+      'This workspace has uncommitted changes: 3 modified, 1 untracked.'
+    )
+  })
+})
+
 describe('task-workbench deliver confirm — dismissal', () => {
   it('closes on close, cancel and Escape', () => {
     const { onClose, onCancel } = renderConfirm({ defaultTargetBranch: 'main' })

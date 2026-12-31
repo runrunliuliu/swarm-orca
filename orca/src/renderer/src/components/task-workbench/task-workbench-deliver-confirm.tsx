@@ -56,7 +56,12 @@ export type { TaskWorkbenchDeliverHeadDrift }
 /** One sentence the panel may state: the locale key plus its English fallback,
  *  the same shape the state projection uses. Never a bare string, so a host
  *  cannot drop the key, and never a number, so nothing is invented. */
-export type TaskWorkbenchDeliverConfirmNotice = { key: string; fallback: string }
+export type TaskWorkbenchDeliverConfirmNotice = {
+  key: string
+  fallback: string
+  /** i18next interpolation values (issue #728: the dirty-tree counts). */
+  values?: Record<string, string>
+}
 
 export type TaskWorkbenchDeliverConfirmValue = {
   targetBranch: string
@@ -72,6 +77,12 @@ export type TaskWorkbenchDeliverConfirmValue = {
    *  Absent means no field was rendered and the launcher keeps the persisted
    *  per-agent default. */
   model?: string
+  /** Issue #728: present only when the dirty-tree read found uncommitted
+   *  paths and the commit-authorization tick was rendered. `false` is the
+   *  explicit "not authorized" the instruction must state; absent means the
+   *  tick was never offered (clean, pending or failed read) and the launch
+   *  keeps the unrestricted manual semantics. */
+  commitAuthorized?: boolean
   /** The agent this value's model namespace belongs to; the launcher drops the
    *  value if it re-resolves a different agent at submit. Always present with
    *  `model`. */
@@ -98,6 +109,11 @@ export type TaskWorkbenchDeliverConfirmProps = {
   /** Rows of the `注意` line. Empty today (§7.11.6): the panel then renders
    *  nothing for it — not an empty box and not a "no warnings" claim. */
   attention?: readonly TaskWorkbenchDeliverConfirmNotice[]
+  /** Issue #728: the target worktree's uncommitted-change counts, read by the
+   *  host when the panel opened. Present only for a non-empty read — a clean,
+   *  pending or failed status offers nothing: no notice beyond what the host
+   *  already put in `attention`, and no commit-authorization tick. */
+  dirtyTree?: { modified: number; untracked: number; complete?: boolean }
   /** When set, the workspace HEAD moved after an accepted review (issue #381):
    *  the panel displays both short SHAs and requires explicit acknowledgement
    *  before submit is enabled. */
@@ -162,12 +178,14 @@ const ARCHIVE_HINT_ID = 'task-workbench-deliver-archive-after-hint'
 const CREATE_PR_LABEL_ID = 'task-workbench-deliver-create-pr-label'
 const MERGE_PR_LABEL_ID = 'task-workbench-deliver-merge-pr-label'
 const CLOSE_ISSUE_LABEL_ID = 'task-workbench-deliver-close-issue-label'
+const COMMIT_UNCOMMITTED_LABEL_ID = 'task-workbench-deliver-commit-uncommitted-label'
 
 export function TaskWorkbenchDeliverConfirm({
   heading,
   defaultTargetBranch,
   issueNumber,
   attention = NO_NOTICES,
+  dirtyTree,
   headDrift,
   agentField,
   submitting = false,
@@ -188,6 +206,17 @@ export function TaskWorkbenchDeliverConfirm({
   const [mergePullRequest, setMergePullRequest] = React.useState(true)
   const [closeIssue, setCloseIssue] = React.useState(issueNumber !== undefined)
   const [archiveAfter, setArchiveAfter] = React.useState(false)
+  // Issue #728: committing uncommitted work is an explicit opt-in, offered
+  // only when the host's dirty-tree read found changes — default OFF keeps
+  // the fail-closed bottom line. The tick is bound to the exact `dirtyTree`
+  // object it was made against: a reopen or target switch hands the panel a
+  // new object, and the stale consent reads as OFF again instead of silently
+  // authorizing a commit on a workspace the operator never ticked for.
+  const [commitTick, setCommitTick] = React.useState<{ tree: object; on: boolean } | null>(null)
+  const commitAuthorized =
+    dirtyTree !== undefined && commitTick !== null && commitTick.tree === dirtyTree
+      ? commitTick.on
+      : false
   const [confirmedDriftKey, setConfirmedDriftKey] = React.useState<string | null>(null)
   const headDriftIds = useTaskWorkbenchDeliverHeadDriftIds()
   // The pick opens on the launcher's own resolution (issue #250); `undefined`
@@ -259,6 +288,9 @@ export function TaskWorkbenchDeliverConfirm({
       mergePullRequest,
       closeIssue: closeIssue && issueNumber !== undefined,
       archiveAfter,
+      // Present only when the tick was rendered: the submit then states the
+      // operator's commit decision explicitly instead of leaving it implicit.
+      ...(dirtyTree !== undefined ? { commitAuthorized } : {}),
       // `agent` is present whenever the picker has a selection — including the
       // launcher's own resolution, which the launcher re-validates at submit.
       ...(agent !== undefined ? { agent } : {}),
@@ -488,6 +520,33 @@ export function TaskWorkbenchDeliverConfirm({
                 )}
               </span>
             ) : null}
+
+            {/* Issue #728: only a dirty read offers the commit tick; its
+                default stays off so an untouched panel never authorizes a
+                commit the operator did not ask for. */}
+            {dirtyTree !== undefined ? (
+              <span className="flex items-center gap-1.5">
+                <Checkbox
+                  id="task-workbench-deliver-commit-uncommitted"
+                  data-testid="task-workbench-deliver-commit-uncommitted"
+                  aria-labelledby={COMMIT_UNCOMMITTED_LABEL_ID}
+                  checked={commitAuthorized}
+                  onCheckedChange={(next) =>
+                    setCommitTick(dirtyTree === undefined ? null : { tree: dirtyTree, on: next === true })
+                  }
+                />
+                <label
+                  id={COMMIT_UNCOMMITTED_LABEL_ID}
+                  htmlFor="task-workbench-deliver-commit-uncommitted"
+                  className="cursor-pointer text-foreground"
+                >
+                  {translate(
+                    confirmKeys('commitUncommitted'),
+                    'After verification passes, allow committing uncommitted changes and pushing the source branch'
+                  )}
+                </label>
+              </span>
+            ) : null}
           </div>
 
           {/* Issue #381: explicit acknowledgement when an Accepted workspace's
@@ -509,7 +568,9 @@ export function TaskWorkbenchDeliverConfirm({
               className="flex flex-col gap-0.5 border-t border-border/50 pt-2 text-muted-foreground"
             >
               {attention.map((notice) => (
-                <span key={notice.key}>{translate(notice.key, notice.fallback)}</span>
+                <span key={notice.key}>
+                  {translate(notice.key, notice.fallback, notice.values)}
+                </span>
               ))}
             </div>
           ) : null}

@@ -33,6 +33,16 @@ Execution host, submodule-pointer review and the intended integration branch/met
 judgements — the script reports facts, it does not choose them; “main branch” does not necessarily
 mean a branch named `main`.
 
+`worktree_dirty` has exactly one exception, and it is manual-only: a Task Workbench Deliver launch
+whose instruction declares `commit authorized` **and** carries the provenance line `Commit
+authorization provenance: the operator ticked the commit option in the manual Deliver
+confirmation for this launch.` — both must be present (issue #728). The grant booleans alone do
+not qualify: an automatic launch's policy grant can print an identical `commit authorized` fact,
+so only the provenance marker separates the operator's tick from it. Even with both, the agent
+must finish the review and verification steps first, commit and push only what that declaration
+covers, and re-run `preflight` before integrating. Every other `worktree_dirty` result —
+including any automatic delivery, ticked or not — stays fail-closed: report it and stop.
+
 - Detached HEAD is normal for pinned submodules. Before creating new commits, establish an approved
   branch or durable reference; do not imply existing detached commits immediately disappear.
 - A changed submodule checkout is not automatically an error. Review the exact gitlink delta and
