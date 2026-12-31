@@ -57,6 +57,11 @@ import {
 } from './orca-runtime-postlude'
 import { RuntimeTerminalWait as RuntimeTerminalWaitController } from './runtime-terminal-wait'
 import type { PtyLivenessVerdict } from '../../shared/pty-liveness-verdict'
+import {
+  DevinEmptyResponseRetryTracker,
+  resolveDevinEmptyResponseRetryConfig
+} from './devin-empty-response-retry'
+import { buildTerminalWaitText } from './terminal-wait-tail-state'
 
 export class OrcaRuntimeWithRuntimeId {
   protected readonly runtimeId: string
@@ -350,6 +355,20 @@ export class OrcaRuntimeWithRuntimeId {
     (ptyId) => this.getPtyWriteHostPlatform(ptyId),
     (ptyId) => this.getPtyAgent(ptyId)
   )
+
+  // Why Devin-only and output-driven: the EmptyResponse error never reaches a
+  // Stop hook, so detection lives on the PTY chunk path; see #791.
+  protected readonly devinEmptyResponseRetry = new DevinEmptyResponseRetryTracker({
+    getConfig: () => resolveDevinEmptyResponseRetryConfig(),
+    writeInput: (ptyId, data) => this.ptyController?.write(ptyId, data, 'driving') ?? false,
+    readScreenLines: (ptyId) => this.readLiveTerminalScreenLines(ptyId),
+    readTailBottom: (ptyId) => {
+      const pty = this.ptysById.get(ptyId)
+      return pty
+        ? buildTerminalWaitText(pty.tailBuffer, pty.tailPartialLine, pty.preview).slice(-4_096)
+        : null
+    }
+  })
 
   // Why one source: every tui-idle site must read the same evidence, or they rank one pane differently.
   protected readonly tuiIdleEvidenceSource: TuiIdleEvidenceSource = {

@@ -30,6 +30,7 @@ import { isWindowsProcessStartTimeAvailable } from '../windows/windows-process-t
 import type { RuntimeWorktreeLifecycleEvent } from './orca-runtime-core'
 import { WORKTREE_CREATE_RESULT_TTL_MS } from './orca-runtime-core'
 import type { RuntimePtyController } from './runtime-pty-controller-contract'
+import type { TerminalInputKind } from '../../shared/terminal-input-kind'
 import type { RuntimeNotifier } from './runtime-notifier-contract'
 import type {
   AutomationsChangedPayload,
@@ -188,8 +189,32 @@ export class OrcaRuntimeWithGetStatus extends OrcaRuntimeWithGetRuntimeId {
     // instead of tunneling back through renderer IPC, or live handles could
     // drift from the process they are supposed to control during reloads.
     this.ptyController = controller
-      ? fenceStrictContinuityPtyController(controller, () => this._orchestrationDb)
+      ? fenceStrictContinuityPtyController(
+          this.withDevinEmptyResponseInputWatch(controller),
+          () => this._orchestrationDb
+        )
       : null
+  }
+
+  /** Every byte written to a PTY — keystrokes, Ctrl-C, orchestrated sends —
+   *  cancels a pending Devin EmptyResponse auto-retry (#791). Wrapping the
+   *  controller covers direct provider writes that bypass terminalWriter. */
+  private withDevinEmptyResponseInputWatch(controller: RuntimePtyController): RuntimePtyController {
+    const notify = (ptyId: string): void => this.devinEmptyResponseRetry.observePtyInput(ptyId)
+    const writeWithSettlement = controller.writeWithSettlement?.bind(controller)
+    return {
+      ...controller,
+      write: (ptyId, data, inputKind) => {
+        notify(ptyId)
+        return controller.write(ptyId, data, inputKind)
+      },
+      ...(writeWithSettlement && {
+        writeWithSettlement: (ptyId: string, data: string, inputKind: TerminalInputKind) => {
+          notify(ptyId)
+          return writeWithSettlement(ptyId, data, inputKind)
+        }
+      })
+    }
   }
 
   assertContinuityControlWritable(): void {
