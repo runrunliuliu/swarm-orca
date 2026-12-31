@@ -12,12 +12,12 @@ import {
   formatCenterDuration,
   formatCenterRemaining,
   itemProject,
-  recentCenterItems,
   renewableCenterRuns,
   reportKpis
 } from './auto-evolve-center-model'
 import { centerAttention } from './auto-evolve-attention-model'
-import { CenterRunRow, NeedsYouRow } from './CenterOverviewRows'
+import { MorningReportMarkdown, NeedsYouRow } from './CenterOverviewRows'
+import { CenterOverviewRecentRuns } from './CenterOverviewRecentRuns'
 import { CandidateSupplyBanner } from './CandidateSupplyBanner'
 import { RuntimeRebindBanner } from './RuntimeRebindConfirm'
 import { AuthorizationRenewBanner } from './AuthorizationRenewConfirm'
@@ -27,10 +27,10 @@ import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 
 /**
- * Overview view (#718, design-13): pending-work section that opens each
- * decision/review in place, recent runs & deliveries minus the already
- * listed pending items, and a compact expandable morning-report bar. The
- * metrics band lives in the page above the main+rail grid.
+ * Overview view (#718, #758, design-14): pending-work section that opens each
+ * decision/review in place, structured recent runs & deliveries (in-flight +
+ * recent history with filter pills and 4-column alignment), and an expandable
+ * Markdown morning-report bar. The metrics band lives above the main+rail grid.
  */
 export function CenterOverview({
   model,
@@ -63,10 +63,7 @@ export function CenterOverview({
   for (const item of attention.reviews) {
     pendingIds.add(item.id)
   }
-  const recent = recentCenterItems(
-    snapshot.items.filter((item) => !pendingIds.has(item.id)),
-    8
-  )
+  const nonPendingItems = snapshot.items.filter((item) => !pendingIds.has(item.id))
   const kpis = reportKpis(snapshot)
   const reports = snapshot.report?.reports ?? []
   const rebindableStops = (snapshot.stops ?? []).filter(
@@ -203,36 +200,12 @@ export function CenterOverview({
         </section>
       ) : null}
 
-      <section className="ae-card flex flex-col overflow-hidden">
-        <header className="ae-hairline-b flex items-center justify-between px-4 py-2">
-          <h3 className="text-xs font-semibold text-foreground">
-            {translate(
-              'auto.components.auto-evolve-center.overview.recentRuns',
-              'Recent runs & deliveries'
-            )}
-          </h3>
-          <span className="text-[11px] text-muted-foreground">
-            {translate(
-              'auto.components.auto-evolve-center.overview.recentRunsSub',
-              'Newest activity first'
-            )}
-          </span>
-        </header>
-        {recent.length === 0 ? (
-          <p className="px-4 py-6 text-center text-xs text-muted-foreground">
-            {translate(
-              'auto.components.auto-evolve-center.overview.noRuns',
-              'No Auto Evolve tasks recorded yet.'
-            )}
-          </p>
-        ) : (
-          <ul className="ae-rows flex flex-col">
-            {recent.map((item) => (
-              <CenterRunRow key={item.id} item={item} now={now} onOpenStream={onOpenView} />
-            ))}
-          </ul>
-        )}
-      </section>
+      <CenterOverviewRecentRuns
+        items={nonPendingItems}
+        now={now}
+        pendingCount={pendingCount}
+        onOpenView={onOpenView}
+      />
 
       {snapshot.report ? (
         <section className="ae-card flex flex-col overflow-hidden">
@@ -275,17 +248,15 @@ export function CenterOverview({
             </span>
           </button>
           {reportOpen ? (
-            <div className="scrollbar-sleek flex max-h-72 flex-col gap-3 overflow-y-auto border-t border-[var(--ae-line)] px-4 py-3">
+            <div className="scrollbar-sleek flex max-h-80 flex-col gap-3 overflow-y-auto border-t border-[var(--ae-line)] px-4 py-3">
               {reports.map((report, index) => (
-                <div key={report.repo || index} className="flex flex-col gap-1">
+                <div key={report.repo || index} className="flex flex-col gap-1.5">
                   {reports.length > 1 ? (
                     <span className="text-[10.5px] font-medium text-muted-foreground">
                       {report.project || report.repo}
                     </span>
                   ) : null}
-                  <pre className="whitespace-pre-wrap break-words font-sans text-[11px] leading-relaxed text-foreground/80">
-                    {report.markdown}
-                  </pre>
+                  <MorningReportMarkdown markdown={report.markdown} />
                 </div>
               ))}
             </div>

@@ -1,3 +1,7 @@
+import { useState } from 'react'
+import Markdown from 'react-markdown'
+import type { Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
@@ -16,22 +20,110 @@ import {
 } from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 
-/** Quiet status dot + label for recent rows (#718): one hue per outcome, no
- *  pill chrome — the list stays scannable next to the metrics band. */
-function statusDotClass(item: AutoEvolveItem): string {
-  if (itemTaskFlowMerged(item) || item.state === 'Accepted') {
-    return 'bg-status-success'
+const IN_FLIGHT_STATES = new Set([
+  'Starting',
+  'Running',
+  'Validating',
+  'Eligible',
+  'Candidate',
+  'Reserved'
+])
+const ABNORMAL_STATES = new Set(['Failed', 'Rejected', 'Blocked'])
+
+/** Matches `centerRunBuckets`: live work or queued attempts, never merged items. */
+export function isOverviewInFlightItem(
+  item: Pick<AutoEvolveItem, 'state' | 'merged' | 'taskFlow'>
+): boolean {
+  return !itemTaskFlowMerged(item) && IN_FLIGHT_STATES.has(item.state)
+}
+
+/** Matches `reportKpis` and `overviewDeliveryMetric`. */
+export function isOverviewDeliveredItem(
+  item: Pick<AutoEvolveItem, 'state' | 'merged' | 'taskFlow'>
+): boolean {
+  return itemTaskFlowMerged(item) || item.state === 'Accepted'
+}
+
+/** Active failures or blocked deliveries; merged historical failures stay delivered. */
+export function isOverviewAbnormalItem(
+  item: Pick<AutoEvolveItem, 'state' | 'merged' | 'taskFlow' | 'deliveryQueue'>
+): boolean {
+  if (itemTaskFlowMerged(item)) {
+    return false
   }
-  if (item.taskFlow?.state === 'pending_review' || item.state === 'ReadyForReview') {
-    return 'bg-[var(--ae-info)]'
+  if (item.taskFlow) {
+    return item.taskFlow.state === 'failed'
+  }
+  return ABNORMAL_STATES.has(item.state) || item.deliveryQueue?.bucket === 'blocked'
+}
+
+function safeWebUrl(value: string | null | undefined): string | null {
+  if (!value) {
+    return null
+  }
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null
+  } catch {
+    return null
+  }
+}
+
+function prLinkLabel(url: string): string {
+  const match = /\/pulls?\/(\d+)(?:[/?#]|$)/.exec(url)
+  return match ? `PR #${match[1]}` : translate('auto.components.auto-evolve-center.delivery.viewPr', 'PR')
+}
+
+type StatusTone = 'green' | 'blue' | 'red' | 'amber' | 'muted'
+
+function statusTone(item: AutoEvolveItem): StatusTone {
+  if (isOverviewDeliveredItem(item)) {
+    return 'green'
+  }
+  if (
+    isOverviewInFlightItem(item) ||
+    item.taskFlow?.state === 'pending_review' ||
+    item.state === 'ReadyForReview'
+  ) {
+    return 'blue'
   }
   if (item.state === 'NeedsDecision') {
-    return 'bg-status-warning'
+    return 'amber'
   }
-  if (['Failed', 'Rejected', 'Blocked'].includes(item.state)) {
-    return 'bg-destructive'
+  if (isOverviewAbnormalItem(item)) {
+    return 'red'
   }
-  return 'bg-muted-foreground/50'
+  return 'muted'
+}
+
+function statusDotClass(tone: StatusTone): string {
+  switch (tone) {
+    case 'green':
+      return 'bg-status-success'
+    case 'blue':
+      return 'bg-[var(--ae-info)]'
+    case 'amber':
+      return 'bg-status-warning'
+    case 'red':
+      return 'bg-destructive'
+    case 'muted':
+      return 'bg-muted-foreground/50'
+  }
+}
+
+function statusTextClass(tone: StatusTone): string {
+  switch (tone) {
+    case 'green':
+      return '[color:var(--status-success)]'
+    case 'blue':
+      return '[color:var(--ae-info)]'
+    case 'amber':
+      return '[color:var(--ae-warning-text)]'
+    case 'red':
+      return 'text-destructive'
+    case 'muted':
+      return 'text-muted-foreground'
+  }
 }
 
 function modelLabel(item: AutoEvolveItem): string {
@@ -43,6 +135,13 @@ function modelLabel(item: AutoEvolveItem): string {
   return agent || model || '—'
 }
 
+/**
+ * Fixed 4-column overview run row (issue #758, design-14):
+ * - col 1 (88px): status dot + label
+ * - col 2 (1fr): `#issue` + title / summary · project (failed summary expandable)
+ * - col 3 (172px): `agent:modelId` + `poolId`
+ * - col 4 (86px): PR link or age + duration (or shared Deliver/action entry)
+ */
 export function CenterRunRow({
   item,
   now,
@@ -52,82 +151,227 @@ export function CenterRunRow({
   now: number
   onOpenStream: (stream: AutoEvolveCenterStream) => void
 }): React.JSX.Element {
+  const [reasonExpanded, setReasonExpanded] = useState(false)
   const activityAt = item.activityAt ?? item.startedAt ?? null
   const taskFlowMerged = item.taskFlow?.state === 'merged'
   const merged = itemTaskFlowMerged(item)
+  const inFlight = isOverviewInFlightItem(item)
+  const abnormal = isOverviewAbnormalItem(item)
+  const tone = statusTone(item)
   const action =
     item.kind === 'review'
       ? { stream: 'reviews' as const, key: 'review' }
       : item.kind === 'decision'
         ? { stream: 'decisions' as const, key: 'decide' }
         : null
+
+  const statusLabel =
+    item.kind === 'delivery' && item.merged == null && !taskFlowMerged
+      ? item.deliveryQueue
+        ? // AD6 (issue #701): the queue bucket names the live stage so
+          // Overview agrees with the DeliveryStream projection.
+          deliveryQueueBucketLabel(item.deliveryQueue.bucket)
+        : translate(
+            'auto.components.auto-evolve-center.delivery.acceptedPending',
+            'Accepted · awaiting delivery'
+          )
+      : merged && !item.taskFlow
+        ? translate('auto.components.auto-evolve-center.overview.merged', 'Merged')
+        : itemStatusLabel(item)
+
+  const summary = item.taskFlow
+    ? item.taskFlow.reason
+      ? taskFlowReasonLabel(item.taskFlow.reason)
+      : null
+    : item.reason || null
+
+  const project = itemProject(item)
+  const age = activityAt !== null ? formatCenterAge(activityAt, now) : null
+  const duration =
+    item.durationMs !== null && item.durationMs !== undefined
+      ? formatCenterDuration(item.durationMs)
+      : null
+  const prUrl = merged
+    ? safeWebUrl(item.mergePrUrl) ?? safeWebUrl(item.taskFlow?.prUrl)
+    : null
+  const showDeliveryEntry = item.kind === 'delivery' && !merged
+  const hasInteractiveRight = showDeliveryEntry || action !== null
+
   return (
-    <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5">
-      <div className="flex min-w-0 flex-1 basis-64 flex-col gap-0.5">
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-            {item.issue ? `#${item.issue}` : itemProject(item)}
+    <li
+      data-testid="overview-run-row"
+      className={cn(
+        'ae-overview-run-row',
+        inFlight && 'ae-overview-run-row--live',
+        abnormal && 'ae-overview-run-row--failed',
+        hasInteractiveRight && 'ae-overview-run-row--action'
+      )}
+    >
+      <span
+        className={cn('ae-overview-col-status', statusTextClass(tone))}
+        title={statusLabel}
+      >
+        <span className={cn('size-1.5 shrink-0 rounded-full', statusDotClass(tone))} aria-hidden />
+        <span className="truncate">{statusLabel}</span>
+      </span>
+
+      <div className="ae-overview-col-main">
+        <div className="ae-overview-row-line1">
+          <span className="ae-overview-issue-id font-mono">
+            {item.issue ? `#${item.issue}` : project}
           </span>
-          <span className="truncate text-[13px] font-medium text-foreground">{item.title}</span>
-          {merged && !taskFlowMerged && item.kind !== 'delivery' ? (
-            <span className="text-[11px] font-medium [color:var(--status-success)]">
-              {translate('auto.components.auto-evolve-center.overview.merged', 'Merged')}
+          <span className="ae-overview-row-title" title={item.title}>
+            {item.title}
+          </span>
+        </div>
+        <div className="ae-overview-row-line2">
+          {summary ? (
+            abnormal ? (
+              <button
+                type="button"
+                className="ae-overview-summary-toggle text-destructive"
+                aria-expanded={reasonExpanded}
+                onClick={() => setReasonExpanded((open) => !open)}
+                title={summary}
+              >
+                {summary}
+              </button>
+            ) : (
+              <span className="ae-overview-row-summary" title={summary}>
+                {summary}
+              </span>
+            )
+          ) : null}
+          {summary && project ? (
+            <span className="ae-overview-sep" aria-hidden>
+              ·
             </span>
           ) : null}
+          {project ? <span className="ae-overview-repo-tag">{project}</span> : null}
+        </div>
+        {abnormal && summary && reasonExpanded ? (
+          <p
+            className="ae-overview-reason-expanded"
+            data-testid="overview-row-expanded-reason"
+          >
+            {summary}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="ae-overview-col-model font-mono">
+        <span className="ae-overview-model-name" title={modelLabel(item)}>
+          {modelLabel(item)}
         </span>
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5">
-            <span className={cn('size-1.5 rounded-full', statusDotClass(item))} aria-hidden />
-            {item.kind === 'delivery' && item.merged == null && !taskFlowMerged
-              ? item.deliveryQueue
-                ? // AD6 (issue #701): the queue bucket names the live stage so
-                  // Overview agrees with the DeliveryStream projection.
-                  deliveryQueueBucketLabel(item.deliveryQueue.bucket)
-                : translate(
-                    'auto.components.auto-evolve-center.delivery.acceptedPending',
-                    'Accepted · awaiting delivery'
+        {item.poolId ? (
+          <span className="ae-overview-pool-name" title={item.poolId}>
+            {item.poolId}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="ae-overview-col-meta tabular-nums">
+        {showDeliveryEntry ? (
+          // Issue #332: the overview row carries the same shared Deliver entry
+          // and merge state as the reviews column.
+          <AutoEvolveDeliverEntry item={item} />
+        ) : action ? (
+          <Button
+            size="xs"
+            variant={action.key === 'review' ? 'default' : 'secondary'}
+            onClick={() => onOpenStream(action.stream)}
+          >
+            {action.key === 'review'
+              ? translate('auto.components.auto-evolve-center.overview.action.review', 'Review')
+              : translate('auto.components.auto-evolve-center.overview.action.decide', 'Decide')}
+          </Button>
+        ) : prUrl ? (
+          <>
+            <a
+              href={prUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="ae-overview-pr-link"
+            >
+              {prLinkLabel(prUrl)} ↗
+            </a>
+            <span className="ae-overview-meta-dur">
+              {duration ? <span>{duration}</span> : null}
+              {duration && age ? <span aria-hidden> · </span> : null}
+              {age ? <span>{age}</span> : null}
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="ae-overview-meta-age">{age ?? '—'}</span>
+            <span className="ae-overview-meta-dur">
+              {duration ? (
+                inFlight ? (
+                  translate(
+                    'auto.components.auto-evolve-center.overview.elapsedDuration',
+                    'Elapsed {{duration}}',
+                    { duration }
                   )
-              : itemStatusLabel(item)}
-          </span>
-          <span className="truncate">
-            {item.taskFlow
-              ? item.taskFlow.reason
-                ? taskFlowReasonLabel(item.taskFlow.reason)
-                : null
-              : item.reason}
-          </span>
-          <span className="text-muted-foreground/70">{itemProject(item)}</span>
-          {activityAt !== null ? (
-            <span className="tabular-nums">{formatCenterAge(activityAt, now)}</span>
-          ) : null}
-        </span>
+                ) : (
+                  duration
+                )
+              ) : (
+                '—'
+              )}
+            </span>
+          </>
+        )}
       </div>
-      <div className="flex shrink-0 flex-col text-[11px] leading-tight">
-        <span className="font-medium text-foreground/90">{modelLabel(item)}</span>
-        {item.poolId ? <span className="text-muted-foreground/70">{item.poolId}</span> : null}
-      </div>
-      <span className="w-14 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
-        {item.durationMs !== null && item.durationMs !== undefined
-          ? formatCenterDuration(item.durationMs)
-          : '—'}
-      </span>
-      {item.kind === 'delivery' ? (
-        // Issue #332: the overview row carries the same shared Deliver entry
-        // and merge state as the reviews column — merged shows its PR link,
-        // recorded-but-unmerged shows "awaiting merge".
-        <AutoEvolveDeliverEntry item={item} />
-      ) : action ? (
-        <Button
-          size="xs"
-          variant={action.key === 'review' ? 'default' : 'secondary'}
-          onClick={() => onOpenStream(action.stream)}
-        >
-          {action.key === 'review'
-            ? translate('auto.components.auto-evolve-center.overview.action.review', 'Review')
-            : translate('auto.components.auto-evolve-center.overview.action.decide', 'Decide')}
-        </Button>
-      ) : null}
     </li>
+  )
+}
+
+const reportMarkdownComponents: Components = {
+  a: ({ children, href, title }) => {
+    const safe = safeWebUrl(href)
+    if (!safe) {
+      return <span title={title}>{children}</span>
+    }
+    return (
+      <a
+        href={safe}
+        target="_blank"
+        rel="noreferrer noopener nofollow"
+        title={title}
+        className="ae-report-link"
+      >
+        {children}
+      </a>
+    )
+  },
+  img: ({ alt }) => <span>{alt ?? ''}</span>,
+  table: ({ children }) => (
+    <div className="ae-report-table-wrap">
+      <table className="ae-report-table tabular-nums">{children}</table>
+    </div>
+  )
+}
+
+/**
+ * Safe Markdown renderer for Morning Report (issue #758, design-14):
+ * supports headings, lists, inline/fenced code, GFM tables, and http(s) links;
+ * raw HTML is strictly skipped (no rehype-raw, skipHtml=true) to prevent XSS.
+ */
+export function MorningReportMarkdown({
+  markdown
+}: {
+  markdown: string
+}): React.JSX.Element {
+  return (
+    <div className="ae-report-md" data-testid="auto-evolve-report-markdown">
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        skipHtml
+        components={reportMarkdownComponents}
+      >
+        {markdown}
+      </Markdown>
+    </div>
   )
 }
 
@@ -150,13 +394,13 @@ export function NeedsYouRow({
     <li
       data-testid={testId}
       className={cn(
-        'flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5',
+        'ae-overview-ny-row',
         kind === 'review' ? 'ae-row--pending' : 'ae-row--decision'
       )}
     >
       <span
         className={cn(
-          'ae-pill ae-pill--xs',
+          'ae-pill ae-pill--xs justify-center',
           kind === 'review' ? 'ae-pill--info' : 'ae-pill--warning'
         )}
       >
@@ -164,7 +408,7 @@ export function NeedsYouRow({
           ? translate('auto.components.auto-evolve-center.needsYou.review', 'Review')
           : translate('auto.components.auto-evolve-center.needsYou.decision', 'Decision')}
       </span>
-      <div className="flex min-w-0 flex-1 basis-56 flex-col gap-0.5">
+      <div className="flex min-w-0 flex-col gap-0.5">
         <span className="truncate text-[13px] font-medium text-foreground">{title}</span>
         <span className="truncate text-[11px] text-muted-foreground">{sub}</span>
       </div>

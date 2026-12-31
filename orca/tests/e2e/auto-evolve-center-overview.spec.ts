@@ -98,19 +98,21 @@ DECISION_B = item(
 NOTIFICATIONS = [
     item(id='done-330', issue=330, title='Warm Devin model resolver for idle terminals',
          state='Accepted', merged=True, mergeCommit='cb0c3a64a4d6',
+         mergePrUrl='https://github.com/runrunliuliu/swarm-orca/pull/330',
+         reason='Merged to main · evidence archived',
          agent='devin', modelId='swe-2-flash-medium', poolId='devin_free_models',
          startedAt=now - 5 * HOUR, activityAt=now - 2 * HOUR,
-         durationMs=22 * MIN * 1000, interventions=0),
+         durationMs=22 * MIN, interventions=0),
     item(id='fail-329', issue=329, title='Scheduler rejects local_budget pools',
          state='Failed', reason='Verification failed: typecheck',
          agent='devin', modelId='swe-2-flash-medium', poolId='devin_free_models',
          startedAt=now - 6 * HOUR, activityAt=now - 4 * HOUR,
-         durationMs=18 * MIN * 1000, interventions=2),
+         durationMs=18 * MIN, interventions=2),
     item(id='run-332', issue=332, title='E2E screenshot verification spec',
          state='Validating', reason='Running verification suite',
          agent='devin', modelId='swe-2-flash-medium', poolId='devin_free_models',
          startedAt=now - 9 * MIN, activityAt=now - 2 * MIN,
-         durationMs=7 * MIN * 1000, interventions=0),
+         durationMs=7 * MIN, interventions=0),
     item(id='queue-333', issue=333, title='Auto Evolve Center UI merge',
          state='Eligible', reason='Queued behind in-flight limit',
          agent='devin', modelId='swe-2-flash-medium', poolId='devin_free_models',
@@ -140,11 +142,13 @@ REPORT = {
     'reports': [{
         'repo': 'swarm-orca', 'project': 'swarm-orca',
         'markdown': (
-            '## Auto Evolve morning report\n\n'
-            '- Delivered: 4 tasks merged overnight\n'
-            '- Awaiting review: 1 pull request\n'
-            '- Decisions needed: 1 design question\n'
-            '- Pool devin_free_models at 24.7% local budget\n'
+            '#### Auto Evolve morning report\n\n'
+            '- Delivered \x604\x60 tasks merged overnight with **75%** zero-touch\n'
+            '- Awaiting review: \x601\x60 pull request; Decisions needed: \x601\x60\n'
+            '- Pool \x60devin_free_models\x60 at 24.7% local budget\n\n'
+            '| Repo | Delivered | Failed | Zero-touch |\n'
+            '| --- | --- | --- | --- |\n'
+            '| swarm-orca | 4 | 1 | 75% |\n'
         ),
     }],
 }
@@ -407,6 +411,29 @@ test('auto evolve center overview colors', async ({ orcaPage }, testInfo) => {
   await centerNav.getByRole('button', { name: 'Overview' }).click()
   await expect(orcaPage.getByTestId('auto-evolve-metrics')).toBeVisible()
 
+  // #758 (design-14): in-flight vs recent history groups, 4 filter pills, and
+  // rendered Markdown morning report.
+  await expect(orcaPage.getByTestId('overview-group-in-flight')).toBeVisible()
+  await expect(orcaPage.getByTestId('overview-group-history')).toBeVisible()
+  await orcaPage.getByTestId('overview-filter-in_flight').click()
+  await expect(orcaPage.getByTestId('overview-group-in-flight')).toBeVisible()
+  await expect(orcaPage.getByTestId('overview-group-history')).toHaveCount(0)
+  await orcaPage.getByTestId('overview-filter-delivered').click()
+  await expect(orcaPage.getByText('Warm Devin model resolver for idle terminals')).toBeVisible()
+  await expect(orcaPage.getByText('Scheduler rejects local_budget pools')).toHaveCount(0)
+  await orcaPage.getByTestId('overview-filter-abnormal').click()
+  await expect(orcaPage.getByText('Scheduler rejects local_budget pools')).toBeVisible()
+  await expect(orcaPage.getByText('Warm Devin model resolver for idle terminals')).toHaveCount(0)
+  await orcaPage.getByTestId('overview-filter-all').click()
+  await expect(orcaPage.getByTestId('overview-group-in-flight')).toBeVisible()
+  await expect(orcaPage.getByTestId('overview-group-history')).toBeVisible()
+
+  await orcaPage.getByTestId('auto-evolve-report-bar').click()
+  const reportMarkdown = orcaPage.getByTestId('auto-evolve-report-markdown')
+  await expect(reportMarkdown).toBeVisible()
+  await expect(reportMarkdown.getByRole('table')).toBeVisible()
+  await expect(reportMarkdown.getByRole('heading', { name: 'Auto Evolve morning report' })).toBeVisible()
+
   await screenshot(orcaPage, testInfo, 'overview-mixed-light.png')
 
   await orcaPage.evaluate(() =>
@@ -414,11 +441,24 @@ test('auto evolve center overview colors', async ({ orcaPage }, testInfo) => {
   )
   await expect(orcaPage.locator('html')).toHaveClass(/dark/)
   await screenshot(orcaPage, testInfo, 'overview-mixed-dark.png')
+  await reportMarkdown.scrollIntoViewIfNeeded()
+  await screenshot(orcaPage, testInfo, 'overview-report-markdown-dark.png')
 
-  // Narrow viewport: the metrics band and needs-you rows must reflow, not clip.
+  // Narrow viewport: the metrics band, needs-you and 4-column run rows must
+  // reflow without horizontal overflow.
   const wideViewport = orcaPage.viewportSize()
-  await orcaPage.setViewportSize({ width: 900, height: 700 })
+  await orcaPage.setViewportSize({ width: 720, height: 760 })
+  await orcaPage.getByTestId('auto-evolve-recent-runs').scrollIntoViewIfNeeded()
+  const hasHorizontalOverflow = await orcaPage.evaluate(() => {
+    const card = document.querySelector('[data-testid="auto-evolve-recent-runs"]')
+    return card ? card.scrollWidth > card.clientWidth + 1 : false
+  })
+  expect(hasHorizontalOverflow).toBe(false)
   await screenshot(orcaPage, testInfo, 'overview-mixed-narrow-dark.png')
+  await orcaPage.evaluate(() =>
+    window.__store?.getState().updateSettingsOrThrow({ theme: 'light' })
+  )
+  await screenshot(orcaPage, testInfo, 'overview-mixed-narrow-light.png')
   await orcaPage.setViewportSize(wideViewport ?? { width: 1280, height: 800 })
 
   // Decisions-only backlog: one shared decision group, no review row.
