@@ -25,6 +25,7 @@ import { PROFILE_STATE_COMMAND_SPECS } from './profile-state'
 import { HISTORY_COMMAND_SPECS } from './history'
 import { INCIDENT_COMMAND_SPECS } from './incident'
 import { BOT_COMMAND_SPECS } from './bot'
+import { COMPUTE_COMMAND_SPECS } from './compute'
 
 export const COMMAND_SPECS: CommandSpec[] = [
   ...CORE_COMMAND_SPECS,
@@ -52,5 +53,6 @@ export const COMMAND_SPECS: CommandSpec[] = [
   ...PROFILE_STATE_COMMAND_SPECS,
   ...HISTORY_COMMAND_SPECS,
   ...INCIDENT_COMMAND_SPECS,
-  ...BOT_COMMAND_SPECS
+  ...BOT_COMMAND_SPECS,
+  ...COMPUTE_COMMAND_SPECS
 ]
