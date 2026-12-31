@@ -310,6 +310,17 @@ Reclaiming is this delivery's decision, stated once, in the report:
   nothing. An omitted line is the silent gap this rule closes: it is how a finished workspace comes
   to sit in the process tree with nobody having decided that it should.
 
+Sequence the closeout so a terminal close can never truncate it: finish the evidence archive,
+write the workspace comment back (`delivered:` and `archived:` on their own lines), run
+`worktree archive`, and only then release sessions, run `receipt` and write the report. When the
+delivery itself runs inside the workspace it closes, keep the delivery terminal alive —
+`orca terminal close --worktree id:<repoId>::<path> --all --exclude-self --json` skips the caller's
+own terminal (read from `ORCA_TERMINAL_HANDLE`) — and declare the survivor to `receipt` as
+`--retain-sessions "<why>"`: `data.sessions.total_count` then counts that one retained session,
+which is a declared value, not a `sessions_remaining` failure. Report it as `retained sessions: 1
+(delivery terminal …)`. `--exclude-self` is rejected without `--all` or outside an Orca terminal;
+a plain `--all` issued from another workspace is unchanged.
+
 Make that decision knowing what a release costs: `terminal close --worktree <sel> --all` durably
 removes that workspace's terminal tabs, layouts and agent-resume records, and nothing restores its
 `terminal-history` entries (see below). Archiving keeps its existing meaning — this step neither

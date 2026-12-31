@@ -47,6 +47,12 @@ function terminalCloseAllFailure(
 }
 
 export const terminalCloseHandler: CommandHandler = async ({ flags, client, cwd, json }) => {
+  if (flags.get('exclude-self') === true && flags.get('all') !== true) {
+    throw new RuntimeClientError(
+      'invalid_argument',
+      '--exclude-self only applies to --worktree <selector> --all'
+    )
+  }
   if (flags.get('all') === true) {
     if (flags.has('terminal') || flags.get('tab') === true) {
       throw new RuntimeClientError(
@@ -54,9 +60,23 @@ export const terminalCloseHandler: CommandHandler = async ({ flags, client, cwd,
         '--all uses --worktree and cannot be combined with --terminal or --tab'
       )
     }
+    let excludeTerminal: string | undefined
+    if (flags.get('exclude-self') === true) {
+      // Why: the delivery agent runs inside the workspace it closes; without this
+      // the bulk close kills the PTY the CLI itself lives in (#808).
+      const handle = process.env.ORCA_TERMINAL_HANDLE?.trim()
+      if (!handle) {
+        throw new RuntimeClientError(
+          'invalid_argument',
+          '--exclude-self requires ORCA_TERMINAL_HANDLE; run inside an Orca terminal'
+        )
+      }
+      excludeTerminal = handle
+    }
     try {
       const result = await client.call<RuntimeWorktreeTerminalCloseResult>('terminal.closeAll', {
-        worktree: await getRequiredWorktreeSelector(flags, 'worktree', cwd, client)
+        worktree: await getRequiredWorktreeSelector(flags, 'worktree', cwd, client),
+        ...(excludeTerminal ? { excludeTerminal } : {})
       })
       const failure = terminalCloseAllFailure(result.result)
       if (failure) {
@@ -68,7 +88,10 @@ export const terminalCloseHandler: CommandHandler = async ({ flags, client, cwd,
         result,
         json,
         (value) =>
-          `Closed ${value.closed} terminal tabs and stopped ${value.stopped} terminal processes.`
+          `Closed ${value.closed} terminal tabs and stopped ${value.stopped} terminal processes.` +
+          (value.excludedTerminal
+            ? ` Kept ${value.excludedTerminal} (--exclude-self).`
+            : '')
       )
       return
     } catch (error) {

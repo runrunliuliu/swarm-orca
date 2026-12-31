@@ -47,7 +47,8 @@ worktree-delivery §1 and §5):
     `--orca ... --terminal-worktree` supplies the `orca terminal list --json`
     fact — the `totalCount` proof. `data.verified` is the answer;
     `--retain-sessions "<why>"` declares the retained-sessions case instead of
-    tripping `sessions_remaining`.
+    tripping `sessions_remaining` — including the in-worktree delivery terminal
+    a `terminal close --all --exclude-self` deliberately kept alive (#808).
 
 Exit codes: 0 completed (including `already_archived` and a passing dry-run),
 1 a business check blocked the step (missing/tampered log, stale HEAD, failed
@@ -1147,7 +1148,9 @@ def build_parser():
     rcp.add_argument("--terminal-worktree",
                      help="<repoId>::<path> selector for --orca terminal list")
     rcp.add_argument("--retain-sessions",
-                     help="declare retained sessions with a reason (requires terminal input)")
+                     help="declare retained sessions with a reason, e.g. the delivery "
+                          "terminal kept by `terminal close --all --exclude-self` "
+                          "(requires terminal input)")
     rcp.set_defaults(func=receipt)
     return parser
 

@@ -14,6 +14,7 @@ const ORIGINAL_EXIT_CODE = process.exitCode
 describe('terminal close CLI', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllEnvs()
     process.exitCode = ORIGINAL_EXIT_CODE
   })
 
@@ -160,6 +161,73 @@ describe('terminal close CLI', () => {
     expect(call).toHaveBeenCalledWith('terminal.closeAll', {
       worktree: 'id:repo::/worktree'
     })
+  })
+
+  it('passes ORCA_TERMINAL_HANDLE as excludeTerminal for --exclude-self', async () => {
+    const parsed = parseArgs([
+      'terminal',
+      'close',
+      '--worktree',
+      'id:repo::/worktree',
+      '--all',
+      '--exclude-self'
+    ])
+    const call = vi.fn().mockResolvedValue({
+      result: {
+        closed: 1,
+        stopped: 1,
+        retiredSurfaces: true,
+        excludedTerminal: 'term_self'
+      }
+    })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.stubEnv('ORCA_TERMINAL_HANDLE', 'term_self')
+
+    await TERMINAL_HANDLERS['terminal close']({
+      flags: parsed.flags,
+      client: { call } as unknown as RuntimeClient,
+      cwd: '/tmp/worktree',
+      json: false
+    })
+
+    expect(call).toHaveBeenCalledWith('terminal.closeAll', {
+      worktree: 'id:repo::/worktree',
+      excludeTerminal: 'term_self'
+    })
+    expect(String(log.mock.calls[0]?.[0])).toContain('Kept term_self')
+  })
+
+  it('rejects --exclude-self without an Orca terminal identity', async () => {
+    vi.stubEnv('ORCA_TERMINAL_HANDLE', '')
+    const call = vi.fn()
+
+    await expect(
+      TERMINAL_HANDLERS['terminal close']({
+        flags: new Map<string, string | true>([
+          ['worktree', 'id:repo::/worktree'],
+          ['all', true],
+          ['exclude-self', true]
+        ]),
+        client: { call } as unknown as RuntimeClient,
+        cwd: '/tmp/worktree',
+        json: true
+      })
+    ).rejects.toThrow('ORCA_TERMINAL_HANDLE')
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  it('rejects --exclude-self without --all', async () => {
+    await expect(
+      TERMINAL_HANDLERS['terminal close']({
+        flags: new Map<string, string | true>([
+          ['terminal', 'term-1'],
+          ['exclude-self', true]
+        ]),
+        client: { call: vi.fn() } as unknown as RuntimeClient,
+        cwd: '/tmp/worktree',
+        json: true
+      })
+    ).rejects.toThrow('--exclude-self only applies')
   })
 
   it('fails JSON when bulk close cannot verify every PTY stopped', async () => {
