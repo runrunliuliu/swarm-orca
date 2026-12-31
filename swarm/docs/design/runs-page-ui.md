@@ -3,6 +3,7 @@
 **Status:**
 - **#192 baseline (implemented, §8):** initial Board-first observation surface in `orca/src/renderer/src/components/runs/`.
 - **#204 refinement (proposed, §2 & §6):** layout, rail navigation, narrow-viewport master-detail, row scannability, progressive disclosure of protocol disclaimers, and detail/activity typography refinement. Pure renderer work — adds no RPC, server projection, runner, or Worker-protocol change, and authorizes no launch, deployment, restart, or migration.
+- **Follow-up extension (proposed):** [Mailbox & Mentored Pair messages observation surface](runs-mailbox-messages-ui.md) — read-only `Messages` tab (`orchestration.inbox`) and `Pair & Checkpoints` drawer for `Board OFF` Mentored / Coordinator Runs, keeping Shared Board honestly `OFF`.
 
 [Interactive mockup](assets/runs-page-mockup.html): standalone HTML prototype with synthetic data,
 rail switching (`Peer Trials` / `Runs`), narrow-viewport master-detail toggle (`← Back`), and state

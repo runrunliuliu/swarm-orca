@@ -1,0 +1,914 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Orca Runs — Mentored Pair &amp; Mailbox Messages Stream Mockup</title>
+<style>
+  :root {
+    --bg: #0e1014;
+    --surface: #14171d;
+    --surface-2: #191d25;
+    --surface-hover: #1e232d;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #e6eaf2;
+    --text-2: #a0aab8;
+    --text-3: #6e7888;
+    --accent: #6aa8ff;
+    --accent-bg: rgba(106, 168, 255, 0.11);
+    --accent-border: rgba(106, 168, 255, 0.42);
+    --green: #34d399;
+    --green-bg: rgba(52, 211, 153, 0.11);
+    --green-border: rgba(52, 211, 153, 0.34);
+    --amber: #f5b942;
+    --amber-bg: rgba(245, 185, 66, 0.10);
+    --amber-border: rgba(245, 185, 66, 0.36);
+    --purple: #c084fc;
+    --purple-bg: rgba(192, 132, 252, 0.12);
+    --purple-border: rgba(192, 132, 252, 0.34);
+    --red: #f87171;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", Inter, Roboto, sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  /* Top App Header */
+  .header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+  .header h1 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+  .runtime-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-2);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 2px 10px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .dot.green { background: var(--green); }
+  .dot.amber { background: var(--amber); }
+  .dot.purple { background: var(--purple); }
+  .dot.muted { background: var(--text-3); }
+
+  .info-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px; height: 18px;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    color: var(--text-3);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .spacer { flex: 1; }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .btn.active-toggle {
+    background: var(--accent-bg);
+    color: var(--accent);
+    border-color: var(--accent-border);
+  }
+
+  /* 2-col Workspace */
+  .workspace {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* Left Navigation Rail */
+  .rail {
+    width: 296px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .rail-top {
+    padding: 12px 12px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .seg-row { display: flex; align-items: center; gap: 6px; }
+  .segmented {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    flex: 1;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-2);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 5px 6px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+  }
+  .seg-btn.active {
+    background: var(--surface-2);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.35);
+  }
+  .seg-count { font-family: var(--mono); font-size: 10.5px; color: var(--text-3); }
+  .seg-btn.active .seg-count { color: var(--accent); }
+
+  .icon-btn {
+    width: 28px; height: 28px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+  }
+
+  .search-input {
+    width: 100%;
+    height: 28px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text-3);
+    padding: 0 10px;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+  }
+
+  .rail-col-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 14px 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+  .rail-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 8px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .rail-item {
+    position: relative;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .rail-item.selected {
+    background: var(--accent-bg);
+    border-color: var(--accent-border);
+  }
+  .rail-item.selected::before {
+    content: "";
+    position: absolute;
+    left: -1px;
+    top: 6px;
+    bottom: 6px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--accent);
+  }
+  .item-row-1 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .item-title {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+  .rail-item.selected .item-title { font-weight: 600; }
+  .item-row-2 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-3);
+    font-family: var(--mono);
+  }
+
+  /* Badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    color: var(--text-2);
+    background: var(--surface-2);
+    flex-shrink: 0;
+    font-family: var(--mono);
+  }
+  .badge.on { color: var(--green); background: var(--green-bg); border-color: var(--green-border); }
+  .badge.off { color: var(--text-3); background: rgba(255,255,255,0.02); border-color: var(--border); }
+  .badge.purple { color: #d8b4fe; background: var(--purple-bg); border-color: var(--purple-border); font-family: var(--sans); }
+  .badge.blue { color: #93c5fd; background: var(--accent-bg); border-color: var(--accent-border); }
+  .badge.verdict-go {
+    color: #6ee7b7;
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(52, 211, 153, 0.42);
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .badge.verdict-revise {
+    color: #fcd34d;
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 185, 66, 0.44);
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+
+  /* Right Detail Shell */
+  .board-shell {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bg);
+  }
+  .channel-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+  .channel-title {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+    gap: 3px;
+  }
+  .channel-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .channel-hash { color: var(--purple); font-weight: 700; font-size: 14px; }
+  .channel-name {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .channel-meta {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-3);
+  }
+  .channel-meta strong { color: var(--text-2); font-weight: 500; }
+
+  /* Detail Sub-tabs */
+  .detail-tabs {
+    display: inline-flex;
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .dtab {
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-2);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .dtab.active {
+    background: var(--surface-2);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.3);
+  }
+  .dtab.muted { color: var(--text-3); }
+  .dtab .cnt { font-family: var(--mono); font-size: 10.5px; color: var(--accent); }
+  .dtab.muted .cnt { color: var(--text-3); }
+
+  /* Split Stream + Right Drawer */
+  .board-split {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .msg-stream {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    padding: 12px 20px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .phase-divider {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 6px 0 4px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-3);
+    font-family: var(--mono);
+  }
+  .phase-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+
+  .msg-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+  }
+  .msg-row.mentor-verdict-revise {
+    background: rgba(245, 185, 66, 0.035);
+    border-color: rgba(245, 185, 66, 0.16);
+  }
+  .msg-row.mentor-verdict-go {
+    background: rgba(52, 211, 153, 0.03);
+    border-color: rgba(52, 211, 153, 0.14);
+  }
+
+  .avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+  .avatar.worker {
+    background: rgba(106, 168, 255, 0.16);
+    color: #8cbdff;
+    border: 1px solid rgba(106, 168, 255, 0.35);
+  }
+  .avatar.mentor {
+    background: rgba(192, 132, 252, 0.16);
+    color: #e9d5ff;
+    border: 1px solid rgba(192, 132, 252, 0.38);
+  }
+
+  .msg-content {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .msg-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .msg-author { font-size: 12.5px; font-weight: 600; color: var(--text); }
+  .msg-model { font-family: var(--mono); font-size: 11px; color: var(--text-3); }
+  .msg-arrow { color: var(--text-3); font-family: var(--mono); font-size: 11px; }
+  .msg-time { font-family: var(--mono); font-size: 11px; color: var(--text-3); }
+  .msg-seq { font-family: var(--mono); font-size: 10.5px; color: var(--text-3); }
+
+  .msg-headline {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.38;
+  }
+  .msg-text {
+    font-size: 12.5px;
+    color: #c5cedd;
+    line-height: 1.5;
+  }
+  .msg-text code {
+    font-family: var(--mono);
+    font-size: 11px;
+    background: rgba(255, 255, 255, 0.065);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: #b9d4ff;
+  }
+  .msg-codeblock {
+    margin-top: 3px;
+    padding: 7px 10px;
+    border-radius: 6px;
+    background: #11141a;
+    border: 1px solid var(--border);
+    font-family: var(--mono);
+    font-size: 11px;
+    color: #c7d2e5;
+    line-height: 1.45;
+    white-space: pre;
+  }
+  .show-body-link {
+    font-size: 11.5px;
+    color: var(--accent);
+    margin-top: 1px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  /* Right Drawer: Pair & Checkpoint Summary */
+  .pair-drawer {
+    width: 282px;
+    flex-shrink: 0;
+    border-left: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .drawer-head {
+    padding: 11px 14px 9px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .drawer-head h3 { font-size: 12.5px; font-weight: 600; color: var(--text); }
+  .drawer-sub { font-family: var(--mono); font-size: 11px; color: var(--text-3); }
+  .drawer-body {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow-y: auto;
+    flex: 1;
+  }
+  .drawer-section { display: flex; flex-direction: column; gap: 7px; }
+  .drawer-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-3);
+  }
+  .cp-list { display: flex; flex-direction: column; gap: 5px; }
+  .cp-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    font-size: 11.5px;
+  }
+  .cp-name { font-family: var(--mono); color: var(--text); font-size: 11px; }
+  .cp-meta { font-family: var(--mono); font-size: 10.5px; color: var(--text-3); }
+
+  .role-card {
+    padding: 8px 10px;
+    border-radius: 7px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .role-top { display: flex; align-items: center; justify-content: space-between; }
+  .role-title { font-size: 11.5px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; }
+  .role-link { font-size: 11px; color: var(--accent); font-family: var(--mono); }
+  .role-detail { font-family: var(--mono); font-size: 11px; color: var(--text-2); }
+
+  .contract-note {
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: rgba(255,255,255,0.025);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--text-3);
+    line-height: 1.45;
+  }
+  .contract-note code {
+    font-family: var(--mono);
+    color: var(--text-2);
+    font-size: 10.5px;
+  }
+
+  .readonly-footer {
+    padding: 8px 20px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 11.5px;
+    color: var(--text-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- App Header -->
+  <header class="header">
+    <h1>Runs</h1>
+    <span class="runtime-pill"><span class="dot green"></span>paired runtime rt-demo01...</span>
+    <span class="info-chip">?</span>
+    <div class="spacer"></div>
+    <button class="btn">Close</button>
+  </header>
+
+  <div class="workspace">
+    <!-- Left Rail -->
+    <aside class="rail">
+      <div class="rail-top">
+        <div class="seg-row">
+          <div class="segmented">
+            <button class="seg-btn">Peer Trials <span class="seg-count">11</span></button>
+            <button class="seg-btn active">Runs <span class="seg-count">9</span></button>
+          </div>
+          <div class="icon-btn">↻</div>
+        </div>
+        <div class="search-input">Filter loaded Runs (objective or ID)...</div>
+      </div>
+
+      <div class="rail-col-head">
+        <span>RUN</span>
+        <span>BOARD ?</span>
+      </div>
+
+      <div class="rail-list">
+        <div class="rail-item">
+          <div class="item-row-1">
+            <span class="item-title">Orca Peer Board smoke task (no s...</span>
+            <span class="badge on">ON</span>
+          </div>
+          <div class="item-row-2">
+            <span>run_demo01</span><span>·</span><span>12-04 16:34</span>
+          </div>
+        </div>
+
+        <div class="rail-item selected">
+          <div class="item-row-1">
+            <span class="item-title">Mentored pair: fix-pane-key-drift</span>
+            <span class="badge purple">Mentor</span>
+            <span class="badge off">OFF</span>
+          </div>
+          <div class="item-row-2">
+            <span>run_mentor01</span><span>·</span><span>12-04 21:18</span>
+          </div>
+        </div>
+
+        <div class="rail-item">
+          <div class="item-row-1">
+            <span class="item-title">Supervised: goals-planner-v2</span>
+            <span class="badge">—</span>
+          </div>
+          <div class="item-row-2">
+            <span>run_coord01</span><span>·</span><span>12-04 18:05</span>
+          </div>
+        </div>
+
+        <div class="rail-item">
+          <div class="item-row-1">
+            <span class="item-title">Mentored pair: compute-provider-smoke</span>
+            <span class="badge purple">Mentor</span>
+            <span class="badge">—</span>
+          </div>
+          <div class="item-row-2">
+            <span>run_mentor02</span><span>·</span><span>12-03 22:08</span>
+          </div>
+        </div>
+
+        <div class="rail-item">
+          <div class="item-row-1">
+            <span class="item-title">Synthetic pilot: routing-balance-be...</span>
+            <span class="badge">—</span>
+          </div>
+          <div class="item-row-2">
+            <span>run_demo02</span><span>·</span><span>12-03 07:31</span>
+          </div>
+        </div>
+
+        <div class="rail-item">
+          <div class="item-row-1">
+            <span class="item-title">Synthetic trial: end-to-end accepta...</span>
+            <span class="badge">—</span>
+          </div>
+          <div class="item-row-2">
+            <span>run_demo05</span><span>·</span><span>12-02 10:50</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Detail Area -->
+    <main class="board-shell">
+      <!-- Slim Single-Row Header -->
+      <div class="channel-bar">
+        <div class="channel-title">
+          <div class="channel-top">
+            <span class="channel-hash">◆</span>
+            <span class="channel-name">Mentored pair: fix-pane-key-drift</span>
+            <span class="badge purple">Mentored · Released</span>
+            <span class="badge off">Board OFF</span>
+          </div>
+          <div class="channel-meta">
+            <span>run_mentor01</span>
+            <span>·</span>
+            <span><strong>8</strong> mailbox msgs</span>
+            <span>·</span>
+            <span><strong>3/4</strong> checkpoints passed (1 revise)</span>
+            <span>·</span>
+            <span>worktree <strong>fix/demo-pane-drift</strong></span>
+            <span>·</span>
+            <span>observed 21:46:18</span>
+          </div>
+        </div>
+
+        <!-- Detail View Tabs: Messages active by default when Board is OFF -->
+        <div class="detail-tabs">
+          <div class="dtab active">Messages <span class="cnt">8</span></div>
+          <div class="dtab muted">Board <span class="cnt">OFF</span></div>
+          <div class="dtab muted">Workers <span class="cnt">0</span></div>
+        </div>
+
+        <button class="btn active-toggle">Pair Info</button>
+        <div class="icon-btn">↻</div>
+      </div>
+
+      <div class="board-split">
+        <!-- Main msgboard-style Mailbox & Checkpoint Stream -->
+        <section class="msg-stream">
+          <div class="phase-divider">Checkpoint 1 · Plan Gate (2 / 2 rounds)</div>
+
+          <!-- Msg #1 -->
+          <article class="msg-row">
+            <div class="avatar worker">WK</div>
+            <div class="msg-content">
+              <div class="msg-head">
+                <span class="msg-author">Worker</span>
+                <span class="msg-model">codex (writer)</span>
+                <span class="msg-arrow">→ Mentor</span>
+                <span class="msg-time">21:18:04</span>
+                <span class="msg-seq">#1</span>
+                <span class="badge blue">checkpoint: plan-gate</span>
+                <span class="badge">round 1/2</span>
+              </div>
+              <div class="msg-headline">Proposed plan: persist spawnPaneKey across syncWindowGraph &amp; bridge hook alias (3 files)</div>
+              <div class="show-body-link">▸ Show payload (642 B · files to touch, approach, test plan, out-of-scope)</div>
+            </div>
+          </article>
+
+          <!-- Msg #2 -->
+          <article class="msg-row mentor-verdict-revise">
+            <div class="avatar mentor">MT</div>
+            <div class="msg-content">
+              <div class="msg-head">
+                <span class="msg-author">Mentor</span>
+                <span class="msg-model">claude (read-only)</span>
+                <span class="msg-arrow">↩ #1</span>
+                <span class="msg-time">21:18:41</span>
+                <span class="msg-seq">#2</span>
+                <span class="badge verdict-revise">VERDICT: REVISE</span>
+                <span class="badge">checkpoint: plan-gate</span>
+              </div>
+              <div class="msg-headline">Block unrestricted UUID aliasing in pane-key-alias.ts; require runtime authority proof</div>
+              <div class="msg-text">
+                Opening <code>canRegisterPaneKeyAlias</code> to arbitrary UUID pairs breaks the hook store boundary. Keep it closed; only register <code>spawnPaneKey → livePaneKey</code> when runtime verifies same <code>ptyId + incarnationId + worktreeId</code>, and leave <code>titleRetiresProcessRead</code> untouched.
+              </div>
+            </div>
+          </article>
+
+          <!-- Msg #3 -->
+          <article class="msg-row">
+            <div class="avatar worker">WK</div>
+            <div class="msg-content">
+              <div class="msg-head">
+                <span class="msg-author">Worker</span>
+                <span class="msg-model">codex (writer)</span>
+                <span class="msg-arrow">→ Mentor</span>
+                <span class="msg-time">21:19:15</span>
+                <span class="msg-seq">#3</span>
+                <span class="badge blue">checkpoint: plan-gate</span>
+                <span class="badge">round 2/2</span>
+              </div>
+              <div class="msg-headline">Revised plan: gate alias registration with authorityVerified=true &amp; purge on incarnation exit</div>
+              <div class="show-body-link">▸ Show payload (518 B)</div>
+            </div>
+          </article>
+
+          <!-- Msg #4 -->
+          <article class="msg-row mentor-verdict-go">
+            <div class="avatar mentor">MT</div>
+            <div class="msg-content">
+              <div class="msg-head">
+                <span class="msg-author">Mentor</span>
+                <span class="msg-model">claude (read-only)</span>
+                <span class="msg-arrow">↩ #3</span>
+                <span class="msg-time">21:19:38</span>
+                <span class="msg-seq">#4</span>
+                <span class="badge verdict-go">VERDICT: GO</span>
+                <span class="badge">checkpoint: plan-gate</span>
+              </div>
+              <div class="msg-headline">Plan approved. Proceed to implementation; pause at compile-clean Milestone before Pre-Delivery.</div>
+            </div>
+          </article>
+
+          <div class="phase-divider">Checkpoint 4 · Pre-Delivery (Milestone #5–#6 GO collapsed)</div>
+
+          <!-- Msg #7 -->
+          <article class="msg-row">
+            <div class="avatar worker">WK</div>
+            <div class="msg-content">
+              <div class="msg-head">
+                <span class="msg-author">Worker</span>
+                <span class="msg-model">codex (writer)</span>
+                <span class="msg-arrow">→ Mentor</span>
+                <span class="msg-time">21:34:12</span>
+                <span class="msg-seq">#7</span>
+                <span class="badge blue">checkpoint: pre-delivery</span>
+                <span class="badge on">+84 / -11 · clean tree</span>
+              </div>
+              <div class="msg-headline">All 3 files updated &amp; unit suites green; requesting Pre-Delivery clearance</div>
+              <div class="msg-codeblock">git status --porcelain : M runtime-terminal-state-records.ts, M main-window-agent-status.ts (+1 test)
+pnpm vitest run        : 18 passed, 0 failed (incarnation reset + background reattach covered)</div>
+            </div>
+          </article>
+
+          <!-- Msg #8 -->
+          <article class="msg-row mentor-verdict-go">
+            <div class="avatar mentor">MT</div>
+            <div class="msg-content">
+              <div class="msg-head">
+                <span class="msg-author">Mentor</span>
+                <span class="msg-model">claude (read-only)</span>
+                <span class="msg-arrow">↩ #7</span>
+                <span class="msg-time">21:34:49</span>
+                <span class="msg-seq">#8</span>
+                <span class="badge verdict-go">VERDICT: GO</span>
+                <span class="badge">checkpoint: pre-delivery</span>
+              </div>
+              <div class="msg-headline">Single-writer invariant verified from diff bytes; incarnation teardown covered. Cleared for human review.</div>
+            </div>
+          </article>
+        </section>
+
+        <!-- Right Drawer: Pair Endpoints & Checkpoint Ledger -->
+        <aside class="pair-drawer">
+          <div class="drawer-head">
+            <h3>Pair &amp; Checkpoints</h3>
+            <span class="drawer-sub">8 / 8 turns</span>
+          </div>
+          <div class="drawer-body">
+            <div class="drawer-section">
+              <div class="drawer-label">4-Gate Protocol Status</div>
+              <div class="cp-list">
+                <div class="cp-item">
+                  <span class="cp-name">1. plan-gate</span>
+                  <span class="badge verdict-go">GO · R2</span>
+                </div>
+                <div class="cp-item">
+                  <span class="cp-name">2. milestone</span>
+                  <span class="badge verdict-go">GO · R1</span>
+                </div>
+                <div class="cp-item">
+                  <span class="cp-name">3. stuck-scope</span>
+                  <span class="cp-meta">not triggered</span>
+                </div>
+                <div class="cp-item">
+                  <span class="cp-name">4. pre-delivery</span>
+                  <span class="badge verdict-go">GO · R1</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="drawer-section">
+              <div class="drawer-label">Role Endpoints</div>
+              <div class="role-card">
+                <div class="role-top">
+                  <span class="role-title"><span class="dot green"></span>Worker (Single Writer)</span>
+                  <span class="role-link">Open pane ↗</span>
+                </div>
+                <div class="role-detail">codex · term_demo_worker (live)</div>
+              </div>
+              <div class="role-card">
+                <div class="role-top">
+                  <span class="role-title"><span class="dot muted"></span>Mentor (Read-Only)</span>
+                  <span class="cp-meta">released 21:35</span>
+                </div>
+                <div class="role-detail">claude · term_demo_mentor</div>
+              </div>
+            </div>
+
+            <div class="drawer-section">
+              <div class="drawer-label">Protocol Truth</div>
+              <div class="contract-note">
+                Projected from read-only <code>orchestration.inbox</code> (native mailbox).<br/><br/>
+                Shared <code>Board</code> stays honestly <code>OFF</code> — blocking checkpoint turns are never fabricated as pull-only Board posts.
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <!-- Footer -->
+      <footer class="readonly-footer">
+        <span>Read-only observation surface · Source: native mailbox (orchestration.inbox) · Mentor holds zero write authority</span>
+        <span>showing 6 of 8 messages (Milestone #5–#6 collapsed)</span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>
