@@ -15,9 +15,16 @@ def bound(tree, request):
     item = tree.get('linkedWorkItem') or {}
     context = tree.get('linkedTaskSourceContext') or {}
     repo = request['repo'][3:]
-    return (tree.get('repoId') == repo and item.get('provider') == 'github'
+    # Issue #752: the bound provider is the request's Orca #721 providerIdentity
+    # provider ('github' or 'gitea'); both the work item and the source context
+    # must carry it, so a workspace minted under one provider never satisfies
+    # a request authorized under another.
+    provider = ((request.get('providerIdentity') or {}).get('provider')
+                or 'github')
+    return (tree.get('repoId') == repo and item.get('provider') == provider
             and item.get('type') == 'issue' and item.get('number') == request['issue']
             and item.get('repoId') == repo and context.get('repoId') == repo
+            and context.get('provider') == provider
             and context.get('hostId') == 'local'
             and context.get('providerIdentity') == request['providerIdentity'])
 

@@ -62,9 +62,11 @@ sys.dont_write_bytecode = True
 
 import auto_evolve_delivery_policy as delivery_policy
 import auto_evolve_delivery_queue as delivery_queue
+import auto_evolve_issue_source as issue_source
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_taskflow as taskflow
 import delivery_closeout
+from peer_swarm.forgejo import ForgejoError
 from auto_evolve_tick_rpc import RpcError, blocking_stops  # noqa: F401
 import launch_delivery  # in sys.modules via the skill's rpc module
 
@@ -248,7 +250,118 @@ def _provider_repo_slug(task):
     return None
 
 
-def precheck(request, task=None, *, git=None, gh=None, closeout=None):
+def _task_provider(task):
+    identity = (task.get('providerIdentity')
+                if isinstance(task, dict) else None)
+    provider = identity.get('provider') if isinstance(identity, dict) else None
+    return provider if provider in ('github', 'gitea') else 'github'
+
+
+def _forgejo_source(task, policy):
+    """The delivery's Forgejo issue source, or None for the github path.
+
+    Issue #752: a gitea task's PR probes go through the same bearerFile-only
+    credential boundary as the issue pull; the endpoint comes from the
+    delivery policy's optional ``forgejo`` block, never from the task itself.
+    """
+    if _task_provider(task) != 'gitea':
+        return None
+    identity = task.get('providerIdentity') or {}
+    block = (policy or {}).get('forgejo')
+    if not isinstance(block, dict):
+        raise DeliveryLaunchError('delivery_forgejo_unconfigured',
+                                  'policy.forgejo')
+    pseudo = {'providerIdentity': identity, 'forgejo': block}
+    try:
+        source = issue_source.GiteaSource.for_authorization(pseudo)
+    except issue_source.IssueSourceError as error:
+        raise DeliveryLaunchError(error.code, error.detail)
+    except ValueError as error:
+        raise DeliveryLaunchError(getattr(error, 'code', None)
+                                  or 'delivery_forgejo_unconfigured',
+                                  str(error))
+    if source is None:
+        raise DeliveryLaunchError('delivery_forgejo_unconfigured',
+                                  'providerIdentity')
+    return source
+
+
+def _forgejo_launch_error(error):
+    """Map a Forgejo/IssueSource failure to a stable DeliveryLaunchError code."""
+    if isinstance(error, issue_source.IssueSourceError):
+        return DeliveryLaunchError(error.code, error.detail)
+    if isinstance(error, ForgejoError):
+        if error.status in (401, 403):
+            code = 'forgejo_api_auth'
+        elif error.status is None:
+            code = 'forgejo_api_unreachable'
+        else:
+            code = 'forgejo_api_refused'
+        return DeliveryLaunchError(code, error.status)
+    return DeliveryLaunchError('delivery_pr_unverifiable', type(error).__name__)
+
+
+def _forgejo_open_prs(source, branch):
+    """Open PRs whose head branch is ``branch``; ``None`` when unverifiable."""
+    matches = []
+    try:
+        for page in range(1, issue_source.MAX_PAGES + 1):
+            raw = source.client.list_pulls('open', page=page,
+                                           limit=issue_source.PAGE_LIMIT)
+            if not raw:
+                break
+            for item in raw:
+                if not isinstance(item, dict):
+                    continue
+                head = item.get('head') if isinstance(item.get('head'), dict) \
+                    else {}
+                if head.get('ref') != branch:
+                    continue
+                try:
+                    pull = issue_source.normalize_pull(
+                        item, source.identity, api_url=source.settings['apiUrl'])
+                except issue_source.IssueSourceError:
+                    continue
+                matches.append({'number': pull['number'], 'url': pull['url']})
+            if len(raw) < issue_source.PAGE_LIMIT:
+                break
+    except (issue_source.IssueSourceError, ForgejoError) as error:
+        raise _forgejo_launch_error(error)
+    return matches
+
+
+def _forgejo_pull_view(source, number):
+    """One PR normalized to the ``gh pr view`` field names precheck checks."""
+    try:
+        raw = source.client.get_pull(number)
+    except (issue_source.IssueSourceError, ForgejoError) as error:
+        raise _forgejo_launch_error(error)
+    if not isinstance(raw, dict):
+        return None
+    base = raw.get('base') if isinstance(raw.get('base'), dict) else {}
+    head = raw.get('head') if isinstance(raw.get('head'), dict) else {}
+    head_repo = head.get('repo') if isinstance(head.get('repo'), dict) else {}
+    # The head repository alone decides fork-vs-base: falling back to the
+    # base repo would let a same-named fork PR pass the provider check.
+    slug = head_repo.get('full_name')
+    state = raw.get('state')
+    merged = raw.get('merged') is True
+    return {
+        'number': raw.get('number'),
+        'url': raw.get('html_url'),
+        'state': 'MERGED' if merged else (
+            'OPEN' if isinstance(state, str)
+            and state.casefold() == 'open' else 'CLOSED'),
+        'baseRefName': base.get('ref'),
+        'headRefName': head.get('ref'),
+        'headRefOid': head.get('sha'),
+        'headRepository': {'nameWithOwner': slug} if isinstance(slug, str)
+                          else None,
+    }
+
+
+def precheck(request, task=None, *, git=None, gh=None, closeout=None,
+             delivery_policy_doc=None):
     """worktree-delivery §1–3; blocks on any drift.
 
     ``delivery_closeout.preflight`` owns checkout hygiene — repo presence,
@@ -256,7 +369,9 @@ def precheck(request, task=None, *, git=None, gh=None, closeout=None):
     detached HEAD and a clean primary checkout — so nothing here duplicates
     those probes. The launcher keeps only what closeout cannot know: the
     accepted ``reviewedHead`` binding, the policy-authorized remote/base,
-    and the single open-PR reconciliation.
+    and the single open-PR reconciliation. ``delivery_policy_doc`` is the
+    freshly resolved policy; a gitea task's PR probes read its ``forgejo``
+    endpoint block (issue #752) while github keeps the ``gh`` CLI path.
 
     Returns ``{'head', 'branch', 'repoId', 'existingPullRequest'}`` where
     ``existingPullRequest`` is ``{'number', 'url'}`` or None. Raises
@@ -266,6 +381,7 @@ def precheck(request, task=None, *, git=None, gh=None, closeout=None):
     git = git or _git
     gh = gh or _gh
     closeout = closeout or _Closeout()
+    forgejo = _forgejo_source(task, delivery_policy_doc)
     repo_id, path = _worktree_selector(request.get('worktree'))
     require(path is not None, 'delivery_worktree_selector_invalid',
             request.get('worktree'))
@@ -310,14 +426,17 @@ def precheck(request, task=None, *, git=None, gh=None, closeout=None):
     # and a reconciled PR must provably belong to this delivery: OPEN state,
     # the authorized base branch, the authorized source repo and the reviewed
     # head SHA. A branch-name match alone could adopt an unrelated PR.
-    raw = gh(['pr', 'list', '--head', branch, '--state', 'open',
-              '--json', 'number,url', '--limit', '10'], path)
-    require(raw is not None, 'delivery_pr_unverifiable', path)
-    try:
-        pulls = json.loads(raw) if raw else []
-    except ValueError:
-        raise DeliveryLaunchError('delivery_pr_unverifiable', 'json')
-    require(isinstance(pulls, list), 'delivery_pr_unverifiable', 'shape')
+    if forgejo is not None:
+        pulls = _forgejo_open_prs(forgejo, branch)
+    else:
+        raw = gh(['pr', 'list', '--head', branch, '--state', 'open',
+                  '--json', 'number,url', '--limit', '10'], path)
+        require(raw is not None, 'delivery_pr_unverifiable', path)
+        try:
+            pulls = json.loads(raw) if raw else []
+        except ValueError:
+            raise DeliveryLaunchError('delivery_pr_unverifiable', 'json')
+        require(isinstance(pulls, list), 'delivery_pr_unverifiable', 'shape')
     require(len(pulls) <= 1, 'delivery_pr_ambiguous',
             [p.get('number') for p in pulls if isinstance(p, dict)])
     existing = pulls[0] if pulls else None
@@ -327,30 +446,37 @@ def precheck(request, task=None, *, git=None, gh=None, closeout=None):
             'delivery_pr_unverifiable', 'shape')
     if existing is not None:
         _verify_pull_request(existing['number'], request, task,
-                             target_branch, gh, path)
+                             target_branch, gh, path, forgejo=forgejo)
     return {'head': head, 'branch': branch, 'repoId': repo_id,
             'existingPullRequest': (
                 {'number': existing['number'], 'url': existing['url']}
                 if existing else None)}
 
 
-def _verify_pull_request(number, request, task, target_branch, gh, path):
+def _verify_pull_request(number, request, task, target_branch, gh, path,
+                         *, forgejo=None):
     """Bind a reconciled PR to this delivery's authorized remote/head.
 
-    ``gh pr view`` is the read-only receipt: state OPEN, base branch equal to
-    the policy target branch, head repository equal to the task's provider
-    identity, and head SHA equal to the accepted ``reviewedHead``. Any
-    mismatch refuses — merging the wrong PR is worse than not merging.
+    ``gh pr view`` (or the Forgejo ``get_pull`` read for a gitea task) is the
+    read-only receipt: state OPEN, base branch equal to the policy target
+    branch, head repository equal to the task's provider identity, and head
+    SHA equal to the accepted ``reviewedHead``. Any mismatch refuses —
+    merging the wrong PR is worse than not merging.
     """
-    raw = gh(['pr', 'view', str(number), '--json',
-              'number,url,state,baseRefName,headRefName,headRefOid,'
-              'headRepository'], path)
-    require(raw is not None, 'delivery_pr_unverifiable', number)
-    try:
-        pr = json.loads(raw)
-    except ValueError:
-        raise DeliveryLaunchError('delivery_pr_unverifiable', 'json')
-    require(isinstance(pr, dict), 'delivery_pr_unverifiable', 'shape')
+    if forgejo is not None:
+        view = _forgejo_pull_view(forgejo, number)
+        require(view is not None, 'delivery_pr_unverifiable', number)
+        pr = view
+    else:
+        raw = gh(['pr', 'view', str(number), '--json',
+                  'number,url,state,baseRefName,headRefName,headRefOid,'
+                  'headRepository'], path)
+        require(raw is not None, 'delivery_pr_unverifiable', number)
+        try:
+            pr = json.loads(raw)
+        except ValueError:
+            raise DeliveryLaunchError('delivery_pr_unverifiable', 'json')
+        require(isinstance(pr, dict), 'delivery_pr_unverifiable', 'shape')
     require(pr.get('state') == 'OPEN', 'delivery_pr_not_open',
             {'number': number, 'state': pr.get('state')})
     require(pr.get('baseRefName') == target_branch,
@@ -1137,8 +1263,13 @@ def launch_claimed(root, task_key, claim, *, policy=None, policy_resolver=None,
             clock=clock, sleep=sleep, at=at, closeout=closeout)
 
     try:
-        facts = precheck(request, task, closeout=closeout)
-    except DeliveryLaunchError as error:
+        # Issue #752: the PR probes need the *freshly resolved* policy's
+        # optional forgejo endpoint before precheck runs; the launch gate
+        # re-resolves it again for the grant evaluation.
+        probe_policy = _fresh_policy(root, policy, policy_resolver)
+        facts = precheck(request, task, closeout=closeout,
+                         delivery_policy_doc=probe_policy)
+    except (DeliveryLaunchError, delivery_policy.DeliveryPolicyError) as error:
         return _block(root, task_key, claim, error, at=at)
 
     facts['archiveDir'] = _attempt_archive_dir(

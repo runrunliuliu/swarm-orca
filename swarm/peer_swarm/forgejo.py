@@ -134,6 +134,52 @@ class ForgejoClient:
                 return None
             raise
 
+    # Issue #752: read endpoints the auto-evolve candidate pull needs. Gitea/
+    # Forgejo treat issues and pulls as one index space (`/issues` lists both,
+    # `/pulls` only PRs); the issue provider filters on `pull_request` presence.
+
+    def list_issues(self, state="open", *, page=1, limit=50):
+        """One page of `/issues` (issues + PRs), as the API's raw list."""
+        result = self._request(
+            "GET", "/issues?state=%s&limit=%d&page=%d&type=issues"
+            % (urllib.parse.quote(state), int(limit), int(page)))
+        return result if isinstance(result, list) else []
+
+    def list_pulls(self, state="all", *, page=1, limit=50):
+        """One page of `/pulls` in the given state, as the API's raw list."""
+        result = self._request(
+            "GET", "/pulls?state=%s&limit=%d&page=%d"
+            % (urllib.parse.quote(state), int(limit), int(page)))
+        return result if isinstance(result, list) else []
+
+    def get_issue(self, number):
+        """One issue by number, or None when the API answers 404."""
+        try:
+            return self._request("GET", "/issues/%d" % int(number))
+        except ForgejoError as error:
+            if error.status == 404:
+                return None
+            raise
+
+    def list_issue_comments(self, number, *, page=1, limit=50):
+        """One page of an issue's comments, as the API's raw list."""
+        result = self._request(
+            "GET", "/issues/%d/comments?limit=%d&page=%d"
+            % (int(number), int(limit), int(page)))
+        return result if isinstance(result, list) else []
+
+    def list_labels(self, *, page=1, limit=50):
+        """One page of repository labels, as the API's raw list."""
+        result = self._request(
+            "GET", "/labels?limit=%d&page=%d" % (int(limit), int(page)))
+        return result if isinstance(result, list) else []
+
+    def replace_issue_labels(self, number, label_ids):
+        """Replace an issue's whole label set; returns the API payload."""
+        return self._request(
+            "PUT", "/issues/%d/labels" % int(number),
+            {"labels": [int(label) for label in label_ids]})
+
     def merge_pull_request(self, index, *, head_sha, message):
         """Merge PR `index` only if its head is still `head_sha`; returns the API payload."""
         return self._request(

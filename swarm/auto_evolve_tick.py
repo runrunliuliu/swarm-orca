@@ -32,6 +32,7 @@ import auto_evolve_delivery_closeout as delivery_closeout
 import auto_evolve_merge_train as merge_train_sync
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
+import auto_evolve_issue_source as issue_source
 import auto_evolve_lifecycle as ledger
 import auto_evolve_live_config as live_config
 import auto_evolve_ops as ops
@@ -148,7 +149,13 @@ def create_params(request, auth, config):
     work, archive = (Path(config[key]) for key in ('workDir', 'archiveDir'))
     rpc.require(work.is_absolute() and archive.is_absolute()
                 and work.resolve() != archive.resolve(), 'distinct_absolute_directories_required')
-    context = {'kind': 'task-source', 'provider': 'github', 'hostId': 'local',
+    # Issue #752: the Orca #721 providerIdentity.provider ('github' or 'gitea')
+    # is stamped on both the task-source context and the linked work item so
+    # the created workspace's identity matches the issue backend it came from.
+    provider = ((request.get('providerIdentity') or {}).get('provider')
+                or 'github')
+    rpc.require(provider in ('github', 'gitea'), 'provider_identity_required')
+    context = {'kind': 'task-source', 'provider': provider, 'hostId': 'local',
                'repoId': repo, 'projectId': config['projectId'],
                'providerIdentity': request['providerIdentity']}
     if config.get('projectHostSetupId'):
@@ -158,7 +165,7 @@ def create_params(request, auth, config):
               else task_prompt(request, auth, config, name))
     params = {'repo': request['repo'], 'name': name, 'baseBranch': config['baseBranch'],
               'linkedIssue': number, 'linkedTaskSourceContext': context,
-              'linkedWorkItem': {'provider': 'github', 'type': 'issue', 'repoId': repo,
+              'linkedWorkItem': {'provider': provider, 'type': 'issue', 'repoId': repo,
                                  'number': number, 'title': request['title'], 'url': request['url']},
               'startupAgent': request['agent'], 'startupPrompt': prompt,
               'noParent': True, 'setupDecision': 'skip', 'activate': False,
@@ -509,7 +516,18 @@ class Round:
         if not self._task_tier_label_backfill_enabled():
             return
         candidates = self._task_tier_label_candidates()
-        repo = ((self.snapshot or {}).get('authorization') or {}).get('repo')
+        snapshot_auth = (self.snapshot or {}).get('authorization') or {}
+        repo = snapshot_auth.get('repo')
+        # Issue #752: the label write path is the Orca github.updateIssue RPC;
+        # a gitea authorization has no equivalent write grant here, so the
+        # backfill reports an explicit skip instead of per-issue RPC failures.
+        if ((snapshot_auth.get('providerIdentity') or {}).get('provider')
+                or 'github') != 'github':
+            self.report['taskTierLabelBackfill'] = {
+                'mode': 'execute' if self.execute else 'preview',
+                'skipped': 'provider_label_write_unsupported',
+                'candidates': len(candidates), 'results': []}
+            return
         summary = {'mode': 'execute' if self.execute else 'preview',
                    'limit': TASK_TIER_LABEL_BACKFILL_LIMIT,
                    'candidates': len(candidates), 'results': []}
@@ -569,8 +587,25 @@ class Round:
             rpc.require(repo['id'] == request['repo'][3:] and not repo.get('connectionId')
                         and repo.get('projectHostSetupId') == config.get('projectHostSetupId'),
                         'repo_identity_mismatch')
-            item = self.read('github.workItem', {'repo': request['repo'], 'type': 'issue',
-                                                 'number': request['issue']})
+            provider = ((request.get('providerIdentity') or {}).get('provider')
+                        or 'github')
+            if provider == 'gitea':
+                # Issue #752: re-read the issue through the same Forgejo
+                # source the plan used; auth/transport failures surface as
+                # SchedulerError codes, never as a silent pass.
+                try:
+                    gitea = issue_source.GiteaSource.for_authorization(
+                        self.snapshot['authorization'])
+                    item = gitea.issue_item(request['issue'])
+                    if not isinstance(item, dict):
+                        item = {}
+                except issue_source.IssueSourceError as error:
+                    raise RpcError(str(error), code=error.code)
+                except ValueError as error:
+                    raise RpcError(str(error), code=getattr(error, 'code', None))
+            else:
+                item = self.read('github.workItem', {'repo': request['repo'], 'type': 'issue',
+                                                     'number': request['issue']})
             observed_state = item.get('state') if isinstance(item, dict) else None
             if (self.store is not None and isinstance(observed_state, str)
                     and observed_state.strip().casefold() in ('open', 'closed')):
@@ -589,9 +624,16 @@ class Round:
             rpc.require(complete(listing), 'worktree_scope_incomplete')
             # Same scope as auto_evolve_plan._worktree_index: archived rows never
             # count as already_bound, even if an old host ignores the filter.
+            # Issue #752: a linkedWorkItem bound under a different provider
+            # (github vs gitea) is a different issue number space and must not
+            # block this request; the provider-less legacy linkedIssue still
+            # blocks conservatively.
             rpc.require(not any(not t.get('isArchived') and (
                                 t.get('linkedIssue') == request['issue'] or
-                                (t.get('linkedWorkItem') or {}).get('number') == request['issue'])
+                                ((t.get('linkedWorkItem') or {}).get('number')
+                                 == request['issue']
+                                 and (t.get('linkedWorkItem') or {}).get('provider')
+                                 in (None, provider)))
                                 for t in listing['worktrees']), 'already_bound')
             baseline = resolve_baseline(config, repo, self.clock)
             launch_config = {**config, 'baseBranch': baseline['sha'],

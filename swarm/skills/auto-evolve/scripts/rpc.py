@@ -132,23 +132,42 @@ def validate(method, params):
     item = params.get('linkedWorkItem')
     context = params.get('linkedTaskSourceContext')
     require(isinstance(item, dict) and isinstance(context, dict), 'explicit_task_source_required')
-    require(item.get('provider') == 'github' and item.get('type') == 'issue'
-            and item.get('number') == number and item.get('repoId') == repo[3:], 'issue_identity_mismatch')
+    # Issue #752: the provider is the Orca #721 identity provider — 'github' or
+    # 'gitea' — and must agree across the work item, the source context and
+    # the providerIdentity, so a gitea-bound workspace can never be minted
+    # under a github label (or the reverse).
+    provider = item.get('provider')
+    require(provider in ('github', 'gitea')
+            and item.get('type') == 'issue'
+            and item.get('number') == number and item.get('repoId') == repo[3:],
+            'issue_identity_mismatch')
     require(all(isinstance(item.get(k), str) and item[k].strip() for k in ('title', 'url')),
             'issue_title_and_url_required')
-    require(context.get('kind') == 'task-source' and context.get('provider') == 'github'
+    require(context.get('kind') == 'task-source' and context.get('provider') == provider
             and context.get('repoId') == repo[3:] and context.get('hostId') == 'local'
             and isinstance(context.get('projectId'), str) and context['projectId'].strip(),
             'local_owner_task_source_required')
     identity = context.get('providerIdentity', {})
-    require(isinstance(identity, dict) and identity.get('provider') == 'github'
+    require(isinstance(identity, dict) and identity.get('provider') == provider
             and all(isinstance(identity.get(k), str) and identity[k].strip()
-                    for k in ('host', 'owner', 'repo')), 'github_provider_identity_required')
+                    for k in ('host', 'owner', 'repo')), 'provider_identity_required')
     from urllib.parse import urlsplit
     url = urlsplit(item['url'])
-    require(url.scheme == 'https' and url.netloc.casefold() == identity['host'].casefold()
-            and url.path.casefold() == f"/{identity['owner']}/{identity['repo']}/issues/{number}".casefold()
-            and not url.query and not url.fragment, 'issue_url_identity_mismatch')
+    if provider == 'github':
+        require(url.scheme == 'https' and url.netloc.casefold() == identity['host'].casefold()
+                and url.path.casefold() == f"/{identity['owner']}/{identity['repo']}/issues/{number}".casefold()
+                and not url.query and not url.fragment, 'issue_url_identity_mismatch')
+    else:
+        # gitea-links.ts: http(s)://<host>[/<basePath>]/<owner>/<repo>/issues/<N>[/...]
+        segments = [segment for segment in url.path.split('/') if segment]
+        suffix = [identity['owner'], identity['repo'], 'issues', str(number)]
+        require(url.scheme in ('http', 'https')
+                and url.hostname is not None
+                and url.hostname.casefold() == identity['host'].casefold()
+                and [segment.casefold() for segment in segments[-4:]]
+                    == [part.casefold() for part in suffix]
+                and not url.query and not url.fragment,
+                'issue_url_identity_mismatch')
     if 'sparseCheckout' in params:
         sparse = params['sparseCheckout']
         require(isinstance(sparse, dict) and sparse.get('mode') == 'task-workspace-v1',
