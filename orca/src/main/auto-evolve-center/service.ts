@@ -16,7 +16,13 @@ import {
   autoEvolveCenterWorkerEnvKey,
   isAutoEvolveCenterWorkerUnsupported
 } from './python-worker'
-import { AutoEvolveGoalsIndexEntrySchema, AutoEvolveGoalsProjectSchema } from './goals-schemas'
+import {
+  AutoEvolveGoalSchema,
+  AutoEvolveGoalsDirectionSchema,
+  AutoEvolveGoalsIndexEntrySchema,
+  AutoEvolveGoalsProjectSchema,
+  AutoEvolveGoalsProposalEntrySchema
+} from './goals-schemas'
 import {
   AUTO_EVOLVE_CENTER_CONFIG_FILENAME,
   AUTO_EVOLVE_HOST_CONFIG_FILENAME,
@@ -157,6 +163,27 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
     goals: z.array(z.record(z.string(), z.unknown())).max(50),
     authoritative: z.boolean().optional()
   }),
+  // Issue #770: Goals evolution proposal decide + direction save. The backend
+  // owns version/conflict semantics; the wire only bounds shape and size.
+  z
+    .object({
+      action: z.literal('goals-proposal-decide'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
+      proposalId: z.string().min(1).max(MAX_TEXT_CHARS),
+      baseVersion: z.number().int().nonnegative(),
+      mode: z.enum(['authoritative', 'observe', 'dismiss']),
+      editedGoals: z.array(AutoEvolveGoalSchema).max(50).optional()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('goals-direction-save'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
+      docPaths: z.array(z.string().min(1).max(MAX_TEXT_CHARS)).max(10),
+      // Backend MAX_SUMMARY_CHARS is 4000 (goals-planner); keep the wire in step.
+      summary: z.string().max(4000)
+    })
+    .strict(),
   // AD2 (issue #697): the policy body is validated by the Python contract;
   // the wire schema only bounds shape/size. `revision`/`source` are
   // server-owned, so they are not accepted here.
@@ -932,6 +959,8 @@ const AutoEvolveCenterSnapshotSchema = z.object({
   policies: z.array(AutoEvolvePolicySchema),
   report: AutoEvolveCenterReportSchema.optional(),
   goals: z.array(AutoEvolveGoalsProjectSchema).optional(),
+  goalProposals: z.array(AutoEvolveGoalsProposalEntrySchema).optional(),
+  goalDirections: z.array(AutoEvolveGoalsDirectionSchema).optional(),
   delivery: z.array(AutoEvolveDeliveryEntrySchema).optional(),
   mergeTrain: z.array(AutoEvolveMergeTrainSchema).optional(),
   ticks: z.array(AutoEvolveTickEventSchema).optional(),

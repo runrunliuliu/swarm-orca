@@ -20,6 +20,8 @@ export type AutoEvolveProjectSummary = {
   running: boolean
   paused: boolean
   stopped: boolean
+  /** Pending Goals evolution proposals awaiting a decision (#770). */
+  goalProposalCount: number
   needsYou: number
 }
 
@@ -65,6 +67,7 @@ function projectEntry(
       running: false,
       paused: false,
       stopped: false,
+      goalProposalCount: 0,
       needsYou: 0,
       hasProjectLabel: false
     }
@@ -123,6 +126,15 @@ export function autoEvolveProjectSummaries(
   for (const goal of snapshot.goals ?? []) {
     touchProject(projects, goal.repo, goal.project)
   }
+  for (const entry of snapshot.goalProposals ?? []) {
+    const project = touchProject(projects, entry.repo, entry.project)
+    if (project && entry.pending) {
+      project.goalProposalCount += 1
+    }
+  }
+  for (const entry of snapshot.goalDirections ?? []) {
+    touchProject(projects, entry.repo, entry.project)
+  }
   for (const entry of snapshot.delivery ?? []) {
     touchProject(projects, entry.repo, entry.project)
   }
@@ -152,7 +164,7 @@ export function autoEvolveProjectSummaries(
   return [...projects.values()]
     .map(({ hasProjectLabel: _hasProjectLabel, ...summary }) => ({
       ...summary,
-      needsYou: summary.decisionCount + summary.reviewCount
+      needsYou: summary.decisionCount + summary.reviewCount + summary.goalProposalCount
     }))
     .sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key))
 }
@@ -212,6 +224,8 @@ export function filterAutoEvolveCenterSnapshot(
           ? { ...snapshot.report, reports: reportReports }
           : undefined,
     goals: filterOptional(snapshot.goals, (goal) => matches(goal.repo)),
+    goalProposals: filterOptional(snapshot.goalProposals, (entry) => matches(entry.repo)),
+    goalDirections: filterOptional(snapshot.goalDirections, (entry) => matches(entry.repo)),
     delivery: filterOptional(snapshot.delivery, (entry) => matches(entry.repo)),
     mergeTrain: filterOptional(
       snapshot.mergeTrain,

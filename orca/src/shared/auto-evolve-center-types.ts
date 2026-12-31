@@ -779,6 +779,101 @@ export type AutoEvolveGoalsProject = {
   stats: AutoEvolveGoalsStats | null
 }
 
+// Issue #770 (Phase 2): repo-level Goals evolution proposals drafted by the
+// background planner and the independent project direction anchor. Both are
+// sanitized read-only projections of `goals-proposals.json` /
+// `goals-direction.json`; fields stay optional so an older or newer backend
+// never breaks snapshot parsing.
+export type AutoEvolveGoalProposalChangeEntry = {
+  id: string
+  reason?: string | null
+  evidenceIssues?: number[]
+  evidencePoolIds?: string[]
+}
+
+export type AutoEvolveGoalProposalChanges = {
+  keep?: AutoEvolveGoalProposalChangeEntry[]
+  update?: AutoEvolveGoalProposalChangeEntry[]
+  defer?: AutoEvolveGoalProposalChangeEntry[]
+  add?: AutoEvolveGoalProposalChangeEntry[]
+  archive?: AutoEvolveGoalProposalChangeEntry[]
+}
+
+export type AutoEvolveGoalProposalExpectedImpactItem = {
+  issue: number
+  title?: string | null
+  baselineRank?: number | null
+  goalRank?: number | null
+  headChange?: 'promoted' | 'demoted' | 'same' | null
+  primaryGoal?: {
+    id: string
+    title: string
+    priority: AutoEvolveGoalPriority
+    deferred: boolean
+  } | null
+  reason?: string | null
+}
+
+export type AutoEvolveGoalProposalExpectedImpact = {
+  previewMode?: string | null
+  disclaimer?: string | null
+  counts?: Record<string, number> | null
+  topItems?: AutoEvolveGoalProposalExpectedImpactItem[]
+}
+
+export type AutoEvolveGoalProposalTrigger = {
+  reasons?: string[]
+  snapshotName?: string | null
+  unmatchedIssues?: number[]
+  unmatchedFingerprint?: string | null
+  coreCounts?: Record<string, number> | null
+}
+
+export type AutoEvolveGoalProposal = {
+  id: string
+  repo: string
+  status: string
+  baseVersion?: number | null
+  targetVersion?: number | null
+  createdAt?: number | null
+  decidedAt?: number | null
+  decisionMode?: string | null
+  appliedVersion?: number | null
+  edited?: boolean
+  trigger?: AutoEvolveGoalProposalTrigger | null
+  summary?: string
+  draftGoals?: AutoEvolveGoal[]
+  changes?: AutoEvolveGoalProposalChanges
+  evidenceIssues?: number[]
+  evidencePoolIds?: string[]
+  proposedMatches?: { issue: number; goalId: string; reason: string }[]
+  expectedImpact?: AutoEvolveGoalProposalExpectedImpact | null
+  docWarnings?: unknown[]
+}
+
+/** Per-repo `goalProposals` snapshot entry: at most one `pending` proposal
+ *  plus bounded decided history and suppression fingerprints. */
+export type AutoEvolveGoalsProposalEntry = {
+  repo: string
+  project?: string
+  pending: AutoEvolveGoalProposal | null
+  history: AutoEvolveGoalProposal[]
+  suppressed?: unknown[]
+  error?: string | null
+}
+
+/** Per-repo `goalDirections` snapshot entry: the independent direction anchor.
+ *  Saving it never bumps `goals.version` and never clears judgement caches. */
+export type AutoEvolveGoalsDirection = {
+  repo: string
+  project?: string
+  docPaths: string[]
+  summary: string
+  updatedAt: number | null
+  configured: boolean
+  error?: string | null
+}
+
 /** Cheap sidebar index entry: which projects have goals configured. */
 export type AutoEvolveGoalsIndexEntry = {
   repo: string
@@ -951,6 +1046,8 @@ export type AutoEvolveCenterSnapshot = {
   policies: AutoEvolvePolicy[]
   report?: AutoEvolveCenterReport
   goals?: AutoEvolveGoalsProject[]
+  goalProposals?: AutoEvolveGoalsProposalEntry[]
+  goalDirections?: AutoEvolveGoalsDirection[]
   delivery?: AutoEvolveDeliveryPolicyEntry[]
   mergeTrain?: AutoEvolveMergeTrain[]
   ticks?: AutoEvolveTickEvent[]
@@ -1003,6 +1100,25 @@ export type AutoEvolveCenterRequest =
       goals: Record<string, unknown>[]
       /** AE-G3 per-version switch; absent keeps the stored default (false). */
       authoritative?: boolean
+    }
+  | {
+      /** Issue #770: decide one pending Goals proposal. Repo-level config —
+       *  allowed even while the project is paused or authorization expired.
+       *  `baseVersion` is the optimistic lock on the current goals version. */
+      action: 'goals-proposal-decide'
+      repo: string
+      proposalId: string
+      baseVersion: number
+      mode: 'authoritative' | 'observe' | 'dismiss'
+      editedGoals?: AutoEvolveGoal[]
+    }
+  | {
+      /** Issue #770: persist the project direction anchor; never bumps
+       *  `goals.version` and never clears judgement caches. */
+      action: 'goals-direction-save'
+      repo: string
+      docPaths: string[]
+      summary: string
     }
   | {
       action: 'delivery-save'

@@ -18611,7 +18611,49 @@
           "authoritative": "Authoritative",
           "authoritativeHint": "When on, the agent ranking picks the launch recommendation for this version; when off the ranking is comparison-only.",
           "saved": "Goals saved as a new version.",
-          "metricsValue": "Metrics: {{metrics}}"
+          "metricsValue": "Metrics: {{metrics}}",
+          "pendingJudge": "Adopted {{version}} — waiting for the next collect judge to re-annotate (the current rerank is the proposal preview, not a zero-hit failure).",
+          "pendingJudgeSnapshot": "snapshot: {{from}} → pending {{to}}",
+          "proposalSave": "Apply proposal as {{version}}"
+        },
+        "goalsBanner": {
+          "badge": "New proposal pending",
+          "title": "Planner drafted {{target}} (archive {{archive}} · keep {{keep}} · add {{add}})",
+          "sub": "Same proposal state as the Decisions stream · repo-level config, decidable while paused",
+          "review": "Review diff & confirm",
+          "loadEditor": "Load into editor"
+        },
+        "goalsProposal": {
+          "type": "Goals proposal",
+          "tagArchive": "Suggested archive",
+          "tagKeep": "Keep ID",
+          "tagUpdate": "Suggested update",
+          "tagDefer": "Suggested defer",
+          "tagAdd": "Suggested add",
+          "meta": "based on {{base}} · generated {{age}} · rollback available",
+          "title": "Goals evolution proposal for {{project}}",
+          "impactTitle": "Expected rerank preview",
+          "impactNote": "Virtual proposal preview · the next collect judge re-checks after adoption",
+          "audit": "Repo-level config — decidable while paused or expired · active goals {{count}}/{{max}} · optimistic lock base = {{base}}",
+          "docWarnings": "{{count}} direction doc warning(s)",
+          "accept": "Adopt as {{version}}",
+          "acceptGeneric": "Adopt",
+          "observe": "Trial in observe mode",
+          "edit": "Tweak in Goals editor…",
+          "dismiss": "Dismiss (no reminder)",
+          "versionConflict": "Stale base {{base}} — goals is already {{current}}; the planner must regenerate this proposal"
+        },
+        "goalsDirection": {
+          "title": "Project direction (Direction / North Star)",
+          "edit": "Edit direction",
+          "save": "Save direction",
+          "docPaths": "Direction documents (one path per line)",
+          "summary": "Direction summary",
+          "autoRead": "Auto-read docs:",
+          "noDocs": "none configured",
+          "updated": "Last update: {{age}}",
+          "empty": "No project direction recorded yet; the Goals planner falls back to issue titles and labels.",
+          "cacheHint": "Stored independently in goals-direction.json: editing the direction never bumps goals.vN and never clears issue judgement caches."
         },
         "goalsRail": {
           "statsTitle": "Outcomes by goals version",
@@ -18657,7 +18699,8 @@
           "decision": "Decision",
           "decisionSub": "{{tasks}} tasks · valid {{time}} · {{repos}}",
           "openReviews": "Reviews ({{count}})",
-          "openDecisions": "Decisions ({{count}})"
+          "openDecisions": "Decisions ({{count}})",
+          "proposal": "Proposal"
         },
         "reviewSheet": {
           "kind": "Review",

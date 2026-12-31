@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type {
   AutoEvolveCenterSnapshot,
   AutoEvolveDecision,
+  AutoEvolveGoalsDirection,
+  AutoEvolveGoalsProposalEntry,
   AutoEvolveItem,
   AutoEvolveRun
 } from '../../../../shared/auto-evolve-center-types'
@@ -202,5 +204,53 @@ describe('auto-evolve project filter', () => {
       AUTO_EVOLVE_ALL_PROJECTS
     )
     expect(autoEvolveProjectKey('id:repo-b')).toBe('repo-b')
+  })
+
+  it('filters goal proposals/directions per project and counts pending proposals (#770)', () => {
+    const proposalEntry = (
+      repo: string,
+      project: string,
+      pending: boolean
+    ): AutoEvolveGoalsProposalEntry => ({
+      repo,
+      project,
+      pending: pending
+        ? { id: `prop-${repo}`, repo, status: 'pending', baseVersion: 1, targetVersion: 2 }
+        : null,
+      history: []
+    })
+    const direction = (repo: string, project: string): AutoEvolveGoalsDirection => ({
+      repo,
+      project,
+      docPaths: ['docs/direction.md'],
+      summary: 'ship it',
+      updatedAt: NOW,
+      configured: true
+    })
+    const full = snapshot({
+      goalProposals: [
+        proposalEntry('repo-a', 'alpha/project', true),
+        proposalEntry('repo-b', 'beta/project', true),
+        proposalEntry('repo-c', 'gamma/project', false)
+      ],
+      goalDirections: [direction('repo-a', 'alpha/project'), direction('repo-b', 'beta/project')]
+    })
+
+    const projects = autoEvolveProjectSummaries(full, NOW)
+    expect(projects.find((p) => p.key === 'repo-a')).toMatchObject({
+      goalProposalCount: 1,
+      needsYou: 1
+    })
+    expect(projects.find((p) => p.key === 'repo-c')).toMatchObject({
+      goalProposalCount: 0,
+      needsYou: 0
+    })
+
+    const filtered = filterAutoEvolveCenterSnapshot(full, 'repo-a')
+    expect(filtered.goalProposals?.map((entry) => entry.repo)).toEqual(['repo-a'])
+    expect(filtered.goalDirections?.map((entry) => entry.repo)).toEqual(['repo-a'])
+    expect(centerAttention(filtered, NOW).goalProposals.map((entry) => entry.repo)).toEqual([
+      'repo-a'
+    ])
   })
 })

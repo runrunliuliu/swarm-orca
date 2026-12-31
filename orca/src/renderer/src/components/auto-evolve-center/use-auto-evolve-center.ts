@@ -57,6 +57,22 @@ export type AutoEvolveCenterModel = {
   revoke: (id: string) => Promise<boolean>
   /** AE-14: append a new goals version; goals never widen admission. */
   saveGoals: (repo: string, goals: AutoEvolveGoal[], authoritative?: boolean) => Promise<boolean>
+  /** Issue #770: decide one pending Goals proposal (`authoritative` applies
+   *  draftGoals as a new version, `observe` applies in observe mode,
+   *  `dismiss` archives it). `baseVersion` is the optimistic lock; the
+   *  backend re-verifies it and reports `goals_version_conflict` on drift.
+   *  Allowed while the project is paused or authorization expired.
+   *  Optional so existing model fixtures stay valid; the hook always provides it. */
+  decideGoalProposal?: (
+    repo: string,
+    proposalId: string,
+    baseVersion: number,
+    mode: 'authoritative' | 'observe' | 'dismiss',
+    editedGoals?: AutoEvolveGoal[]
+  ) => Promise<boolean>
+  /** Issue #770: persist the direction anchor. Never bumps goals.version and
+   *  never clears judgement caches. */
+  saveGoalDirection?: (repo: string, docPaths: string[], summary: string) => Promise<boolean>
   /** AD2 (#697): persist one project's delivery policy; `enabled` never
    *  implies any allow flag — the backend normalizes and bumps revision. */
   saveDelivery: (repo: string, policy: AutoEvolveDeliveryPolicyInput) => Promise<boolean>
@@ -294,6 +310,64 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
           translate(
             'auto.components.auto-evolve-center.goals.saved',
             'Goals saved as a new version.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
+  const decideGoalProposal = useCallback(
+    async (
+      repo: string,
+      proposalId: string,
+      baseVersion: number,
+      mode: 'authoritative' | 'observe' | 'dismiss',
+      editedGoals?: AutoEvolveGoal[]
+    ) => {
+      const ok =
+        (await runAction(`goals-proposal-decide:${repo}:${proposalId}`, {
+          action: 'goals-proposal-decide',
+          repo,
+          proposalId,
+          baseVersion,
+          mode,
+          ...(editedGoals === undefined ? {} : { editedGoals })
+        })) !== null
+      if (ok) {
+        refreshAutoEvolveGoalsIndex()
+        toast.success(
+          mode === 'dismiss'
+            ? translate(
+                'auto.components.auto-evolve-center.goals.proposalDismissed',
+                'Goals proposal dismissed.'
+              )
+            : translate(
+                'auto.components.auto-evolve-center.goals.proposalDecided',
+                'Goals proposal decided; the next collect judge re-checks impact.'
+              )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
+  const saveGoalDirection = useCallback(
+    async (repo: string, docPaths: string[], summary: string) => {
+      const ok =
+        (await runAction(`goals-direction-save:${repo}`, {
+          action: 'goals-direction-save',
+          repo,
+          docPaths,
+          summary
+        })) !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.goals.directionSaved',
+            'Project direction saved; goals version unchanged.'
           )
         )
       }
@@ -647,6 +721,8 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       review,
       revoke,
       saveGoals,
+      decideGoalProposal,
+      saveGoalDirection,
       saveDelivery,
       resumePool,
       resumeGlobal,
@@ -677,6 +753,8 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       review,
       revoke,
       saveGoals,
+      decideGoalProposal,
+      saveGoalDirection,
       saveDelivery,
       resumePool,
       resumeGlobal,

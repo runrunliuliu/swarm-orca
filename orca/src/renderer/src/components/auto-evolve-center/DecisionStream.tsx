@@ -3,12 +3,17 @@ import { AlertTriangle, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
-import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
+import type {
+  AutoEvolveCenterSnapshot,
+  AutoEvolveGoalProposal,
+  AutoEvolveGoalsProject
+} from '../../../../shared/auto-evolve-center-types'
 import type { DecisionGroup } from './auto-evolve-center-model'
 import { evaluateRequestedDecision, partitionCenterItems } from './auto-evolve-center-model'
 import { centerAttention } from './auto-evolve-attention-model'
 import { DecisionGroupCard, decisionTypeLabel } from './DecisionGroupCard'
 import { DecisionDetailSheet, type DecisionDrawerTarget } from './DecisionDetailSheet'
+import { GoalsProposalCard } from './GoalsProposalCard'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 
 export type RequestedDecisionTarget = {
@@ -39,7 +44,8 @@ export function DecisionStream({
   detailSnapshot,
   showProjectBadges = false,
   requestedDecision = null,
-  onDismissRequestedDecision
+  onDismissRequestedDecision,
+  onOpenProposalInGoals
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
@@ -48,6 +54,8 @@ export function DecisionStream({
   showProjectBadges?: boolean
   requestedDecision?: RequestedDecisionTarget | null
   onDismissRequestedDecision?: () => void
+  /** Issue #770: jump to the Goals view with the proposal draft loaded. */
+  onOpenProposalInGoals?: (proposal: AutoEvolveGoalProposal, repo: string) => void
 }): React.JSX.Element {
   const { now } = model
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all')
@@ -83,7 +91,28 @@ export function DecisionStream({
         : ordered.filter((group) => group.decision.type === typeFilter),
     [ordered, typeFilter]
   )
-  const presentTypes = useMemo(() => new Set(groups.map((group) => group.decision.type)), [groups])
+  const presentTypes = useMemo(() => {
+    const types = new Set(groups.map((group) => group.decision.type))
+    // Proposals count as the product direction bucket for the filter pills.
+    if (attention.goalProposals.length > 0) {
+      types.add('product')
+    }
+    return types
+  }, [groups, attention])
+  // Issue #770 (design-19): pending Goals proposals stream as product-direction
+  // cards — repo-level config, independent of itemReady decision groups.
+  const proposals = useMemo(() => {
+    const goalsByRepo = new Map<string, AutoEvolveGoalsProject>()
+    for (const project of snapshot.goals ?? []) {
+      goalsByRepo.set(project.repo.replace(/^id:/, ''), project)
+    }
+    return attention.goalProposals
+      .filter(() => typeFilter === 'all' || typeFilter === 'product')
+      .map((entry) => ({
+        entry,
+        goalsProject: goalsByRepo.get(entry.repo.replace(/^id:/, ''))
+      }))
+  }, [attention, snapshot, typeFilter])
 
   const openDrawer = (group: DecisionGroup, choice: string | null): void => {
     // Freeze the member set at open time: a poll that adds/removes items or
@@ -249,7 +278,22 @@ export function DecisionStream({
           )}
         </div>
       </div>
-      {filtered.length === 0 ? (
+      {proposals.map(({ entry, goalsProject }) => (
+        <GoalsProposalCard
+          key={entry.proposal.id}
+          proposal={entry.proposal}
+          repo={entry.repo}
+          project={entry.project}
+          goalsProject={goalsProject}
+          model={model}
+          onEditInGoals={
+            onOpenProposalInGoals
+              ? (proposal) => onOpenProposalInGoals(proposal, entry.repo)
+              : undefined
+          }
+        />
+      ))}
+      {filtered.length === 0 && proposals.length === 0 ? (
         <p className="rounded-md border border-dashed border-border/70 px-4 py-6 text-center text-xs text-muted-foreground">
           {translate(
             'auto.components.auto-evolve-center.stream.emptyDecisions',

@@ -16,6 +16,7 @@ import {
   reportKpis
 } from './auto-evolve-center-model'
 import { centerAttention } from './auto-evolve-attention-model'
+import { goalVersionLabel } from './auto-evolve-goals-model'
 import { MorningReportMarkdown, NeedsYouRow } from './CenterOverviewRows'
 import { CenterOverviewRecentRuns } from './CenterOverviewRecentRuns'
 import { CandidateSupplyBanner } from './CandidateSupplyBanner'
@@ -52,7 +53,10 @@ export function CenterOverview({
   const attention = model.attention ?? centerAttention(snapshot, now)
   const liveDecisions = attention.decisions.filter((entry) => entry.state !== 'expired')
   const pendingCount =
-    attention.confirmableCount + attention.pendingCount + attention.reviewCount
+    attention.confirmableCount +
+    attention.pendingCount +
+    attention.reviewCount +
+    attention.goalProposals.length
   const [decisionTarget, setDecisionTarget] = useState<DecisionDrawerTarget | null>(null)
   const [reviewTarget, setReviewTarget] = useState<AutoEvolveItem | null>(null)
   // The needs-you row button that opened the sheet; sheets restore focus to it
@@ -192,6 +196,35 @@ export function CenterOverview({
                     initialChoice: null
                   })
                 }}
+              />
+            ))}
+            {attention.goalProposals.map(({ repo, project, proposal }) => (
+              <NeedsYouRow
+                key={`proposal:${repo}:${proposal.id}`}
+                kind="proposal"
+                testId="needs-you-goals-proposal"
+                title={
+                  proposal.summary ||
+                  translate(
+                    'auto.components.auto-evolve-center.goalsProposal.title',
+                    'Goals evolution proposal for {{project}}',
+                    { project: project ?? repo }
+                  )
+                }
+                leading={
+                  showProjectBadges ? (
+                    <ProjectBadge repo={repo} project={project} compact />
+                  ) : null
+                }
+                sub={[
+                  project ?? repo,
+                  `${goalVersionLabel(proposal.baseVersion ?? null)} → ${goalVersionLabel(proposal.targetVersion ?? null)}`
+                ].join(' · ')}
+                actionLabel={translate(
+                  'auto.components.auto-evolve-center.overview.action.decide',
+                  'Decide'
+                )}
+                onOpen={() => onOpenView('decisions')}
               />
             ))}
             {attention.reviews.map((item) => {

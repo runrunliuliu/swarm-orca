@@ -134,3 +134,107 @@ export const AutoEvolveGoalsIndexEntrySchema = z.object({
   deferredCount: z.number()
 })
 
+// Issue #770 (Phase 2): proposal/direction wire shapes. The backend already
+// sanitizes these payloads; the schema bounds them so a malformed snapshot
+// field fails closed instead of reaching the renderer.
+const ProposalChangeEntrySchema = z.object({
+  id: z.string(),
+  reason: z.string().nullable().optional(),
+  evidenceIssues: z.array(z.number()).optional(),
+  evidencePoolIds: z.array(z.string()).optional()
+})
+
+export const AutoEvolveGoalProposalSchema = z.object({
+  id: z.string(),
+  repo: z.string(),
+  status: z.string(),
+  baseVersion: z.number().nullable().optional(),
+  targetVersion: z.number().nullable().optional(),
+  createdAt: z.number().nullable().optional(),
+  decidedAt: z.number().nullable().optional(),
+  decisionMode: z.string().nullable().optional(),
+  appliedVersion: z.number().nullable().optional(),
+  edited: z.boolean().optional(),
+  trigger: z
+    .object({
+      reasons: z.array(z.string()).optional(),
+      snapshotName: z.string().nullable().optional(),
+      unmatchedIssues: z.array(z.number()).optional(),
+      unmatchedFingerprint: z.string().nullable().optional(),
+      coreCounts: z.record(z.string(), z.number()).nullable().optional()
+    })
+    .nullable()
+    .optional(),
+  summary: z.string().optional(),
+  draftGoals: z.array(AutoEvolveGoalSchema).optional(),
+  changes: z
+    .object({
+      keep: z.array(ProposalChangeEntrySchema).optional(),
+      update: z.array(ProposalChangeEntrySchema).optional(),
+      defer: z.array(ProposalChangeEntrySchema).optional(),
+      add: z.array(ProposalChangeEntrySchema).optional(),
+      archive: z.array(ProposalChangeEntrySchema).optional()
+    })
+    .optional(),
+  evidenceIssues: z.array(z.number()).optional(),
+  evidencePoolIds: z.array(z.string()).optional(),
+  proposedMatches: z
+    .array(
+      z.object({
+        issue: z.number(),
+        goalId: z.string(),
+        reason: z.string()
+      })
+    )
+    .optional(),
+  expectedImpact: z
+    .object({
+      previewMode: z.string().nullable().optional(),
+      disclaimer: z.string().nullable().optional(),
+      counts: z.record(z.string(), z.number()).nullable().optional(),
+      topItems: z
+        .array(
+          z.object({
+            issue: z.number(),
+            title: z.string().nullable().optional(),
+            baselineRank: z.number().nullable().optional(),
+            goalRank: z.number().nullable().optional(),
+            headChange: z.enum(['promoted', 'demoted', 'same']).nullable().optional(),
+            primaryGoal: z
+              .object({
+                id: z.string(),
+                title: z.string(),
+                priority: AutoEvolveGoalPrioritySchema,
+                deferred: z.boolean()
+              })
+              .nullable()
+              .optional(),
+            reason: z.string().nullable().optional()
+          })
+        )
+        .optional()
+    })
+    .nullable()
+    .optional(),
+  docWarnings: z.array(z.unknown()).optional()
+})
+
+export const AutoEvolveGoalsProposalEntrySchema = z.object({
+  repo: z.string(),
+  project: z.string().optional(),
+  pending: AutoEvolveGoalProposalSchema.nullable(),
+  history: z.array(AutoEvolveGoalProposalSchema),
+  suppressed: z.array(z.unknown()).optional(),
+  error: z.string().nullable().optional()
+})
+
+export const AutoEvolveGoalsDirectionSchema = z.object({
+  repo: z.string(),
+  project: z.string().optional(),
+  docPaths: z.array(z.string()),
+  summary: z.string(),
+  updatedAt: z.number().nullable(),
+  configured: z.boolean(),
+  error: z.string().nullable().optional()
+})
+

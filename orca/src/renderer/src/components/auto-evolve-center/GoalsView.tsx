@@ -1,18 +1,21 @@
 import { useEffect, useState } from 'react'
-import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import type {
   AutoEvolveCenterSnapshot,
   AutoEvolveGoal,
+  AutoEvolveGoalProposal,
   AutoEvolveGoalsProject
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+import { GoalsDirectionCard } from './GoalsDirectionCard'
+import { GoalsPendingJudgeBar } from './GoalsPendingJudgeBar'
+import { GoalsProposalBanner } from './GoalsProposalBanner'
+import { GoalsToolbar } from './GoalsToolbar'
+import { useGoalsProposalDraft, type GoalsProposalDraft } from './use-goals-proposal-draft'
 import {
   authoritativeFallback,
   goalVersionLabel,
   goalsMode,
-  goalsModePillClass,
-  goalsProjectLabel,
   rankingFallbackReason,
   type AutoEvolveGoalsMode
 } from './auto-evolve-goals-model'
@@ -20,29 +23,7 @@ import { sameAutoEvolveRepo } from './auto-evolve-goals-index'
 import { goalRowValid, GoalListPanel } from './GoalsListPanel'
 import { GoalsRankingTable } from './GoalsRankingTable'
 
-function goalsModeLabel(mode: AutoEvolveGoalsMode): string {
-  switch (mode) {
-    case 'invalid':
-      return translate('auto.components.auto-evolve-center.goals.modeInvalid', 'Invalid')
-    case 'observe':
-      return translate('auto.components.auto-evolve-center.goals.modeObserve', 'Observe')
-    case 'authoritative':
-      return translate(
-        'auto.components.auto-evolve-center.goals.modeAuthoritative',
-        'Authoritative'
-      )
-    case 'authoritative-fallback':
-      return translate(
-        'auto.components.auto-evolve-center.goals.modeFallback',
-        'Authoritative · fallback'
-      )
-    default:
-      return translate(
-        'auto.components.auto-evolve-center.goals.modeUnconfigured',
-        'Not configured'
-      )
-  }
-}
+export type { GoalsProposalDraft } from './use-goals-proposal-draft'
 
 function ComparisonNotice({ project }: { project: AutoEvolveGoalsProject }): React.JSX.Element {
   const comparison = project.comparison
@@ -73,11 +54,17 @@ function ComparisonNotice({ project }: { project: AutoEvolveGoalsProject }): Rea
 export function GoalsView({
   model,
   snapshot,
-  focusRepoId
+  focusRepoId,
+  proposalDraft = null,
+  onConsumeProposalDraft,
+  onOpenDecisions
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
   focusRepoId?: string
+  proposalDraft?: GoalsProposalDraft | null
+  onConsumeProposalDraft?: () => void
+  onOpenDecisions?: () => void
 }): React.JSX.Element {
   const projects = snapshot.goals ?? []
   const [selectedRepo, setSelectedRepo] = useState<string | null>(null)
@@ -86,7 +73,7 @@ export function GoalsView({
   const [draftRepo, setDraftRepo] = useState<string | null>(null)
   const [draftAuthoritative, setDraftAuthoritative] = useState(false)
   const [consumedFocusRepoId, setConsumedFocusRepoId] = useState<string | null>(null)
-  const { pending, saveGoals } = model
+  const { pending, saveGoals, decideGoalProposal } = model
 
   // A new deep-link focus request supersedes an explicit dropdown selection.
   const freshFocusRepoId =
@@ -98,6 +85,19 @@ export function GoalsView({
     ? projects.find((entry) => sameAutoEvolveRepo(entry.repo, selectedRepo))
     : undefined
   const project = projects.length === 0 ? null : (focused ?? selected ?? projects[0])
+
+  const { draftProposal, setDraftProposal, startProposalEdit } = useGoalsProposalDraft({
+    project,
+    proposalDraft,
+    onConsumeProposalDraft,
+    snapshot,
+    editing,
+    draftRepo,
+    setDraft,
+    setDraftRepo,
+    setDraftAuthoritative,
+    setEditing
+  })
 
   useEffect(() => {
     if (freshFocusRepoId) {
@@ -119,8 +119,9 @@ export function GoalsView({
       setDraft([])
       setDraftRepo(null)
       setDraftAuthoritative(false)
+      setDraftProposal(null)
     }
-  }, [editing, draftRepo, project])
+  }, [editing, draftRepo, project, setDraftProposal])
 
   const comparison = project?.comparison ?? null
   const mode: AutoEvolveGoalsMode = project ? goalsMode(project) : 'unconfigured'
@@ -163,7 +164,44 @@ export function GoalsView({
               'Same queue for real dispatch · only admitted rows reorder'
             )
   const draftValid = draft.every(goalRowValid)
-  const saving = project ? pending.has(`goals-save:${project.repo}`) : false
+  const proposalDecidePending =
+    draftProposal !== null &&
+    project !== null &&
+    pending.has(`goals-proposal-decide:${project.repo}:${draftProposal.id}`)
+  const saving = project
+    ? pending.has(`goals-save:${project.repo}`) || proposalDecidePending
+    : false
+  const proposalEntry = project
+    ? (snapshot.goalProposals ?? []).find((entry) => sameAutoEvolveRepo(entry.repo, project.repo))
+    : undefined
+  const pendingProposal = proposalEntry?.pending ?? null
+  const direction = project
+    ? (snapshot.goalDirections ?? []).find((entry) => sameAutoEvolveRepo(entry.repo, project.repo))
+    : undefined
+  // Issue #770 (design-20): the amber "pending collect judge" strip shows only
+  // when no proposal banner is up — the two states are mutually exclusive.
+  const comparisonVersion = comparison?.version ?? null
+  const snapshotAt = comparison?.snapshotAt ?? null
+  // Only the proposal that produced the current goals version may hold the
+  // amber strip — older accepted proposals must not retrigger it.
+  const adoptedEntries = (proposalEntry?.history ?? []).filter(
+    (entry) =>
+      (entry.decisionMode === 'authoritative' || entry.decisionMode === 'observe') &&
+      currentVersion !== null &&
+      entry.appliedVersion === currentVersion
+  )
+  const lastAppliedAt = Math.max(0, ...adoptedEntries.map((entry) => entry.decidedAt ?? 0))
+  const adoptedProposal = adoptedEntries.reduce<AutoEvolveGoalProposal | null>(
+    (latest, entry) =>
+      latest === null || (entry.decidedAt ?? 0) > (latest.decidedAt ?? 0) ? entry : latest,
+    null
+  )
+  const versionAhead =
+    currentVersion !== null && comparisonVersion !== null && currentVersion !== comparisonVersion
+  const decidedAfterSnapshot =
+    lastAppliedAt > 0 && (snapshotAt === null || lastAppliedAt > snapshotAt)
+  const showPendingJudge =
+    !pendingProposal && currentVersion !== null && (versionAhead || decidedAfterSnapshot)
 
   const startEditing = (): void => {
     if (!project) {
@@ -172,11 +210,34 @@ export function GoalsView({
     setDraft((project.current?.goals ?? []).map((goal) => ({ ...goal })))
     setDraftRepo(project.repo)
     setDraftAuthoritative(project.current?.authoritative === true)
+    setDraftProposal(null)
     setEditing(true)
   }
 
   const save = async (): Promise<void> => {
     if (!project || !draftValid || saving || draftRepo !== project.repo) {
+      return
+    }
+    if (draftProposal) {
+      // Issue #770: an edited proposal draft decides through the proposal
+      // action with editedGoals so the optimistic baseVersion lock applies.
+      const baseVersion = draftProposal.baseVersion ?? project.current?.version ?? null
+      if (baseVersion === null || baseVersion < 1 || !decideGoalProposal) {
+        return
+      }
+      const ok = await decideGoalProposal(
+        project.repo,
+        draftProposal.id,
+        baseVersion,
+        draftAuthoritative ? 'authoritative' : 'observe',
+        draft
+      )
+      if (ok) {
+        setEditing(false)
+        setDraftRepo(null)
+        setDraftAuthoritative(false)
+        setDraftProposal(null)
+      }
       return
     }
     // AE-G4: the per-version authoritative switch is an explicit save input —
@@ -213,95 +274,48 @@ export function GoalsView({
 
   return (
     <div className="flex flex-col gap-4" data-testid="auto-evolve-goals">
-      <div className="ae-card flex flex-wrap items-center gap-2 px-3.5 py-2.5">
-        <select
-          value={project?.repo ?? ''}
-          onChange={(event) => {
-            setSelectedRepo(event.target.value)
-            setEditing(false)
-            setDraft([])
-            setDraftRepo(null)
-          }}
-          className="h-7 rounded-md border border-[var(--ae-line)] bg-[var(--ae-surface-inner)] px-2 font-mono text-[11.5px] text-foreground/90"
-          aria-label={translate('auto.components.auto-evolve-center.goals.project', 'Project')}
-        >
-          {projects.map((entry) => (
-            <option key={entry.repo} value={entry.repo}>
-              {goalsProjectLabel(entry)}
-            </option>
-          ))}
-        </select>
-        <span className="ae-pill ae-pill--success ae-pill--xs">
-          {goalVersionLabel(currentVersion)}
-        </span>
-        {project ? (
-          <span
-            className={`ae-pill ${goalsModePillClass(mode)} ae-pill--xs`}
-            data-testid="ae-goals-mode"
-          >
-            {goalsModeLabel(mode)}
-          </span>
-        ) : null}
-        {comparison?.snapshotPath ? (
-          <span className="text-[10.5px] text-muted-foreground">
-            {translate(
-              'auto.components.auto-evolve-center.goals.snapshotNote',
-              'Snapshot {{path}} · budget & admission identical to baseline',
-              { path: comparison.snapshotPath }
-            )}
-          </span>
-        ) : null}
-        <span className="ml-auto flex items-center gap-1.5">
-          {editing ? (
-            <>
-              <label
-                className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
-                title={translate(
-                  'auto.components.auto-evolve-center.goals.authoritativeHint',
-                  'When on, the agent ranking picks the launch recommendation for this version; when off the ranking is comparison-only.'
-                )}
-              >
-                <input
-                  type="checkbox"
-                  checked={draftAuthoritative}
-                  onChange={(event) => setDraftAuthoritative(event.target.checked)}
-                />
-                {translate(
-                  'auto.components.auto-evolve-center.goals.authoritative',
-                  'Authoritative'
-                )}
-              </label>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => setEditing(false)}
-                disabled={saving}
-              >
-                {translate('auto.components.auto-evolve-center.goals.cancel', 'Cancel')}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                onClick={() => void save()}
-                disabled={!draftValid || saving}
-              >
-                {saving
-                  ? translate('auto.components.auto-evolve-center.goals.saving', 'Saving…')
-                  : translate(
-                      'auto.components.auto-evolve-center.goals.saveAs',
-                      'Save as {{version}}',
-                      { version: goalVersionLabel((currentVersion ?? 0) + 1) }
-                    )}
-              </Button>
-            </>
-          ) : (
-            <Button type="button" size="xs" variant="ghost" onClick={startEditing}>
-              {translate('auto.components.auto-evolve-center.goals.edit', 'Edit goals')}
-            </Button>
-          )}
-        </span>
-      </div>
+      <GoalsToolbar
+        projects={projects}
+        project={project}
+        mode={mode}
+        currentVersion={currentVersion}
+        snapshotPath={comparison?.snapshotPath}
+        editing={editing}
+        draftAuthoritative={draftAuthoritative}
+        draftValid={draftValid}
+        saving={saving}
+        proposalBaseVersion={
+          draftProposal ? (draftProposal.baseVersion ?? currentVersion ?? 0) : null
+        }
+        onSelectRepo={(repo) => {
+          setSelectedRepo(repo)
+          setEditing(false)
+          setDraft([])
+          setDraftRepo(null)
+        }}
+        onStartEdit={startEditing}
+        onCancelEdit={() => setEditing(false)}
+        onSave={() => void save()}
+        onToggleAuthoritative={setDraftAuthoritative}
+      />
+
+      {project && pendingProposal ? (
+        <GoalsProposalBanner
+          proposal={pendingProposal}
+          currentVersion={currentVersion}
+          onReview={onOpenDecisions}
+          onEdit={startProposalEdit}
+        />
+      ) : null}
+
+      {project ? (
+        <GoalsDirectionCard
+          direction={direction}
+          repo={project.repo}
+          now={model.now}
+          model={model}
+        />
+      ) : null}
 
       {project ? (
         <>
@@ -325,6 +339,13 @@ export function GoalsView({
                     )}
               </span>
             </div>
+            {showPendingJudge && currentVersion !== null ? (
+              <GoalsPendingJudgeBar
+                currentVersion={currentVersion}
+                comparisonVersion={comparisonVersion}
+                preview={adoptedProposal?.expectedImpact ?? null}
+              />
+            ) : null}
             <GoalListPanel
               project={project}
               editing={editing}
