@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { translate } from '@/i18n/i18n'
+import { cn } from '@/lib/utils'
 import { findRegisteredTerminalTab } from '@/runtime/sync-runtime-graph/graph-state'
 import { pasteTerminalText } from '../terminal-pane/terminal-bracketed-paste'
 import { botMemoryDraft } from './bot-memory-draft'
@@ -13,6 +14,24 @@ import { botMemoryDraft } from './bot-memory-draft'
 function botTerminal(tabId: string) {
   const manager = findRegisteredTerminalTab(tabId, BOT_WORKTREE_ID)?.tab.getManager()
   return (manager?.getActivePane() ?? manager?.getPanes()[0])?.terminal
+}
+
+function formatSyncAgo(timestamp: number, now = Date.now()): string {
+  const seconds = Math.max(0, Math.floor((now - timestamp) / 1000))
+  if (seconds < 60) {
+    return translate('bot.tasks.syncedNow', 'Synced just now')
+  }
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) {
+    return translate('bot.tasks.syncedMinutes', 'Synced {{count}}m ago', { count: minutes })
+  }
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) {
+    return translate('bot.tasks.syncedHours', 'Synced {{count}}h ago', { count: hours })
+  }
+  return translate('bot.tasks.syncedDays', 'Synced {{count}}d ago', {
+    count: Math.floor(hours / 24)
+  })
 }
 
 function terminalExcerpt(tabId: string): string {
@@ -47,7 +66,11 @@ export function BotTasks({
         return
       }
       const token = ++sequence.current
-      if (action.kind !== 'status') {
+      // Broadcast-driven refreshes must not disable the popover or wipe typed input.
+      const readOnly = action.kind === 'status' || action.kind === 'list'
+      const clearsTitle =
+        action.kind === 'create' || (action.kind === 'update' && action.patch.title !== undefined)
+      if (!readOnly) {
         setBusy(true)
       }
       try {
@@ -59,8 +82,10 @@ export function BotTasks({
         if (result.tasks) {
           setTasks(result.tasks)
         }
-        if (action.kind !== 'status') {
+        if (!readOnly) {
           setError('')
+        }
+        if (clearsTitle) {
           setTitle('')
         }
       } catch (e) {
@@ -78,6 +103,17 @@ export function BotTasks({
   useEffect(() => {
     void run({ kind: 'status' })
   }, [run])
+  // CLI/RPC writes land in the same main-process store; its change broadcast is
+  // the refresh trigger so the pill never waits out the 5s poll.
+  useEffect(() => {
+    const subscribe = window.api?.app?.onBotContextChanged
+    if (!subscribe) {
+      return
+    }
+    return subscribe((event) => {
+      void run({ kind: event.tabId === tabId ? 'status' : 'list' })
+    })
+  }, [run, tabId])
   const current = context?.current
   useEffect(() => {
     if (!current || busy) {
@@ -111,17 +147,50 @@ export function BotTasks({
         }
       }}
     >
+      {/* Raw button: the bound state is a status pill, which Button variants
+          cannot express (shadcn/no-restyle). */}
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="xs">
+        <button
+          type="button"
+          className={cn(
+            'inline-flex h-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-all outline-none hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50',
+            current &&
+              'rounded-full border border-status-success-border bg-status-success-background text-status-success hover:bg-status-success-background'
+          )}
+        >
+          <span
+            className={
+              current
+                ? 'size-1.5 rounded-full bg-status-success'
+                : 'size-1.5 rounded-full bg-muted-foreground/50'
+            }
+          />
           {translate('bot.tasks.label', 'Tasks')}
-          {current && <span className="max-w-28 truncate">{current.title}</span>}
+          {context === undefined ? null : current ? (
+            <>
+              <span className="text-muted-foreground">·</span>
+              <span className="max-w-28 truncate">{current.title}</span>
+              {context.lastSnapshotAt ? (
+                <span className="text-[10px] opacity-80">
+                  {formatSyncAgo(context.lastSnapshotAt)}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <span className="text-muted-foreground">·</span>
+              <span className="text-muted-foreground">
+                {translate('bot.tasks.unboundShort', 'Unbound')}
+              </span>
+            </>
+          )}
           {(error || context?.conflict) && (
             <TriangleAlert
               className="text-status-warning"
               aria-label={translate('bot.tasks.warning', 'Review task memory')}
             />
           )}
-        </Button>
+        </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80">
         <fieldset

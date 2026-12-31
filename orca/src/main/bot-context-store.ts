@@ -127,7 +127,7 @@ export class BotContextStore {
     tabId: string,
     action: Extract<BotContextAction, { kind: 'create' }>
   ): Promise<BotTask> {
-    const { kind: _kind, conversation, ...fields } = action
+    const { kind: _kind, conversation, goal, ...fields } = action
     const updatedAt = Date.now()
     const day = new Date(updatedAt).toISOString().slice(0, 10).replaceAll('-', '')
     const slug =
@@ -146,7 +146,10 @@ export class BotContextStore {
     const task: BotTask = { ...fields, taskId, updatedAt, status: 'active' }
     const path = join(this.tasks, taskId)
     await mkdir(path, { mode: 0o700 })
-    await write(join(path, 'GOAL.md'), `# ${fields.title}\n\n## Hard constraints\n`)
+    await write(
+      join(path, 'GOAL.md'),
+      `# ${fields.title}\n\n${goal ? `${goal}\n\n` : ''}## Hard constraints\n`
+    )
     await write(
       join(path, 'CONTEXT.md'),
       `# Decisions\n\n## Completed\n\n## Next steps\n${

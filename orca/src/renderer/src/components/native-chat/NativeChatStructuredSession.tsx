@@ -31,6 +31,11 @@ import { structuredAgentSessionReadFailureNotice } from './structured-agent-sess
 import { useStructuredAgentSessionStartFailureFacts } from './use-structured-agent-session-start-failure-facts'
 import { structuredAgentSessionDeliveryNotices } from './structured-agent-session-delivery-notices'
 import type { AgentJournalSubmission } from '../../../../shared/agent-session-journal-types'
+import { BOT_WORKTREE_ID } from '../../../../shared/constants'
+import {
+  findStructuredTabWorktreeId,
+  findTerminalTabWorktreeId
+} from './native-chat-file-link'
 
 const NO_SUBMISSIONS: readonly AgentJournalSubmission[] = []
 
@@ -38,6 +43,14 @@ export function NativeChatStructuredSession(
   props: Omit<NativeChatStructuredViewProps, 'mode'>
 ): React.JSX.Element {
   const fileLinkContext = useNativeChatFileLinkContext(props.tabId)
+  // The BOT worktree is virtual (no path), so fileLinkContext is null there;
+  // membership comes from the tab→worktree lookup instead.
+  const botTabId = useAppStore((s) => {
+    const worktreeId =
+      findTerminalTabWorktreeId(s.tabsByWorktree, props.tabId) ??
+      findStructuredTabWorktreeId(s.unifiedTabsByWorktree, props.tabId)
+    return worktreeId === BOT_WORKTREE_ID ? props.tabId : undefined
+  })
   const provisionalLaunch = useNativeChatProvisionalLaunch(
     fileLinkContext?.worktreeId,
     props.sessionId
@@ -293,6 +306,7 @@ export function NativeChatStructuredSession(
             allowFileUriLinks={onLinkClick !== undefined}
             runtimeContext={imageRuntimeContext}
             deliveryNotices={deliveryNotices}
+            botTabId={botTabId}
           />
         )}
       </div>

@@ -216,5 +216,18 @@ export const uiTerminalAndSessionTabsApi = {
     ) => callback(data)
     ipcRenderer.on('ui:openFileFromMobile', listener)
     return () => ipcRenderer.removeListener('ui:openFileFromMobile', listener)
+  },
+  onRequestBotTabCreate: (
+    callback: (data: { requestId: string; prompt?: string }) => void
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      data: { requestId: string; prompt?: string }
+    ) => callback(data)
+    ipcRenderer.on('bot:requestTabCreate', listener)
+    return () => ipcRenderer.removeListener('bot:requestTabCreate', listener)
+  },
+  replyBotTabCreate: (reply: { requestId: string; tabId?: string; error?: string }): void => {
+    ipcRenderer.send('bot:tabCreateReply', reply)
   }
 } satisfies Partial<PreloadApi['ui']>

@@ -19449,5 +19449,47 @@
     "addTypedPath": "Add",
     "noDirectories": "No folders added yet.",
     "removePath": "Remove {{name}}"
+  },
+  "bot": {
+    "tasks": {
+      "label": "Tasks",
+      "unboundShort": "未绑定",
+      "unbound": "未绑定任务。本对话尚未保存。",
+      "syncedNow": "刚刚同步",
+      "syncedMinutes": "已同步 {{count}} 分钟前",
+      "syncedHours": "已同步 {{count}} 小时前",
+      "syncedDays": "已同步 {{count}} 天前",
+      "warning": "检查任务记忆",
+      "title": "任务标题",
+      "new": "新建任务",
+      "capture": "将聊天保存为任务",
+      "save": "快照",
+      "snapshot": "上次快照",
+      "scope": "保存聊天会复制最近的终端文本。快照仅保存任务文件。",
+      "draft": "将恢复草稿粘贴到终端",
+      "noTerminal": "没有活动终端。",
+      "noText": "没有可保存的终端文本。",
+      "pause": "暂停",
+      "resume": "恢复",
+      "archive": "完成并归档",
+      "rename": "重命名",
+      "review": "接受磁盘版本",
+      "conflict": "磁盘上的记忆已变更。写入前请检查其他标签页的编辑。"
+    },
+    "proposal": {
+      "saveLabel": "任务建议",
+      "newTabLabel": "避免串味",
+      "save": "存为任务",
+      "notNow": "暂不",
+      "openTab": "新开干净 Tab 承接",
+      "justAnswer": "仅临时插一句",
+      "saved": "已保存为任务，顶栏将实时更新。",
+      "opened": "已为新话题打开干净 Tab。",
+      "dismissed": "已忽略该建议。",
+      "unavailable": "任务存储不可用。",
+      "noAgent": "没有可启动新标签页的 Agent。",
+      "boundNote": "此标签页已绑定“{{task}}”。",
+      "boundGeneric": "此标签页已绑定一个任务。"
+    }
   }
 }

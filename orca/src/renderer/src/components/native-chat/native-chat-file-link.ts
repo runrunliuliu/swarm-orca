@@ -47,7 +47,7 @@ export function findTerminalTabWorktreeId(
   return null
 }
 
-function findStructuredTabWorktreeId(
+export function findStructuredTabWorktreeId(
   unifiedTabsByWorktree: NativeChatFileLinkState['unifiedTabsByWorktree'],
   tabId: string
 ): string | null {

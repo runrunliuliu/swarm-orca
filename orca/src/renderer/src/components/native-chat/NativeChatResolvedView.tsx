@@ -49,6 +49,8 @@ import { useNativeChatFileLinkContext } from './use-native-chat-file-link-contex
 import { matchNativeChatSplitShortcut } from './native-chat-split-shortcut'
 import { getShortcutPlatform } from '@/lib/shortcut-platform'
 import { formatShortcutLabel } from '@/hooks/useShortcutLabel'
+import { BOT_WORKTREE_ID } from '../../../../shared/constants'
+import { findTerminalTabWorktreeId } from './native-chat-file-link'
 
 /** Renders the bridge UI after NativeChatSessionGate resolves its agent session. */
 export function NativeChatResolvedView({
@@ -121,6 +123,13 @@ export function NativeChatResolvedView({
   // replaces the composer.
   const questionAnswerInputRef = useRef<HTMLInputElement>(null)
   const fileLinkContext = useNativeChatFileLinkContext(terminalTabId)
+  // The BOT worktree is virtual (no path), so fileLinkContext is null there;
+  // membership comes from the tab→worktree lookup instead.
+  const botTabId = useAppStore((s) =>
+    findTerminalTabWorktreeId(s.tabsByWorktree, terminalTabId) === BOT_WORKTREE_ID
+      ? terminalTabId
+      : undefined
+  )
   const pasteClipboardIntoComposer = useNativeChatPasteBridge({
     rootRef,
     composerRef,
@@ -366,6 +375,7 @@ export function NativeChatResolvedView({
             onLinkClick={onLinkClick}
             allowFileUriLinks={fileLinkContext !== null}
             deliveryNotices={deliveryNotices}
+            botTabId={botTabId}
           />
         )}
       </div>

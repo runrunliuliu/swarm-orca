@@ -71,6 +71,9 @@ export type AppApi = {
    *  Pass the configured `botCwd` the caller keyed its cache on so a concurrent
    *  settings write cannot resolve a different value under that key. */
   botContext?: (tabId: string, action: BotContextAction) => Promise<BotContext>
+  /** Fires after the main-process BOT store applies a mutating action; `tabId`
+   *  is the tab whose session binding changed. */
+  onBotContextChanged?: (callback: (event: { tabId: string }) => void) => () => void
   getBotWorkspaceDirectories: (configuredBotCwd?: string | null) => Promise<BotWorkspaceDirectories>
   /** Resolves a per-draft scratch directory under app-owned userData. It is not
    *  a repository checkout and has no git worktree. */

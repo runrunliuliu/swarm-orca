@@ -29,6 +29,8 @@ export type NativeChatTranscriptRowContext = {
   subagentDisclosure: NativeChatSubagentDisclosure
   onScrollMessageToTop: (element: HTMLElement) => void
   onRevealDiff: (target: NativeChatDiffTarget) => void
+  /** BOT tab this transcript belongs to; enables inline task-proposal cards. */
+  botTabId?: string
 }
 
 /** One transcript row: the message (or the receipt standing in for it), the turn
@@ -111,6 +113,7 @@ export const NativeChatTranscriptRow = memo(function NativeChatTranscriptRow({
           subagentDisclosure={context.subagentDisclosure}
           inSubagentSection={slot.depth > 0}
           runtimeContext={context.runtimeContext}
+          botTabId={context.botTabId}
         />
       )}
       {slot.statusAbove ? null : statusRow}

@@ -1,12 +1,17 @@
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { app, ipcMain } from 'electron'
-import { BotContextStore } from '../bot-context-store'
 import type { BotContextAction } from '../../shared/bot-context'
 import type { BotWorkspaceDirectories } from '../../shared/ui-chrome-types'
 import type { Store } from '../persistence'
 import { authorizeExternalPath } from './filesystem-auth'
-import { ensureBotHomeTemplates } from '../bot-home-templates'
+import {
+  ensureBotHomeDirectory,
+  getDefaultBotHomePath,
+  runBotContextAction
+} from '../bot-context-service'
+
+export { ensureBotHomeDirectory, getDefaultBotHomePath }
 
 function expandHomePath(input: string, home: string): string {
   if (input === '~') {
@@ -25,17 +30,6 @@ function resolveLocalDirectoryInput(input: string): string {
   const home = app.getPath('home')
   const expanded = expandHomePath(input, home)
   return path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(home, expanded)
-}
-
-export function getDefaultBotHomePath(): string {
-  return path.join(app.getPath('home'), '.orca', 'bot')
-}
-
-export async function ensureBotHomeDirectory(): Promise<string> {
-  const botHome = getDefaultBotHomePath()
-  await ensureBotHomeTemplates(botHome)
-  authorizeExternalPath(botHome)
-  return botHome
 }
 
 async function resolveAccessibleDirectory(
@@ -81,14 +75,9 @@ export async function resolveBotWorkspaceDirectories(
 }
 
 export function registerBotWorkspaceHandlers(store: Pick<Store, 'getSettings'>): void {
-  let botContext: BotContextStore | undefined
-  ipcMain.handle('app:botContext', async (_event, tabId: string, action: BotContextAction) => {
-    if (!botContext) {
-      const home = await ensureBotHomeDirectory()
-      botContext ??= new BotContextStore(home)
-    }
-    return botContext.run(tabId, action)
-  })
+  ipcMain.handle('app:botContext', (_event, tabId: string, action: BotContextAction) =>
+    runBotContextAction(tabId, action)
+  )
   ipcMain.handle('app:getBotWorkspaceDirectories', (_event, configuredBotCwd?: string | null) =>
     resolveBotWorkspaceDirectories(store, configuredBotCwd)
   )

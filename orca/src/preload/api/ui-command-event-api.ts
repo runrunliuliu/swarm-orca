@@ -179,6 +179,11 @@ export type UiCommandEventApi = {
     callback: (data: { worktreeId: string; tabId?: string; ptyId?: string }) => void
   ) => () => void
   replyTerminalCreate: (reply: TerminalTabCreateReply) => void
+  /** Main asks this renderer to open a clean BOT tab (bot.tab.create RPC). */
+  onRequestBotTabCreate: (
+    callback: (data: { requestId: string; prompt?: string }) => void
+  ) => () => void
+  replyBotTabCreate: (reply: { requestId: string; tabId?: string; error?: string }) => void
   onSplitTerminal: (
     callback: (data: {
       tabId: string
