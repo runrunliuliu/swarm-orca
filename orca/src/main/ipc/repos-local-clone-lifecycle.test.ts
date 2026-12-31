@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type * as GitRunner from '../git/runner'
@@ -97,6 +97,36 @@ describe('repos:add + repos:clone', () => {
     )
     expect(result).toHaveProperty('badgeColor', DEFAULT_REPO_BADGE_COLOR)
     expect(result).not.toHaveProperty('externalWorktreeVisibility')
+  })
+
+  it('writes the AGENTS.md scaffold into the clone when scaffold is set', async () => {
+    const destination = await createTempRoot()
+
+    await handlers.get('repos:clone')!(null, {
+      url: 'https://example.com/orca.git',
+      destination,
+      scaffold: true
+    })
+
+    const clonePath = join(destination, 'orca')
+    await expect(readFile(join(clonePath, 'AGENTS.md'), 'utf-8')).resolves.toContain(
+      '## Verification'
+    )
+    await expect(readFile(join(clonePath, 'orca.yaml'), 'utf-8')).resolves.toContain(
+      '# Orca project configuration'
+    )
+  })
+
+  it('does not scaffold a plain clone', async () => {
+    const destination = await createTempRoot()
+
+    await handlers.get('repos:clone')!(null, {
+      url: 'https://example.com/orca.git',
+      destination
+    })
+
+    expect(existsSync(join(destination, 'orca', 'AGENTS.md'))).toBe(false)
+    expect(existsSync(join(destination, 'orca', 'orca.yaml'))).toBe(false)
   })
 
   it('drops a same-path negative submodule cache before a local clone', async () => {

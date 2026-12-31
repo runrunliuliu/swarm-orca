@@ -57,11 +57,17 @@ export {
   formatMemorySnapshot,
   formatRepoList,
   formatRepoRefs,
+  formatRepoScaffold,
+  formatRepoScaffoldDoctor,
   formatRepoShow,
   formatWorktreeList,
   formatWorktreePs,
   formatTaskCreateStatus,
   formatWorktreeShow
+} from './workspace-format'
+export type {
+  RepoScaffoldCliResult,
+  RepoScaffoldDoctorCliResult
 } from './workspace-format'
 
 export function printResult<TResult>(

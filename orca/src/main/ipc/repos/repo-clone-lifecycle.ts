@@ -20,6 +20,7 @@ import {
 import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host'
 import { detectRepoIconAndUpstream } from '../../repo-icon-autodetect'
 import { prepareLocalWorktreeRootForRepo } from '../../worktree-root-preparation'
+import { writeRepoScaffold } from '../../repo-scaffold/repo-scaffold'
 import { invalidateAuthorizedRootsCache } from '../registered-worktree-roots-cache'
 import { emitRepoAdded } from './repo-added-telemetry'
 import { notifyReposChanged } from './repos-changed-notification'
@@ -115,7 +116,10 @@ export function registerRepoCloneHandlers(mainWindow: BrowserWindow, store: Stor
 
   ipcMain.handle(
     'repos:clone',
-    async (_event, args: { url: string; destination: string }): Promise<Repo> => {
+    async (
+      _event,
+      args: { url: string; destination: string; scaffold?: boolean }
+    ): Promise<Repo> => {
       // Why: derive the repo folder name from the URL's last segment, matching default git clone behavior.
       const clonePath = deriveValidatedClonePath(args)
       const clonePathKey = getClonePathComparisonKey(clonePath)
@@ -233,6 +237,13 @@ export function registerRepoCloneHandlers(mainWindow: BrowserWindow, store: Stor
             void finishClone(code, signal)
           })
         })
+
+        if (args.scaffold) {
+          // Auxiliary files: a scaffold failure must not fail a completed clone.
+          await writeRepoScaffold(clonePath).catch((error: unknown) => {
+            console.warn('[repos:clone] scaffold write failed:', error)
+          })
+        }
 
         try {
           // Why: check after clone (path didn't exist before); reuse+upgrade a folder repo clone landed into instead of duplicating.

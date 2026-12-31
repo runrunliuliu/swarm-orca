@@ -24,7 +24,8 @@ const {
   gitExecFileAsyncMock,
   homedirMock,
   invalidateAuthorizedRootsCacheMock,
-  prepareLocalWorktreeRootForRepoMock
+  prepareLocalWorktreeRootForRepoMock,
+  writeRepoScaffoldMock
 } = vi.hoisted(() => ({
   handleMock: vi.fn(),
   removeHandlerMock: vi.fn(),
@@ -43,7 +44,8 @@ const {
   gitExecFileAsyncMock: vi.fn(),
   homedirMock: vi.fn(),
   invalidateAuthorizedRootsCacheMock: vi.fn(),
-  prepareLocalWorktreeRootForRepoMock: vi.fn()
+  prepareLocalWorktreeRootForRepoMock: vi.fn(),
+  writeRepoScaffoldMock: vi.fn()
 }))
 
 vi.mock('electron', () => ({
@@ -96,9 +98,18 @@ vi.mock('./ssh', () => ({
   getActiveMultiplexer: vi.fn()
 }))
 
+vi.mock('../repo-scaffold/repo-scaffold', () => ({
+  writeRepoScaffold: writeRepoScaffoldMock
+}))
+
 import { registerRepoHandlers } from './repos'
 
-type CreateArgs = { parentPath: string; name: string; kind: 'git' | 'folder' }
+type CreateArgs = {
+  parentPath: string
+  name: string
+  kind: 'git' | 'folder'
+  scaffold?: boolean
+}
 type CreateResult =
   | { repo: { id: string; path: string; kind: 'git' | 'folder' } }
   | { error: string }
@@ -142,6 +153,7 @@ describe('repos:create', () => {
     mockWindow.webContents.send.mockReset()
     invalidateAuthorizedRootsCacheMock.mockReset()
     prepareLocalWorktreeRootForRepoMock.mockReset().mockResolvedValue(undefined)
+    writeRepoScaffoldMock.mockReset().mockResolvedValue({ created: [], existing: [] })
 
     // Default baseline: target does NOT exist yet, mkdir succeeds, git OK.
     accessMock.mockReset().mockRejectedValue(new Error('ENOENT'))
@@ -447,6 +459,43 @@ describe('repos:create', () => {
     expect(result).toMatchObject({
       error: expect.stringContaining('Git author identity is not configured')
     })
+  })
+
+  // ── AGENTS.md scaffold (issue #751) ────────────────────────────────
+
+  it('writes the scaffold into a freshly created repo when scaffold is set', async () => {
+    await callCreate({ parentPath: '/tmp', name: 'scaffolded', kind: 'git', scaffold: true })
+    expect(writeRepoScaffoldMock).toHaveBeenCalledWith(tmpPath('scaffolded'))
+  })
+
+  it('does not scaffold when the flag is absent or false', async () => {
+    await callCreate({ parentPath: '/tmp', name: 'plain-a', kind: 'git' })
+    await callCreate({ parentPath: '/tmp', name: 'plain-b', kind: 'git', scaffold: false })
+    expect(writeRepoScaffoldMock).not.toHaveBeenCalled()
+  })
+
+  it('does not scaffold on the dedupe path', async () => {
+    const existing = { id: 'abc', path: tmpPath('dupe-scaffold'), displayName: 'dupe', kind: 'git' }
+    mockStore.getRepos.mockReturnValue([existing])
+    await callCreate({
+      parentPath: '/tmp',
+      name: 'dupe-scaffold',
+      kind: 'git',
+      scaffold: true
+    })
+    expect(writeRepoScaffoldMock).not.toHaveBeenCalled()
+  })
+
+  it('still registers the repo when the scaffold write fails', async () => {
+    writeRepoScaffoldMock.mockRejectedValue(new Error('disk full'))
+    const result = await callCreate({
+      parentPath: '/tmp',
+      name: 'scaffold-fails',
+      kind: 'folder',
+      scaffold: true
+    })
+    expect(result).toHaveProperty('repo.path', tmpPath('scaffold-fails'))
+    expect(mockStore.addRepo).toHaveBeenCalled()
   })
 
   // ── renderer notification ─────────────────────────────────────────

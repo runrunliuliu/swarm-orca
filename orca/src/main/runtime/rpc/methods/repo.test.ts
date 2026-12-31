@@ -146,10 +146,91 @@ describe('repo RPC methods', () => {
       })
     )
 
-    expect(runtime.createRepo).toHaveBeenCalledWith('/srv/projects', 'new-app', 'git')
+    expect(runtime.createRepo).toHaveBeenCalledWith('/srv/projects', 'new-app', 'git', {
+      scaffold: undefined
+    })
     expect(response).toMatchObject({
       ok: true,
       result: { repo: { id: 'repo-1', path: '/srv/projects/new-app' } }
+    })
+  })
+
+  it('forwards the scaffold flag on repo.create and repo.clone', async () => {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the dispatcher only calls the mocked runtime methods declared on this literal.
+    const runtime = {
+      getRuntimeId: () => 'test-runtime',
+      createRepo: vi.fn().mockResolvedValue({
+        repo: { id: 'repo-1', path: '/srv/projects/new-app', kind: 'git' }
+      }),
+      cloneRepo: vi.fn().mockResolvedValue({
+        id: 'repo-2',
+        path: '/srv/projects/orca',
+        kind: 'git'
+      })
+    } as unknown as OrcaRuntimeService
+    const dispatcher = new RpcDispatcher({ runtime, methods: REPO_METHODS })
+
+    await dispatcher.dispatch(
+      makeRequest('repo.create', {
+        parentPath: '/srv/projects',
+        name: 'new-app',
+        kind: 'git',
+        scaffold: true
+      })
+    )
+    await dispatcher.dispatch(
+      makeRequest('repo.clone', {
+        url: 'https://github.com/example/orca.git',
+        destination: '/srv/projects',
+        scaffold: false
+      })
+    )
+
+    expect(runtime.createRepo).toHaveBeenCalledWith('/srv/projects', 'new-app', 'git', {
+      scaffold: true
+    })
+    expect(runtime.cloneRepo).toHaveBeenCalledWith(
+      'https://github.com/example/orca.git',
+      '/srv/projects',
+      undefined,
+      { scaffold: false }
+    )
+  })
+
+  it('routes repo scaffold and doctor calls to the runtime server', async () => {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the dispatcher only calls the mocked runtime methods declared on this literal.
+    const runtime = {
+      getRuntimeId: () => 'test-runtime',
+      scaffoldRepo: vi.fn().mockResolvedValue({
+        status: 'written',
+        created: ['AGENTS.md'],
+        existing: ['orca.yaml']
+      }),
+      doctorRepoScaffold: vi.fn().mockResolvedValue({
+        agentsMd: 'present',
+        orcaYaml: 'present',
+        status: 'ok',
+        missingSections: []
+      })
+    } as unknown as OrcaRuntimeService
+    const dispatcher = new RpcDispatcher({ runtime, methods: REPO_METHODS })
+
+    const scaffoldResponse = await dispatcher.dispatch(
+      makeRequest('repo.scaffold', { repo: 'repo-1', includeOrcaYaml: false })
+    )
+    const doctorResponse = await dispatcher.dispatch(
+      makeRequest('repo.scaffoldDoctor', { repo: 'repo-1' })
+    )
+
+    expect(runtime.scaffoldRepo).toHaveBeenCalledWith('repo-1', { includeOrcaYaml: false })
+    expect(runtime.doctorRepoScaffold).toHaveBeenCalledWith('repo-1')
+    expect(scaffoldResponse).toMatchObject({
+      ok: true,
+      result: { status: 'written', created: ['AGENTS.md'] }
+    })
+    expect(doctorResponse).toMatchObject({
+      ok: true,
+      result: { status: 'ok' }
     })
   })
 
@@ -189,7 +270,9 @@ describe('repo RPC methods', () => {
 
     expect(runtime.cloneRepo).toHaveBeenCalledWith(
       'https://github.com/example/orca.git',
-      '/srv/projects'
+      '/srv/projects',
+      undefined,
+      { scaffold: undefined }
     )
     expect(response).toMatchObject({
       ok: true,

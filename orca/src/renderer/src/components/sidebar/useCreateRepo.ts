@@ -39,6 +39,7 @@ export function useCreateRepo(
   const [createOwner, setCreateOwner] = useState('')
   const [createPrivate, setCreatePrivate] = useState(false)
   const [createAutoInit, setCreateAutoInit] = useState(true)
+  const [createScaffold, setCreateScaffold] = useState(true)
   // Why: when the server-side create succeeds but the clone fails, keep the
   // created repo so the dialog can name it and the URL for a manual retry.
   const [forgeCreatedRepo, setForgeCreatedRepo] = useState<GiteaCreatedRepo | null>(null)
@@ -64,6 +65,7 @@ export function useCreateRepo(
     setCreateOwner('')
     setCreatePrivate(false)
     setCreateAutoInit(true)
+    setCreateScaffold(true)
     setForgeCreatedRepo(null)
   }, [])
 
@@ -135,7 +137,8 @@ export function useCreateRepo(
         try {
           cloned = await window.api.repos.clone({
             url: created.repo.cloneUrl,
-            destination: parentPath
+            destination: parentPath,
+            scaffold: createScaffold
           })
         } catch (cloneErr) {
           if (
@@ -207,14 +210,16 @@ export function useCreateRepo(
               {
                 parentPath,
                 name,
-                kind: createKind
+                kind: createKind,
+                scaffold: createScaffold
               },
               { timeoutMs: 60_000 }
             )
           : await window.api.repos.create({
               parentPath,
               name,
-              kind: createKind
+              kind: createKind,
+              scaffold: createScaffold
             })
       // Why: if the user closed the dialog or clicked Back mid-create,
       // createGenRef was bumped by resetCreateState. Ignore stale results.
@@ -339,6 +344,7 @@ export function useCreateRepo(
     createOwner,
     createPrivate,
     createAutoInit,
+    createScaffold,
     fetchWorktrees,
     mountedRef,
     closeModal,
@@ -356,6 +362,7 @@ export function useCreateRepo(
     createOwner,
     createPrivate,
     createAutoInit,
+    createScaffold,
     forgeCreatedRepo,
     setCreateName,
     setCreateParent,
@@ -364,6 +371,7 @@ export function useCreateRepo(
     setCreateOwner,
     setCreatePrivate,
     setCreateAutoInit,
+    setCreateScaffold,
     resetCreateState,
     handlePickParent,
     handleCreate

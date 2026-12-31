@@ -171,6 +171,48 @@ export function formatRepoRefs(result: RuntimeRepoSearchRefs): string {
   return result.truncated ? `${result.refs.join('\n')}\n\ntruncated: yes` : result.refs.join('\n')
 }
 
+export type RepoScaffoldCliResult =
+  | { status: 'written'; created: string[]; existing: string[] }
+  | { status: 'unsupported'; reason: string }
+
+export type RepoScaffoldDoctorCliResult =
+  | {
+      agentsMd: 'missing' | 'present'
+      orcaYaml: 'missing' | 'present'
+      status: 'missing' | 'ok' | 'incomplete'
+      missingSections: string[]
+    }
+  | { status: 'unsupported'; reason: string }
+
+export function formatRepoScaffold(result: RepoScaffoldCliResult): string {
+  if (result.status === 'unsupported') {
+    return `unsupported: ${result.reason}`
+  }
+  const lines: string[] = []
+  if (result.created.length > 0) {
+    lines.push(`created: ${result.created.join(', ')}`)
+  }
+  if (result.existing.length > 0) {
+    lines.push(`already present (untouched): ${result.existing.join(', ')}`)
+  }
+  return lines.length > 0 ? lines.join('\n') : 'nothing to write'
+}
+
+export function formatRepoScaffoldDoctor(result: RepoScaffoldDoctorCliResult): string {
+  if (result.status === 'unsupported') {
+    return `unsupported: ${result.reason}`
+  }
+  const lines = [
+    `status: ${result.status}`,
+    `AGENTS.md: ${result.agentsMd}`,
+    `orca.yaml: ${result.orcaYaml}`
+  ]
+  if (result.missingSections.length > 0) {
+    lines.push(`missing sections: ${result.missingSections.join(', ')}`)
+  }
+  return lines.join('\n')
+}
+
 export function formatWorktreeList(
   result: WithAnnotatedHostScope<RuntimeWorktreeListResult>
 ): string {

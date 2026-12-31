@@ -17,6 +17,7 @@ import { isFolderRepo } from '../../shared/repo-kind'
 import { detectRepoIconAndUpstream } from '../repo-icon-autodetect'
 import { getRepoName } from '../git/repo'
 import { prepareLocalWorktreeRootForRepo } from '../worktree-root-preparation'
+import { writeRepoScaffold } from '../repo-scaffold/repo-scaffold'
 import type { RuntimeStore } from './runtime-store-contract'
 import { runtimeRepoMatchesExecutionHost } from './runtime-worktree-selection'
 
@@ -35,7 +36,8 @@ export class RuntimeRepositoryCloneController {
   async clone(
     url: string,
     destination: string,
-    executionHostId?: ExecutionHostId | null
+    executionHostId?: ExecutionHostId | null,
+    options: { scaffold?: boolean } = {}
   ): Promise<Repo> {
     if (!this.deps.getStore()) {
       throw new Error('runtime_unavailable')
@@ -65,7 +67,8 @@ export class RuntimeRepositoryCloneController {
           trimmedDestination,
           clonePath,
           clonePathKey,
-          executionHostId
+          executionHostId,
+          options
         )
       )
     } finally {
@@ -81,7 +84,8 @@ export class RuntimeRepositoryCloneController {
     trimmedDestination: string,
     clonePath: string,
     clonePathKey: string,
-    executionHostId?: ExecutionHostId | null
+    executionHostId: ExecutionHostId | null | undefined,
+    options: { scaffold?: boolean }
   ): Promise<Repo> {
     const store = this.deps.getStore()
     if (!store) {
@@ -142,6 +146,13 @@ export class RuntimeRepositoryCloneController {
       proc.on('error', (error) => void finish(null, null, error))
       proc.on('close', (code, signal) => void finish(code, signal))
     })
+
+    if (options.scaffold) {
+      // Auxiliary files: a scaffold failure must not fail a completed clone.
+      await writeRepoScaffold(clonePath).catch((error: unknown) => {
+        console.warn('[runtime] repo scaffold write failed:', error)
+      })
+    }
 
     const existing = store.getRepos().find((repo) => {
       return (

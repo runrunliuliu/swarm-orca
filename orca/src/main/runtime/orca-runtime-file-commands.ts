@@ -16,6 +16,7 @@ import { RuntimeGitHubReviewMutationCommands } from './runtime-github-review-mut
 import { RuntimeGitHubIssueCommentCommands } from './runtime-github-issue-comment-commands'
 import { RuntimeGitHubProjectCommands } from './runtime-github-project-commands'
 import { RuntimeRepositoryHooksCommands } from './runtime-repository-hooks-commands'
+import { RuntimeRepositoryScaffoldCommands } from './runtime-repository-scaffold-commands'
 import { RuntimeRepositoryIssueCommand } from './runtime-repository-issue-command'
 import { ClientHostedBrowserRowPublisher } from './client-hosted-browser-row-publication'
 import { getRuntimeBrowserPageRegistry } from './runtime-browser-page-registry'
@@ -195,6 +196,10 @@ export class OrcaRuntimeWithFileCommands extends OrcaRuntimeWithPreservedBranchC
   protected readonly gitHubProjectCommands = new RuntimeGitHubProjectCommands()
 
   protected readonly repositoryHooks = new RuntimeRepositoryHooksCommands({
+    resolveRepo: (selector) => this.resolveRepoSelector(selector)
+  })
+
+  protected readonly repositoryScaffold = new RuntimeRepositoryScaffoldCommands({
     resolveRepo: (selector) => this.resolveRepoSelector(selector)
   })
 

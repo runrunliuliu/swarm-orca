@@ -39,6 +39,7 @@ type CreateStepProps = {
   createOwner?: string
   createPrivate?: boolean
   createAutoInit?: boolean
+  createScaffold?: boolean
   onNameChange: (value: string) => void
   onParentChange: (value: string) => void
   onPickParent: () => void
@@ -47,6 +48,7 @@ type CreateStepProps = {
   onCreateOwnerChange?: (value: string) => void
   onCreatePrivateChange?: (value: boolean) => void
   onCreateAutoInitChange?: (value: boolean) => void
+  onCreateScaffoldChange?: (value: boolean) => void
   onOpenIntegrationsSettings?: () => void
 }
 
@@ -69,6 +71,7 @@ export function CreateStep({
   createOwner = '',
   createPrivate = false,
   createAutoInit = true,
+  createScaffold = true,
   onNameChange,
   onParentChange,
   onPickParent,
@@ -77,6 +80,7 @@ export function CreateStep({
   onCreateOwnerChange,
   onCreatePrivateChange,
   onCreateAutoInitChange,
+  onCreateScaffoldChange,
   onOpenIntegrationsSettings
 }: CreateStepProps): React.JSX.Element {
   const [browsingParent, setBrowsingParent] = useState(false)
@@ -301,6 +305,22 @@ export function CreateStep({
               )}
             </label>
           </div>
+        )}
+
+        {/* Scaffold files land untracked; SSH create has no scaffold path yet. */}
+        {!sshTargetId && (
+          <label className="flex items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={createScaffold}
+              onChange={(e) => onCreateScaffoldChange?.(e.target.checked)}
+              disabled={isCreating}
+            />
+            {translate(
+              'auto.components.sidebar.AddRepoCreateStep.scaffoldAgentsMd',
+              'Generate AGENTS.md scaffold (AGENTS.md + orca.yaml)'
+            )}
+          </label>
         )}
 
         {/* Summary card doubles as the disclosure for the uncommon settings, so the

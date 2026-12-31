@@ -49,6 +49,7 @@ type AddRepoDialogStepContentProps = {
   createOwner?: string
   createPrivate?: boolean
   createAutoInit?: boolean
+  createScaffold?: boolean
   hostSelector?: ReactNode
   showRemoteAction?: boolean
   canCreateProject?: boolean
@@ -88,6 +89,7 @@ type AddRepoDialogStepContentProps = {
   onCreateOwnerChange?: (owner: string) => void
   onCreatePrivateChange?: (value: boolean) => void
   onCreateAutoInitChange?: (value: boolean) => void
+  onCreateScaffoldChange?: (value: boolean) => void
   onOpenIntegrationsSettings?: () => void
 }
 
@@ -165,10 +167,12 @@ export function AddRepoDialogStepContent({
   createOwner,
   createPrivate,
   createAutoInit,
+  createScaffold,
   onCreateTargetChange,
   onCreateOwnerChange,
   onCreatePrivateChange,
   onCreateAutoInitChange,
+  onCreateScaffoldChange,
   onOpenIntegrationsSettings
 }: AddRepoDialogStepContentProps): React.JSX.Element | null {
   if (step === 'add') {
@@ -291,6 +295,7 @@ export function AddRepoDialogStepContent({
         createOwner={createOwner}
         createPrivate={createPrivate}
         createAutoInit={createAutoInit}
+        createScaffold={createScaffold}
         onNameChange={onCreateNameChange}
         onParentChange={onCreateParentChange}
         onPickParent={onPickCreateParent}
@@ -299,6 +304,7 @@ export function AddRepoDialogStepContent({
         onCreateOwnerChange={onCreateOwnerChange}
         onCreatePrivateChange={onCreatePrivateChange}
         onCreateAutoInitChange={onCreateAutoInitChange}
+        onCreateScaffoldChange={onCreateScaffoldChange}
         onOpenIntegrationsSettings={onOpenIntegrationsSettings}
       />
     )

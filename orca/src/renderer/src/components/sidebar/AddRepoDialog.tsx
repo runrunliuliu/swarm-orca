@@ -151,6 +151,7 @@ export default React.memo(function AddRepoDialog({
     createOwner,
     createPrivate,
     createAutoInit,
+    createScaffold,
     setCreateName,
     setCreateParent,
     setCreateError,
@@ -158,6 +159,7 @@ export default React.memo(function AddRepoDialog({
     setCreateOwner,
     setCreatePrivate,
     setCreateAutoInit,
+    setCreateScaffold,
     resetCreateState,
     handlePickParent,
     handleCreate
@@ -369,6 +371,7 @@ export default React.memo(function AddRepoDialog({
         createOwner={createOwner}
         createPrivate={createPrivate}
         createAutoInit={createAutoInit}
+        createScaffold={createScaffold}
         hostSelector={<AddRepoHostSelectorSlot hostSelection={hostSelection} />}
         showRemoteAction={false}
         actionsDisabled={!hostSelection.selectedHostId}
@@ -450,6 +453,7 @@ export default React.memo(function AddRepoDialog({
         onCreateOwnerChange={setCreateOwner}
         onCreatePrivateChange={setCreatePrivate}
         onCreateAutoInitChange={setCreateAutoInit}
+        onCreateScaffoldChange={setCreateScaffold}
         onOpenIntegrationsSettings={handleOpenIntegrationsSettings}
       />
     </AddRepoDialogChrome>

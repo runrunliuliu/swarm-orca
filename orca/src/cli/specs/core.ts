@@ -66,6 +66,24 @@ export const CORE_COMMAND_SPECS: CommandSpec[] = [
     allowedFlags: [...GLOBAL_FLAGS, 'repo', 'query', 'limit']
   },
   {
+    path: ['repo', 'scaffold'],
+    summary: 'Write missing AGENTS.md / orca.yaml scaffold files into a registered repo',
+    usage: 'orca repo scaffold --repo <selector> [--no-orca-yaml] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'repo', 'no-orca-yaml'],
+    notes: [
+      'Non-destructive: files that already exist are never overwritten. Use `orca repo doctor` to inspect section coverage first.'
+    ]
+  },
+  {
+    path: ['repo', 'doctor'],
+    summary: 'Check a registered repo for the AGENTS.md scaffold contract',
+    usage: 'orca repo doctor --repo <selector> [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'repo'],
+    notes: [
+      'Read-only: reports missing / ok / incomplete plus the missing required sections.'
+    ]
+  },
+  {
     path: ['worktree', 'list'],
     summary: 'List Orca-managed worktrees',
     usage: 'orca worktree list [--repo <selector>] [--limit <n>] [--json]',

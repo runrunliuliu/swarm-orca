@@ -78,7 +78,7 @@ export type RepositoryApi = {
   pickFolder: () => Promise<string | null>
   pickFolders: () => Promise<string[]>
   pickDirectory: () => Promise<string | null>
-  clone: (args: { url: string; destination: string }) => Promise<Repo>
+  clone: (args: { url: string; destination: string; scaffold?: boolean }) => Promise<Repo>
   cloneRemote: (args: { connectionId: string; url: string; destination: string }) => Promise<Repo>
   createRemote: (args: {
     connectionId: string
@@ -99,6 +99,7 @@ export type RepositoryApi = {
     parentPath: string
     name: string
     kind: 'git' | 'folder'
+    scaffold?: boolean
   }) => Promise<{ repo: Repo } | { error: string }>
   createOnForge: (args: GiteaCreateRepoInput) => Promise<GiteaCreateRepoResult>
   isGitAvailable: () => Promise<boolean>
