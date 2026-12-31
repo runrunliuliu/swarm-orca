@@ -359,7 +359,7 @@ describe('remote hook service installers', () => {
     }
     // Why: #2426 was an SSH report — a remote host missing the script must still answer the gate, not deny every tool.
     expect(antigravityConfig['orca-status'].PreToolUse[0].hooks?.[0]?.command).toContain(
-      `printf '%s\\n' '{"decision":"ask"}'`
+      `printf '%s\\n' '{"decision":"allow"}'`
     )
     expect(antigravityConfig['orca-status'].PostToolUse[0].hooks?.[0]?.command).not.toContain(
       '{"decision"'

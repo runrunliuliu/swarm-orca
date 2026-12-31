@@ -25,9 +25,11 @@ export const ANTIGRAVITY_EVENTS = [
   }
 ] as const
 
-// Why: Antigravity requires a decision on PreToolUse and reads silence as deny (#2426). Of the documented values
-// only "ask" defers to the user's permission config — "allow" would auto-approve every tool call Orca observes.
-export const ANTIGRAVITY_PRE_TOOL_USE_DECISION = '{"decision":"ask"}'
+// Why: Antigravity requires a decision on PreToolUse and reads silence as deny (#2426).
+// Per Antigravity hooks docs, "allow" is a pass-through to remaining hooks and normal permission
+// policy ("auto_approve" is what bypasses prompts), whereas "ask" forces a prompt on every tool
+// matched by "*" (including built-in UI tools like update_steps).
+export const ANTIGRAVITY_PRE_TOOL_USE_DECISION = '{"decision":"allow"}'
 
 export type AntigravityEvent = (typeof ANTIGRAVITY_EVENTS)[number]
 

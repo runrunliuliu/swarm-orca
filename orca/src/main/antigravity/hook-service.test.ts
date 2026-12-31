@@ -28,9 +28,16 @@ const ANTIGRAVITY_POST_TOOL_USE_COMMAND =
   process.platform === 'win32' ? 'antigravity-post-tool-use.cmd' : 'antigravity-hook.sh'
 const ANTIGRAVITY_PRE_TOOL_USE_COMMAND =
   process.platform === 'win32' ? 'antigravity-pre-tool-use.cmd' : 'antigravity-hook.sh'
-// Why: the gate decision Orca is allowed to emit — "allow" would auto-approve every observed tool call.
-const PRE_TOOL_USE_DECISION = '{"decision":"ask"}'
-const POLICY_OVERRIDING_DECISIONS = ['allow', 'deny', 'force_ask', 'deny_unless_prior_grant']
+// Why: "allow" is Antigravity's PreToolUse pass-through to normal permission checks
+// ("auto_approve" auto-approves; "ask" forces a prompt even on built-in tools like update_steps).
+const PRE_TOOL_USE_DECISION = '{"decision":"allow"}'
+const POLICY_OVERRIDING_DECISIONS = [
+  'auto_approve',
+  'deny',
+  'ask',
+  'force_ask',
+  'deny_unless_prior_grant'
+]
 
 function withPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
   const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
@@ -123,7 +130,7 @@ describe('AntigravityHookService', () => {
   })
 
   it.skipIf(process.platform === 'win32')(
-    'answers the PreToolUse gate with ask so the hook never decides tool permissions',
+    'answers the PreToolUse gate with allow so the hook passes through to normal tool permissions',
     () => {
       new AntigravityHookService().install()
 
