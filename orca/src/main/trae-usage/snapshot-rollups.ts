@@ -41,11 +41,15 @@ export function buildTraeUsageSummary(
 ): TraeUsageSummary {
   const totals = emptyTotals()
   let events = 0
+  let unmeasuredInputTokens = 0
+  let cacheReportedEvents = 0
   const byModel = new Map<string, number>()
   const byProject = new Map<string, number>()
   for (const row of filteredDaily) {
     addTotals(totals, row)
     events += row.eventCount
+    unmeasuredInputTokens += row.unmeasuredInputTokens
+    cacheReportedEvents += row.cacheReportedEvents
     const model = row.model ?? 'Unknown model'
     byModel.set(model, (byModel.get(model) ?? 0) + row.totalTokens)
     byProject.set(row.projectLabel, (byProject.get(row.projectLabel) ?? 0) + row.totalTokens)
@@ -56,6 +60,8 @@ export function buildTraeUsageSummary(
     sessions: filteredSessions.length,
     events,
     ...totals,
+    unmeasuredInputTokens,
+    hasReportedCache: cacheReportedEvents > 0,
     topModel: highestUsageKey(byModel),
     topProject: highestUsageKey(byProject),
     hasAnyTraeData: filteredSessions.length > 0 || filteredDaily.length > 0

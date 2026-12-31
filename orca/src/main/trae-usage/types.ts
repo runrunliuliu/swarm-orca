@@ -6,8 +6,18 @@ import type {
   UsageSession
 } from '../usage/usage-rollup-records'
 
-/** Trae rollout logs carry no price, so the shared rollups get no extra metric. */
-export type TraeUsageMetric = Record<never, never>
+/**
+ * Trae rollout logs carry no price; the metric slot instead tracks whether each
+ * record's cache split was actually reported. The built-in `trae` gateway omits
+ * every cache field (serde `skip_serializing_if`), which must read as unmeasured —
+ * never as a measured 0% hit rate.
+ */
+export type TraeUsageMetric = {
+  /** Input tokens folded from records that carried no cache fields. */
+  unmeasuredInputTokens: number
+  /** Records that carried at least one cache field; drives `hasReportedCache`. */
+  cacheReportedEvents: number
+}
 
 export type TraeUsageLocationBreakdown = UsageLocationBreakdown<TraeUsageMetric>
 export type TraeUsageModelBreakdown = UsageModelBreakdown<TraeUsageMetric>
@@ -52,6 +62,8 @@ export type TraeUsageParsedEvent = {
   cwd: string | null
   inputTokens: number
   cachedInputTokens: number
+  /** True when the record carried cache telemetry; false means unmeasured, not zero. */
+  cacheReported: boolean
   outputTokens: number
   reasoningOutputTokens: number
   totalTokens: number

@@ -357,6 +357,9 @@ export function createTraeProvider(input: UsageOverviewInput['trae']): UsageProv
     newInputTokens: newInputTokens(summary),
     outputTokens: summary?.outputTokens ?? null,
     cacheTokens: summary?.cachedInputTokens ?? null,
+    // Built-in Trae routes serialize no cache fields at all; those input tokens
+    // are unmeasured, so the overview keeps them out of the cache-share ratio.
+    cacheUnmeasuredInputTokens: summary?.unmeasuredInputTokens ?? 0,
     reasoningTokens: summary?.reasoningOutputTokens ?? null,
     // Trae rollout logs carry no price.
     estimatedCostUsd: null,

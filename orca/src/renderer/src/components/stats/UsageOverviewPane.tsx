@@ -15,10 +15,7 @@ import {
 } from './usage-overview-sections'
 import type { TaskWorkbenchCompletedIssuesAnswer } from '../../../../shared/task-workbench-completed-issues-types'
 import { completedIssuesView } from './usage-completed-issues'
-import type {
-  OverviewSelection,
-  UsageProviderId
-} from './usage-overview-types'
+import type { OverviewSelection, UsageProviderId } from './usage-overview-types'
 import { catalogEntryFor, orderedProviderIds } from './usage-provider-tabs'
 import { getIntlLocale, translate } from '@/i18n/i18n'
 
@@ -40,10 +37,7 @@ function readCompletedIssues(): Promise<TaskWorkbenchCompletedIssuesAnswer> {
   }
 }
 
-export function UsageOverviewPane({
-  selection,
-  onSelectionChange
-}: Props): React.JSX.Element {
+export function UsageOverviewPane({ selection, onSelectionChange }: Props): React.JSX.Element {
   const generation = useRef(0)
   const [request, setRequest] = useState<{
     mode?: UsageProviderId | 'force'
@@ -209,12 +203,15 @@ export function UsageOverviewPane({
               disabled={p.status !== 'disabled' || enabling}
               onClick={() => setSelected(p.id)}
             >
-              {p.label} ·{' '}
-              {detectionLabels[detectionOf(p.id) ?? 'unknown']} · {providerStatusLabel(p.status)}
+              {p.label} · {detectionLabels[detectionOf(p.id) ?? 'unknown']} ·{' '}
+              {providerStatusLabel(p.status)}
             </Button>
           ))}
           <Button size="sm" disabled={!selected || enabling} onClick={() => void confirm()}>
-            {translate('auto.components.stats.UsageOverviewPane.confirm', 'Enable selected provider')}
+            {translate(
+              'auto.components.stats.UsageOverviewPane.confirm',
+              'Enable selected provider'
+            )}
           </Button>
         </div>
       )}
@@ -324,6 +321,14 @@ export function UsageOverviewPane({
             )}
           </p>
         )}
+        {overview?.hasPartialCache && (
+          <p>
+            {translate(
+              'auto.components.stats.UsageOverviewPane.cachePartial',
+              'Partial cache share · some providers do not report cache token breakdown'
+            )}
+          </p>
+        )}
         {overview && overview.totalTokens !== null && (
           <>
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
@@ -369,10 +374,7 @@ export function UsageOverviewPane({
               completedIssues={completedIssuesView(issuesAnswer)}
             />
             <div className="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
-              <DailyIntensityGrid
-                days={recentDays}
-                bestDay={bestDayOf(recentDays)}
-              />
+              <DailyIntensityGrid days={recentDays} bestDay={bestDayOf(recentDays)} />
               <TokenMixBar overview={overview} />
             </div>
           </>
