@@ -15,6 +15,7 @@ import {
 import { stopCodeLabel, stopScopeLabel } from './auto-evolve-center-labels'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import { TickActivityRail } from './TickActivityRail'
+import { NotificationSummaryRail } from './NotificationSummaryRail'
 import { scopeLabel } from './DecisionGroupCard'
 
 function runStatePillClass(kind: ReturnType<typeof centerRunState>['kind']): string {
@@ -64,6 +65,7 @@ export function CenterRail({
 
   return (
     <aside className="flex min-w-0 flex-col gap-3" data-testid="auto-evolve-rail">
+      {view === 'notifications' ? <NotificationSummaryRail snapshot={snapshot} now={now} /> : null}
       <section className="ae-card flex flex-col gap-2 px-4 py-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold text-foreground">

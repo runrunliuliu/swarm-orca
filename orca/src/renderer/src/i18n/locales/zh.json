@@ -17847,6 +17847,49 @@
           "emptyNotifications": "暂无通知。",
           "deliveryNote": "已接受、等待交付——接受本身不会自动合并或部署。"
         },
+        "notifications": {
+          "filter": {
+            "ariaLabel": "筛选通知",
+            "all": "全部",
+            "attention": "需关注",
+            "retry": "可重试",
+            "merged": "已合并"
+          },
+          "searchLabel": "搜索通知",
+          "searchPlaceholder": "按 #issue、标题或仓库筛选…",
+          "emptyFiltered": "没有符合筛选条件的通知。",
+          "group": {
+            "today": "今天（{{date}}）",
+            "yesterday": "昨天（{{date}}）",
+            "unknown": "未知时间"
+          },
+          "time": {
+            "yesterdayAt": "昨天 {{time}}"
+          },
+          "reason": {
+            "expand": "展开全文",
+            "collapse": "收起"
+          },
+          "tech": {
+            "toggle": "技术详情",
+            "hide": "收起技术详情",
+            "attemptState": "尝试状态",
+            "taskFlow": "任务流程",
+            "headTarget": "Head / 目标分支",
+            "retryGate": "重试门槛",
+            "occupancy": "资源占用",
+            "verification": "验证命令",
+            "history": "历史尝试"
+          },
+          "summary": {
+            "title": "通知摘要",
+            "subtitle": "近 7 天",
+            "attention": "需关注",
+            "retry": "可授权重试",
+            "merged": "已合并交付",
+            "footnote": "占槽与历史尝试详情默认折叠，避免干扰结论阅读。"
+          }
+        },
         "unconfigured": "此主机未配置 Auto Evolve。",
         "loadError": "加载失败。",
         "loading": "正在加载 Auto Evolve…",

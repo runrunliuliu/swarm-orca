@@ -18284,6 +18284,49 @@
           "emptyNotifications": "No notifications.",
           "deliveryNote": "Accepted and awaiting delivery — accepting never merges or deploys automatically."
         },
+        "notifications": {
+          "filter": {
+            "ariaLabel": "Filter notifications",
+            "all": "All",
+            "attention": "Needs attention",
+            "retry": "Retryable",
+            "merged": "Merged"
+          },
+          "searchLabel": "Search notifications",
+          "searchPlaceholder": "Filter by #issue, title, or repo…",
+          "emptyFiltered": "No notifications match this filter.",
+          "group": {
+            "today": "Today ({{date}})",
+            "yesterday": "Yesterday ({{date}})",
+            "unknown": "Unknown time"
+          },
+          "time": {
+            "yesterdayAt": "Yesterday {{time}}"
+          },
+          "reason": {
+            "expand": "Show full reason",
+            "collapse": "Collapse reason"
+          },
+          "tech": {
+            "toggle": "Technical details",
+            "hide": "Hide technical details",
+            "attemptState": "Attempt state",
+            "taskFlow": "Task flow",
+            "headTarget": "Head / target",
+            "retryGate": "Retry gate",
+            "occupancy": "Occupancy",
+            "verification": "Verification",
+            "history": "Historical attempt"
+          },
+          "summary": {
+            "title": "Notification summary",
+            "subtitle": "Last 7 days",
+            "attention": "Needs attention",
+            "retry": "Retryable",
+            "merged": "Merged deliveries",
+            "footnote": "Occupancy and historical attempt details stay collapsed by default."
+          }
+        },
         "unconfigured": "Auto Evolve is not configured on this host.",
         "loadError": "Failed to load.",
         "loading": "Loading Auto Evolve…",

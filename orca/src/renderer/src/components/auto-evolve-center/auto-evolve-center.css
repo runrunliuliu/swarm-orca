@@ -1216,3 +1216,271 @@ input.ae-field[type='number'],
   font-weight: 550;
   background: color-mix(in srgb, var(--foreground) 2.5%, transparent);
 }
+
+/* ---------------------------------------------------------------------------
+ * Notifications readability redesign (#759, design-15):
+ * filter pills + search, day groups, severity rows, readable reasons and
+ * collapsed technical details. Theme-aware via the .ae-scope tokens above.
+ * ------------------------------------------------------------------------- */
+.ae-notification-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--ae-line);
+  background: color-mix(in srgb, var(--foreground) 1.5%, transparent);
+}
+.ae-notification-filter-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.ae-notification-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--muted-foreground);
+  background: transparent;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ae-notification-pill-btn:hover {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  color: var(--foreground);
+}
+.ae-notification-pill-btn.is-active {
+  background: color-mix(in srgb, var(--foreground) 9.5%, transparent);
+  color: var(--foreground);
+  font-weight: 550;
+}
+.ae-notification-pill-btn:focus-visible {
+  outline: 2px solid var(--ae-info);
+  outline-offset: 1px;
+}
+.ae-notification-pill-cnt {
+  color: var(--ae-muted-2);
+  font-size: 10.5px;
+}
+.ae-notification-pill-cnt.is-attention {
+  color: var(--destructive);
+  font-weight: 600;
+}
+.ae-notification-search {
+  margin-left: auto;
+  width: 210px;
+  height: 26px;
+}
+.ae-notification-groups {
+  display: flex;
+  flex-direction: column;
+}
+.ae-notification-group-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  background: color-mix(in srgb, var(--foreground) 2.2%, transparent);
+  border-bottom: 1px solid var(--ae-line);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  letter-spacing: 0.02em;
+}
+.ae-notification-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ae-notification-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--ae-line);
+  border-left: 3px solid transparent;
+}
+.ae-notification-row:last-child {
+  border-bottom: 0;
+}
+.ae-notification-row--danger {
+  border-left-color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 4%, transparent);
+}
+.ae-notification-row--warning {
+  border-left-color: var(--status-warning);
+  background: color-mix(in srgb, var(--status-warning) 3.5%, transparent);
+}
+.ae-notification-row--success {
+  border-left-color: var(--status-success);
+}
+.ae-notification-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ae-notification-sev-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+}
+.ae-notification-issue {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.ae-notification-title {
+  min-width: 0;
+  flex: 1;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ae-notification-time {
+  flex: none;
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.ae-notification-reason-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.ae-notification-reason {
+  margin: 0;
+  padding-left: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ae-fg-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ae-notification-reason.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.ae-notification-reason-toggle,
+.ae-notification-tech-toggle {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--ae-muted-2);
+  cursor: pointer;
+}
+.ae-notification-reason-toggle:hover,
+.ae-notification-tech-toggle:hover {
+  color: var(--foreground);
+}
+.ae-notification-reason-toggle:focus-visible,
+.ae-notification-tech-toggle:focus-visible {
+  outline: 2px solid var(--ae-info);
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+.ae-notification-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.ae-notification-repo {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ae-notification-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--ae-muted-2);
+}
+.ae-notification-pr {
+  flex: none;
+  font-weight: 550;
+  color: var(--status-success);
+  text-decoration: none;
+}
+.ae-notification-pr:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ae-notification-commit {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  color: var(--ae-fg-soft);
+  font-size: 10.5px;
+}
+.ae-notification-footer-spacer {
+  flex: 1;
+  min-width: 8px;
+}
+.ae-notification-tech {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+  box-shadow: inset 0 0 0 1px var(--ae-line);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.ae-notification-tech-row {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+}
+.ae-notification-tech-key {
+  width: 82px;
+  flex: none;
+  color: var(--ae-muted-2);
+}
+.ae-notification-tech-value {
+  min-width: 0;
+  color: var(--ae-fg-soft);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+@media (max-width: 767px) {
+  .ae-notification-search {
+    width: 100%;
+    margin-left: 0;
+  }
+  .ae-notification-footer-spacer {
+    display: none;
+  }
+}
