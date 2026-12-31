@@ -27,8 +27,10 @@ const VALID_BUDGET_WINDOWS: ReadonlySet<string> = new Set<QuotaPoolSoftBudgetCon
   'weekly',
   'monthly'
 ])
-const VALID_MANUAL_ACTIVITY_POLICIES: ReadonlySet<string> =
-  new Set<PoolManualActivityPolicy>(['hold', 'allow_parallel'])
+const VALID_MANUAL_ACTIVITY_POLICIES: ReadonlySet<string> = new Set<PoolManualActivityPolicy>([
+  'hold',
+  'allow_parallel'
+])
 const VALID_SOFT_BUDGET_PROVIDERS: ReadonlySet<string> = new Set<SoftBudgetUsageProvider>([
   'pi',
   'devin',
@@ -121,9 +123,7 @@ export function validateSoftBudget(
     errors.push(`${prefix}.softBudget.window must be "daily", "weekly", or "monthly"`)
   }
   if (!isSoftBudgetUsageProvider(raw.usageProvider)) {
-    errors.push(
-      `${prefix}.softBudget.usageProvider must be "pi", "devin", "codebuddy", or "trae"`
-    )
+    errors.push(`${prefix}.softBudget.usageProvider must be "pi", "devin", "codebuddy", or "trae"`)
   }
   if (raw.modelFilter !== undefined && !isNonEmptyString(raw.modelFilter)) {
     errors.push(`${prefix}.softBudget.modelFilter must be a non-empty string`)
@@ -175,9 +175,7 @@ export function validateAdmission(
   let manualActivityPolicy: PoolManualActivityPolicy | undefined
   if (raw.manualActivityPolicy !== undefined) {
     if (!isManualActivityPolicy(raw.manualActivityPolicy)) {
-      errors.push(
-        `${prefix}.admission.manualActivityPolicy must be "hold" or "allow_parallel"`
-      )
+      errors.push(`${prefix}.admission.manualActivityPolicy must be "hold" or "allow_parallel"`)
     } else {
       manualActivityPolicy = raw.manualActivityPolicy
     }
@@ -399,33 +397,120 @@ export function validateOffPeakDiscount(
     errors.push(`${prefix}.offPeakDiscount must be an object`)
     return undefined
   }
-  if (!isUtcTimeString(raw.startUtc)) {
-    errors.push(`${prefix}.offPeakDiscount.startUtc must be "HH:MM" in 24h UTC`)
-  }
-  if (!isUtcTimeString(raw.endUtc)) {
-    errors.push(`${prefix}.offPeakDiscount.endUtc must be "HH:MM" in 24h UTC`)
-  }
-  if (
-    typeof raw.discountMultiplier !== 'number' ||
-    !Number.isFinite(raw.discountMultiplier) ||
-    raw.discountMultiplier <= 0 ||
-    raw.discountMultiplier >= 1
-  ) {
+  const discountMultiplier =
+    typeof raw.discountMultiplier === 'number' &&
+    Number.isFinite(raw.discountMultiplier) &&
+    raw.discountMultiplier > 0 &&
+    raw.discountMultiplier < 1
+      ? raw.discountMultiplier
+      : undefined
+  if (discountMultiplier === undefined) {
     errors.push(`${prefix}.offPeakDiscount.discountMultiplier must be a number in (0, 1)`)
   }
-  if (
-    !isUtcTimeString(raw.startUtc) ||
-    !isUtcTimeString(raw.endUtc) ||
-    typeof raw.discountMultiplier !== 'number' ||
-    !Number.isFinite(raw.discountMultiplier) ||
-    raw.discountMultiplier <= 0 ||
-    raw.discountMultiplier >= 1
-  ) {
+
+  // Legacy single window: startUtc/endUtc must be specified together.
+  const hasStart = raw.startUtc !== undefined
+  const hasEnd = raw.endUtc !== undefined
+  if (hasStart !== hasEnd) {
+    errors.push(`${prefix}.offPeakDiscount.startUtc and endUtc must be specified together`)
+  }
+  const legacyStart = raw.startUtc
+  const legacyEnd = raw.endUtc
+  const legacyValid =
+    hasStart && hasEnd && isUtcTimeString(legacyStart) && isUtcTimeString(legacyEnd)
+  if (hasStart && !isUtcTimeString(legacyStart)) {
+    errors.push(`${prefix}.offPeakDiscount.startUtc must be "HH:MM" in 24h UTC`)
+  }
+  if (hasEnd && !isUtcTimeString(legacyEnd)) {
+    errors.push(`${prefix}.offPeakDiscount.endUtc must be "HH:MM" in 24h UTC`)
+  }
+
+  let windows: QuotaPoolOffPeakDiscount['offPeakWindowsUtc']
+  let windowsValid = false
+  if (raw.offPeakWindowsUtc !== undefined) {
+    if (!Array.isArray(raw.offPeakWindowsUtc) || raw.offPeakWindowsUtc.length === 0) {
+      errors.push(
+        `${prefix}.offPeakDiscount.offPeakWindowsUtc must be a non-empty array when present`
+      )
+    } else {
+      windows = []
+      windowsValid = true
+      for (let i = 0; i < raw.offPeakWindowsUtc.length; i += 1) {
+        const entry = raw.offPeakWindowsUtc[i]
+        const wp = `${prefix}.offPeakDiscount.offPeakWindowsUtc[${i}]`
+        if (!isRecord(entry)) {
+          errors.push(`${wp} must be an object`)
+          windowsValid = false
+          continue
+        }
+        const windowStart = entry.startUtc
+        const windowEnd = entry.endUtc
+        if (!isUtcTimeString(windowStart)) {
+          errors.push(`${wp}.startUtc must be "HH:MM" in 24h UTC`)
+          windowsValid = false
+          continue
+        }
+        if (!isUtcTimeString(windowEnd)) {
+          errors.push(`${wp}.endUtc must be "HH:MM" in 24h UTC`)
+          windowsValid = false
+          continue
+        }
+        windows.push({ startUtc: windowStart, endUtc: windowEnd })
+      }
+    }
+  }
+
+  if (!legacyValid && !windowsValid) {
+    errors.push(
+      `${prefix}.offPeakDiscount must specify startUtc/endUtc and/or a non-empty offPeakWindowsUtc`
+    )
+  }
+
+  let weekendsAllDay: boolean | undefined
+  if (raw.weekendsAllDay !== undefined) {
+    if (typeof raw.weekendsAllDay !== 'boolean') {
+      errors.push(`${prefix}.offPeakDiscount.weekendsAllDay must be a boolean`)
+    } else {
+      weekendsAllDay = raw.weekendsAllDay
+    }
+  }
+
+  let timeZone: string | undefined
+  if (raw.timeZone !== undefined) {
+    if (!isNonEmptyString(raw.timeZone)) {
+      errors.push(`${prefix}.offPeakDiscount.timeZone must be a non-empty string`)
+    } else {
+      const candidate = raw.timeZone.trim()
+      if (!isValidTimeZone(candidate)) {
+        errors.push(
+          `${prefix}.offPeakDiscount.timeZone "${candidate}" is not a valid IANA time zone`
+        )
+      } else {
+        timeZone = candidate
+      }
+    }
+  }
+
+  let onlyDuringOffPeak: boolean | undefined
+  if (raw.onlyDuringOffPeak !== undefined) {
+    if (typeof raw.onlyDuringOffPeak !== 'boolean') {
+      errors.push(`${prefix}.offPeakDiscount.onlyDuringOffPeak must be a boolean`)
+    } else {
+      onlyDuringOffPeak = raw.onlyDuringOffPeak
+    }
+  }
+
+  if (discountMultiplier === undefined || (!legacyValid && !windowsValid)) {
     return undefined
   }
   return {
-    startUtc: raw.startUtc,
-    endUtc: raw.endUtc,
-    discountMultiplier: raw.discountMultiplier
+    ...(legacyValid && isUtcTimeString(legacyStart) && isUtcTimeString(legacyEnd)
+      ? { startUtc: legacyStart, endUtc: legacyEnd }
+      : {}),
+    discountMultiplier,
+    ...(windowsValid && windows && windows.length > 0 ? { offPeakWindowsUtc: windows } : {}),
+    ...(weekendsAllDay !== undefined ? { weekendsAllDay } : {}),
+    ...(timeZone !== undefined ? { timeZone } : {}),
+    ...(onlyDuringOffPeak !== undefined ? { onlyDuringOffPeak } : {})
   }
 }

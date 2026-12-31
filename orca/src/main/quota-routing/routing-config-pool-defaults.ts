@@ -178,10 +178,18 @@ export function defaultDeepseekOfficialPool(defaultModel: string): QuotaPoolConf
     costTier: 'credits',
     maxConcurrency: 4,
     defaultCooldownSec: 120,
+    // Current DeepSeek peak/valley pricing (issue #766): weekdays pay full
+    // price only 01:00-04:00 and 06:00-10:00 UTC (Beijing 09:00-12:00,
+    // 14:00-18:00); every other hour plus all of Sat/Sun (Asia/Shanghai) is
+    // half price, expressed here as the off-peak union.
     offPeakDiscount: {
-      startUtc: '16:30',
-      endUtc: '00:30',
-      discountMultiplier: 0.5
+      discountMultiplier: 0.5,
+      offPeakWindowsUtc: [
+        { startUtc: '04:00', endUtc: '06:00' },
+        { startUtc: '10:00', endUtc: '01:00' }
+      ],
+      weekendsAllDay: true,
+      timeZone: 'Asia/Shanghai'
     },
     softBudget: {
       window: 'daily',
@@ -207,9 +215,7 @@ export function devinModelDefaults(
   const resetFitBonus = lightOnly ? { light: 8, standard: 4 } : { standard: 4, heavy: 8 }
   return {
     allowedTaskTiers: lightOnly ? ['light', 'standard'] : ['light', 'standard', 'heavy'],
-    taskAffinity: lightOnly
-      ? { light: 82, standard: 78 }
-      : { light: 75, standard: 85, heavy: 88 },
+    taskAffinity: lightOnly ? { light: 82, standard: 78 } : { light: 75, standard: 85, heavy: 88 },
     resetFitBonus,
     capabilities: lightOnly ? ['code'] : ['code', 'review']
   }

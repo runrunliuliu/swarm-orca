@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   setPoolCooldown: vi.fn(),
   clearPoolCooldown: vi.fn(),
   setPoolManualActivityPolicy: vi.fn(),
+  setPoolOffPeakOnly: vi.fn(),
   recommend: vi.fn(),
   overlayVisible: false
 }))
@@ -155,6 +156,7 @@ function stubQuotaRoutingApi(status: QuotaRoutingStatus, decision = makeDecision
   mocks.setPoolCooldown.mockResolvedValue(undefined)
   mocks.clearPoolCooldown.mockResolvedValue(true)
   mocks.setPoolManualActivityPolicy.mockResolvedValue(true)
+  mocks.setPoolOffPeakOnly.mockResolvedValue(true)
   mocks.recommend.mockResolvedValue(decision)
   Object.assign(window, {
     api: {
@@ -164,6 +166,7 @@ function stubQuotaRoutingApi(status: QuotaRoutingStatus, decision = makeDecision
         setPoolCooldown: mocks.setPoolCooldown,
         clearPoolCooldown: mocks.clearPoolCooldown,
         setPoolManualActivityPolicy: mocks.setPoolManualActivityPolicy,
+        setPoolOffPeakOnly: mocks.setPoolOffPeakOnly,
         recommend: mocks.recommend
       }
     }
@@ -238,9 +241,7 @@ describe('QuotaRoutingPage', () => {
             label: 'Codex Primary',
             config: {
               admission: {
-                windows: [
-                  { windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 }
-                ]
+                windows: [{ windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 }]
               }
             }
           }),
@@ -256,15 +257,52 @@ describe('QuotaRoutingPage', () => {
       name: 'Human + auto parallel'
     })
     expect(toggle).toHaveAttribute('data-state', 'unchecked')
-    expect(
-      within(poolCard('devin_backup')).queryByRole('switch')
-    ).not.toBeInTheDocument()
+    expect(within(poolCard('devin_backup')).queryByRole('switch')).not.toBeInTheDocument()
 
     await userEvent.click(toggle)
     expect(mocks.setPoolManualActivityPolicy).toHaveBeenCalledWith(
       'codex_primary',
       'allow_parallel'
     )
+    await waitFor(() => expect(mocks.recommend).toHaveBeenCalledTimes(2))
+  })
+
+  it('shows the off-peak-only toggle only on discount pools and persists the choice', async () => {
+    stubQuotaRoutingApi(
+      makeStatus({
+        pools: [
+          makePool({
+            poolId: 'deepseek',
+            label: 'DeepSeek',
+            config: {
+              kind: 'credits',
+              costTier: 'credits',
+              offPeakDiscount: {
+                discountMultiplier: 0.5,
+                offPeakWindowsUtc: [{ startUtc: '10:00', endUtc: '01:00' }],
+                weekendsAllDay: true,
+                timeZone: 'Asia/Shanghai'
+              }
+            }
+          }),
+          makePool({ poolId: 'devin_backup', label: 'Devin Backup' })
+        ],
+        poolCount: 2
+      })
+    )
+    render(<QuotaRoutingPage />)
+
+    await screen.findByText('DeepSeek')
+    const toggle = within(poolCard('deepseek')).getByRole('switch', {
+      name: 'Off-peak only'
+    })
+    expect(toggle).toHaveAttribute('data-state', 'unchecked')
+    expect(
+      within(poolCard('devin_backup')).queryByRole('switch', { name: 'Off-peak only' })
+    ).not.toBeInTheDocument()
+
+    await userEvent.click(toggle)
+    expect(mocks.setPoolOffPeakOnly).toHaveBeenCalledWith('deepseek', true)
     await waitFor(() => expect(mocks.recommend).toHaveBeenCalledTimes(2))
   })
 
@@ -277,9 +315,7 @@ describe('QuotaRoutingPage', () => {
             label: 'Codex Primary',
             config: {
               admission: {
-                windows: [
-                  { windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 }
-                ]
+                windows: [{ windowMinutes: 300, userReservePercent: 30, taskBufferPercent: 15 }]
               }
             }
           })
@@ -303,9 +339,7 @@ describe('QuotaRoutingPage', () => {
     await waitFor(() => expect(toggle).toBeDisabled())
     resolvePolicy?.(true)
     await waitFor(() =>
-      expect(
-        within(card).getByRole('switch', { name: 'Human + auto parallel' })
-      ).toBeEnabled()
+      expect(within(card).getByRole('switch', { name: 'Human + auto parallel' })).toBeEnabled()
     )
   })
 
@@ -347,9 +381,7 @@ describe('QuotaRoutingPage', () => {
     const card = poolCard('codex_primary')
     expect(within(card).getByTestId('admission-hold')).toHaveTextContent('manual_activity')
 
-    await userEvent.click(
-      within(card).getByRole('switch', { name: 'Human + auto parallel' })
-    )
+    await userEvent.click(within(card).getByRole('switch', { name: 'Human + auto parallel' }))
     await waitFor(() =>
       expect(mocks.setPoolManualActivityPolicy).toHaveBeenCalledWith(
         'codex_primary',

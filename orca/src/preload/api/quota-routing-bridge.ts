@@ -25,6 +25,8 @@ export const quotaRoutingApi = {
     policy: PoolManualActivityPolicy
   ): Promise<boolean> =>
     ipcRenderer.invoke('quotaRouting:setPoolManualActivityPolicy', poolId, policy),
+  setPoolOffPeakOnly: (poolId: string, onlyDuringOffPeak: boolean): Promise<boolean> =>
+    ipcRenderer.invoke('quotaRouting:setPoolOffPeakOnly', poolId, onlyDuringOffPeak),
   reserveLaunch: (poolId: string, clientMutationId?: string): Promise<void> =>
     ipcRenderer.invoke('quotaRouting:reserveLaunch', poolId, clientMutationId),
   releaseLaunch: (poolId: string, clientMutationId?: string): Promise<void> =>

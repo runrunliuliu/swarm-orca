@@ -378,19 +378,14 @@ export function loadAgentQuotaRoutingConfig(userDataDir: string): RoutingConfigL
   }
 }
 
-/** Update one pool's `admission.manualActivityPolicy` in place (issue #596).
- *  Reads the raw JSON object so unrelated fields and key order survive, then
- *  re-validates the whole document and writes back via tmp+rename. Returns
- *  false — writing nothing — for a missing/invalid file, an unknown pool, a
- *  pool without `admission`, or an invalid policy value. */
-export function updatePoolManualActivityPolicy(
+/** Mutate one pool's raw JSON object in place, then re-validate the whole
+ *  document and write back via tmp+rename. Returns false — writing nothing —
+ *  for a missing/invalid file, an unknown pool, or a `mutate` that refuses. */
+function updatePoolConfig(
   userDataDir: string,
   poolId: string,
-  policy: PoolManualActivityPolicy
+  mutate: (pool: Record<string, unknown>) => boolean
 ): boolean {
-  if (policy !== 'hold' && policy !== 'allow_parallel') {
-    return false
-  }
   const configPath = resolveAgentQuotaRoutingConfigPath(userDataDir)
   let raw: unknown
   try {
@@ -402,13 +397,11 @@ export function updatePoolManualActivityPolicy(
     return false
   }
   const pool = raw.pools.find(
-    (entry): entry is Record<string, unknown> =>
-      isRecord(entry) && entry.poolId === poolId
+    (entry): entry is Record<string, unknown> => isRecord(entry) && entry.poolId === poolId
   )
-  if (!pool || !isRecord(pool.admission)) {
+  if (!pool || !mutate(pool)) {
     return false
   }
-  pool.admission.manualActivityPolicy = policy
   if (!validateAgentQuotaRoutingConfig(raw).ok) {
     return false
   }
@@ -425,4 +418,43 @@ export function updatePoolManualActivityPolicy(
     return false
   }
   return true
+}
+
+/** Update one pool's `admission.manualActivityPolicy` in place (issue #596).
+ *  Reads the raw JSON object so unrelated fields and key order survive, then
+ *  re-validates the whole document and writes back via tmp+rename. Returns
+ *  false — writing nothing — for a missing/invalid file, an unknown pool, a
+ *  pool without `admission`, or an invalid policy value. */
+export function updatePoolManualActivityPolicy(
+  userDataDir: string,
+  poolId: string,
+  policy: PoolManualActivityPolicy
+): boolean {
+  if (policy !== 'hold' && policy !== 'allow_parallel') {
+    return false
+  }
+  return updatePoolConfig(userDataDir, poolId, (pool) => {
+    if (!isRecord(pool.admission)) {
+      return false
+    }
+    pool.admission.manualActivityPolicy = policy
+    return true
+  })
+}
+
+/** Update one pool's `offPeakDiscount.onlyDuringOffPeak` in place (issue #766).
+ *  Same raw-JSON preserve-and-revalidate contract as the admission policy
+ *  update; refuses pools without an `offPeakDiscount` block. */
+export function updatePoolOffPeakOnly(
+  userDataDir: string,
+  poolId: string,
+  onlyDuringOffPeak: boolean
+): boolean {
+  return updatePoolConfig(userDataDir, poolId, (pool) => {
+    if (!isRecord(pool.offPeakDiscount)) {
+      return false
+    }
+    pool.offPeakDiscount.onlyDuringOffPeak = onlyDuringOffPeak
+    return true
+  })
 }

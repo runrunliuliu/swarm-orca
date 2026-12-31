@@ -18,6 +18,7 @@ export type QuotaRoutingApi = {
     poolId: string,
     policy: PoolManualActivityPolicy
   ) => Promise<boolean>
+  setPoolOffPeakOnly: (poolId: string, onlyDuringOffPeak: boolean) => Promise<boolean>
   reserveLaunch: (poolId: string, clientMutationId?: string) => Promise<void>
   releaseLaunch: (poolId: string, clientMutationId?: string) => Promise<void>
   setObservedWindow: (

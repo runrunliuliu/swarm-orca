@@ -237,10 +237,7 @@ function ManualActivityPolicyControl({
               'Human + auto parallel'
             )}
             onCheckedChange={(checked) =>
-              onSetManualActivityPolicy(
-                pool.config.poolId,
-                checked ? 'allow_parallel' : 'hold'
-              )
+              onSetManualActivityPolicy(pool.config.poolId, checked ? 'allow_parallel' : 'hold')
             }
           />
           {translate(
@@ -259,6 +256,49 @@ function ManualActivityPolicyControl({
   )
 }
 
+/** Per-pool off-peak hard gate (issue #766): only pools with an
+ *  `offPeakDiscount` config get the control — flipping it must never create
+ *  a discount block the user did not configure. */
+function OffPeakOnlyControl({
+  pool,
+  busy,
+  onSetOffPeakOnly
+}: {
+  pool: QuotaRoutingPoolStatus
+  busy: boolean
+  onSetOffPeakOnly: (poolId: string, onlyDuringOffPeak: boolean) => void
+}): React.JSX.Element | null {
+  const discount = pool.config.offPeakDiscount
+  if (!discount) {
+    return null
+  }
+  const only = discount.onlyDuringOffPeak === true
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+          <Switch
+            checked={only}
+            disabled={busy}
+            aria-label={translate(
+              'auto.components.quota-routing.PoolCard.offPeakOnly',
+              'Off-peak only'
+            )}
+            onCheckedChange={(checked) => onSetOffPeakOnly(pool.config.poolId, checked)}
+          />
+          {translate('auto.components.quota-routing.PoolCard.offPeakOnly', 'Off-peak only')}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="left" sideOffset={6} className="max-w-64">
+        {translate(
+          'auto.components.quota-routing.PoolCard.offPeakOnlyTooltip',
+          'On: this pool is only eligible during off-peak discount windows — peak-priced calls are skipped instead of falling back. Off: the discount only boosts ranking.'
+        )}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 export function PoolCard({
   pool,
   agents,
@@ -269,7 +309,8 @@ export function PoolCard({
   busy,
   onClearCooldown,
   onSetCooldown,
-  onSetManualActivityPolicy
+  onSetManualActivityPolicy,
+  onSetOffPeakOnly
 }: {
   pool: QuotaRoutingPoolStatus
   agents: AgentCandidateConfig[]
@@ -281,6 +322,7 @@ export function PoolCard({
   onClearCooldown: (poolId: string) => void
   onSetCooldown: (poolId: string) => void
   onSetManualActivityPolicy: (poolId: string, policy: PoolManualActivityPolicy) => void
+  onSetOffPeakOnly: (poolId: string, onlyDuringOffPeak: boolean) => void
 }): React.JSX.Element {
   const { config, snapshot } = pool
   const coolingDown = isPoolCoolingDown(snapshot, now)
@@ -313,6 +355,16 @@ export function PoolCard({
                 )}
               </QuotaChip>
             ) : null}
+            {!offPeakActive && config.costTier === 'credits' && config.offPeakDiscount ? (
+              <QuotaChip tone={config.offPeakDiscount.onlyDuringOffPeak ? 'warning' : 'neutral'}>
+                {config.offPeakDiscount.onlyDuringOffPeak
+                  ? translate(
+                      'auto.components.quota-routing.PoolCard.offPeakOnlyPeakNow',
+                      'Off-peak only · peak pricing'
+                    )
+                  : translate('auto.components.quota-routing.PoolCard.peakPricing', 'Peak pricing')}
+              </QuotaChip>
+            ) : null}
           </div>
           <p className="text-[11px] text-muted-foreground">
             {translate(
@@ -326,6 +378,7 @@ export function PoolCard({
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          <OffPeakOnlyControl pool={pool} busy={busy} onSetOffPeakOnly={onSetOffPeakOnly} />
           <ManualActivityPolicyControl
             pool={pool}
             busy={busy}
