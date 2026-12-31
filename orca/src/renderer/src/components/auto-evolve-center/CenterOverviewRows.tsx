@@ -1,7 +1,4 @@
 import { useState } from 'react'
-import Markdown from 'react-markdown'
-import type { Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
@@ -19,6 +16,7 @@ import {
   taskFlowReasonLabel
 } from './auto-evolve-center-labels'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
+import { AutoEvolveMarkdown, safeWebUrl } from './AutoEvolveMarkdown'
 import { ProjectBadge } from './ProjectBadge'
 
 const IN_FLIGHT_STATES = new Set([
@@ -56,18 +54,6 @@ export function isOverviewAbnormalItem(
     return item.taskFlow.state === 'failed'
   }
   return ABNORMAL_STATES.has(item.state) || item.deliveryQueue?.bucket === 'blocked'
-}
-
-function safeWebUrl(value: string | null | undefined): string | null {
-  if (!value) {
-    return null
-  }
-  try {
-    const parsed = new URL(value)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.toString() : null
-  } catch {
-    return null
-  }
 }
 
 function prLinkLabel(url: string): string {
@@ -332,32 +318,6 @@ export function CenterRunRow({
   )
 }
 
-const reportMarkdownComponents: Components = {
-  a: ({ children, href, title }) => {
-    const safe = safeWebUrl(href)
-    if (!safe) {
-      return <span title={title}>{children}</span>
-    }
-    return (
-      <a
-        href={safe}
-        target="_blank"
-        rel="noreferrer noopener nofollow"
-        title={title}
-        className="ae-report-link"
-      >
-        {children}
-      </a>
-    )
-  },
-  img: ({ alt }) => <span>{alt ?? ''}</span>,
-  table: ({ children }) => (
-    <div className="ae-report-table-wrap">
-      <table className="ae-report-table tabular-nums">{children}</table>
-    </div>
-  )
-}
-
 /**
  * Safe Markdown renderer for Morning Report (issue #758, design-14):
  * supports headings, lists, inline/fenced code, GFM tables, and http(s) links;
@@ -368,17 +328,7 @@ export function MorningReportMarkdown({
 }: {
   markdown: string
 }): React.JSX.Element {
-  return (
-    <div className="ae-report-md" data-testid="auto-evolve-report-markdown">
-      <Markdown
-        remarkPlugins={[remarkGfm]}
-        skipHtml
-        components={reportMarkdownComponents}
-      >
-        {markdown}
-      </Markdown>
-    </div>
-  )
+  return <AutoEvolveMarkdown markdown={markdown} testId="auto-evolve-report-markdown" />
 }
 
 export function NeedsYouRow({

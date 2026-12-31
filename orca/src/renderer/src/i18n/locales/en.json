@@ -18692,7 +18692,12 @@
           "noDocs": "none configured",
           "updated": "Last update: {{age}}",
           "empty": "No project direction recorded yet; the Goals planner falls back to issue titles and labels.",
-          "cacheHint": "Stored independently in goals-direction.json: editing the direction never bumps goals.vN and never clears issue judgement caches."
+          "cacheHint": "Stored independently in goals-direction.json: editing the direction never bumps goals.vN and never clears issue judgement caches.",
+          "expandSummary": "Expand full text ({{total}} chars)",
+          "collapseSummary": "Collapse",
+          "moreDocs": "+{{total}} more",
+          "charCount": "{{total}} / {{max}}",
+          "summaryTooLong": "Summary exceeds the {{max}}-character limit."
         },
         "goalsRail": {
           "statsTitle": "Outcomes by goals version",
