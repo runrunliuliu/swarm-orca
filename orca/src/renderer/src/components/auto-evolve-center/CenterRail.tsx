@@ -17,6 +17,9 @@ import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import { TickActivityRail } from './TickActivityRail'
 import { NotificationSummaryRail } from './NotificationSummaryRail'
 import { scopeLabel } from './DecisionGroupCard'
+import { ProjectBadge, ProjectDot } from './ProjectBadge'
+import { autoEvolveProjectSummaries } from './auto-evolve-project-filter'
+import { centerAttention } from './auto-evolve-attention-model'
 
 function runStatePillClass(kind: ReturnType<typeof centerRunState>['kind']): string {
   if (kind === 'running') {
@@ -58,6 +61,14 @@ export function CenterRail({
   const runState = centerRunState(snapshot.runs, snapshot.stops, now)
   const { active, expired } = activePolicies(snapshot.policies, now)
   const stops = uniqueStops(snapshot.stops)
+  const showProjectBadges = autoEvolveProjectSummaries(snapshot, now).length > 1
+  const attention = model.attention ?? centerAttention(snapshot, now)
+  const decisionsByProject =
+    view === 'decisions' && showProjectBadges ? attention.projects : []
+  const crossProjectDecisionCount =
+    view === 'decisions' && showProjectBadges
+      ? attention.decisions.filter((entry) => entry.repos.length > 1).length
+      : 0
   // Usage percent exists only against a real cap (#718): an uncapped
   // authorization shows starts used, never a fabricated percentage.
   const usagePercent =
@@ -65,6 +76,44 @@ export function CenterRail({
 
   return (
     <aside className="flex min-w-0 flex-col gap-3" data-testid="auto-evolve-rail">
+      {decisionsByProject.length > 0 ? (
+        <section
+          className="ae-card flex flex-col gap-2 px-4 py-3"
+          data-testid="auto-evolve-rail-decisions-by-project"
+        >
+          <h3 className="text-xs font-semibold text-foreground">
+            {translate(
+              'auto.components.auto-evolve-center.rail.decisionsByProject',
+              'Pending decisions by project'
+            )}
+          </h3>
+          <ul className="flex flex-col gap-1.5">
+            {decisionsByProject.map((project) => (
+              <li
+                key={project.repo}
+                className="ae-inner flex items-center gap-2 rounded-md px-2.5 py-1.5"
+              >
+                <ProjectDot repo={project.repo} />
+                <span className="min-w-0 flex-1 truncate text-xs text-foreground/90">
+                  {project.project ?? project.repo}
+                </span>
+                <span className="ae-pill ae-pill--xs ae-pill--warning tabular-nums">
+                  {project.decisionCount}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {crossProjectDecisionCount > 0 ? (
+            <span className="text-[10.5px] text-muted-foreground">
+              {translate(
+                'auto.components.auto-evolve-center.rail.crossProjectDecisions',
+                '{{count}} decisions span multiple projects',
+                { count: crossProjectDecisionCount }
+              )}
+            </span>
+          ) : null}
+        </section>
+      ) : null}
       {view === 'notifications' ? <NotificationSummaryRail snapshot={snapshot} now={now} /> : null}
       <section className="ae-card flex flex-col gap-2 px-4 py-3">
         <div className="flex items-center justify-between">
@@ -136,7 +185,12 @@ export function CenterRail({
             {snapshot.runs.map((run) => (
               <RunMetric
                 key={run.repo}
-                label={runProject(run)}
+                label={
+                  <span className="ae-rail-project-label">
+                    {showProjectBadges ? <ProjectDot repo={run.repo} /> : null}
+                    {runProject(run)}
+                  </span>
+                }
                 value={`${run.startsUsed}/${run.maxStarts} · ${
                   run.paused
                     ? translate('auto.components.auto-evolve-center.runStrip.paused', 'paused')
@@ -162,6 +216,9 @@ export function CenterRail({
               className="ae-inner flex flex-col gap-0.5 rounded-md px-2.5 py-1.5"
             >
               <span className="flex flex-wrap items-center gap-x-1.5 text-xs text-foreground/90">
+                {showProjectBadges && stop.repo ? (
+                  <ProjectBadge repo={stop.repo} project={stop.project} compact />
+                ) : null}
                 <span className="font-medium">{stopScopeLabel(stop)}</span>
                 <span className="text-muted-foreground">·</span>
                 <span>{stopCodeLabel(stop.code)}</span>

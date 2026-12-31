@@ -22,12 +22,14 @@ export function CenterOverviewRecentRuns({
   items,
   now,
   pendingCount,
-  onOpenView
+  onOpenView,
+  showProjectBadges = false
 }: {
   items: readonly AutoEvolveItem[]
   now: number
   pendingCount: number
   onOpenView: (view: AutoEvolveCenterView) => void
+  showProjectBadges?: boolean
 }): React.JSX.Element {
   const [runFilter, setRunFilter] = useState<OverviewRunFilter>('all')
 
@@ -161,7 +163,13 @@ export function CenterOverviewRecentRuns({
               </div>
               <ul className="ae-rows flex flex-col">
                 {visibleInFlight.map((item) => (
-                  <CenterRunRow key={item.id} item={item} now={now} onOpenStream={onOpenView} />
+                  <CenterRunRow
+                    key={item.id}
+                    item={item}
+                    now={now}
+                    onOpenStream={onOpenView}
+                    showProjectBadge={showProjectBadges}
+                  />
                 ))}
               </ul>
             </div>
@@ -194,7 +202,13 @@ export function CenterOverviewRecentRuns({
               </div>
               <ul className="ae-rows flex flex-col">
                 {visibleHistory.map((item) => (
-                  <CenterRunRow key={item.id} item={item} now={now} onOpenStream={onOpenView} />
+                  <CenterRunRow
+                    key={item.id}
+                    item={item}
+                    now={now}
+                    onOpenStream={onOpenView}
+                    showProjectBadge={showProjectBadges}
+                  />
                 ))}
               </ul>
             </div>

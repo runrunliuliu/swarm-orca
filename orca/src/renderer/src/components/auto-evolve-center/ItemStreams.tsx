@@ -12,6 +12,7 @@ import { itemProject } from './auto-evolve-center-model'
 import { AutoEvolveDeliverEntry } from './AutoEvolveDeliverEntry'
 import { DeliveryQueueStatus } from './DeliveryQueueStatus'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+import { ProjectBadge } from './ProjectBadge'
 
 export function DeliveryHint({ item }: { item: AutoEvolveItem }): React.JSX.Element | null {
   const hint = item.deliveryHint ?? item.delivery?.deliveryHint
@@ -71,9 +72,18 @@ export function ItemChecks({ item }: { item: AutoEvolveItem }): React.JSX.Elemen
   )
 }
 
-function ItemTitle({ item }: { item: AutoEvolveItem }): React.JSX.Element {
+function ItemTitle({
+  item,
+  showProjectBadge = false
+}: {
+  item: AutoEvolveItem
+  showProjectBadge?: boolean
+}): React.JSX.Element {
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+      {showProjectBadge ? (
+        <ProjectBadge repo={item.repo} project={item.project} compact />
+      ) : null}
       <span className="truncate text-[13px] font-medium text-foreground">{item.title}</span>
       <span className="font-mono text-[10px] text-muted-foreground">
         {itemProject(item)}
@@ -91,10 +101,12 @@ function ItemTitle({ item }: { item: AutoEvolveItem }): React.JSX.Element {
 /** Reviews stream: verified deliveries of any classified risk awaiting an accept/reject. */
 export function ReviewStream({
   model,
-  items
+  items,
+  showProjectBadges = false
 }: {
   model: AutoEvolveCenterModel
   items: AutoEvolveItem[]
+  showProjectBadges?: boolean
 }): React.JSX.Element {
   const { pending, review } = model
   if (items.length === 0) {
@@ -132,7 +144,7 @@ export function ReviewStream({
             data-testid="review-item"
             className="flex flex-col gap-1.5 rounded-lg bg-card px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]"
           >
-            <ItemTitle item={item} />
+            <ItemTitle item={item} showProjectBadge={showProjectBadges} />
             <div className="flex flex-wrap items-center gap-2">
               <code className="break-all text-xs text-muted-foreground">{detail}</code>
             </div>
@@ -181,10 +193,12 @@ export function ReviewStream({
  *  the pending-review pill — acceptance already happened. */
 export function DeliveryStream({
   model,
-  items
+  items,
+  showProjectBadges = false
 }: {
   model: AutoEvolveCenterModel
   items: AutoEvolveItem[]
+  showProjectBadges?: boolean
 }): React.JSX.Element | null {
   if (items.length === 0) {
     return null
@@ -203,7 +217,7 @@ export function DeliveryStream({
           data-testid="delivery-item"
           className="flex flex-col gap-1.5 rounded-lg bg-card px-4 py-3 shadow-[inset_0_0_0_1px_var(--border)]"
         >
-          <ItemTitle item={item} />
+          <ItemTitle item={item} showProjectBadge={showProjectBadges} />
           <DeliveryHint item={item} />
           <DeliveryQueueStatus model={model} item={item} />
           <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-2">

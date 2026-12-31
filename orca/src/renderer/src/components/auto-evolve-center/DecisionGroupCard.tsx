@@ -11,6 +11,8 @@ import {
   itemProject
 } from './auto-evolve-center-model'
 import { decisionOptionLabel } from './auto-evolve-center-labels'
+import { ProjectBadge, ProjectDot } from './ProjectBadge'
+import { sameAutoEvolveProjectRepo } from './auto-evolve-project-filter'
 
 export function decisionTypeLabel(type: string): string {
   switch (type) {
@@ -61,6 +63,7 @@ export function DecisionGroupCard({
   pending,
   highlighted = false,
   stale = false,
+  showProjectBadges = false,
   onOpenDetail
 }: {
   group: DecisionGroup
@@ -69,12 +72,15 @@ export function DecisionGroupCard({
   highlighted?: boolean
   /** Stale snapshot (#392): display-only, every confirm path stays disabled. */
   stale?: boolean
+  showProjectBadges?: boolean
   onOpenDetail: (choice: string | null) => void
 }): React.JSX.Element {
   const { decision } = group
   const actionable = decisionGroupActionable(group, now)
   const expired = group.validUntil <= now
   const recommended = decision.recommended
+  const crossProject = group.repos.length > 1
+  const renderProjectBadges = showProjectBadges || crossProject
   return (
     <article
       data-testid="decision-group-card"
@@ -82,10 +88,35 @@ export function DecisionGroupCard({
       data-highlighted={highlighted ? 'true' : undefined}
       className={cn(
         'flex flex-col gap-2.5 rounded-lg bg-card px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--border)]',
+        crossProject && 'ae-decision-card--cross',
         highlighted && 'ring-2 ring-status-warning/60'
       )}
     >
       <div className="flex flex-wrap items-center gap-1.5">
+        {renderProjectBadges
+          ? group.repos.map((repo) => {
+              const projectItem = group.items.find((item) =>
+                sameAutoEvolveProjectRepo(item.repo, repo)
+              )
+              return (
+                <ProjectBadge
+                  key={repo}
+                  repo={repo}
+                  project={projectItem ? itemProject(projectItem) : undefined}
+                  compact
+                />
+              )
+            })
+          : null}
+        {crossProject ? (
+          <Badge variant="outline" className="ae-decision-across">
+            {translate(
+              'auto.components.auto-evolve-center.card.acrossProjects',
+              'Across {{count}} projects',
+              { count: group.repos.length }
+            )}
+          </Badge>
+        ) : null}
         <Badge variant="outline">{decisionTypeLabel(decision.type)}</Badge>
         <Badge variant="secondary">
           {translate('auto.components.auto-evolve-center.card.blocked', 'Blocking {{count}}', {
@@ -194,9 +225,10 @@ export function DecisionGroupCard({
         {group.items.map((item) => (
           <span
             key={item.id}
-            className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground/80"
+            className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground/80"
             title={item.title}
           >
+            <ProjectDot repo={item.repo} className="ae-project-dot--compact" />
             {itemProject(item)}
             {item.issue ? `#${item.issue}` : ''}
           </span>

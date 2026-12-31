@@ -18367,7 +18367,9 @@
           "expiresIn": "expires in {{time}}",
           "revoke": "Revoke",
           "usage": "Authorization usage",
-          "stops": "Guardrail stops"
+          "stops": "Guardrail stops",
+          "decisionsByProject": "Pending decisions by project",
+          "crossProjectDecisions": "{{count}} decisions span multiple projects"
         },
         "drawer": {
           "scopeOnceDesc": "Resume the blocked tasks once; writes no policy.",
@@ -18408,6 +18410,7 @@
           "notReady": "Recheck pending",
           "validFor": "Valid for {{time}} · each task re-verified",
           "blockedTasks": "Blocked:",
+          "acrossProjects": "Across {{count}} projects",
           "head": "head",
           "choose": "Choose…",
           "details": "Evidence & rollback"
@@ -18477,6 +18480,14 @@
           "kpiAvgDuration": "Avg duration",
           "kpiZeroTouch": "Zero-touch",
           "noReport": "No morning report available for the configured state directories."
+        },
+        "project": {
+          "switcherLabel": "Filter Auto Evolve by project",
+          "all": "All projects ({{count}})",
+          "allShort": "All projects",
+          "pending": "{{count}} need you",
+          "stopped": "stopped",
+          "clear": "Show all projects"
         },
         "candidates": {
           "acceptanceMissing": "Missing acceptance criteria ({{count}})",

@@ -36,11 +36,16 @@ function typeFilterLabel(filter: TypeFilter): string {
 export function DecisionStream({
   model,
   snapshot,
+  detailSnapshot,
+  showProjectBadges = false,
   requestedDecision = null,
   onDismissRequestedDecision
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
+  /** Unfiltered snapshot for the detail sheet so cross-project scope stays whole. */
+  detailSnapshot?: AutoEvolveCenterSnapshot
+  showProjectBadges?: boolean
   requestedDecision?: RequestedDecisionTarget | null
   onDismissRequestedDecision?: () => void
 }): React.JSX.Element {
@@ -257,6 +262,7 @@ export function DecisionStream({
             key={group.key}
             group={group}
             now={now}
+            showProjectBadges={showProjectBadges}
             highlighted={
               requestEvaluation?.status === 'matched' && requestEvaluation.group.key === group.key
             }
@@ -275,7 +281,7 @@ export function DecisionStream({
         key={drawer ? `${drawer.group.key}:${drawer.ids.join(',')}` : 'closed'}
         target={drawer}
         model={model}
-        snapshot={snapshot}
+        snapshot={detailSnapshot ?? snapshot}
         onClose={() => setDrawer(null)}
       />
     </div>

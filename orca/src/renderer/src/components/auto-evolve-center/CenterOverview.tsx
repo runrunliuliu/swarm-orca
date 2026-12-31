@@ -24,6 +24,8 @@ import { AuthorizationRenewBanner } from './AuthorizationRenewConfirm'
 import { DecisionDetailSheet, type DecisionDrawerTarget } from './DecisionDetailSheet'
 import { ReviewDetailSheet } from './ReviewDetailSheet'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
+import { ProjectBadge } from './ProjectBadge'
+import { sameAutoEvolveProjectRepo } from './auto-evolve-project-filter'
 
 
 /**
@@ -35,11 +37,16 @@ import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 export function CenterOverview({
   model,
   snapshot,
-  onOpenView
+  detailSnapshot,
+  onOpenView,
+  showProjectBadges = false
 }: {
   model: AutoEvolveCenterModel
   snapshot: AutoEvolveCenterSnapshot
+  /** Unfiltered snapshot for decision details; list data stays `snapshot`. */
+  detailSnapshot?: AutoEvolveCenterSnapshot
   onOpenView: (view: AutoEvolveCenterView, goalsRepoId?: string) => void
+  showProjectBadges?: boolean
 }): React.JSX.Element {
   const { now, pending, rebindRuntime, renewAuthorization } = model
   const attention = model.attention ?? centerAttention(snapshot, now)
@@ -72,6 +79,17 @@ export function CenterOverview({
   // renewableCenterRuns already filters to expired or start-exhausted runs, so
   // an unrelated pool-level stop (run.paused=true) must not hide the entry.
   const renewableRuns = renewableCenterRuns(snapshot.runs, now)
+  const projectBadgeForRepo = (repo: string, items: readonly AutoEvolveItem[]) => {
+    const item = items.find((candidate) => sameAutoEvolveProjectRepo(candidate.repo, repo))
+    return (
+      <ProjectBadge
+        key={repo}
+        repo={repo}
+        project={item ? itemProject(item) : undefined}
+        compact
+      />
+    )
+  }
 
   return (
     <div className="flex flex-col gap-3" data-testid="auto-evolve-overview">
@@ -148,6 +166,11 @@ export function CenterOverview({
                 kind="decision"
                 testId="needs-you-decision"
                 title={entry.question}
+                leading={
+                  showProjectBadges || entry.repos.length > 1
+                    ? entry.repos.map((repo) => projectBadgeForRepo(repo, entry.group.items))
+                    : null
+                }
                 sub={translate(
                   'auto.components.auto-evolve-center.needsYou.decisionSub',
                   '{{tasks}} tasks · valid {{time}} · {{repos}}',
@@ -179,8 +202,14 @@ export function CenterOverview({
                   kind="review"
                   testId="needs-you-review"
                   title={item.title}
+                  leading={
+                    showProjectBadges ? (
+                      <ProjectBadge repo={item.repo} project={item.project} compact />
+                    ) : null
+                  }
+                  issue={item.issue}
                   sub={[
-                    item.issue ? `#${item.issue}` : itemProject(item),
+                    itemProject(item),
                     activityAt !== null ? formatCenterAge(activityAt, now) : null
                   ]
                     .filter(Boolean)
@@ -205,6 +234,7 @@ export function CenterOverview({
         now={now}
         pendingCount={pendingCount}
         onOpenView={onOpenView}
+        showProjectBadges={showProjectBadges}
       />
 
       {snapshot.report ? (
@@ -267,7 +297,7 @@ export function CenterOverview({
       <DecisionDetailSheet
         target={decisionTarget}
         model={model}
-        snapshot={snapshot}
+        snapshot={detailSnapshot ?? snapshot}
         focusReturnRef={openerRef}
         onClose={() => setDecisionTarget(null)}
       />
