@@ -18,6 +18,7 @@ import auto_evolve_delivery_queue as delivery_queue
 import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_goals_planner as goals_planner
+import auto_evolve_goals_runner as goals_runner
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_live_config as live_config
 import auto_evolve_merge_train_view as merge_train_view
@@ -1348,6 +1349,7 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
                 root, repo=effective_repo or None)
             goal_proposals.append({
                 **_sanitize_detail(prop_summary),
+                'evaluate': goals_runner.project_run_state(root),
                 'repo': effective_repo or prop_summary.get('repo') or '',
                 'project': project_label,
             })
@@ -1619,6 +1621,24 @@ def _apply(roots, request, history, now, *, runtime_id=None,
             )
         except (goals_planner.GoalsPlannerError, goals_module.GoalsError) as error:
             raise ops.OpsError(error.code, error.detail) from error
+        return None
+    if action == 'goals-proposal-evaluate':
+        # Issue #784: non-blocking manual re-evaluation. Spawns the guarded
+        # runner child and returns immediately; running/lastResult/lastError
+        # surface through the goalProposals snapshot projection. Allowed even
+        # when the project is paused or its authorization is expired.
+        repo = request.get('repo')
+        require(isinstance(repo, str) and repo.strip(), 'goals_repo_required')
+        root = _goals_repo_root(roots, repo.strip(), at, 'goals_evaluate_ambiguous')
+        try:
+            # repo_root stays None: the center knows the project only by its
+            # Orca repo id, and the checkout path is watch-config data. The
+            # planner treats it as optional; direction docPaths are skipped
+            # on center-triggered passes.
+            outcome = goals_runner.request_evaluate(root, repo=repo.strip())
+        except goals_runner.GoalsRunnerError as error:
+            raise ops.OpsError(error.code, error.detail) from error
+        require(outcome.get('started'), 'goals_evaluate_running', repo)
         return None
     if action == 'delivery-save':
         # AD2 (issue #697): persist one project's delivery policy beside its

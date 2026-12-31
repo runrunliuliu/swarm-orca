@@ -110,3 +110,29 @@
   - `GoalsProposalCard.tsx` 接入 `DecisionStream.tsx` 与 `CenterOverview.tsx`（Attention 提醒计数合流）
   - `GoalsView.tsx` 接入 Direction 卡片、待决提案 Banner、`GoalsEditor` 预填与 `Pending next collect judge` 过渡态
   - 真实 Electron 截图验收，严格核对与 `design-19`、`design-20` 一致。
+- **Phase 3（后台周期调度、手动触发链路与 `--live` 闭环，issue #784）**：
+  - `swarm/auto_evolve_goals_runner.py`：独立 runner/CLI，绝不进 `auto_evolve_tick.py` 热路径。
+    每项目一把 `goals-planner.lock` 非阻塞 flock（与手动触发共用，防重入）；
+    `goals-evaluate.json` 运行态（`running`/`lastRunAt`/`lastResult`/`lastError`，
+    投影进快照 `goalProposals[].evaluate`，不含宿主机路径）；每轮独立日志
+    `goals-planner-logs/<utc>-<trigger>-<id>.log`，单项目异常互不影响。
+  - `auto_evolve_center.py` 新增非阻塞 action `goals-proposal-evaluate {repo}`：
+    spawn `auto_evolve_goals_runner.py evaluate --manual --live` 后立即返回，
+    项目暂停/授权过期仍可触发；运行中重复触发返回 `goals_evaluate_running`。
+    Goals 页「Re-evaluate goals」按钮与方向保存后的自动触发共用该链路。
+  - **启用/巡检/关闭（运维最小集）**：
+    - 启用：宿主机定时任务（launchd/cron/systemd timer 任一）周期执行
+      `python3 auto_evolve_goals_runner.py watch --config <cfg.json>`；
+      配置文件形如
+      `{"intervalSeconds": 900, "timeoutSeconds": 120, "live": true,
+        "agent": "codex", "projects": [{"stateDir": "<abs>", "repo": "id:…",
+        "repoRoot": "<abs>"}]}`；`repoRoot` 仅在需要读取 direction `docPaths`
+      时填写。也可用 `--state-dir`（可重复）+ `--interval-seconds` 直接传参，
+      `--once` 跑单轮，缺省 `live=false` 只做 0 Token 判定与 dry-run。
+    - 巡检间隔即 `intervalSeconds`（默认 900s）；单项目 Agent 超时由
+      `timeoutSeconds`/`--timeout-seconds` 约束（planner 默认 120s）。
+    - 关闭：移除定时任务即停；手动单测可用
+      `python3 auto_evolve_goals_runner.py evaluate --state-dir <abs> --repo <id> [--manual] [--live]`，
+      `state --state-dir <abs>` 只读查看运行态。
+    - 注意：watch 与手动触发共用同一把锁；锁文件残留不影响下次运行
+      （flock 随进程退出释放，`running` 状态由锁探测自动和解为 interrupted）。

@@ -184,6 +184,14 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
       summary: z.string().max(4000)
     })
     .strict(),
+  // Issue #784: non-blocking manual Goals re-evaluation; the backend owns
+  // lock/run-state semantics and refuses duplicates itself.
+  z
+    .object({
+      action: z.literal('goals-proposal-evaluate'),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS)
+    })
+    .strict(),
   // AD2 (issue #697): the policy body is validated by the Python contract;
   // the wire schema only bounds shape/size. `revision`/`source` are
   // server-owned, so they are not accepted here.

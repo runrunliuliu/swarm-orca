@@ -225,6 +225,16 @@ export const AutoEvolveGoalsProposalEntrySchema = z.object({
   pending: AutoEvolveGoalProposalSchema.nullable(),
   history: z.array(AutoEvolveGoalProposalSchema),
   suppressed: z.array(z.unknown()).optional(),
+  evaluate: z
+    .object({
+      running: z.boolean(),
+      lastRunAt: z.number().nullable().optional(),
+      lastFinishedAt: z.number().nullable().optional(),
+      lastResult: z.string().nullable().optional(),
+      lastError: z.string().nullable().optional(),
+      lastTrigger: z.string().nullable().optional()
+    })
+    .optional(),
   error: z.string().nullable().optional()
 })
 

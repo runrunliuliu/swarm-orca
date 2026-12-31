@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+from pathlib import Path
 from unittest.mock import patch
 
 import auto_evolve_center as center
@@ -1880,3 +1881,49 @@ class CenterTests(OpsCase):
         self.assertEqual(goals_module.current(self.root)['updatedBy'],
                          'operator:rollback:v1')
         self.assertEqual(rolled['goalProposals'][0]['suppressed'][0]['goalsVersion'], 3)
+
+    def test_goals_proposal_evaluate_is_nonblocking_and_projects_run_state(self):
+        goals_module.save(self.root, [{
+            'id': 'g1', 'title': 'Core', 'priority': 'P0',
+            'match': {'labels': ['core'], 'keywords': []},
+        }], at=self.at, repo='id:repo-test')
+        with patch.object(center.goals_runner, 'request_evaluate',
+                          return_value={'started': True, 'pid': 1234}) as spawn:
+            view = self.call('goals-proposal-evaluate', repo='id:repo-test')
+        spawn.assert_called_once()
+        args, kwargs = spawn.call_args
+        self.assertEqual(Path(args[0]), self.root.resolve())
+        self.assertEqual(kwargs['repo'], 'id:repo-test')
+        entry = view['goalProposals'][0]
+        self.assertIn('evaluate', entry)
+        self.assertFalse(entry['evaluate']['running'])
+        self.assertIsNone(entry['evaluate']['lastResult'])
+        self.assertNotIn(str(self.root), json.dumps(view['goalProposals']))
+
+    def test_goals_proposal_evaluate_allowed_while_paused_and_expired(self):
+        goals_module.save(self.root, [{
+            'id': 'g1', 'title': 'Core', 'priority': 'P0',
+            'match': {'labels': ['core'], 'keywords': []},
+        }], at=self.at, repo='id:repo-test')
+        ops.pause(self.root, scope='global', reason='maintenance', at=self.at)
+        self.at = self.at + 48 * HOUR
+        with patch.object(center.goals_runner, 'request_evaluate',
+                          return_value={'started': True, 'pid': 1234}):
+            view = self.call('goals-proposal-evaluate', repo='id:repo-test')
+        self.assertIsNotNone(view['goalProposals'])
+
+    def test_goals_proposal_evaluate_duplicate_trigger_is_refused(self):
+        goals_module.save(self.root, [{
+            'id': 'g1', 'title': 'Core', 'priority': 'P0',
+            'match': {'labels': ['core'], 'keywords': []},
+        }], at=self.at, repo='id:repo-test')
+        with patch.object(center.goals_runner, 'request_evaluate',
+                          return_value={'started': False, 'status': 'running'}):
+            with self.assertRaisesRegex(ops.OpsError, 'goals_evaluate_running'):
+                self.call('goals-proposal-evaluate', repo='id:repo-test')
+
+    def test_goals_proposal_evaluate_validates_repo(self):
+        with self.assertRaisesRegex(ops.OpsError, 'goals_repo_required'):
+            self.call('goals-proposal-evaluate')
+        with self.assertRaisesRegex(ops.OpsError, 'project_not_found'):
+            self.call('goals-proposal-evaluate', repo='id:unknown')

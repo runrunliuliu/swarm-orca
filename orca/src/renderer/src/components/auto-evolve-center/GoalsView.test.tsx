@@ -559,6 +559,108 @@ describe('GoalsView', () => {
     expect(model.saveGoals).not.toHaveBeenCalled()
   })
 
+  it('triggers a manual re-evaluation and disables the button while running', async () => {
+    const project = makeProject()
+    const evaluateGoals = vi.fn(async () => true)
+    const model = makeModel({ evaluateGoals })
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([project]),
+      goalProposals: [
+        {
+          repo: 'id:repo-1',
+          project: 'example/swarm-orca',
+          pending: null,
+          history: [],
+          evaluate: { running: false, lastResult: null, lastError: null }
+        }
+      ]
+    }
+    render(<GoalsView model={model} snapshot={snapshot} />)
+
+    const button = screen.getByTestId('ae-goals-evaluate')
+    expect(button).toBeEnabled()
+    fireEvent.click(button)
+    expect(evaluateGoals).toHaveBeenCalledWith('id:repo-1')
+  })
+
+  it('disables re-evaluation while the backend reports a run in flight', () => {
+    const project = makeProject()
+    const evaluateGoals = vi.fn(async () => true)
+    const model = makeModel({ evaluateGoals })
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([project]),
+      goalProposals: [
+        {
+          repo: 'id:repo-1',
+          project: 'example/swarm-orca',
+          pending: null,
+          history: [],
+          evaluate: { running: true, lastRunAt: NOW, lastResult: null }
+        }
+      ]
+    }
+    render(<GoalsView model={model} snapshot={snapshot} />)
+
+    const button = screen.getByTestId('ae-goals-evaluate')
+    expect(button).toBeDisabled()
+    fireEvent.click(button)
+    expect(evaluateGoals).not.toHaveBeenCalled()
+  })
+
+  it('surfaces the last evaluation result next to the button', () => {
+    const project = makeProject()
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([project]),
+      goalProposals: [
+        {
+          repo: 'id:repo-1',
+          project: 'example/swarm-orca',
+          pending: null,
+          history: [],
+          evaluate: {
+            running: false,
+            lastResult: 'error',
+            lastError: 'planner_agent_timeout'
+          }
+        }
+      ]
+    }
+    render(
+      <GoalsView
+        model={makeModel({ evaluateGoals: vi.fn(async () => true) })}
+        snapshot={snapshot}
+      />
+    )
+    expect(screen.getByTestId('ae-goals-evaluate-note')).toHaveTextContent(
+      'Last evaluation failed: planner_agent_timeout'
+    )
+  })
+
+  it('shows a visible running note while evaluation is in flight', () => {
+    const project = makeProject()
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([project]),
+      goalProposals: [
+        {
+          repo: 'id:repo-1',
+          project: 'example/swarm-orca',
+          pending: null,
+          history: [],
+          evaluate: { running: true, lastRunAt: NOW, lastResult: null }
+        }
+      ]
+    }
+    render(
+      <GoalsView
+        model={makeModel({ evaluateGoals: vi.fn(async () => true) })}
+        snapshot={snapshot}
+      />
+    )
+    expect(screen.getByTestId('ae-goals-evaluate-note')).toHaveTextContent(
+      'Planner is running'
+    )
+  })
+
   it('renders an old snapshot without ranking fields', () => {
     const base = makeProject()
     const legacyRow = { ...base.comparison!.ranking![0] }

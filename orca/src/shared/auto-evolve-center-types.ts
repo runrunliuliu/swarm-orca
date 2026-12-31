@@ -851,6 +851,18 @@ export type AutoEvolveGoalProposal = {
   docWarnings?: unknown[]
 }
 
+/** Issue #784: read-only projection of the goals planner run state
+ *  (`goals-evaluate.json`). `lastError` is a sanitized code/short message —
+ *  never a host path or raw traceback. */
+export type AutoEvolveGoalsEvaluateState = {
+  running: boolean
+  lastRunAt?: number | null
+  lastFinishedAt?: number | null
+  lastResult?: string | null
+  lastError?: string | null
+  lastTrigger?: string | null
+}
+
 /** Per-repo `goalProposals` snapshot entry: at most one `pending` proposal
  *  plus bounded decided history and suppression fingerprints. */
 export type AutoEvolveGoalsProposalEntry = {
@@ -859,6 +871,7 @@ export type AutoEvolveGoalsProposalEntry = {
   pending: AutoEvolveGoalProposal | null
   history: AutoEvolveGoalProposal[]
   suppressed?: unknown[]
+  evaluate?: AutoEvolveGoalsEvaluateState
   error?: string | null
 }
 
@@ -1119,6 +1132,15 @@ export type AutoEvolveCenterRequest =
       repo: string
       docPaths: string[]
       summary: string
+    }
+  | {
+      /** Issue #784: non-blocking manual Goals re-evaluation. Spawns the
+       *  guarded planner child (`--manual --live`) and returns immediately;
+       *  progress surfaces through `goalProposals[].evaluate`. Allowed while
+       *  the project is paused or authorization expired; a second trigger
+       *  while one runs is refused (`goals_evaluate_running`). */
+      action: 'goals-proposal-evaluate'
+      repo: string
     }
   | {
       action: 'delivery-save'
