@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Auto Evolve · Goals 页项目大方向与提案双入口（design-20）</title>
+<link rel="stylesheet" href="./base.css" />
+<style>
+  :root {
+    --accent: #9ce6b5;
+    --muted: #a1a1aa;
+    --muted-2: #76767f;
+    --p1: #34d399; --p1-bg: rgba(52, 211, 153, 0.11); --p1-ring: rgba(52, 211, 153, 0.28);
+  }
+  html, body { height: auto; overflow: auto; }
+  .main { height: auto; overflow: visible; padding: 18px 24px 26px; gap: 14px; }
+
+  .center-title { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+  .center-title strong { color: var(--fg); font-size: 20px; letter-spacing: -0.4px; }
+  .push { margin-left: auto; }
+
+  .project-switcher-selected {
+    display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px 0 10px;
+    border-radius: var(--radius-sm); font-size: 12px; font-weight: 600;
+    color: var(--p1); background: var(--p1-bg); box-shadow: inset 0 0 0 1px var(--p1-ring);
+  }
+  .project-switcher-selected .dot-p { width: 7px; height: 7px; border-radius: 50%; background: var(--p1); }
+  .project-switcher-selected .clear-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 18px; height: 18px; border-radius: 4px; font-size: 11px; color: var(--p1);
+    background: rgba(52, 211, 153, 0.16); margin-left: 2px;
+  }
+
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 550; background: var(--accent-bg); color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px;
+    border-radius: var(--radius-sm); font-size: 12px; font-weight: 500;
+    color: var(--fg-soft); background: var(--surface-strong); box-shadow: inset 0 0 0 1px var(--ring); white-space: nowrap;
+  }
+  .btn.primary { background: #ececef; color: #0d0d0f; box-shadow: none; font-weight: 600; }
+  .btn.sm { height: 24px; padding: 0 9px; font-size: 11.5px; }
+  .btn.ghost { background: transparent; box-shadow: none; color: var(--muted); }
+
+  .sub-tabs { border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 4px; }
+  .sub-tab {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 9px;
+    font-size: 12.5px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
+  }
+  .sub-tab.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--p1); }
+
+  .body-grid { display: grid; grid-template-columns: minmax(0, 1fr) 304px; gap: 18px; align-items: start; }
+  .main-col, .rail-col { min-width: 0; display: flex; flex-direction: column; gap: 13px; }
+
+  .panel {
+    border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-bottom: 1px solid var(--line); gap: 10px;
+  }
+  .panel-title { font-size: 13px; font-weight: 600; color: var(--fg); display: flex; align-items: center; gap: 8px; }
+  .panel-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+
+  /* Proposal Banner inside GoalsView */
+  .proposal-banner {
+    border-radius: var(--radius);
+    background: rgba(96, 165, 250, 0.075);
+    box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.34);
+    padding: 12px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+  }
+  .pb-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+  .pb-title { font-size: 13px; font-weight: 600; color: var(--fg); display: flex; align-items: center; gap: 7px; }
+  .pb-sub { font-size: 11.5px; color: var(--fg-soft); }
+  .pb-actions { display: flex; align-items: center; gap: 7px; }
+
+  /* Direction / North Star card */
+  .dir-meta {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted);
+  }
+  .doc-pill {
+    display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 5px;
+    background: rgba(255,255,255,0.05); color: var(--fg-soft); font-size: 11px;
+  }
+  .dir-text {
+    font-size: 12.5px; color: var(--fg-soft); line-height: 1.55;
+    padding: 10px 12px; border-radius: 6px; background: rgba(255,255,255,0.025);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .cache-hint {
+    font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px;
+  }
+
+  /* Goals table + Pending collect transition banner */
+  .pending-judge-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 14px; background: rgba(245, 158, 11, 0.07); border-bottom: 1px solid var(--line);
+    font-size: 11.5px; color: var(--attention);
+  }
+  .goal-row {
+    display: grid; grid-template-columns: 44px minmax(0, 1fr) 120px 84px; align-items: center;
+    gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line);
+  }
+  .goal-row:last-child { border-bottom: none; }
+  .prio {
+    display: inline-flex; align-items: center; justify-content: center; height: 20px; padding: 0 7px;
+    border-radius: 999px; font-size: 10.5px; font-weight: 650; background: var(--accent-bg); color: var(--accent);
+  }
+  .prio.p2 { background: var(--info-bg); color: var(--info); }
+  .goal-title { font-size: 12.5px; font-weight: 600; color: var(--fg); }
+  .goal-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .hit-cell { font-size: 11.5px; color: var(--fg-soft); text-align: right; }
+
+  .rail-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; font-size: 12px; }
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: var(--fg); font-weight: 550; }
+  .divider { height: 1px; background: var(--line); margin: 2px 0; }
+  .caption { font-size: 11px; color: var(--muted-2); text-align: right; margin-top: 2px; }
+</style>
+</head>
+<body>
+<div class="main">
+  <div class="center-title">
+    <strong>Auto Evolve</strong>
+    <div class="project-switcher-selected">
+      <span class="dot-p"></span>
+      <span>swarm-orca</span>
+      <span style="font-size:10px;opacity:0.75">▾</span>
+      <span class="clear-btn">×</span>
+    </div>
+    <span class="status-pill"><span class="dot green"></span>运行中</span>
+    <span class="push"></span>
+    <span class="btn">⏸ 暂停新任务</span>
+  </div>
+
+  <div class="sub-tabs">
+    <div class="sub-tab">概览</div>
+    <div class="sub-tab active">目标 <span class="badge blue">1</span></div>
+    <div class="sub-tab">决策 <span class="badge amber">1</span></div>
+    <div class="sub-tab">审查</div>
+    <div class="sub-tab">Merge Train</div>
+    <div class="sub-tab">通知 <span class="badge muted">4</span></div>
+    <div class="sub-tab">运行记录</div>
+    <span class="push"></span>
+    <div class="sub-tab">设置 ▾</div>
+  </div>
+
+  <div class="body-grid">
+    <div class="main-col">
+      <!-- Pending Proposal Banner (synced with Decisions tab) -->
+      <section class="proposal-banner">
+        <div class="pb-main">
+          <div class="pb-title">
+            <span class="badge blue">新提案待确认</span>
+            <span>后台 Goals Planner 已起草 goals.v4（归档 1 项 · 保留 1 项 · 新增 2 项）</span>
+          </div>
+          <div class="pb-sub">触发原因：goals.v3 的 P0/P1 目标候选已清空（已完成 7 项） · 与决策中心同一份提案状态</div>
+        </div>
+        <div class="pb-actions">
+          <span class="btn primary sm">查看 Diff 并确认</span>
+          <span class="btn sm">载入编辑器微调</span>
+        </div>
+      </section>
+
+      <!-- Project Direction / North Star Card (independent of goals.vN) -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">项目大方向（Direction / North Star）</div>
+          <div style="display:flex;gap:6px">
+            <span class="btn sm">立即重新评估 Goals</span>
+            <span class="btn sm">编辑方向</span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="dir-meta">
+            <span>自动读取文档：</span>
+            <span class="doc-pill mono">README.md#roadmap</span>
+            <span class="doc-pill mono">swarm/docs/design/auto-evolve/README.md</span>
+            <span class="push">上次更新：2 天前</span>
+          </div>
+          <div class="dir-text">
+            本季度优先完成 M4 跨项目决策中心与自动交付闭环：先打通多项目统一视图与 Merge Train 稳定合入，其次收敛自愈与交付队列卡死问题；暂缓大规模底层重构与非核心 UI 皮肤改动。
+          </div>
+          <div class="cache-hint">
+            <span>ℹ 独立存储于 <code class="mono">goals-direction.json</code>：修改大方向不会递增 <code class="mono">goals.vN</code>，也不会清空现有 Issue 语义判定缓存。</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Active Goals & Post-Adoption Transition State -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">当前生效目标 <span class="badge green mono">goals.v4</span> <span class="badge green">权威选题</span></div>
+          <span class="btn sm">编辑 Goals</span>
+        </div>
+        <div class="pending-judge-bar">
+          <span>⏳ 已采纳 goals.v4，等待下一轮 collect judge 生成新版本标注（当前暂显提案预期重排，非 0 命中故障）</span>
+          <span class="mono" style="font-size:10.5px">snapshot: v3 → pending v4</span>
+        </div>
+        <div class="goal-row">
+          <span class="prio">P0</span>
+          <div>
+            <div class="goal-title">多项目决策中心视图与项目筛选</div>
+            <div class="goal-sub mono">id: multi-project-center · labels: enhancement</div>
+          </div>
+          <div class="hit-cell">预期命中 1 候选</div>
+          <div class="hit-cell" style="color:var(--accent)">待复核</div>
+        </div>
+        <div class="goal-row">
+          <span class="prio">P1</span>
+          <div>
+            <div class="goal-title">Merge Train 稳定合入闭环</div>
+            <div class="goal-sub mono">id: merge-train-ga · labels: merge-train</div>
+          </div>
+          <div class="hit-cell">预期命中 2 候选</div>
+          <div class="hit-cell" style="color:var(--accent)">待复核</div>
+        </div>
+        <div class="goal-row">
+          <span class="prio p2">P2</span>
+          <div>
+            <div class="goal-title">交付自愈与异常重试收敛</div>
+            <div class="goal-sub mono">id: delivery-self-heal · 含问题池未来线索</div>
+          </div>
+          <div class="hit-cell">预期命中 1 候选</div>
+          <div class="hit-cell" style="color:var(--accent)">待复核</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Right rail -->
+    <aside class="rail-col">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">后台监控状态</div>
+          <span class="badge green">空闲</span>
+        </div>
+        <div class="rail-body tnum">
+          <div class="kv"><span class="k">巡检脚本</span><span class="v mono">goals-planner</span></div>
+          <div class="kv"><span class="k">上次确定性检查</span><span class="v">4 分钟前（0 Token）</span></div>
+          <div class="kv"><span class="k">P0/P1 剩余（含在途）</span><span class="v">0 项</span></div>
+          <div class="kv"><span class="k">已判未覆盖候选</span><span class="v">4 项</span></div>
+          <div class="divider"></div>
+          <div class="kv"><span class="k">版本回滚</span><span class="v"><a href="#" style="color:var(--info);text-decoration:none">回滚至 goals.v3</a></span></div>
+        </div>
+      </section>
+    </aside>
+  </div>
+  <div class="caption">图 2 / 2 · design-20 · Goals 页视图（独立 Direction 锚点 + 同步待决提案 Banner + 采纳后 Pending collect judge 过渡态）</div>
+</div>
+</body>
+</html>

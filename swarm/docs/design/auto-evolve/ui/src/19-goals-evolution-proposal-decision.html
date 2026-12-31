@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Auto Evolve · 决策中心 Goals 自动演进提案卡（design-19）</title>
+<link rel="stylesheet" href="./base.css" />
+<style>
+  :root {
+    --accent: #9ce6b5;
+    --muted: #a1a1aa;
+    --muted-2: #76767f;
+    --p1: #34d399; --p1-bg: rgba(52, 211, 153, 0.11); --p1-ring: rgba(52, 211, 153, 0.28);
+    --p2: #818cf8; --p2-bg: rgba(129, 140, 248, 0.13); --p2-ring: rgba(129, 140, 248, 0.32);
+    --p3: #c084fc; --p3-bg: rgba(192, 132, 252, 0.12); --p3-ring: rgba(192, 132, 252, 0.30);
+  }
+  html, body { height: auto; overflow: auto; }
+  .main { height: auto; overflow: visible; padding: 18px 24px 26px; gap: 14px; }
+
+  .center-title { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+  .center-title strong { color: var(--fg); font-size: 20px; letter-spacing: -0.4px; }
+  .push { margin-left: auto; }
+
+  .project-switcher {
+    display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px;
+    border-radius: var(--radius-sm); font-size: 12px; font-weight: 550; color: var(--fg);
+    background: var(--surface-strong); box-shadow: inset 0 0 0 1px var(--ring-strong);
+  }
+  .project-switcher .dots { display: inline-flex; align-items: center; gap: 3px; }
+  .project-switcher .dots i { width: 6px; height: 6px; border-radius: 50%; display: block; }
+
+  .proj-badge {
+    display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px;
+    border-radius: 5px; font-size: 11px; font-weight: 600; white-space: nowrap; flex: none;
+  }
+  .proj-badge i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+  .proj-badge.p1 { background: var(--p1-bg); color: var(--p1); box-shadow: inset 0 0 0 1px var(--p1-ring); }
+  .proj-badge.p1 i { background: var(--p1); }
+  .proj-badge.p2 { background: var(--p2-bg); color: var(--p2); box-shadow: inset 0 0 0 1px var(--p2-ring); }
+  .proj-badge.p2 i { background: var(--p2); }
+
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 550; background: var(--accent-bg); color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px;
+    border-radius: var(--radius-sm); font-size: 12px; font-weight: 500;
+    color: var(--fg-soft); background: var(--surface-strong); box-shadow: inset 0 0 0 1px var(--ring); white-space: nowrap;
+  }
+  .btn.primary { background: #ececef; color: #0d0d0f; box-shadow: none; font-weight: 600; }
+  .btn.ghost { background: transparent; box-shadow: none; color: var(--muted); }
+
+  .sub-tabs { border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 4px; }
+  .sub-tab {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 9px;
+    font-size: 12.5px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
+  }
+  .sub-tab.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
+
+  .body-grid { display: grid; grid-template-columns: minmax(0, 1fr) 304px; gap: 18px; align-items: start; }
+  .main-col, .rail-col { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+
+  .stream-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); }
+  .filter-pills { display: inline-flex; align-items: center; gap: 4px; }
+  .pill-btn {
+    display: inline-flex; align-items: center; height: 24px; padding: 0 10px;
+    border-radius: 999px; font-size: 11px; color: var(--muted);
+  }
+  .pill-btn.active { background: rgba(255,255,255,0.09); color: var(--fg); font-weight: 550; }
+
+  /* Goals Proposal Card */
+  .proposal-card {
+    border-radius: var(--radius);
+    background: linear-gradient(180deg, rgba(96, 165, 250, 0.055), rgba(255, 255, 255, 0.022) 110px);
+    box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.30);
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+  }
+  .p-head { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+  .type-pill {
+    display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 5px;
+    font-size: 11px; font-weight: 600; color: var(--info); background: var(--info-bg);
+    box-shadow: inset 0 0 0 1px var(--info-ring);
+  }
+  .outline-pill {
+    display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px;
+    font-size: 11px; color: var(--fg-soft); background: rgba(255,255,255,0.04); box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .p-meta { margin-left: auto; font-size: 11px; color: var(--muted); }
+  .p-title { margin: 0; font-size: 15px; font-weight: 650; color: var(--fg); }
+  .p-summary { margin: 0; font-size: 12px; color: var(--fg-soft); line-height: 1.5; }
+
+  /* Diff grid */
+  .diff-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .diff-row {
+    display: grid;
+    grid-template-columns: 74px minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.028);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .diff-row.add { background: rgba(52, 211, 153, 0.05); box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.22); }
+  .diff-row.archive { background: rgba(255, 255, 255, 0.018); opacity: 0.88; }
+  .diff-tag {
+    display: inline-flex; align-items: center; justify-content: center; height: 20px; padding: 0 7px;
+    border-radius: 5px; font-size: 10.5px; font-weight: 650;
+  }
+  .diff-tag.add { background: var(--accent-bg); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+  .diff-tag.keep { background: var(--surface-strong); color: var(--fg-soft); box-shadow: inset 0 0 0 1px var(--ring); }
+  .diff-tag.archive { background: rgba(255,255,255,0.05); color: var(--muted); }
+  .diff-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .diff-title { font-size: 12.5px; font-weight: 600; color: var(--fg); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .diff-title.strike { color: var(--muted); text-decoration: line-through; }
+  .diff-reason { font-size: 11.5px; color: var(--muted); }
+  .ev-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+  .ev-chip {
+    font-size: 10.5px; padding: 1px 6px; border-radius: 4px;
+    background: rgba(255,255,255,0.05); color: var(--fg-soft);
+  }
+  .ev-chip.future { background: rgba(192, 132, 252, 0.11); color: #d8b4fe; }
+  .prio {
+    font-size: 10.5px; font-weight: 650; padding: 1px 6px; border-radius: 999px;
+    background: var(--accent-bg); color: var(--accent);
+  }
+  .prio.p2 { background: var(--info-bg); color: var(--info); }
+
+  /* Expected ranking preview */
+  .impact-box {
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.022);
+    box-shadow: inset 0 0 0 1px var(--line);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .impact-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11.5px; font-weight: 600; color: var(--fg-soft);
+  }
+  .impact-note { font-size: 10.5px; font-weight: 400; color: var(--muted); }
+  .impact-row {
+    display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--fg-soft);
+  }
+  .rank-num {
+    width: 18px; height: 18px; border-radius: 4px; background: rgba(255,255,255,0.06);
+    display: inline-flex; align-items: center; justify-content: center; font-size: 10.5px; font-weight: 650; color: var(--fg);
+  }
+  .rank-delta { font-size: 10.5px; color: var(--accent); font-weight: 600; }
+
+  .p-foot {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    padding-top: 10px; border-top: 1px solid var(--line);
+  }
+
+  /* Right rail */
+  .panel {
+    border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-bottom: 1px solid var(--line);
+  }
+  .panel-title { font-size: 13px; font-weight: 600; color: var(--fg); }
+  .rail-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: var(--fg); font-weight: 550; }
+  .divider { height: 1px; background: var(--line); margin: 2px 0; }
+  .note-sm { font-size: 11px; color: var(--muted); line-height: 1.45; }
+  .caption { font-size: 11px; color: var(--muted-2); text-align: right; margin-top: 2px; }
+</style>
+</head>
+<body>
+<div class="main">
+  <div class="center-title">
+    <strong>Auto Evolve</strong>
+    <div class="project-switcher">
+      <span class="dots">
+        <i style="background:var(--p1)"></i>
+        <i style="background:var(--p2)"></i>
+        <i style="background:var(--p3)"></i>
+      </span>
+      <span>全部项目 (3)</span>
+      <span style="color:var(--muted);font-size:11px">▾</span>
+    </div>
+    <span class="status-pill"><span class="dot green"></span>运行中</span>
+    <span class="push"></span>
+    <span class="btn">⏸ 暂停新任务</span>
+  </div>
+
+  <div class="sub-tabs">
+    <div class="sub-tab">概览</div>
+    <div class="sub-tab">目标 <span class="badge blue">1</span></div>
+    <div class="sub-tab active">决策 <span class="badge amber">2</span></div>
+    <div class="sub-tab">审查</div>
+    <div class="sub-tab">Merge Train</div>
+    <div class="sub-tab">通知 <span class="badge muted">6</span></div>
+    <div class="sub-tab">运行记录</div>
+    <span class="push"></span>
+    <div class="sub-tab">设置 ▾</div>
+  </div>
+
+  <div class="body-grid">
+    <div class="main-col">
+      <div class="stream-bar">
+        <span>只有会改变下一步动作或选题方向的选择会进入这里。</span>
+        <div class="filter-pills">
+          <span class="pill-btn active">全部</span>
+          <span class="pill-btn">产品方向</span>
+          <span class="pill-btn">权限</span>
+        </div>
+      </div>
+
+      <!-- Repo-level Goals Evolution Proposal Card -->
+      <article class="proposal-card">
+        <div class="p-head">
+          <span class="proj-badge p1"><i></i>swarm-orca</span>
+          <span class="type-pill">目标演进提案</span>
+          <span class="outline-pill mono">goals.v3 → goals.v4</span>
+          <span class="outline-pill">触发：P0/P1 候选已清空</span>
+          <span class="p-meta tnum">基于 goals.v3 · 12 分钟前生成 · 可回滚</span>
+        </div>
+
+        <h3 class="p-title">swarm-orca 的核心 P0/P1 目标已完成，建议迭代到下一阶段目标（goals.v4）</h3>
+        <p class="p-summary">
+          goals.v3 已完成 7 项任务，当前可启动池、在途任务及依赖等待池中均无剩余 P0/P1 候选。结合项目大方向（M4 多项目决策中心与自动交付闭环）、现有 Open Issues 与 2 条已验证问题池聚类，起草了 2 条新目标（活跃目标共 3/5）。
+        </p>
+
+        <div class="diff-list">
+          <div class="diff-row archive">
+            <span class="diff-tag archive">建议归档</span>
+            <div class="diff-main">
+              <div class="diff-title strike">概览与通知页可读性重构 <span class="mono" style="font-size:10.5px">id: center-readability</span></div>
+              <div class="diff-reason">已完成 #758、#759；当前剩余 0 个候选。归档后从下版移除，历史仍保留在 goals.v3 账本。</div>
+            </div>
+            <span class="prio" style="background:rgba(255,255,255,0.06);color:var(--muted)">P0</span>
+          </div>
+
+          <div class="diff-row">
+            <span class="diff-tag keep">保留原 ID</span>
+            <div class="diff-main">
+              <div class="diff-title">Merge Train 稳定合入闭环 <span class="mono" style="font-size:10.5px;color:var(--muted)">id: merge-train-ga</span></div>
+              <div class="diff-reason">仍有 2 个关联候选（#747、#761），原样保留 goal.id 以保持历史统计连续。</div>
+            </div>
+            <span class="prio">P1</span>
+          </div>
+
+          <div class="diff-row add">
+            <span class="diff-tag add">建议新增</span>
+            <div class="diff-main">
+              <div class="diff-title">多项目决策中心视图与项目筛选 <span class="mono" style="font-size:10.5px;color:var(--muted)">id: multi-project-center</span></div>
+              <div class="diff-reason">对齐项目大方向「M4 跨项目集中决策工作台」，承接刚立项的多项目视图任务。</div>
+              <div class="ev-chips mono">
+                <span class="ev-chip">现有 #768</span>
+                <span class="ev-chip">标签: enhancement</span>
+              </div>
+            </div>
+            <span class="prio">P0</span>
+          </div>
+
+          <div class="diff-row add">
+            <span class="diff-tag add">建议新增</span>
+            <div class="diff-main">
+              <div class="diff-title">交付自愈与异常重试收敛 <span class="mono" style="font-size:10.5px;color:var(--muted)">id: delivery-self-heal</span></div>
+              <div class="diff-reason">结合问题池高置信聚类（≥2 独立任务验证），收敛 worktree 脏状态与交付队列卡死问题。</div>
+              <div class="ev-chips mono">
+                <span class="ev-chip">现有 #659</span>
+                <span class="ev-chip future">未来线索: pool/delivery-stuck (3 次复发)</span>
+              </div>
+            </div>
+            <span class="prio p2">P2</span>
+          </div>
+        </div>
+
+        <div class="impact-box">
+          <div class="impact-head">
+            <span>预期重排预览（Top 3）</span>
+            <span class="impact-note">由提案虚拟标注预览 · 生效后由下轮 collect judge 正式复核</span>
+          </div>
+          <div class="impact-row">
+            <span class="rank-num">1</span>
+            <span class="mono" style="color:var(--muted)">#768</span>
+            <span>多项目决策中心视图与全局项目筛选</span>
+            <span class="push rank-delta">↑ +4（命中 multi-project-center · P0）</span>
+          </div>
+          <div class="impact-row">
+            <span class="rank-num">2</span>
+            <span class="mono" style="color:var(--muted)">#747</span>
+            <span>Merge Train: GitHub PR 自动审批合入收尾</span>
+            <span class="push" style="font-size:10.5px;color:var(--muted)">保持（命中 merge-train-ga · P1）</span>
+          </div>
+          <div class="impact-row">
+            <span class="rank-num">3</span>
+            <span class="mono" style="color:var(--muted)">#659</span>
+            <span>Auto Evolve 自愈验收跟踪</span>
+            <span class="push rank-delta">↑ +2（命中 delivery-self-heal · P2）</span>
+          </div>
+        </div>
+
+        <div class="p-foot">
+          <span class="btn primary">采纳并生效（goals.v4）</span>
+          <span class="btn">以观察模式试跑（Observe）</span>
+          <span class="btn">在 Goals 编辑器微调…</span>
+          <span class="btn ghost push">暂缓（本版本不再提醒）</span>
+        </div>
+      </article>
+    </div>
+
+    <!-- Right rail -->
+    <aside class="rail-col">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">提案门禁与审计</div>
+        </div>
+        <div class="rail-body tnum">
+          <div class="kv"><span class="k">乐观锁版本</span><span class="v mono">base = v3</span></div>
+          <div class="kv"><span class="k">活跃目标数</span><span class="v" style="color:var(--accent)">3 / 5（安全）</span></div>
+          <div class="kv"><span class="k">标签白名单</span><span class="v" style="color:var(--accent)">全部通过</span></div>
+          <div class="kv"><span class="k">keywords 字段</span><span class="v">已禁用（空）</span></div>
+          <div class="divider"></div>
+          <p class="note-sm">
+            此提案为项目级配置变更（独立于单任务 attempt），即使项目暂停或授权过期也可审批；采纳后写入 append-only 账本，随时可回滚至 goals.v3。
+          </p>
+        </div>
+      </section>
+    </aside>
+  </div>
+  <div class="caption">图 1 / 2 · design-19 · 决策中心「决策」流里的 Goals 自动演进提案卡（归入产品方向筛选，带 Diff、未来线索证据与预期重排预览）</div>
+</div>
+</body>
+</html>
