@@ -7,6 +7,7 @@ import { useAppStore } from '@/store'
 import type {
   AutoEvolveCenterSnapshot,
   AutoEvolveDecision,
+  AutoEvolveGoalProposal,
   AutoEvolveItem
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
@@ -680,5 +681,81 @@ describe('DecisionDetailSheet permission decision', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Evidence & rollback' }))
     const sheet = await screen.findByTestId('decision-detail-sheet')
     expect(within(sheet).getByTestId('permission-open-terminal')).toBeDisabled()
+  })
+})
+
+describe('DecisionStream goals proposals (#770)', () => {
+  function makeProposal(
+    overrides: Partial<AutoEvolveGoalProposal> = {}
+  ): AutoEvolveGoalProposal {
+    return {
+      id: 'prop-1',
+      repo: 'id:repo-1',
+      status: 'pending',
+      baseVersion: 3,
+      targetVersion: 4,
+      createdAt: NOW - 60_000,
+      summary: 'Archive stale goal',
+      draftGoals: [],
+      changes: { archive: [{ id: 'g2', reason: 'no hits' }] },
+      ...overrides
+    }
+  }
+
+  function makeProposalSnapshot(
+    proposal: AutoEvolveGoalProposal
+  ): AutoEvolveCenterSnapshot {
+    return {
+      ...makeSnapshot([]),
+      goalProposals: [
+        {
+          repo: proposal.repo,
+          project: 'example/swarm-orca',
+          pending: proposal,
+          history: []
+        }
+      ]
+    }
+  }
+
+  it('streams the pending proposal as a product card and hands the draft to Goals', () => {
+    const proposal = makeProposal()
+    const onOpenProposalInGoals = vi.fn()
+    render(
+      <DecisionStream
+        model={makeModel()}
+        snapshot={makeProposalSnapshot(proposal)}
+        onOpenProposalInGoals={onOpenProposalInGoals}
+      />
+    )
+
+    const card = screen.getByTestId('ae-goals-proposal-card')
+    expect(within(card).getByText('Goals proposal')).toBeInTheDocument()
+
+    // The proposal counts as the product direction bucket for the filter pills.
+    fireEvent.click(screen.getByRole('button', { name: 'Product' }))
+    expect(screen.getByTestId('ae-goals-proposal-card')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('ae-proposal-edit'))
+    expect(onOpenProposalInGoals).toHaveBeenCalledWith(proposal, 'id:repo-1')
+  })
+
+  it('hides the proposal card under a non-product type filter', () => {
+    const proposal = makeProposal()
+    const withDecision: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([makeDecisionItem('i1')]),
+      goalProposals: makeProposalSnapshot(proposal).goalProposals
+    }
+    render(
+      <DecisionStream
+        model={makeModel()}
+        snapshot={withDecision}
+        onOpenProposalInGoals={vi.fn()}
+      />
+    )
+    expect(screen.getByTestId('ae-goals-proposal-card')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Technical' }))
+    expect(screen.queryByTestId('ae-goals-proposal-card')).not.toBeInTheDocument()
   })
 })

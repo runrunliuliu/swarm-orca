@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   AutoEvolveCenterSnapshot,
   AutoEvolveGoal,
+  AutoEvolveGoalProposal,
   AutoEvolveGoalsProject
 } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
@@ -144,6 +145,23 @@ function makeProject(overrides: Partial<AutoEvolveGoalsProject> = {}): AutoEvolv
 
 function makeSnapshot(goals: AutoEvolveGoalsProject[]): AutoEvolveCenterSnapshot {
   return { runs: [], items: [], policies: [], goals }
+}
+
+function makeProposal(
+  overrides: Partial<AutoEvolveGoalProposal> = {}
+): AutoEvolveGoalProposal {
+  return {
+    id: 'prop-1',
+    repo: 'id:repo-1',
+    status: 'pending',
+    baseVersion: 3,
+    targetVersion: 4,
+    createdAt: NOW - 60_000,
+    summary: 'Archive stale goal, add coverage goal',
+    draftGoals: [makeGoal({ id: 'g7', title: 'Draft coverage goal' })],
+    changes: { add: [{ id: 'g7', reason: 'uncovered surface' }] },
+    ...overrides
+  }
 }
 
 afterEach(cleanup)
@@ -398,6 +416,147 @@ describe('GoalsView', () => {
       [expect.objectContaining({ id: 'g1' })],
       true
     )
+  })
+
+  it('shows the pending-proposal banner instead of the pending-judge strip', () => {
+    const project = makeProject()
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([project]),
+      goalProposals: [
+        {
+          repo: 'id:repo-1',
+          project: 'example/swarm-orca',
+          pending: makeProposal(),
+          history: []
+        }
+      ]
+    }
+    render(<GoalsView model={makeModel()} snapshot={snapshot} />)
+    expect(screen.getByTestId('ae-goals-proposal-banner')).toBeInTheDocument()
+    expect(screen.queryByTestId('ae-goals-pending-judge')).not.toBeInTheDocument()
+  })
+
+  it('shows the pending-judge strip with the adopted proposal preview rows', () => {
+    const project = makeProject()
+    const adopted = makeProposal({
+      status: 'decided',
+      decisionMode: 'authoritative',
+      decidedAt: NOW + 5_000,
+      appliedVersion: 3,
+      expectedImpact: {
+        topItems: [
+          {
+            issue: 338,
+            title: 'Reduce supervisor polling cost',
+            baselineRank: 3,
+            goalRank: 1,
+            headChange: 'promoted'
+          }
+        ]
+      }
+    })
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([project]),
+      goalProposals: [
+        { repo: 'id:repo-1', project: 'example/swarm-orca', pending: null, history: [adopted] }
+      ]
+    }
+    render(<GoalsView model={makeModel()} snapshot={snapshot} />)
+    const bar = screen.getByTestId('ae-goals-pending-judge')
+    expect(within(bar).getByText('#338')).toBeInTheDocument()
+    expect(screen.queryByTestId('ae-goals-proposal-banner')).not.toBeInTheDocument()
+  })
+
+  it('ignores proposals applied to older goals versions for the judge strip', () => {
+    const project = makeProject()
+    const stale = makeProposal({
+      status: 'decided',
+      decisionMode: 'authoritative',
+      decidedAt: NOW + 9_000,
+      appliedVersion: 2
+    })
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([project]),
+      goalProposals: [
+        { repo: 'id:repo-1', project: 'example/swarm-orca', pending: null, history: [stale] }
+      ]
+    }
+    render(<GoalsView model={makeModel()} snapshot={snapshot} />)
+    expect(screen.queryByTestId('ae-goals-pending-judge')).not.toBeInTheDocument()
+  })
+
+  it('prefills the editor from a proposal draft and decides with editedGoals', async () => {
+    const project = makeProject()
+    const proposal = makeProposal()
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([project]),
+      goalProposals: [
+        { repo: 'id:repo-1', project: 'example/swarm-orca', pending: proposal, history: [] }
+      ]
+    }
+    const decideGoalProposal = vi.fn(async () => true)
+    const consume = vi.fn()
+    render(
+      <GoalsView
+        model={makeModel({ decideGoalProposal })}
+        snapshot={snapshot}
+        proposalDraft={{
+          repo: 'id:repo-1',
+          proposalId: 'prop-1',
+          baseVersion: 3,
+          goals: [makeGoal({ id: 'g7', title: 'Draft coverage goal' })]
+        }}
+        onConsumeProposalDraft={consume}
+      />
+    )
+
+    expect(consume).toHaveBeenCalled()
+    const save = screen.getByRole('button', { name: /apply proposal as goals\.v4/i })
+    fireEvent.click(save)
+    await vi.waitFor(() =>
+      expect(decideGoalProposal).toHaveBeenCalledWith(
+        'id:repo-1',
+        'prop-1',
+        3,
+        'authoritative',
+        [expect.objectContaining({ id: 'g7', title: 'Draft coverage goal' })]
+      )
+    )
+  })
+
+  it('saves the direction through goals-direction-save without touching goals versions', async () => {
+    const project = makeProject()
+    const snapshot: AutoEvolveCenterSnapshot = {
+      ...makeSnapshot([project]),
+      goalDirections: [
+        {
+          repo: 'id:repo-1',
+          project: 'example/swarm-orca',
+          docPaths: ['docs/direction.md'],
+          summary: 'old summary',
+          updatedAt: NOW,
+          configured: true
+        }
+      ]
+    }
+    const saveGoalDirection = vi.fn(async () => true)
+    const model = makeModel({ saveGoalDirection })
+    render(<GoalsView model={model} snapshot={snapshot} />)
+
+    fireEvent.click(screen.getByRole('button', { name: /edit direction/i }))
+    fireEvent.change(screen.getByLabelText(/direction summary/i), {
+      target: { value: 'new north star' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: /save direction/i }))
+
+    await vi.waitFor(() =>
+      expect(saveGoalDirection).toHaveBeenCalledWith(
+        'id:repo-1',
+        ['docs/direction.md'],
+        'new north star'
+      )
+    )
+    expect(model.saveGoals).not.toHaveBeenCalled()
   })
 
   it('renders an old snapshot without ranking fields', () => {

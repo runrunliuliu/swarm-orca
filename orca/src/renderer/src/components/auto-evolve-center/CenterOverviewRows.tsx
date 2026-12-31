@@ -391,7 +391,7 @@ export function NeedsYouRow({
   leading,
   issue
 }: {
-  kind: 'review' | 'decision'
+  kind: 'review' | 'decision' | 'proposal'
   title: string
   sub: string
   actionLabel: string
@@ -411,12 +411,14 @@ export function NeedsYouRow({
       <span
         className={cn(
           'ae-pill ae-pill--xs justify-center',
-          kind === 'review' ? 'ae-pill--info' : 'ae-pill--warning'
+          kind === 'review' || kind === 'proposal' ? 'ae-pill--info' : 'ae-pill--warning'
         )}
       >
         {kind === 'review'
           ? translate('auto.components.auto-evolve-center.needsYou.review', 'Review')
-          : translate('auto.components.auto-evolve-center.needsYou.decision', 'Decision')}
+          : kind === 'proposal'
+            ? translate('auto.components.auto-evolve-center.needsYou.proposal', 'Proposal')
+            : translate('auto.components.auto-evolve-center.needsYou.decision', 'Decision')}
       </span>
       <div className="flex min-w-0 flex-col gap-0.5">
         <div className="ae-overview-ny-line1">

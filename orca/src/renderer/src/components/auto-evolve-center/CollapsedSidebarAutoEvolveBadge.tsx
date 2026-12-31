@@ -90,6 +90,15 @@ export const CollapsedSidebarAutoEvolveBadge = React.memo(
         )
       )
     }
+    if (summary.goalProposalCount > 0) {
+      parts.push(
+        translate(
+          'auto.components.auto-evolve-center.popover.pendingGoalProposals',
+          '{{count}} Goals proposals',
+          { count: summary.goalProposalCount }
+        )
+      )
+    }
     const accessibleLabel = parts.join(', ')
 
     if (summary.hasPending) {
@@ -97,7 +106,8 @@ export const CollapsedSidebarAutoEvolveBadge = React.memo(
         summary.circuitBreakStops.length +
         summary.resumablePoolStops.length +
         summary.pendingDeliveryCount +
-        summary.reviewCount
+        summary.reviewCount +
+        summary.goalProposalCount
       const badgeCount = summary.decisionCount > 0 ? summary.decisionCount : otherCount
       const urgent = summary.decisionCount > 0 || summary.circuitBreakStops.length > 0
       return (

@@ -42,6 +42,8 @@ export type AutoEvolveAttentionSummary = {
   resumablePoolStops: AutoEvolveStop[]
   /** Accepted deliveries still owed a merge/delivery record. */
   pendingDeliveryCount: number
+  /** Pending Goals evolution proposals awaiting a decision (#770). */
+  goalProposalCount: number
   hasPending: boolean
 }
 
@@ -101,9 +103,11 @@ export function summarizeAutoEvolveAttention(
     circuitBreakStops,
     resumablePoolStops,
     pendingDeliveryCount,
+    goalProposalCount: attention.goalProposals.length,
     hasPending:
       decisionGroups.length > 0 ||
       attention.reviewCount > 0 ||
+      attention.goalProposals.length > 0 ||
       circuitBreakStops.length > 0 ||
       resumablePoolStops.length > 0 ||
       pendingDeliveryCount > 0

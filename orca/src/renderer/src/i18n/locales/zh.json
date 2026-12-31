@@ -18130,14 +18130,59 @@
           "decision": "决策",
           "decisionSub": "{{tasks}} 个任务 · 有效期 {{time}} · {{repos}}",
           "openReviews": "审查（{{count}}）",
-          "openDecisions": "决策（{{count}}）"
+          "openDecisions": "决策（{{count}}）",
+          "proposal": "提案"
         },
         "reviewSheet": {
           "kind": "审查",
           "activeAgo": "活跃 {{age}}",
           "detailTitle": "验证与上下文"
         },
-        "retry": "重试"
+        "retry": "重试",
+        "goals": {
+          "pendingJudge": "已采用 {{version}} — 等待下一轮 collect judge 重新标注（当前重排是提案预览，不是零命中失败）。",
+          "pendingJudgeSnapshot": "快照：{{from}} → 待判定 {{to}}",
+          "proposalSave": "按 {{version}} 应用提案"
+        },
+        "goalsBanner": {
+          "badge": "新提案待处理",
+          "title": "Planner 起草了 {{target}}（归档 {{archive}} · 保留 {{keep}} · 新增 {{add}}）",
+          "sub": "与 Decisions 流水线中的提案状态一致 · 仓库级配置，暂停时也可决策",
+          "review": "查看差异并确认",
+          "loadEditor": "载入编辑器"
+        },
+        "goalsProposal": {
+          "type": "Goals 提案",
+          "tagArchive": "建议归档",
+          "tagKeep": "保留 ID",
+          "tagUpdate": "建议更新",
+          "tagDefer": "建议暂缓",
+          "tagAdd": "建议新增",
+          "meta": "基于 {{base}} · 生成于 {{age}} · 支持回滚",
+          "title": "{{project}} 的 Goals 演进提案",
+          "impactTitle": "预期重排预览",
+          "impactNote": "提案虚拟预览 · 采纳后由下一轮 collect judge 复核",
+          "audit": "仓库级配置 — 暂停或授权过期时仍可决策 · 生效目标 {{count}}/{{max}} · 乐观锁基线 = {{base}}",
+          "docWarnings": "{{count}} 条方向文档警告",
+          "accept": "按 {{version}} 采用",
+          "acceptGeneric": "采用",
+          "observe": "以观察模式试运行",
+          "edit": "在 Goals 编辑器中调整…",
+          "dismiss": "忽略（不再提醒）",
+          "versionConflict": "基线 {{base}} 已过期 — Goals 已是 {{current}}；需要 Planner 重新生成该提案"
+        },
+        "goalsDirection": {
+          "title": "项目方向（Direction / 北极星）",
+          "edit": "编辑方向",
+          "save": "保存方向",
+          "docPaths": "方向文档（每行一个路径）",
+          "summary": "方向摘要",
+          "autoRead": "自动读取的文档：",
+          "noDocs": "未配置",
+          "updated": "最近更新：{{age}}",
+          "empty": "尚未记录项目方向；Goals planner 将回退到 issue 标题与标签。",
+          "cacheHint": "独立存储于 goals-direction.json：编辑方向不会提升 goals.vN，也不会清除 issue 判定缓存。"
+        }
       }
     },
     "i18n": {

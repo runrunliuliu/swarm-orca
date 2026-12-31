@@ -12,13 +12,11 @@ import { cn } from '@/lib/utils'
 import type { AutoEvolveReturnLocation } from '@/store/slices/ui/ui-slice-contract-core'
 import type { AutoEvolveCenterSnapshot } from '../../../../shared/auto-evolve-center-types'
 import {
-  AUTO_EVOLVE_CENTER_NAV_VIEWS,
   AUTO_EVOLVE_CENTER_SETTINGS_VIEWS,
-  type AutoEvolveCenterStream,
   type AutoEvolveCenterView
 } from './auto-evolve-center-tabs'
 import { partitionCenterItems } from './auto-evolve-center-model'
-import { notificationNeedsAttention } from './notification-stream-model'
+import { centerNavState } from './auto-evolve-center-nav'
 import { DecisionStream, type RequestedDecisionTarget } from './DecisionStream'
 import { DeliveryStream, ReviewStream } from './ItemStreams'
 import { NotificationStream } from './NotificationStream'
@@ -26,15 +24,12 @@ import { CenterRail } from './CenterRail'
 import { CenterMetricsBand } from './CenterMetricsBand'
 import { CenterOverview } from './CenterOverview'
 import { GoalsView } from './GoalsView'
+import { useGoalsProposalHandoff } from './use-goals-proposal-handoff'
 import { DeliverySettingsView } from './DeliverySettingsView'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
 import { DiscoveryConfigPage } from './DiscoveryConfigPage'
 import { TickActivityView } from './TickActivityView'
 import { MergeTrainView } from './MergeTrainView'
-import {
-  mergeTrainGroups,
-  mergeTrainTabVisible
-} from './auto-evolve-merge-train-model'
 import { autoEvolveProjectKey } from './auto-evolve-project-filter'
 import { useAutoEvolveProjectSelection } from './use-auto-evolve-project-selection'
 import { useAutoEvolveLiveConfig } from './use-auto-evolve-live-config'
@@ -194,24 +189,18 @@ function CenterBody({
   const streams = partitionCenterItems(filteredSnapshot)
   const discoveryModel = useAutoEvolveLiveConfig(view === 'discovery')
   const [trainKey, setTrainKey] = useState<string | null>(null)
-  const notificationAttentionCount = streams.notifications.filter(notificationNeedsAttention).length
-  const counts: Record<AutoEvolveCenterStream, number> = {
-    decisions: attention.decisions.length,
-    reviews: attention.reviewCount,
-    notifications:
-      notificationAttentionCount > 0 ? notificationAttentionCount : streams.notifications.length
-  }
-  const trainCount = (() => {
-    const groups = mergeTrainGroups(filteredSnapshot)
-    const selectedGroup = groups.find((group) => group.key === trainKey) ?? groups[0]
-    return selectedGroup?.train.isolated?.length ?? 0
-  })()
-  // #717: the Merge Train tab occupies the reserved slot only when a train is
-  // enabled or a queue/isolation list exists; otherwise ordinary single-PR
-  // delivery is untouched and the tab stays hidden.
-  const navViews = mergeTrainTabVisible(filteredSnapshot)
-    ? AUTO_EVOLVE_CENTER_NAV_VIEWS
-    : AUTO_EVOLVE_CENTER_NAV_VIEWS.filter((id) => id !== 'train')
+  const {
+    counts,
+    goalProposalCount,
+    notificationAttentionCount,
+    trainCount,
+    navViews
+  } = centerNavState({
+    snapshot: filteredSnapshot,
+    attention,
+    notifications: streams.notifications,
+    trainKey
+  })
 
   const handleViewChange = (nextView: AutoEvolveCenterView, goalsRepoId?: string): void => {
     if (goalsRepoId) {
@@ -219,6 +208,15 @@ function CenterBody({
     }
     onViewChange(nextView, goalsRepoId)
   }
+
+  // Issue #770 (design-19/20): "tweak in Goals editor" jumps to the Goals view
+  // with the proposal's draftGoals loaded; saving decides the proposal with
+  // editedGoals under the same baseVersion lock.
+  const { goalsProposalDraft, consumeGoalsProposalDraft, openProposalInGoals } =
+    useGoalsProposalHandoff({
+      snapshot: filteredSnapshot,
+      openGoals: (repo) => handleViewChange('goals', repo)
+    })
   return (
     <div
       className="ae-scope flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
@@ -262,9 +260,11 @@ function CenterBody({
           const count =
             id === 'decisions' || id === 'reviews' || id === 'notifications'
               ? counts[id]
-              : id === 'train'
-                ? trainCount
-                : null
+              : id === 'goals'
+                ? goalProposalCount
+                : id === 'train'
+                  ? trainCount
+                  : null
           const selected = view === id
           return (
             <button
@@ -286,11 +286,13 @@ function CenterBody({
                     'ae-pill ae-pill--xs',
                     id === 'reviews'
                       ? 'ae-pill--info'
-                      : id === 'decisions' || id === 'train'
-                        ? 'ae-pill--warning'
-                        : id === 'notifications' && notificationAttentionCount > 0
-                          ? 'ae-pill--danger'
-                          : 'ae-pill--neutral'
+                      : id === 'goals'
+                        ? 'ae-pill--info'
+                        : id === 'decisions' || id === 'train'
+                          ? 'ae-pill--warning'
+                          : id === 'notifications' && notificationAttentionCount > 0
+                            ? 'ae-pill--danger'
+                            : 'ae-pill--neutral'
                   )}
                 >
                   {count}
@@ -360,6 +362,9 @@ function CenterBody({
               model={centerModel}
               snapshot={filteredSnapshot}
               focusRepoId={goalsFocusRepoId ?? selectedProject?.repo}
+              proposalDraft={goalsProposalDraft}
+              onConsumeProposalDraft={consumeGoalsProposalDraft}
+              onOpenDecisions={() => handleViewChange('decisions')}
             />
           ) : view === 'delivery' ? (
             <DeliverySettingsView model={centerModel} snapshot={filteredSnapshot} />
@@ -371,6 +376,7 @@ function CenterBody({
               showProjectBadges={showProjectBadges}
               requestedDecision={requestedDecision}
               onDismissRequestedDecision={onDismissRequestedDecision}
+              onOpenProposalInGoals={openProposalInGoals}
             />
           ) : view === 'reviews' ? (
             <div className="flex flex-col gap-4">

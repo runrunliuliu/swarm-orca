@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type {
   AutoEvolveCenterSnapshot,
   AutoEvolveDecision,
+  AutoEvolveGoalsProposalEntry,
   AutoEvolveItem
 } from '../../../../shared/auto-evolve-center-types'
 import { centerAttention } from './auto-evolve-attention-model'
@@ -211,5 +212,37 @@ describe('centerAttention', () => {
       NOW
     )
     expect(tied.decisions.map((entry) => entry.key)).toEqual(['k-a', 'k-b'])
+  })
+
+  it('lists pending Goals proposals separately from decision groups (#770)', () => {
+    const proposalEntry = (
+      repo: string,
+      pending: boolean
+    ): AutoEvolveGoalsProposalEntry => ({
+      repo,
+      pending: pending
+        ? {
+            id: `prop-${repo}`,
+            repo,
+            status: 'pending',
+            baseVersion: 3,
+            targetVersion: 4
+          }
+        : null,
+      history: []
+    })
+    const attention = centerAttention(
+      makeSnapshot({
+        goalProposals: [proposalEntry('repo-b', true), proposalEntry('repo-a', true), proposalEntry('repo-c', false)]
+      }),
+      NOW
+    )
+
+    expect(attention.goalProposals.map((entry) => entry.repo)).toEqual(['repo-a', 'repo-b'])
+    expect(attention.goalProposals[0]?.proposal.id).toBe('prop-repo-a')
+    // Proposals never join itemReady decision groups or their counts.
+    expect(attention.decisions).toHaveLength(0)
+    expect(attention.confirmableCount).toBe(0)
+    expect(attention.nearestValidUntil).toBeNull()
   })
 })

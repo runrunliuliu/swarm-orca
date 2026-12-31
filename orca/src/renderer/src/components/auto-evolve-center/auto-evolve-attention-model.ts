@@ -1,5 +1,7 @@
 import type {
   AutoEvolveCenterSnapshot,
+  AutoEvolveGoalsProposalEntry,
+  AutoEvolveGoalProposal,
   AutoEvolveItem
 } from '../../../../shared/auto-evolve-center-types'
 import {
@@ -47,6 +49,17 @@ export type CenterAttentionProject = {
   blockedTasks: number
 }
 
+/** Issue #770: a pending Goals evolution proposal awaiting an operator
+ *  decision. Repo-level configuration — actionable even while the project
+ *  is paused or its authorization expired, so it never joins the itemReady
+ *  decision groups. */
+export type CenterAttentionGoalProposal = {
+  repo: string
+  project: string | null
+  entry: AutoEvolveGoalsProposalEntry
+  proposal: AutoEvolveGoalProposal
+}
+
 export type CenterAttention = {
   /** Every decision group, ordered for the shared entries: actionable
    *  high-impact first, then deadline, blocked count, stable key. */
@@ -65,6 +78,8 @@ export type CenterAttention = {
   reviews: AutoEvolveItem[]
   reviewCount: number
   projects: CenterAttentionProject[]
+  /** Pending Goals proposals (one per repo at most), repo order stable. */
+  goalProposals: CenterAttentionGoalProposal[]
   /** Earliest validUntil among still-valid requests; null when none. */
   nearestValidUntil: number | null
 }
@@ -200,6 +215,15 @@ export function centerAttention(
     .map(({ keys, ...project }) => ({ ...project, blockedTasks: keys.size }))
     .sort((a, b) => b.blockedTasks - a.blockedTasks || (a.repo < b.repo ? -1 : 1))
 
+  const goalProposals: CenterAttentionGoalProposal[] = (snapshot.goalProposals ?? [])
+    .flatMap((entry) => {
+      const proposal = entry.pending
+      return proposal
+        ? [{ repo: entry.repo, project: entry.project ?? null, entry, proposal }]
+        : []
+    })
+    .sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0))
+
   return {
     decisions,
     confirmableCount: decisions.filter((entry) => entry.state === 'actionable').length,
@@ -211,6 +235,7 @@ export function centerAttention(
     reviews: streams.reviews,
     reviewCount: streams.reviews.length,
     projects,
+    goalProposals,
     nearestValidUntil
   }
 }
