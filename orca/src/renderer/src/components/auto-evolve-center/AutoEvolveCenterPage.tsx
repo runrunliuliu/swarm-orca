@@ -294,7 +294,11 @@ function CenterBody({
           <MergeTrainView
             snapshot={snapshot}
             onRefresh={() => void model.refresh()}
-            onOperation={(op, payload) => void model.mergeTrain(op, payload)}
+            onOperation={
+              model.mergeTrain
+                ? (op, payload) => void model.mergeTrain?.(op, payload)
+                : undefined
+            }
             selectedKey={trainKey}
             onSelect={setTrainKey}
           />

@@ -105,8 +105,9 @@ export type AutoEvolveCenterModel = {
   /** AD6 (issue #701): operator retry requeues the SAME blocked request;
    *  the claims budget is unchanged. */
   deliveryRetry: (id: string, requestKey: string) => Promise<boolean>
-  /** AD9 (issue #717): server-validated Merge Train control. */
-  mergeTrain: (
+  /** AD9 (issue #717): server-validated Merge Train control. Optional so
+   *  existing model fixtures stay valid; the hook always provides it. */
+  mergeTrain?: (
     op: AutoEvolveMergeTrainOp,
     payload: {
       repo: string

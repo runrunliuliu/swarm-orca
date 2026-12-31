@@ -169,6 +169,8 @@ function trainStateLabel(train: AutoEvolveMergeTrain): string {
   switch (train.state) {
     case 'running':
       return translate('auto.components.auto-evolve-center.train.state.running', 'Train running')
+    case 'paused':
+      return translate('auto.components.auto-evolve-center.train.state.paused', 'Train paused')
     case 'disabled':
       return translate('auto.components.auto-evolve-center.train.state.disabled', 'Train disabled')
     case 'error':

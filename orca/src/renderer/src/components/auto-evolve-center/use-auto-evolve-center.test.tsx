@@ -277,7 +277,7 @@ describe('useAutoEvolveCenter', () => {
     mocks.request.mockResolvedValueOnce({ status: 'ok', snapshot: EMPTY_SNAPSHOT })
     let ok = false
     await act(async () => {
-      ok = await result.current.mergeTrain('remove', {
+      ok = await result.current.mergeTrain!('remove', {
         repo: 'id:repo-test',
         targetBranch: 'main',
         generation: 3,

@@ -54,7 +54,9 @@ export type AutoEvolveDeliveryPolicy = {
   allow: Record<AutoEvolveDeliveryAction, boolean>
   maxConcurrent: number
   maxRetries: number
-  mergeTrain: AutoEvolveDeliveryMergeTrain | null
+  /** Optional on the renderer wire: the delivery-policy snapshot omits it so
+   *  host paths never reach the renderer; the normalizer always emits it. */
+  mergeTrain?: AutoEvolveDeliveryMergeTrain | null
   source: string
 }
 
