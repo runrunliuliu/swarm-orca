@@ -65,4 +65,44 @@ describe('bot-context-service', () => {
     await runBotContextAction('tab-a', { kind: 'snapshot' })
     expect(sent).toEqual([{ channel: BOT_CONTEXT_CHANGED_CHANNEL, payload: { tabId: 'tab-a' } }])
   })
+
+  it('broadcasts writes and restores but not doc conflicts or duplicate creates', async () => {
+    await runBotContextAction('tab-c', { kind: 'create', title: 'Shared memory' })
+    sent.length = 0
+
+    const conflict = await runBotContextAction('tab-c', {
+      kind: 'write-doc',
+      docKind: 'goal',
+      content: 'nope',
+      expectedRevision: '0'.repeat(64)
+    })
+    expect(conflict.docConflict).toBeDefined()
+    expect(sent).toEqual([])
+
+    const dup = await runBotContextAction('tab-d', {
+      kind: 'create',
+      title: 'shared memory'
+    })
+    expect(dup.duplicateCandidates).toHaveLength(1)
+    expect(sent).toEqual([])
+
+    const read = await runBotContextAction('tab-c', { kind: 'read-doc', docKind: 'goal' })
+    sent.length = 0
+    const written = await runBotContextAction('tab-c', {
+      kind: 'write-doc',
+      docKind: 'goal',
+      content: '# Shared memory\n\nedited',
+      expectedRevision: read.doc!.revision
+    })
+    expect(written.doc?.content).toContain('edited')
+    expect(sent).toEqual([{ channel: BOT_CONTEXT_CHANGED_CHANNEL, payload: { tabId: 'tab-c' } }])
+
+    const snaps = await runBotContextAction('tab-c', { kind: 'list-snapshots' })
+    sent.length = 0
+    await runBotContextAction('tab-c', {
+      kind: 'restore-snapshot',
+      snapshotId: snaps.snapshots!.at(-1)!.snapshotId
+    })
+    expect(sent).toEqual([{ channel: BOT_CONTEXT_CHANGED_CHANNEL, payload: { tabId: 'tab-c' } }])
+  })
 })

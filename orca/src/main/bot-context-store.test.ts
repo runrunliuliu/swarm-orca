@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -22,7 +22,12 @@ it('keeps casual tabs unbound and rebuilds only hot tasks deterministically acro
   vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 25))
   const [a, b] = await Promise.all(
     ['a', 'b'].map((tab) =>
-      store.run(tab, { kind: 'create', title: '登录 Auth migration', linkedIssues: ['#42'] })
+      store.run(tab, {
+        kind: 'create',
+        title: '登录 Auth migration',
+        linkedIssues: ['#42'],
+        allowDuplicate: true
+      })
     )
   )
   const taskId = a.current!.taskId
@@ -103,6 +108,167 @@ it('writes an optional goal into GOAL.md without adding it to the task record', 
   const path = join(home, 'tasks', created.current!.taskId)
   expect(await readFile(join(path, 'GOAL.md'), 'utf8')).toContain('Rewrite the billing guide.')
   expect(created.current).not.toHaveProperty('goal')
+})
+
+it('reads and writes memory docs under revision CAS without silent overwrites', async () => {
+  const created = await store.run('a', { kind: 'create', title: 'Doc task' })
+  const taskId = created.current!.taskId
+  const goalPath = join(home, 'tasks', taskId, 'GOAL.md')
+
+  const read = await store.run('a', { kind: 'read-doc', docKind: 'goal' })
+  expect(read.doc?.content).toContain('# Doc task')
+  expect(read.doc?.revision).toMatch(/^[a-f0-9]{64}$/)
+  expect(read.doc?.updatedAt).not.toBeNull()
+
+  const stale = await store.run('a', {
+    kind: 'write-doc',
+    docKind: 'goal',
+    content: 'stale write',
+    expectedRevision: '0'.repeat(64)
+  })
+  expect(stale.docConflict?.content).toContain('# Doc task')
+  expect(stale.docConflict?.revision).toBe(read.doc!.revision)
+  expect(await readFile(goalPath, 'utf8')).toContain('# Doc task')
+
+  const written = await store.run('a', {
+    kind: 'write-doc',
+    docKind: 'goal',
+    content: '# Doc task\n\nedited goal',
+    expectedRevision: read.doc!.revision
+  })
+  expect(written.doc?.content).toBe('# Doc task\n\nedited goal')
+  expect(written.conflict).toBe(false)
+  expect(await readFile(goalPath, 'utf8')).toBe('# Doc task\n\nedited goal')
+
+  await expect(store.run('b', { kind: 'read-doc', docKind: 'goal' })).rejects.toThrow(
+    'No bound BOT task'
+  )
+  const profile = await store.run('b', { kind: 'read-doc', docKind: 'profile' })
+  expect(profile.doc).toMatchObject({ docKind: 'profile', content: '', updatedAt: null })
+  const profileWrite = await store.run('b', {
+    kind: 'write-doc',
+    docKind: 'profile',
+    content: '# edited profile',
+    expectedRevision: profile.doc!.revision
+  })
+  expect(profileWrite.doc?.content).toBe('# edited profile')
+  expect(await readFile(join(home, 'PROFILE.md'), 'utf8')).toBe('# edited profile')
+})
+
+it('lists snapshots newest-first, reads one fully and restores with a pre-restore snapshot', async () => {
+  const created = await store.run('a', { kind: 'create', title: 'Snapshot task' })
+  const taskId = created.current!.taskId
+  const dir = join(home, 'tasks', taskId)
+  const contextPath = join(dir, 'CONTEXT.md')
+  const snapshotsDir = join(dir, 'snapshots')
+
+  await writeFile(contextPath, 'state one')
+  await store.run('a', { kind: 'status' })
+  await writeFile(contextPath, 'state two')
+  await store.run('a', { kind: 'status' })
+
+  const listed = await store.run('a', { kind: 'list-snapshots' })
+  const entries = listed.snapshots!
+  expect(entries.length).toBeGreaterThanOrEqual(2)
+  const ids = entries.map((entry) => entry.snapshotId)
+  expect([...ids].sort().toReversed()).toEqual(ids)
+  expect(entries[0]!.bytes).toBeGreaterThan(0)
+  expect(entries[0]!.taskTitle).toBe('Snapshot task')
+
+  const full = await store.run('a', {
+    kind: 'list-snapshots',
+    snapshotId: entries[0]!.snapshotId
+  })
+  expect(full.snapshot?.context).toBe('state two')
+  expect(full.snapshot?.goal).toContain('# Snapshot task')
+  await expect(
+    store.run('a', { kind: 'list-snapshots', snapshotId: '9999999999999' })
+  ).rejects.toThrow('Missing BOT snapshot')
+
+  const before = (await readdir(snapshotsDir)).length
+  const restored = await store.run('a', {
+    kind: 'restore-snapshot',
+    snapshotId: entries[1]!.snapshotId
+  })
+  expect(restored.conflict).toBe(false)
+  expect(await readFile(contextPath, 'utf8')).toBe('state one')
+  const after = await readdir(snapshotsDir)
+  expect(after.length).toBe(before + 2)
+  const contents = await Promise.all(
+    after.map((name) => readFile(join(snapshotsDir, name), 'utf8'))
+  )
+  expect(contents.some((content) => content.includes('state two'))).toBe(true)
+})
+
+it('returns duplicate candidates for same-name active tasks unless allowDuplicate', async () => {
+  const first = await store.run('a', { kind: 'create', title: 'Fix Login!!! ' })
+  const dup = await store.run('b', { kind: 'create', title: 'fix   login' })
+  expect(dup.current).toBeNull()
+  expect(dup.duplicateCandidates?.map((task) => task.taskId)).toEqual([first.current!.taskId])
+  expect(await readdir(join(home, 'tasks'))).toHaveLength(1)
+
+  const forced = await store.run('b', {
+    kind: 'create',
+    title: 'fix login',
+    allowDuplicate: true
+  })
+  expect(forced.current?.taskId).not.toBe(first.current!.taskId)
+  expect(forced.duplicateCandidates).toBeUndefined()
+  expect(await readdir(join(home, 'tasks'))).toHaveLength(2)
+
+  await store.run('a', {
+    kind: 'update',
+    taskId: first.current!.taskId,
+    patch: { status: 'paused' }
+  })
+  const stillDup = await store.run('c', { kind: 'create', title: 'FIX LOGIN' })
+  expect(stillDup.duplicateCandidates).toHaveLength(2)
+})
+
+it('rejects unsafe or oversized memory doc files', async () => {
+  const created = await store.run('a', { kind: 'create', title: 'Safe docs' })
+  const goalPath = join(home, 'tasks', created.current!.taskId, 'GOAL.md')
+  const outside = join(home, 'outside.md')
+  await writeFile(outside, 'secret')
+
+  await rm(goalPath)
+  await symlink(outside, goalPath)
+  await expect(store.run('a', { kind: 'read-doc', docKind: 'goal' })).rejects.toThrow(
+    'Invalid or oversized'
+  )
+  await rm(goalPath)
+  await link(outside, goalPath)
+  await expect(store.run('a', { kind: 'read-doc', docKind: 'goal' })).rejects.toThrow(
+    'Invalid or oversized'
+  )
+  await rm(goalPath)
+  await writeFile(goalPath, 'x'.repeat(4 * 1024 * 1024 + 1))
+  await expect(store.run('a', { kind: 'read-doc', docKind: 'goal' })).rejects.toThrow(
+    'Invalid or oversized'
+  )
+
+  const profile = await store.run('b', { kind: 'read-doc', docKind: 'profile' })
+  await expect(
+    store.run('b', {
+      kind: 'write-doc',
+      docKind: 'profile',
+      content: '€'.repeat(1_400_000),
+      expectedRevision: profile.doc!.revision
+    })
+  ).rejects.toThrow('4 MiB')
+})
+
+it('rejects a linked snapshots directory', async () => {
+  const created = await store.run('a', { kind: 'create', title: 'Linked snaps' })
+  const snapshotsDir = join(home, 'tasks', created.current!.taskId, 'snapshots')
+  const outside = join(home, 'elsewhere')
+  await mkdir(outside)
+  await rm(snapshotsDir, { recursive: true })
+  await symlink(outside, snapshotsDir)
+  await expect(store.run('a', { kind: 'list-snapshots' })).rejects.toThrow('Invalid BOT directory')
+  await expect(
+    store.run('a', { kind: 'restore-snapshot', snapshotId: '1'.repeat(13) })
+  ).rejects.toThrow('Invalid BOT directory')
 })
 
 it('rejects path escapes and linked memory directories', async () => {

@@ -14,13 +14,25 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
     examples: ['orca bot task status', 'orca bot task status --json']
   },
   {
+    path: ['bot', 'task', 'list'],
+    summary: 'List active and paused BOT tasks',
+    usage: 'orca bot task list [--json]',
+    allowedFlags: [...GLOBAL_FLAGS],
+    notes: [
+      'Prints each non-done task id, title, status and last update time, newest first.',
+      'Runs inside a BOT terminal tab like the other bot commands.'
+    ],
+    examples: ['orca bot task list', 'orca bot task list --json']
+  },
+  {
     path: ['bot', 'task', 'create'],
     summary: 'Create a BOT task from this tab and bind it',
     usage:
-      'orca bot task create --title <title> [--goal <text>] [--context-file <path>] [--json]',
-    allowedFlags: [...GLOBAL_FLAGS, 'title', 'goal', 'context-file'],
+      'orca bot task create --title <title> [--goal <text>] [--context-file <path>] [--allow-duplicate] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'title', 'goal', 'context-file', 'allow-duplicate'],
     notes: [
       'Creates tasks/<taskId>/ (task.json, GOAL.md, CONTEXT.md), rebuilds SCOREBOARD.md and binds this tab in one serialized write.',
+      'A normalized title matching an existing active/paused task returns duplicateCandidates instead of creating; pass --allow-duplicate to force a new task or bind the existing one.',
       '--context-file attaches the file tail (up to 64 KiB) as an untrusted terminal excerpt in CONTEXT.md.'
     ],
     examples: [
@@ -36,6 +48,21 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
     examples: ['orca bot task bind --task 20261230-billing-docs-a1b2c3d4e5f6']
   },
   {
+    path: ['bot', 'memory', 'show'],
+    summary: 'Show a BOT memory document',
+    usage: 'orca bot memory show [--doc goal|context|profile] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'doc'],
+    notes: [
+      '--doc selects GOAL.md (goal), CONTEXT.md (context, the default) or the global PROFILE.md (profile).',
+      'goal and context require this tab to be bound to a task; profile is global and works unbound.'
+    ],
+    examples: [
+      'orca bot memory show',
+      'orca bot memory show --doc profile --json',
+      'orca bot memory show --doc goal'
+    ]
+  },
+  {
     path: ['bot', 'tab', 'create'],
     summary: 'Open a new clean BOT tab, optionally seeded with a prompt',
     usage: 'orca bot tab create [--prompt <text>] [--json]',
@@ -44,6 +71,9 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
       'The new tab starts unbound; the source tab keeps its own task binding.',
       'Use it to move a large new topic out of a bound conversation instead of retagging it.'
     ],
-    examples: ['orca bot tab create', 'orca bot tab create --prompt "Continue the migration plan" --json']
+    examples: [
+      'orca bot tab create',
+      'orca bot tab create --prompt "Continue the migration plan" --json'
+    ]
   }
 ]
