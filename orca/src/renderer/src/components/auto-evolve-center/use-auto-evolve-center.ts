@@ -8,6 +8,7 @@ import type {
   AutoEvolveDecisionScope,
   AutoEvolveDeliveryPolicyInput,
   AutoEvolveGoal,
+  AutoEvolveMergeTrainOp,
   AutoEvolveTickLog
 } from '../../../../shared/auto-evolve-center-types'
 import { refreshAutoEvolveGoalsIndex } from './auto-evolve-goals-index'
@@ -104,6 +105,18 @@ export type AutoEvolveCenterModel = {
   /** AD6 (issue #701): operator retry requeues the SAME blocked request;
    *  the claims budget is unchanged. */
   deliveryRetry: (id: string, requestKey: string) => Promise<boolean>
+  /** AD9 (issue #717): server-validated Merge Train control. */
+  mergeTrain: (
+    op: AutoEvolveMergeTrainOp,
+    payload: {
+      repo: string
+      targetBranch: string
+      generation?: number
+      policyRevision?: number
+      taskKey?: string
+      requestKey?: string
+    }
+  ) => Promise<boolean>
   /** Read-only tail of host-configured tick log (#365); never accepts a path from UI. */
   loadTickLog: (lines?: number) => Promise<AutoEvolveTickLog | null>
 }
@@ -560,6 +573,46 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const mergeTrain = useCallback(
+    async (
+      op: AutoEvolveMergeTrainOp,
+      payload: {
+        repo: string
+        targetBranch: string
+        generation?: number
+        policyRevision?: number
+        taskKey?: string
+        requestKey?: string
+      }
+    ) => {
+      const key = `merge-train:${op}:${payload.taskKey ?? payload.repo}:${payload.targetBranch}`
+      const ok =
+        (await runAction(key, {
+          action: 'merge-train',
+          op,
+          repo: payload.repo,
+          targetBranch: payload.targetBranch,
+          confirmed: true,
+          ...(payload.generation != null ? { generation: payload.generation } : {}),
+          ...(payload.policyRevision != null
+            ? { policyRevision: payload.policyRevision }
+            : {}),
+          ...(payload.taskKey ? { taskKey: payload.taskKey } : {}),
+          ...(payload.requestKey ? { requestKey: payload.requestKey } : {})
+        })) !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.train.opDone',
+            'Merge Train updated.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
   const loadTickLog = useCallback(async (lines?: number): Promise<AutoEvolveTickLog | null> => {
     const result = await callCenter(
       lines === undefined ? { action: 'tick-log' } : { action: 'tick-log', lines },
@@ -605,6 +658,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       taskSyncDelivery,
       deliveryPromote,
       deliveryRetry,
+      mergeTrain,
       loadTickLog
     }),
     [
@@ -634,6 +688,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       taskSyncDelivery,
       deliveryPromote,
       deliveryRetry,
+      mergeTrain,
       loadTickLog
     ]
   )

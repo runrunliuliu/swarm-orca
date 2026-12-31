@@ -159,6 +159,94 @@ class CenterTests(OpsCase):
                              mergeTrain=None))
         self.assertIsNone(view['delivery'][0]['policy']['mergeTrain'])
 
+    def test_snapshot_includes_merge_train_projection(self):
+        # Issue #717 (AD9 M1): a configured train surfaces a read-only view;
+        # an unconfigured project contributes none (tab stays hidden).
+        import tempfile
+        from pathlib import Path
+        train_state = tempfile.TemporaryDirectory()
+        self.addCleanup(train_state.cleanup)
+        policy = self.delivery_policy_doc(
+            integration='pr',
+            allow={'commit': True, 'pushSource': True, 'createPr': True,
+                   'merge': True},
+            mergeTrain={'plan': '/etc/peer-plan.json',
+                        'stateDir': Path(train_state.name).as_posix()})
+        self.call('delivery-save', repo='id:repo-test', policy=policy)
+        view = self.call('snapshot')
+        self.assertEqual(len(view['mergeTrain']), 1)
+        train = view['mergeTrain'][0]
+        self.assertTrue(train['enabled'])
+        self.assertEqual(train['repo'], 'id:repo-test')
+        self.assertEqual(train['state'], 'idle')
+
+    def _merge_train_policy(self):
+        import tempfile
+        from pathlib import Path
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        policy = self.delivery_policy_doc(
+            integration='pr',
+            allow={'commit': True, 'pushSource': True, 'createPr': True,
+                   'merge': True},
+            mergeTrain={'plan': '/etc/peer-plan.json',
+                        'stateDir': Path(state.name).as_posix()})
+        self.call('delivery-save', repo='id:repo-test', policy=policy)
+        return Path(state.name)
+
+    def test_merge_train_action_requires_confirmation_and_target(self):
+        state = self._merge_train_policy()
+        with self.assertRaisesRegex(ops.OpsError, 'merge_train_target_required'):
+            self.call('merge-train', op='pause', repo='id:repo-test',
+                      confirmed=True, policyRevision=1)
+        with self.assertRaisesRegex(ops.OpsError,
+                                    'merge_train_confirmation_required'):
+            self.call('merge-train', op='pause', repo='id:repo-test',
+                      targetBranch='main')
+        with self.assertRaisesRegex(ops.OpsError, 'merge_train_target_mismatch'):
+            self.call('merge-train', op='pause', repo='id:repo-test',
+                      targetBranch='release', confirmed=True, policyRevision=1)
+        with self.assertRaisesRegex(ops.OpsError,
+                                    'merge_train_revision_required'):
+            self.call('merge-train', op='pause', repo='id:repo-test',
+                      targetBranch='main', confirmed=True)
+        with self.assertRaisesRegex(ops.OpsError,
+                                    'merge_train_revision_stale'):
+            self.call('merge-train', op='pause', repo='id:repo-test',
+                      targetBranch='main', confirmed=True, policyRevision=99)
+        self.assertFalse((state / 'merge-train-paused.json').exists())
+        self.call('merge-train', op='pause', repo='id:repo-test',
+                  targetBranch='main', confirmed=True, policyRevision=1)
+        self.assertTrue((state / 'merge-train-paused.json').is_file())
+
+    def test_merge_train_action_requires_generation_for_row_writes(self):
+        self._merge_train_policy()
+        with self.assertRaisesRegex(ops.OpsError,
+                                    'merge_train_generation_required'):
+            self.call('merge-train', op='remove', repo='id:repo-test',
+                      targetBranch='main', confirmed=True,
+                      taskKey='a' * 64, requestKey='rk-1')
+
+    def test_merge_train_reconcile_calls_settle_journal(self):
+        # Reconcile applies journaled outcomes (settle_journal); it must not go
+        # through MergeTrain.tick/drain/publish.
+        self._merge_train_policy()
+        import auto_evolve_merge_train
+        with patch.object(auto_evolve_merge_train, 'settle_journal') as settle:
+            self.call('merge-train', op='reconcile', repo='id:repo-test',
+                      targetBranch='main')
+        settle.assert_called_once()
+
+    def test_merge_train_action_refuses_disabled_train(self):
+        self.call('delivery-save', repo='id:repo-test',
+                  policy=self.delivery_policy_doc(
+                      integration='pr',
+                      allow={'commit': True, 'pushSource': True,
+                             'createPr': True, 'merge': True}))
+        with self.assertRaisesRegex(ops.OpsError, 'merge_train_disabled'):
+            self.call('merge-train', op='pause', repo='id:repo-test',
+                      confirmed=True)
+
     def test_delivery_policy_is_isolated_per_state_dir(self):
         import tempfile
         from pathlib import Path

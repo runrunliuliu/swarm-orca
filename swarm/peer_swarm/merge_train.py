@@ -94,6 +94,12 @@ VERIFIERS_DIR = "verifiers"
 PR_PUBLISH_ATTEMPTS = 2
 
 
+# Pause marker (#717 AD9): when present in the state dir, `tick` reconciles and
+# discovers but never drains/publishes. Written/removed only by the Center's
+# server-validated `merge-train` action, never by a renderer.
+PAUSE_FILE = "merge-train-paused.json"
+
+
 def _is_pr_candidate(record):
     """True for journal candidates that publish through the hosted PR merge API."""
     index = record.get("prIndex")
@@ -111,6 +117,39 @@ def _pr_identity_fields(record):
     if via is not None:
         fields["sourceVia"] = via
     return fields
+
+
+_BATCH_CAR_FIELDS = ("postId", "prIndex", "prUrl", "sourceSha", "sourceBranch",
+                     "taskKey", "via")
+
+
+def _batch_summary(index, assembled):
+    """Sanitized composition of one assembled (board) batch for the status doc (#717).
+
+    Only board candidates enter disjoint batches; PR candidates publish serially
+    and never appear here. Host paths are never included.
+    """
+    cars = []
+    for entry in assembled.get("applied") or []:
+        candidate = entry.get("candidate") or {}
+        car = {key: candidate[key] for key in _BATCH_CAR_FIELDS
+               if candidate.get(key) is not None}
+        if entry.get("commitSha") is not None:
+            car["commitSha"] = entry["commitSha"]
+        cars.append(car)
+    conflict_files = sorted({
+        name
+        for entry in assembled.get("bufferedConflicts") or []
+        for name in (entry.get("conflicts") or [])
+    })
+    return {
+        "batchIndex": index,
+        "speculative": bool(assembled.get("speculative")),
+        "baseSha": assembled.get("baseSha"),
+        "tipSha": assembled.get("tipSha"),
+        "candidates": cars,
+        "conflictFiles": conflict_files,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -363,6 +402,7 @@ class LocalVerifier:
         self.verify_threads = verify_threads
         self.verify_output_bytes = verify_output_bytes
         self.healthy = True
+        self.in_use = False
 
     def _prepare(self, source_repo, commit_sha):
         self.root_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -437,6 +477,16 @@ class VerifierPool:
         with self._lock:
             return sum(1 for v in self.verifiers if getattr(v, "healthy", True))
 
+    def snapshot(self):
+        """Read-only per-slot state for the Auto Evolve Center view (#717)."""
+        with self._lock:
+            return [
+                {"verifierId": getattr(v, "verifier_id", "verifier"),
+                 "healthy": bool(getattr(v, "healthy", True)),
+                 "inUse": bool(getattr(v, "in_use", False))}
+                for v in self.verifiers
+            ]
+
     def close(self):
         self._executor.shutdown(wait=True)
 
@@ -450,11 +500,14 @@ class VerifierPool:
             except queue.Empty:
                 continue
             if getattr(verifier, "healthy", True):
+                with self._lock:
+                    verifier.in_use = True
                 return verifier
 
     def _release(self, verifier, *, healthy):
         with self._lock:
             verifier.healthy = healthy
+            verifier.in_use = False
         if healthy:
             self._available.put(verifier)
 
@@ -583,6 +636,10 @@ class MergeTrain:
         self._owns_pool = verifier_pool is None
         self._pool = verifier_pool
         self._verify_calls = 0
+        self._last_batches = []
+        self.paused = False
+        self._in_flight = []
+        self._phase = 'idle'
 
     def _get_pool(self):
         if self._pool is None:
@@ -1706,10 +1763,20 @@ class MergeTrain:
                 self._verify_calls += 1
                 future = pool.submit_one(root, assembled["tipSha"])
                 active_pairs.append((assembled, future))
+                self._last_batches.append(_batch_summary(batch_index, assembled))
                 current_base = assembled["tipSha"]
 
             if not active_pairs:
                 continue
+
+            # Live observation: publish the in-flight batches + pool slots while
+            # verification runs, so a concurrent Center read is not just the
+            # previous tick's leftovers.
+            self._in_flight = [_batch_summary(index, batch)
+                               for index, (batch, _future)
+                               in enumerate(active_pairs)]
+            self._phase = 'verifying'
+            self._write_status(outcomes)
 
             # Collect results in order: promote speculative batches only when `origin/<main>`
             # matches their exact `baseSha`; otherwise discard tips and buffered records.
@@ -1760,6 +1827,8 @@ class MergeTrain:
                         if not self._bisect_candidates(root, applied_cands, outcomes):
                             infra_stopped = True
                     break
+            self._in_flight = []
+            self._phase = 'idle'
             if infra_stopped:
                 break
 
@@ -1784,6 +1853,9 @@ class MergeTrain:
                         for r in pending[:32]],
             "pendingCount": len(pending),
             "journalRecords": len(self.journal.read()),
+            "paused": bool(self.paused),
+            "phase": self._phase,
+            "inFlightBatches": [dict(batch) for batch in self._in_flight],
             "lastOutcomes": {k: v for k, v in outcomes.items() if k != "gaps"},
             "gaps": outcomes["gaps"][:16],
         }
@@ -1791,10 +1863,20 @@ class MergeTrain:
             status["mainSha"] = self._main_sha(self.worktree)
         except Exception:  # noqa: BLE001
             status["mainSha"] = None
+        if self._pool is not None:
+            try:
+                status["verifierPool"] = self._pool.snapshot()
+            except Exception:  # noqa: BLE001 - a pool snapshot never fails a tick
+                pass
+        status["batches"] = [dict(batch) for batch in self._last_batches]
         replace_json(self.state_dir / STATUS_FILE, status)
 
     def tick(self):
         """One deterministic pass: reconcile, discover, pre-screen, batch, verify/bisect, CAS."""
+        self._last_batches = []
+        self.paused = (self.state_dir / PAUSE_FILE).is_file()
+        self._in_flight = []
+        self._phase = 'idle'
         outcomes = {
             "reconciled": 0, "enqueued": 0, "merged": 0, "conflicts": 0,
             "failed": 0, "rejected": 0, "speculativePromoted": 0,
@@ -1807,7 +1889,7 @@ class MergeTrain:
                 reconciled = self._reconcile(root, outcomes)
                 self._discover(outcomes)
                 self._discover_pr_sources(outcomes)
-                if reconciled:
+                if reconciled and not self.paused:
                     self._drain(root, outcomes)
                 self._write_status(outcomes)
         except LockBusy:

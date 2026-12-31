@@ -154,6 +154,51 @@ class MergeTrainCase(unittest.TestCase):
     def main_show(self, path):
         return _git(self.bare, "show", "main:" + path, check=False)
 
+    def test_verifier_pool_snapshot_reports_slot_state(self):
+        v1 = types.SimpleNamespace(verifier_id="v1", healthy=True, in_use=True)
+        v2 = types.SimpleNamespace(verifier_id="v2", healthy=False, in_use=False)
+        pool = VerifierPool([v1, v2])
+        self.addCleanup(pool.close)
+        self.assertEqual(pool.snapshot(), [
+            {"verifierId": "v1", "healthy": True, "inUse": True},
+            {"verifierId": "v2", "healthy": False, "inUse": False},
+        ])
+
+    def test_status_document_includes_batches_and_pool(self):
+        # Issue #717 (AD9): the status doc carries batch composition and the
+        # verifier-pool slots so the Center can render them read-only.
+        plan = _make_plan(self.bare, VERIFY_CHECK_BAD, verifier_concurrency=2)
+        train = MergeTrain(self.state, plan, self.board, "run_1")
+        self.addCleanup(train.close)
+
+        class _Pool:
+            def snapshot(self):
+                return [{"verifierId": "v1", "healthy": True, "inUse": True}]
+
+            def close(self):
+                pass
+
+        train._pool = _Pool()
+        train._last_batches = [{
+            "batchIndex": 0, "speculative": False,
+            "baseSha": "a" * 40, "tipSha": "b" * 40,
+            "candidates": [{"postId": "p1"}], "conflictFiles": [],
+        }]
+        train._phase = "verifying"
+        train._in_flight = [{"batchIndex": 1, "candidates": [{"prIndex": 77}]}]
+        train._write_status({"reconciled": 0, "enqueued": 0, "merged": 0,
+                             "conflicts": 0, "failed": 0, "rejected": 0,
+                             "speculativePromoted": 0,
+                             "speculativeDiscarded": 0, "gaps": []})
+        status = json.loads((self.state / "integration-status.json").read_text())
+        self.assertEqual(status["verifierPool"],
+                         [{"verifierId": "v1", "healthy": True, "inUse": True}])
+        self.assertEqual(status["batches"][0]["baseSha"], "a" * 40)
+        self.assertEqual(status["batches"][0]["candidates"], [{"postId": "p1"}])
+        self.assertEqual(status["phase"], "verifying")
+        self.assertEqual(status["inFlightBatches"][0]["candidates"], [{"prIndex": 77}])
+
+
     # -----------------------------------------------------------------------
     # D1: 64 concurrent candidate branches (disjoint + conflicts + scope + bad)
 

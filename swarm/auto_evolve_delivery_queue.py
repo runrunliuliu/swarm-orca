@@ -51,6 +51,12 @@ QUEUE_EDGES = {
 }
 COMPLETE_STATES = frozenset({'delivered', 'failed', 'cancelled'})
 
+# Isolation codes a Merge Train sets on a blocked request. "Rerun verification"
+# re-enters `pending_merge` for these without a new claim or a delivery relaunch
+# (verification-only, #717 AD9); it is not `retry_delivery`.
+VERIFICATION_RETRY_CODES = frozenset({
+    'merge_conflict', 'merge_train_failed', 'pr_closed_unmerged'})
+
 
 class DeliveryQueueError(ValueError):
     """A refused queue operation; ``code`` is the stable refusal name."""
@@ -718,6 +724,11 @@ def _check_expect(state, expect):
     request_key = expect.get('requestKey')
     if request_key is not None and request_key != state.get('requestKey'):
         raise DeliveryQueueError('delivery_request_mismatch', 'requestKey')
+    # The requestKey survives a requeue/retry, so a write that must not act on
+    # a newer generation also fences the generation it displayed (#717 AD9).
+    generation = expect.get('generation')
+    if generation is not None and generation != state.get('generation'):
+        raise DeliveryQueueError('delivery_generation_stale', generation)
 
 
 def promote_delivery(root, task_key, *, at=None, expect=None):
@@ -764,6 +775,80 @@ def retry_delivery(root, task_key, *, at=None, max_retries=None, expect=None):
         _append_queue(task_dir, 'retry', {
             'at': at, 'requestKey': state['requestKey']})
         return {'retried': True, 'stage': 'pending',
+                'requestKey': state['requestKey']}
+
+
+def requeue_verification(root, task_key, *, expect=None, at=None):
+    """Verification-only re-entry: ``blocked`` -> ``pending_merge`` (#717 AD9).
+
+    Deliberately NOT ``retry_delivery``: no new claim is minted and no delivery
+    agent is relaunched. Only requests blocked by a train isolation code are
+    eligible; the SAME requestKey/generation is kept and the existing
+    ``detail.mergeTrain`` (postId/PR identity) is preserved so the train can
+    re-attempt. The fold still validates the generation.
+    """
+    at = lifecycle._at(at)
+    task_dir, events = _task_state(root, task_key)
+    with lifecycle._lock(task_dir):
+        events = lifecycle._events(task_dir)
+        state = lifecycle._fold_delivery_queue(events)
+        require(state is not None and state.get('request') is not None,
+                'delivery_request_absent')
+        _check_expect(state, expect)
+        require(state['stage'] == 'blocked', 'delivery_not_blocked',
+                state['stage'])
+        code = (state.get('lastError') or {}).get('code')
+        require(code in VERIFICATION_RETRY_CODES,
+                'delivery_not_verification_retryable', code)
+        detail = state.get('detail') if isinstance(state.get('detail'), dict) else {}
+        # Issue a NEW postId: the train skips already-journaled IDs and the
+        # settlement matches by postId, so reusing the failed id would never
+        # re-verify. A fresh id makes this a real new verification attempt
+        # without a claim/launch.
+        train = detail.get('mergeTrain')
+        if isinstance(train, dict):
+            old = train.get('postId')
+            base = old if isinstance(old, str) and old else \
+                'auto-evolve:%s:%s' % (task_key, state['requestKey'])
+            detail = {**detail,
+                      'mergeTrain': {**train, 'postId': '%s:rerun:%s' % (base, at)}}
+        _append_queue(task_dir, 'advance', {
+            'at': at, 'requestKey': state['requestKey'],
+            'generation': state['generation'],
+            'opKey': (state.get('lease') or {}).get('opKey'),
+            'stage': 'pending_merge', 'detail': detail, 'error': None,
+            'nextCheckAt': None})
+        return {'requeued': True, 'stage': 'pending_merge',
+                'requestKey': state['requestKey'],
+                'postId': (detail.get('mergeTrain') or {}).get('postId')
+                if isinstance(detail.get('mergeTrain'), dict) else None}
+
+
+def cancel_delivery(root, task_key, *, expect=None, at=None,
+                    code='merge_train_removed'):
+    """Remove a queued-for-merge request: ``pending_merge`` -> ``blocked``.
+
+    ``pending_merge`` is not claimable and holds no delivery holder, so this
+    uses the requestKey/stage fence rather than a holder lease (a rerun may have
+    already cleared the lease). The worktree and session are untouched; the
+    train candidate is retired separately by the caller.
+    """
+    at = lifecycle._at(at)
+    task_dir, events = _task_state(root, task_key)
+    with lifecycle._lock(task_dir):
+        events = lifecycle._events(task_dir)
+        state = lifecycle._fold_delivery_queue(events)
+        require(state is not None and state.get('request') is not None,
+                'delivery_request_absent')
+        _check_expect(state, expect)
+        require(state['stage'] == 'pending_merge', 'delivery_not_pending_merge',
+                state['stage'])
+        _append_queue(task_dir, 'advance', {
+            'at': at, 'requestKey': state['requestKey'],
+            'generation': state['generation'], 'opKey': None,
+            'stage': 'blocked', 'detail': state.get('detail'),
+            'error': code, 'nextCheckAt': None})
+        return {'cancelled': True, 'stage': 'blocked',
                 'requestKey': state['requestKey']}
 
 

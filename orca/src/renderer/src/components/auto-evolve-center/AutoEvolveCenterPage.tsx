@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { ArrowLeft, Settings2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -28,6 +29,11 @@ import { DeliverySettingsView } from './DeliverySettingsView'
 import { AutoEvolveRunStrip } from './AutoEvolveRunStrip'
 import { DiscoveryConfigPage } from './DiscoveryConfigPage'
 import { TickActivityView } from './TickActivityView'
+import { MergeTrainView } from './MergeTrainView'
+import {
+  mergeTrainGroups,
+  mergeTrainTabVisible
+} from './auto-evolve-merge-train-model'
 import { useAutoEvolveLiveConfig } from './use-auto-evolve-live-config'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
 import './auto-evolve-center.css'
@@ -48,6 +54,8 @@ function viewLabel(view: AutoEvolveCenterView): string {
       return translate('auto.components.auto-evolve-center.stream.decisions', 'Decisions')
     case 'reviews':
       return translate('auto.components.auto-evolve-center.stream.reviews', 'Reviews')
+    case 'train':
+      return translate('auto.components.auto-evolve-center.view.train', 'Merge Train')
     case 'notifications':
       return translate('auto.components.auto-evolve-center.stream.notifications', 'Notifications')
     case 'activity':
@@ -163,6 +171,7 @@ function CenterBody({
 }): React.JSX.Element {
   const streams = partitionCenterItems(snapshot)
   const discoveryModel = useAutoEvolveLiveConfig(view === 'discovery')
+  const [trainKey, setTrainKey] = useState<string | null>(null)
   // Stream badges read the shared attention summary (#392): the decisions
   // count covers every listed group including expired ones (they keep their
   // badge in the stream), reviews stay a separate count.
@@ -172,6 +181,17 @@ function CenterBody({
     reviews: attention.reviewCount,
     notifications: streams.notifications.length
   }
+  const trainCount = (() => {
+    const groups = mergeTrainGroups(snapshot)
+    const selectedGroup = groups.find((group) => group.key === trainKey) ?? groups[0]
+    return selectedGroup?.train.isolated?.length ?? 0
+  })()
+  // #717: the Merge Train tab occupies the reserved slot only when a train is
+  // enabled or a queue/isolation list exists; otherwise ordinary single-PR
+  // delivery is untouched and the tab stays hidden.
+  const navViews = mergeTrainTabVisible(snapshot)
+    ? AUTO_EVOLVE_CENTER_NAV_VIEWS
+    : AUTO_EVOLVE_CENTER_NAV_VIEWS.filter((id) => id !== 'train')
   return (
     <div
       className="ae-scope flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden"
@@ -203,9 +223,13 @@ function CenterBody({
         className="ae-hairline-b flex flex-wrap items-center gap-1"
         aria-label={translate('auto.components.auto-evolve-center.runStrip.title', 'Auto Evolve')}
       >
-        {AUTO_EVOLVE_CENTER_NAV_VIEWS.map((id) => {
+        {navViews.map((id) => {
           const count =
-            id === 'decisions' || id === 'reviews' || id === 'notifications' ? counts[id] : null
+            id === 'decisions' || id === 'reviews' || id === 'notifications'
+              ? counts[id]
+              : id === 'train'
+                ? trainCount
+                : null
           const selected = view === id
           return (
             <button
@@ -227,7 +251,7 @@ function CenterBody({
                     'ae-pill ae-pill--xs',
                     id === 'reviews'
                       ? 'ae-pill--info'
-                      : id === 'decisions'
+                      : id === 'decisions' || id === 'train'
                         ? 'ae-pill--warning'
                         : 'ae-pill--neutral'
                   )}
@@ -265,6 +289,16 @@ function CenterBody({
       </nav>
       {view === 'discovery' ? (
         <DiscoveryConfigPage model={discoveryModel} />
+      ) : view === 'train' ? (
+        <div className="scrollbar-sleek min-h-0 min-w-0 flex-1 overflow-y-auto">
+          <MergeTrainView
+            snapshot={snapshot}
+            onRefresh={() => void model.refresh()}
+            onOperation={(op, payload) => void model.mergeTrain(op, payload)}
+            selectedKey={trainKey}
+            onSelect={setTrainKey}
+          />
+        </div>
       ) : (
       <>
       {view === 'overview' ? <CenterMetricsBand model={model} snapshot={snapshot} /> : null}
