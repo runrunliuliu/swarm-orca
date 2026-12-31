@@ -68,13 +68,22 @@ async function probeDevinVariantCatalog(): Promise<ReadonlyMap<string, string> |
  *  `restoredUnconfirmed` rows pass through flagged: the aggregator drops them
  *  so a restart never counts stale hydrated `working` states. */
 export function collectActiveAgentTerminals(
-  rows: readonly AgentStatusIpcPayload[]
+  rows: readonly AgentStatusIpcPayload[],
+  getTerminalHandleForPaneKey?: (paneKey: string) => string | null | undefined
 ): ActiveAgentTerminal[] {
   const active: ActiveAgentTerminal[] = []
   for (const row of rows) {
     if (!row.agentType || (row.state !== 'working' && row.state !== 'blocked')) {
       continue
     }
+    const terminalHandle =
+      row.terminalHandle ||
+      (row.connectionId === null &&
+      row.structuredHost === undefined &&
+      row.restoredUnconfirmed !== true &&
+      row.paneKey
+        ? getTerminalHandleForPaneKey?.(row.paneKey) || null
+        : null)
     active.push({
       ...piSessionForRow(row),
       agent: row.agentType,
@@ -82,7 +91,7 @@ export function collectActiveAgentTerminals(
       providerSessionId: row.providerSession?.id ?? null,
       connectionId: row.connectionId ?? null,
       paneKey: row.paneKey ?? null,
-      terminalHandle: row.terminalHandle ?? null,
+      terminalHandle,
       ...(row.restoredUnconfirmed === true ? { restoredUnconfirmed: true } : {})
     })
   }

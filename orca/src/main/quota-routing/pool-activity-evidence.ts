@@ -32,6 +32,9 @@ export type PoolActivityEvidenceDeps = {
    *  paneKey — not the volatile terminalHandle, which persistence strips and
    *  daemon takeover re-mints — is the cross-restart anchor. */
   getLivePtyIdForPaneKey?: (paneKey: string) => string | null | undefined
+  /** Resolves a live local pane's terminalHandle when an HTTP-hook status row
+   *  omits it. Only consulted for confirmed local pane rows with a live PTY. */
+  getTerminalHandleForPaneKey?: (paneKey: string) => string | null | undefined
   /** Latest `driving`-kind input for a live PTY: a timestamp, null when
    *  observable-and-quiet, or undefined when THIS pty's input cannot be
    *  observed (no local facts, remote PTY). */
@@ -137,7 +140,16 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
         continue
       }
     }
-    const terminal = toTerminal(row)
+    const resolvedHandle =
+      row.terminalHandle ||
+      (localPaneRow && !row.restoredUnconfirmed && typeof livePtyId === 'string' && row.paneKey
+        ? deps.getTerminalHandleForPaneKey?.(row.paneKey) || undefined
+        : undefined)
+    const resolvedRow =
+      resolvedHandle && resolvedHandle !== row.terminalHandle
+        ? { ...row, terminalHandle: resolvedHandle }
+        : row
+    const terminal = toTerminal(resolvedRow)
     // Hooks that never carry a model (Devin) can still resolve one through the
     // session-index resolver; only then is a multi-pool agent's row ambiguous.
     // Backfilling profile here also keeps resolvePoolIdForTerminal from
@@ -150,7 +162,7 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
       ambiguous || row.restoredUnconfirmed
         ? null
         : resolvePoolIdForTerminal(terminal, candidates, deps.modelResolver)
-    const auto = deps.isAutoEvolveRow?.(row) === true
+    const auto = deps.isAutoEvolveRow?.(resolvedRow) === true
     if (!poolId) {
       if (auto || ACTIVE_STATES.has(row.state) || !localPaneRow || typeof livePtyId !== 'string') {
         unattributedAgents.add(row.agentType)
@@ -179,11 +191,11 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
       entry.allObservable = false
       continue
     }
-    if (row.terminalHandle && localPaneRow) {
+    if (resolvedRow.terminalHandle && localPaneRow) {
       const terminals = livePtysByTerminalByPool.get(poolId) ?? new Map<string, string | null>()
-      const existing = terminals.get(row.terminalHandle)
+      const existing = terminals.get(resolvedRow.terminalHandle)
       terminals.set(
-        row.terminalHandle,
+        resolvedRow.terminalHandle,
         existing === undefined || existing === livePtyId ? livePtyId : null
       )
       livePtysByTerminalByPool.set(poolId, terminals)

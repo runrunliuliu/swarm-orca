@@ -12,6 +12,7 @@ import { AgentQuotaRoutingService, type AgentQuotaRoutingServiceDeps } from './s
 
 type QuotaRuntime = {
   getLivePtyIdForPaneKey(paneKey: string): string | null | undefined
+  getAgentStatusTerminalHandleForPaneKey?(paneKey: string): string | null | undefined
   getLastOutputAt(ptyId: string): number | null | undefined
   terminalRunFacts: { readLastDrivingInputAt(ptyId: string): number | null | undefined }
 }
@@ -38,6 +39,13 @@ export function createHostQuotaRoutingService({
 }: HostQuotaRoutingServiceOptions): AgentQuotaRoutingService {
   const agentModelResolver = new HostAgentModelResolver()
   const antigravityCatalog = new AntigravityModelCatalogResolver()
+  const getTerminalHandleForPaneKey = (paneKey: string): string | null | undefined => {
+    const runtime = getRuntime()
+    if (!runtime || typeof runtime.getLivePtyIdForPaneKey(paneKey) !== 'string') {
+      return undefined
+    }
+    return runtime.getAgentStatusTerminalHandleForPaneKey?.(paneKey)
+  }
   const service: AgentQuotaRoutingService = new AgentQuotaRoutingService({
     ...deps,
     agentModelResolver,
@@ -50,7 +58,8 @@ export function createHostQuotaRoutingService({
           userDataPath: deps.userDataDir,
           networkProxySettings: getNetworkProxySettings?.() ?? null
         })),
-    getActiveAgentTerminals: () => collectActiveAgentTerminals(hooks.getStatusSnapshot()),
+    getActiveAgentTerminals: () =>
+      collectActiveAgentTerminals(hooks.getStatusSnapshot(), getTerminalHandleForPaneKey),
     // Idle `done` rows still feed activity evidence, so the model caches must
     // warm for them too; dead local panes are skipped exactly as evidence
     // collection skips them.
@@ -71,6 +80,7 @@ export function createHostQuotaRoutingService({
           // No runtime yet cannot answer — undefined keeps the pool held.
           return runtime ? runtime.getLivePtyIdForPaneKey(paneKey) : undefined
         },
+        getTerminalHandleForPaneKey,
         getLastDrivingInputAt: (ptyId) =>
           getRuntime()?.terminalRunFacts.readLastDrivingInputAt(ptyId),
         getLastOutputAt: (ptyId) => getRuntime()?.getLastOutputAt(ptyId),

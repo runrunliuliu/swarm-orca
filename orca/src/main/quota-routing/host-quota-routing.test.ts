@@ -172,3 +172,87 @@ it('uses the same local Pi session evidence for pending launch and idle pool att
     rmSync(userDataDir, { recursive: true, force: true })
   }
 })
+
+it('resolves missing HTTP-hook terminalHandle from paneKey for same-pool auto-evolve concurrency (issue #795)', async () => {
+  const NOW = Date.now()
+  const userDataDir = mkdtempSync(join(tmpdir(), 'quota-host-795-'))
+  writeFileSync(join(userDataDir, 'agent-quota-routing.json'), JSON.stringify(AUTO_CONFIG))
+  const paneKey = makePaneKey('tab', '22222222-2222-4222-8222-222222222222')
+  const first = { clientMutationId: 'mut-1', terminalHandle: 'term-auto-1' }
+  const rows: AgentStatusIpcPayload[] = []
+  let resolvedHandle: string | undefined = first.terminalHandle
+  let livePtyId: string | null | undefined = 'pty-1'
+  const service = createHostQuotaRoutingService({
+    userDataDir,
+    hooks: { getStatusSnapshot: () => rows },
+    getRateLimitState: () => {
+      const limits = autoLimits(NOW)
+      limits.codex.session!.usedPercent = 20
+      limits.codex.weekly!.usedPercent = 20
+      return limits
+    },
+    readDefaultLaunchIdentity: () => ({ profile: 'default', modelId: 'gpt-5.2-codex' }),
+    findAgentStatusRow: (handle) =>
+      findAgentStatusRowForHandle(rows, handle, handle === first.terminalHandle ? paneKey : null),
+    probeDevinQuotaWindows: async () => null,
+    getRuntime: () => ({
+      getLivePtyIdForPaneKey: (key) => (key === paneKey ? livePtyId : null),
+      getAgentStatusTerminalHandleForPaneKey: (key) =>
+        key === paneKey ? resolvedHandle : undefined,
+      getLastOutputAt: () => null,
+      terminalRunFacts: { readLastDrivingInputAt: () => null }
+    })
+  })
+  try {
+    await service.recommend({ mode: 'auto', clientMutationId: first.clientMutationId }, NOW)
+    const bound = await service.takeAutoEvolveRecommendation(first.clientMutationId, NOW)
+    if (!bound) {
+      throw new Error('Expected the first launch to be admitted')
+    }
+    // Real HTTP hook shape: carries paneKey, omits terminalHandle.
+    rows.push({
+      paneKey,
+      connectionId: null,
+      agentType: 'codex',
+      model: 'gpt-5.2-codex',
+      state: 'working',
+      prompt: '',
+      receivedAt: NOW,
+      stateStartedAt: NOW
+    })
+    service.autoEvolve.noteAutoEvolveLaunch({ ...bound, terminalHandle: first.terminalHandle })
+    expect(service.autoEvolve.recordLaunchOutcome(first)).toEqual({
+      status: 'verified',
+      poolId: 'codex_pool'
+    })
+
+    const constrained = {
+      mode: 'auto' as const,
+      autoEvolvePoolConstraint: { poolId: 'codex_pool', launches: [first] }
+    }
+    const admitted = await service.recommend(constrained, NOW)
+    expect(admitted.selectedCandidateId).toBe('codex:default')
+    expect(admitted.poolSnapshots.codex_pool).toMatchObject({
+      activeInFlight: 1,
+      autoEvolveInFlight: [first],
+      admission: { status: 'admitted' }
+    })
+
+    // Unresolvable terminalHandle stays fail-closed and flags non-auto activity.
+    resolvedHandle = undefined
+    const unverified = await service.recommend(constrained, NOW)
+    expect(unverified.selectedCandidateId).toBeNull()
+    expect(unverified.poolSnapshots.codex_pool?.autoEvolveInFlight).toBeUndefined()
+    expect(
+      unverified.rankedCandidates.find((c) => c.candidateId === 'codex:default')?.skipReasons
+    ).toContain('auto_evolve_in_flight_unverified')
+
+    // Dead pane also stays fail-closed without resolving a handle.
+    resolvedHandle = first.terminalHandle
+    livePtyId = null
+    expect((await service.recommend(constrained, NOW)).selectedCandidateId).toBeNull()
+  } finally {
+    service.stopDevinQuotaProbing()
+    rmSync(userDataDir, { recursive: true, force: true })
+  }
+})
