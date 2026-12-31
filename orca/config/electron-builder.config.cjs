@@ -307,6 +307,7 @@ module.exports = {
     'out/main/codex-accounts/**',
     'out/main/codex-cli/**',
     'out/main/command-code/**',
+    'out/main/compute/**',
     'out/main/copilot/**',
     'out/main/cursor/**',
     'out/main/daemon/**',
