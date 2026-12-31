@@ -72,6 +72,7 @@ IMPORTER_HOP_EXCLUDE: dict[str, frozenset[str]] = {
     "auto_evolve_mentor": frozenset({
         "auto_evolve_launch", "auto_evolve_reconcile",
         "auto_evolve_settlement", "auto_evolve_tick",
+        "auto_evolve_mentor_watch",
     }),
 }
 
@@ -177,6 +178,7 @@ PATH_MAP: dict[str, tuple[str, ...]] = {
                                            "core.test_worker_brief_docs"),
     "swarm/skills/software-development/": ("core.test_search_discipline_docs",),
     "swarm/skills/test-discipline/": ("core.test_search_discipline_docs",),
+    "swarm/skills/compute-gpu/": ("core.test_search_discipline_docs",),
     "swarm/skills/worktree-delivery/": ("core.test_search_discipline_docs",
                                         "core.test_delivery_archive_docs",
                                         "core.test_delivery_closeout"),

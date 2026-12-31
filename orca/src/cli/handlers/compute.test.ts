@@ -1,8 +1,40 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { COMPUTE_HANDLERS } from './compute'
 import type { HandlerContext } from '../dispatch'
 
-afterEach(() => vi.restoreAllMocks())
+const OWNER_ENV_KEYS = [
+  'ORCA_WORKTREE_ID',
+  'ORCA_RUN_ID',
+  'ORCA_TASK_ID',
+  'ORCA_TERMINAL_HANDLE'
+] as const
+
+let savedEnv: Record<string, string | undefined>
+
+beforeEach(() => {
+  savedEnv = {}
+  for (const key of OWNER_ENV_KEYS) {
+    savedEnv[key] = process.env[key]
+    delete process.env[key]
+  }
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  for (const key of OWNER_ENV_KEYS) {
+    if (savedEnv[key] === undefined) {
+      delete process.env[key]
+    } else {
+      process.env[key] = savedEnv[key]
+    }
+  }
+})
+
+function setEnv(values: Record<string, string>): void {
+  for (const [key, value] of Object.entries(values)) {
+    process.env[key] = value
+  }
+}
 
 function envelope(result: unknown) {
   return { id: 'request-1', ok: true, result, _meta: { runtimeId: 'runtime-1' } }
@@ -11,9 +43,19 @@ function envelope(result: unknown) {
 async function run(
   key: string,
   flags: [string, string | boolean][] = [],
-  options: { json?: boolean; result?: unknown } = {}
+  options: {
+    json?: boolean
+    result?: unknown
+    respond?: (method: string, params: unknown) => unknown
+  } = {}
 ): Promise<{ call: ReturnType<typeof vi.fn>; output: string }> {
-  const call = vi.fn().mockResolvedValue(envelope(options.result ?? { ok: true }))
+  const call = vi.fn().mockImplementation(async (method: string, params: unknown) =>
+    envelope(
+      options.respond
+        ? options.respond(method, params)
+        : (options.result ?? { ok: true })
+    )
+  )
   const lines: string[] = []
   vi.spyOn(console, 'log').mockImplementation((value: unknown) => {
     lines.push(String(value))
@@ -56,6 +98,87 @@ describe('orca compute CLI handlers', () => {
         name: 'train-a',
         owner: { runId: 'run_1' }
       },
+      { timeoutMs: 900_000 }
+    )
+  })
+
+  it('compute up injects owner from the caller Orca/Swarm env context', async () => {
+    setEnv({
+      ORCA_WORKTREE_ID: 'repo-1::/work/tree',
+      ORCA_RUN_ID: 'run_env',
+      ORCA_TASK_ID: 'task_env'
+    })
+    const { call } = await run('compute up', [['tier', 'T4']])
+    expect(call).toHaveBeenCalledExactlyOnceWith(
+      'compute.up',
+      {
+        tier: 'T4',
+        owner: {
+          worktreeId: 'repo-1::/work/tree',
+          runId: 'run_env',
+          taskId: 'task_env'
+        }
+      },
+      { timeoutMs: 900_000 }
+    )
+  })
+
+  it('compute up resolves the bound Run via orchestration.runCurrent', async () => {
+    setEnv({
+      ORCA_WORKTREE_ID: ' repo-1::/work/tree ',
+      ORCA_TERMINAL_HANDLE: 'term_worker'
+    })
+    const { call } = await run('compute up', [['tier', 'T4']], {
+      respond: (method) =>
+        method === 'orchestration.runCurrent'
+          ? { run: { id: 'run_bound' } }
+          : { ok: true }
+    })
+    expect(call).toHaveBeenCalledWith(
+      'orchestration.runCurrent',
+      { from: 'term_worker' },
+      { timeoutMs: 10_000 }
+    )
+    expect(call).toHaveBeenCalledWith(
+      'compute.up',
+      {
+        tier: 'T4',
+        owner: { worktreeId: 'repo-1::/work/tree', runId: 'run_bound' }
+      },
+      { timeoutMs: 900_000 }
+    )
+  })
+
+  it('compute up keeps explicit --owner-* flags ahead of env context', async () => {
+    setEnv({ ORCA_WORKTREE_ID: 'env-wt', ORCA_RUN_ID: 'run_env' })
+    const { call } = await run('compute up', [
+      ['tier', 'T4'],
+      ['owner-worktree', 'flag-wt'],
+      ['owner-run', 'run_flag']
+    ])
+    expect(call).toHaveBeenCalledExactlyOnceWith(
+      'compute.up',
+      {
+        tier: 'T4',
+        owner: { worktreeId: 'flag-wt', runId: 'run_flag' }
+      },
+      { timeoutMs: 900_000 }
+    )
+  })
+
+  it('compute up still allocates when runCurrent fails', async () => {
+    setEnv({ ORCA_WORKTREE_ID: 'repo-1::/work/tree', ORCA_TERMINAL_HANDLE: 'term_x' })
+    const { call } = await run('compute up', [['tier', 'T4']], {
+      respond: (method) => {
+        if (method === 'orchestration.runCurrent') {
+          throw new Error('runtime too old')
+        }
+        return { ok: true }
+      }
+    })
+    expect(call).toHaveBeenCalledWith(
+      'compute.up',
+      { tier: 'T4', owner: { worktreeId: 'repo-1::/work/tree' } },
       { timeoutMs: 900_000 }
     )
   })

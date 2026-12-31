@@ -264,6 +264,27 @@ the failure without changing the delivery verdict (`swarm/docs/design/task-workb
 This exception is scoped to that instruction; every other delivery still archives when cleanup is
 requested, and reports it as retained.
 
+### Remote compute sessions are reclaimed before the workspace is put away
+
+A delivery that used `orca compute` may still hold live remote GPU sessions; they bill until
+released and survive `worktree archive` (which is metadata only). Before archiving or removing
+the workspace — and at Run retirement — run the ownership sweep:
+
+```bash
+python3 -B <swarm>/compute_lifecycle.py reclaim --run <run_id> --worktree <repoId>::<path>
+```
+
+It resolves the caller's owner context (`ORCA_WORKTREE_ID`, the bound Run via
+`orchestration run-current`, `ORCA_TASK_ID`/`ORCA_RUN_ID`), lists live sessions from
+`orca compute list` merged with `~/.orca/compute/ownership.json`, and calls `compute down` on
+every owned session **not** marked `keepAlive`. `keepAlive` sessions are reported, never
+released. Exit `1` means at least one session is not confirmed released — that is a blocking
+prompt, not a warning to skip: resolve it (retry `down`, or confirm the provider already
+reclaimed it) before continuing. `--dry-run` prints the plan without releasing, and `owned`
+lists the matches read-only. Sessions whose owner was never recorded cannot be found this way —
+that is why `compute up` auto-injects `ORCA_WORKTREE_ID`/bound-Run context and the compute-gpu
+skill requires an explicit `owner`.
+
 ### The sessions outlive the archive, so delivery states what happened to them
 
 `worktree archive` is metadata only: it stops no terminal, and a PTY held by the agent daemon has no

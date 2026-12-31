@@ -173,9 +173,13 @@ class MentorSplitRadiusTests(unittest.TestCase):
         self.assertEqual(unmapped, [])
         self.assertEqual(skipped, [])
         self.assertEqual(removed, [])
+        # core.test_auto_evolve_delivery_closeout imports auto_evolve_mentor
+        # directly (rule b), so it stays in the radius regardless of the
+        # reviewed importer-hop exclusions.
         self.assertEqual(set(selection[change]),
                          {"core.test_auto_evolve_mentor",
-                          "core.test_auto_evolve_mentor_runtime"})
+                          "core.test_auto_evolve_mentor_runtime",
+                          "core.test_auto_evolve_delivery_closeout"})
 
     def test_the_exclusion_covers_exactly_the_current_orchestrator_importers(self):
         # Why equality, not subset: a new importer of auto_evolve_mentor must widen the radius
