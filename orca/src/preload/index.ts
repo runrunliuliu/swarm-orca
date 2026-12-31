@@ -84,6 +84,7 @@ import { runtimeApi } from './api/runtime-bridge'
 import { runtimeEnvironmentsApi } from './api/runtime-environments-bridge'
 import { rateLimitsApi } from './api/rate-limits-bridge'
 import { autoEvolveCenterApi } from './api/auto-evolve-center-bridge'
+import { computeApi } from './api/compute-bridge'
 import { quotaRoutingApi } from './api/quota-routing-bridge'
 import { minimaxCredentialsApi } from './api/minimax-credentials-bridge'
 import { grokAccountsApi } from './api/grok-accounts-bridge'
@@ -195,6 +196,7 @@ const api = {
   rateLimits: rateLimitsApi,
   quotaRouting: quotaRoutingApi,
   autoEvolveCenter: autoEvolveCenterApi,
+  compute: computeApi,
   minimaxCredentials: minimaxCredentialsApi,
   grokAccounts: grokAccountsApi,
   cursorAccounts: cursorAccountsApi,

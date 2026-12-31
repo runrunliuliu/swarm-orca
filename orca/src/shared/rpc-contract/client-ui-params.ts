@@ -47,7 +47,8 @@ export const STATIC_RIGHT_SIDEBAR_TABS = [
   // M7-A: declared here so the RPC schema and the persisted union cannot drift (the parity guard in
   // ui-state-schema-parity-checks.ts fails the moment one gains a member the other does not).
   'incidents',
-  'auto-evolve'
+  'auto-evolve',
+  'compute'
 ] as const
 
 // Plugin panels are open-ended `plugin:<publisher>.<id>/<panel>` keys, so the
@@ -75,7 +76,8 @@ export const StatusBarItem = z.enum([
   'zcode',
   'ssh',
   'resource-usage',
-  'ports'
+  'ports',
+  'compute'
 ])
 
 export const WorkspaceStatusDefinition = z.object({
@@ -194,6 +196,7 @@ export const UiUpdateFields = z
     _grokStatusBarDefaultAdded: z.boolean().optional(),
     _cursorStatusBarDefaultAdded: z.boolean().optional(),
     _zcodeStatusBarDefaultAdded: z.boolean().optional(),
+    _computeStatusBarDefaultAdded: z.boolean().optional(),
     statusBarVisible: z.boolean().optional(),
     usagePercentageDisplay: z.enum(['used', 'remaining']).optional(),
     statusBarUsageMode: z.enum(['verbose', 'compact']).optional(),

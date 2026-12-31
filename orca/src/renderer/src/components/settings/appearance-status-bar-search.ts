@@ -266,6 +266,33 @@ export const getStatusBarToggles = createLocalizedCatalog(
         'settings.appearance.statusBar.portsToggleDescription',
         'Show live workspace ports. Click it for workspace-scoped ports and external listeners.'
       )
+    },
+    {
+      id: 'compute',
+      title: translate('auto.components.settings.appearance.search.computeTitle', 'Compute'),
+      description: translate(
+        'auto.components.settings.appearance.search.computeDescription',
+        'Show live remote compute session count in the status bar.'
+      ),
+      keywords: [
+        ...translateSearchKeyword(
+          'auto.components.settings.appearance.search.896eb53fd4',
+          'status bar'
+        ),
+        ...translateSearchKeyword(
+          'auto.components.settings.appearance.search.computeKeyword',
+          'compute'
+        ),
+        ...translateSearchKeyword('auto.components.settings.appearance.search.gpuKeyword', 'gpu'),
+        ...translateSearchKeyword(
+          'auto.components.settings.appearance.search.remoteKeyword',
+          'remote'
+        )
+      ],
+      toggleDescription: translate(
+        'settings.appearance.statusBar.computeToggleDescription',
+        'Show live remote compute sessions. Click it to open the Compute panel.'
+      )
     }
   ]
 )

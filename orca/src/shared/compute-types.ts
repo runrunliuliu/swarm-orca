@@ -165,3 +165,37 @@ export class ComputeServiceError extends Error {
     this.name = 'ComputeServiceError'
   }
 }
+
+/** Renderer-facing `compute:invoke` surface: one channel, explicit method allowlist. */
+export const COMPUTE_INVOKE_ACTION_METHODS = [
+  'capabilities',
+  'doctor',
+  'auth',
+  'up',
+  'list',
+  'down',
+  'sync',
+  'run',
+  'job',
+  'pull',
+  'quota'
+] as const
+
+export type ComputeInvokeMethod =
+  | (typeof COMPUTE_INVOKE_ACTION_METHODS)[number]
+  | 'providers'
+  | 'ownership'
+  | 'guardrails.get'
+  | 'guardrails.set'
+
+export type ComputeInvokeRequest = {
+  method: ComputeInvokeMethod
+  params?: ComputeActionParams
+}
+
+export type ComputeInvokeResponse =
+  | { ok: true; result: unknown }
+  | {
+      ok: false
+      error: { code: string; message: string; remediation?: string; authRequired?: boolean }
+    }
