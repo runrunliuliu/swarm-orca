@@ -3,6 +3,7 @@ export const CLI_GLOBAL_FLAGS: readonly string[] = ['help', 'json', ...CLI_GLOBA
 
 export const CLI_BOOLEAN_FLAGS = new Set([
   'all',
+  'allow-duplicate',
   'allow-failed-archive-hook',
   'apply',
   'attachments',

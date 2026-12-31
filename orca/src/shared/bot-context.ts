@@ -28,6 +28,27 @@ export const botTask = z.object({
 })
 export type BotTask = z.infer<typeof botTask>
 
+export const botSession = z.object({
+  taskId: botTaskId,
+  lastSnapshotAt: z.number(),
+  revision: z.string(),
+  reviewed: z.string()
+})
+export type BotSession = z.infer<typeof botSession>
+
+export const botDocKind = z.enum(['goal', 'context', 'profile'])
+export type BotDocKind = z.infer<typeof botDocKind>
+
+const snapshotId = z.string().regex(/^\d{13}$/)
+
+export function normalizeBotTaskTitle(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[\p{P}\s]+/gu, ' ')
+    .trim()
+}
+
 export const botContextAction = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('cold') }),
   z.object({ kind: z.literal('status') }),
@@ -36,7 +57,8 @@ export const botContextAction = z.discriminatedUnion('kind', [
     kind: z.literal('create'),
     ...fields,
     goal: z.string().trim().min(1).max(4000).optional(),
-    conversation: z.string().trim().min(1).max(64000).optional()
+    conversation: z.string().trim().min(1).max(64000).optional(),
+    allowDuplicate: z.boolean().optional()
   }),
   z.object({ kind: z.literal('bind'), taskId: botTaskId }),
   z.object({
@@ -46,9 +68,37 @@ export const botContextAction = z.discriminatedUnion('kind', [
   }),
   z.object({ kind: z.literal('archive'), taskId: botTaskId }),
   z.object({ kind: z.literal('snapshot') }),
-  z.object({ kind: z.literal('review'), taskId: botTaskId, revision: z.string() })
+  z.object({ kind: z.literal('review'), taskId: botTaskId, revision: z.string() }),
+  z.object({ kind: z.literal('read-doc'), docKind: botDocKind }),
+  z.object({
+    kind: z.literal('write-doc'),
+    docKind: botDocKind,
+    content: z.string().max(4 * 1024 * 1024),
+    expectedRevision: z.string().regex(/^[a-f0-9]{64}$/)
+  }),
+  z.object({ kind: z.literal('list-snapshots'), snapshotId: snapshotId.optional() }),
+  z.object({ kind: z.literal('restore-snapshot'), snapshotId })
 ])
 export type BotContextAction = z.infer<typeof botContextAction>
+
+export type BotMemoryDoc = {
+  docKind: BotDocKind
+  content: string
+  revision: string
+  updatedAt: number | null
+}
+export type BotSnapshotEntry = {
+  snapshotId: string
+  createdAt: number
+  bytes: number
+  taskTitle: string | null
+  taskUpdatedAt: number | null
+}
+export type BotSnapshotContent = {
+  snapshotId: string
+  goal: string
+  context: string
+}
 export type BotContext = {
   hasHotTasks?: boolean
   current: BotTask | null
@@ -56,4 +106,9 @@ export type BotContext = {
   lastSnapshotAt: number | null
   revision: string | null
   conflict: boolean
+  doc?: BotMemoryDoc
+  docConflict?: BotMemoryDoc
+  duplicateCandidates?: BotTask[]
+  snapshots?: BotSnapshotEntry[]
+  snapshot?: BotSnapshotContent
 }

@@ -26,6 +26,7 @@
     "../src/cli/history-task-export-facts.ts",
     // The BOT header integration test exercises real task files in a temporary home.
     "../src/main/bot-context-store.ts",
+    "../src/main/bot-context-memory.ts",
     "../src/main/plugins/plugin-atomic-file-write.ts",
     "../src/main/gitlab/mappers.ts",
     "../src/main/ipc/deferred-emoji-shortcode-dataset.ts",

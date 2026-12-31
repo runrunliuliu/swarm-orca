@@ -1,41 +1,35 @@
-import { createHash } from 'node:crypto'
-import { lstat, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises'
+import { mkdir, readdir, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { z } from 'zod'
 import {
   botContextAction,
+  botSession,
   botTabId,
   botTask,
   botTaskId,
+  normalizeBotTaskTitle,
   type BotContext,
   type BotContextAction,
+  type BotSession,
   type BotTask
 } from '../shared/bot-context'
-import { writePluginFileAtomically } from './plugins/plugin-atomic-file-write'
+import {
+  botFsInfo as info,
+  isBotMemoryAction,
+  readBotFile as read,
+  runBotMemoryAction,
+  sha256Hex as hash,
+  writeBotFile,
+  type BotMemoryOutcome
+} from './bot-context-memory'
 
 export const BOT_SNAPSHOT_LIMIT = 10
-const sessionSchema = z.object({
-  taskId: botTaskId,
-  lastSnapshotAt: z.number(),
-  revision: z.string(),
-  reviewed: z.string()
-})
-type Session = z.infer<typeof sessionSchema>
-
-function hash(value: string): string {
-  return createHash('sha256').update(value).digest('hex')
-}
-
-async function info(path: string) {
-  try {
-    return await lstat(path)
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return null
-    }
-    throw error
-  }
-}
+type Session = BotSession
+// Kinds where the writer is acknowledging the current revision, not just observing drift.
+const REVIEW_ADVANCING_KINDS = new Set<BotContextAction['kind']>([
+  'review',
+  'write-doc',
+  'restore-snapshot'
+])
 
 // Check each component before descending into agent-editable storage.
 async function directory(path: string): Promise<string> {
@@ -48,19 +42,10 @@ async function directory(path: string): Promise<string> {
   return path
 }
 
-async function read(path: string): Promise<string> {
-  const stat = await info(path)
-  if (!stat?.isFile() || stat.nlink !== 1 || stat.size > 4 * 1024 * 1024) {
-    throw new Error('Invalid or oversized BOT memory file')
-  }
-  return readFile(path, 'utf8')
-}
-
 async function write(path: string, value: unknown): Promise<void> {
-  await writePluginFileAtomically(
+  await writeBotFile(
     path,
-    typeof value === 'string' ? value : `${JSON.stringify(value, null, 2)}\n`,
-    { mode: 0o600 }
+    typeof value === 'string' ? value : `${JSON.stringify(value, null, 2)}\n`
   )
 }
 
@@ -101,7 +86,7 @@ export class BotContextStore {
     return task
   }
 
-  private async rebuild(): Promise<BotTask[]> {
+  private async listTasks(): Promise<BotTask[]> {
     const tasks: BotTask[] = []
     for (const entry of await readdir(this.tasks, { withFileTypes: true })) {
       if (!entry.isDirectory() || !botTaskId.safeParse(entry.name).success) {
@@ -117,6 +102,11 @@ export class BotContextStore {
       }
     }
     tasks.sort((a, b) => b.updatedAt - a.updatedAt || (a.taskId < b.taskId ? -1 : 1))
+    return tasks
+  }
+
+  private async rebuild(): Promise<BotTask[]> {
+    const tasks = await this.listTasks()
     const lines = tasks.map((t) => `- [${t.status}] ${t.taskId} · ${t.title}`)
     await write(this.board, ['# BOT tasks', ...lines, ''].join('\n'))
     this.indexed = true
@@ -126,8 +116,17 @@ export class BotContextStore {
   private async create(
     tabId: string,
     action: Extract<BotContextAction, { kind: 'create' }>
-  ): Promise<BotTask> {
-    const { kind: _kind, conversation, goal, ...fields } = action
+  ): Promise<{ task: BotTask } | { duplicates: BotTask[] }> {
+    const { kind: _kind, conversation, goal, allowDuplicate, ...fields } = action
+    if (allowDuplicate !== true) {
+      const normalized = normalizeBotTaskTitle(fields.title)
+      const duplicates = (await this.listTasks()).filter(
+        (task) => normalizeBotTaskTitle(task.title) === normalized
+      )
+      if (duplicates.length > 0) {
+        return { duplicates }
+      }
+    }
     const updatedAt = Date.now()
     const day = new Date(updatedAt).toISOString().slice(0, 10).replaceAll('-', '')
     const slug =
@@ -157,7 +156,7 @@ export class BotContextStore {
       }`
     )
     await write(join(path, 'task.json'), task)
-    return task
+    return { task }
   }
 
   private async checkpoint(
@@ -187,7 +186,7 @@ export class BotContextStore {
       taskId: task.taskId,
       lastSnapshotAt,
       revision,
-      reviewed: previous && action.kind !== 'review' ? previous.reviewed : revision
+      reviewed: previous && !REVIEW_ADVANCING_KINDS.has(action.kind) ? previous.reviewed : revision
     }
     await write(file, session)
     return session
@@ -208,7 +207,7 @@ export class BotContextStore {
         continue
       }
       const file = join(this.sessions, name)
-      if (sessionSchema.parse(JSON.parse(await read(file))).taskId === task.taskId) {
+      if (botSession.parse(JSON.parse(await read(file))).taskId === task.taskId) {
         bindings.push(file)
       }
     }
@@ -243,28 +242,52 @@ export class BotContextStore {
       }
     }
     const file = join(this.sessions, `${tabId}.json`)
-    let session = (await info(file)) ? sessionSchema.parse(JSON.parse(await read(file))) : null
+    let session = (await info(file)) ? botSession.parse(JSON.parse(await read(file))) : null
     let current = session ? await this.task(session.taskId) : null
     if ('taskId' in action && action.kind !== 'bind' && action.taskId !== current?.taskId) {
       throw new Error('Task binding changed')
     }
-    if (current) {
-      session = await this.checkpoint(file, current, session, action)
-    }
-    if (action.kind === 'create' || action.kind === 'bind') {
-      current =
-        action.kind === 'create' ? await this.create(tabId, action) : await this.task(action.taskId)
-      session = await this.checkpoint(file, current, null, action)
-    } else if (current && action.kind === 'update') {
-      current = botTask.parse({ ...current, ...action.patch, updatedAt: Date.now() })
-      await write(join(this.tasks, current.taskId, 'task.json'), current)
-    } else if (current && action.kind === 'archive') {
-      if (session?.revision !== session?.reviewed) {
-        throw new Error('Review the changed memory before archiving.')
+    let memory: { session: Session | null; outcome: BotMemoryOutcome } | null = null
+    let duplicateCandidates: BotTask[] | undefined
+    if (isBotMemoryAction(action)) {
+      memory = await runBotMemoryAction({
+        home: this.home,
+        tasksDir: this.tasks,
+        session,
+        current,
+        action,
+        checkpoint: (task, previous, memoryAction) =>
+          this.checkpoint(file, task, previous, memoryAction)
+      })
+      session = memory.session
+    } else {
+      if (current) {
+        session = await this.checkpoint(file, current, session, action)
       }
-      await this.archive(current)
-      current = null
-      session = null
+      if (action.kind === 'create' || action.kind === 'bind') {
+        if (action.kind === 'create') {
+          const created = await this.create(tabId, action)
+          if ('duplicates' in created) {
+            duplicateCandidates = created.duplicates
+          } else {
+            current = created.task
+            session = await this.checkpoint(file, current, null, action)
+          }
+        } else {
+          current = await this.task(action.taskId)
+          session = await this.checkpoint(file, current, null, action)
+        }
+      } else if (current && action.kind === 'update') {
+        current = botTask.parse({ ...current, ...action.patch, updatedAt: Date.now() })
+        await write(join(this.tasks, current.taskId, 'task.json'), current)
+      } else if (current && action.kind === 'archive') {
+        if (session?.revision !== session?.reviewed) {
+          throw new Error('Review the changed memory before archiving.')
+        }
+        await this.archive(current)
+        current = null
+        session = null
+      }
     }
     const refresh = ['list', 'create', 'bind', 'update', 'archive'].includes(action.kind)
     const tasks =
@@ -274,7 +297,9 @@ export class BotContextStore {
       tasks,
       lastSnapshotAt: session?.lastSnapshotAt ?? null,
       revision: session?.revision ?? null,
-      conflict: !!session && session.reviewed !== session.revision
+      conflict: !!session && session.reviewed !== session.revision,
+      ...memory?.outcome,
+      ...(duplicateCandidates ? { duplicateCandidates } : {})
     }
   }
 }

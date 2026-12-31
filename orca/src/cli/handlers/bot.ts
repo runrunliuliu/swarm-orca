@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import type { BotContext } from '../../shared/bot-context'
+import { botDocKind, type BotContext, type BotDocKind } from '../../shared/bot-context'
 import type { CommandHandler } from '../dispatch'
 import { getOptionalStringFlag, getRequiredStringFlag } from '../flags'
 import { printResult } from '../format'
@@ -34,6 +34,12 @@ async function readContextFile(path: string): Promise<string> {
 }
 
 function formatBotContext(result: BotContext): string {
+  if (result.duplicateCandidates?.length) {
+    const candidates = result.duplicateCandidates
+      .map((task) => `  ${task.taskId} · ${task.title} · ${task.status}`)
+      .join('\n')
+    return `duplicate task title — bind an existing task or rerun with --allow-duplicate:\n${candidates}`
+  }
   if (!result.current) {
     return 'unbound'
   }
@@ -41,6 +47,23 @@ function formatBotContext(result: BotContext): string {
     ? ` · synced ${new Date(result.lastSnapshotAt).toISOString()}`
     : ''
   return `bound ${result.current.taskId} — ${result.current.title}${synced}`
+}
+
+function formatBotTaskList(result: BotContext): string {
+  const tasks = result.tasks ?? []
+  if (tasks.length === 0) {
+    return 'no tasks'
+  }
+  return tasks
+    .map(
+      (task) =>
+        `${task.taskId} · ${task.title} · ${task.status} · ${new Date(task.updatedAt).toISOString()}`
+    )
+    .join('\n')
+}
+
+function formatBotMemoryDoc(result: BotContext): string {
+  return result.doc?.content ?? ''
 }
 
 export const BOT_HANDLERS: Record<string, CommandHandler> = {
@@ -51,14 +74,28 @@ export const BOT_HANDLERS: Record<string, CommandHandler> = {
     })
     printResult(response, json, formatBotContext)
   },
+  'bot task list': async ({ client, json }) => {
+    const response = await client.call<BotContext>('bot.context', {
+      tabId: requireBotTabId(),
+      action: { kind: 'list' }
+    })
+    printResult(response, json, formatBotTaskList)
+  },
   'bot task create': async ({ flags, client, json }) => {
     const title = getRequiredStringFlag(flags, 'title')
     const goal = getOptionalStringFlag(flags, 'goal')
     const contextFile = getOptionalStringFlag(flags, 'context-file')
+    const allowDuplicate = flags.get('allow-duplicate') === true
     const conversation = contextFile ? await readContextFile(contextFile) : undefined
     const response = await client.call<BotContext>('bot.context', {
       tabId: requireBotTabId(),
-      action: { kind: 'create', title, ...(goal ? { goal } : {}), ...(conversation ? { conversation } : {}) }
+      action: {
+        kind: 'create',
+        title,
+        ...(goal ? { goal } : {}),
+        ...(conversation ? { conversation } : {}),
+        ...(allowDuplicate ? { allowDuplicate: true } : {})
+      }
     })
     printResult(response, json, formatBotContext)
   },
@@ -69,6 +106,21 @@ export const BOT_HANDLERS: Record<string, CommandHandler> = {
       action: { kind: 'bind', taskId }
     })
     printResult(response, json, formatBotContext)
+  },
+  'bot memory show': async ({ flags, client, json }) => {
+    const parsed = botDocKind.safeParse(getOptionalStringFlag(flags, 'doc') ?? 'context')
+    if (!parsed.success) {
+      throw new RuntimeClientError(
+        'invalid_argument',
+        '--doc must be one of: goal, context, profile'
+      )
+    }
+    const docKind: BotDocKind = parsed.data
+    const response = await client.call<BotContext>('bot.context', {
+      tabId: requireBotTabId(),
+      action: { kind: 'read-doc', docKind }
+    })
+    printResult(response, json, formatBotMemoryDoc)
   },
   'bot tab create': async ({ flags, client, json }) => {
     const prompt = getOptionalStringFlag(flags, 'prompt')

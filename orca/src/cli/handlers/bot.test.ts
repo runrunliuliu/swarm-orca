@@ -62,6 +62,50 @@ describe('bot CLI handlers', () => {
     expect(conversation.endsWith('tail-content')).toBe(true)
   })
 
+  it('lists tasks through the list action', async () => {
+    await BOT_HANDLERS['bot task list'](ctx([]))
+    expect(callMock).toHaveBeenCalledWith('bot.context', {
+      tabId: TAB_ID,
+      action: { kind: 'list' }
+    })
+  })
+
+  it('shows a memory doc, defaulting to context and honoring --doc', async () => {
+    await BOT_HANDLERS['bot memory show'](ctx([]))
+    expect(callMock).toHaveBeenLastCalledWith('bot.context', {
+      tabId: TAB_ID,
+      action: { kind: 'read-doc', docKind: 'context' }
+    })
+    await BOT_HANDLERS['bot memory show'](ctx([['doc', 'profile']]))
+    expect(callMock).toHaveBeenLastCalledWith('bot.context', {
+      tabId: TAB_ID,
+      action: { kind: 'read-doc', docKind: 'profile' }
+    })
+  })
+
+  it('rejects an unknown --doc value before calling the runtime', async () => {
+    await expect(BOT_HANDLERS['bot memory show'](ctx([['doc', 'bogus']]))).rejects.toBeInstanceOf(
+      RuntimeClientError
+    )
+    expect(callMock).not.toHaveBeenCalled()
+  })
+
+  it('passes allow-duplicate through to the create action only when set', async () => {
+    await BOT_HANDLERS['bot task create'](
+      ctx([
+        ['title', 'T'],
+        ['allow-duplicate', true]
+      ])
+    )
+    expect(callMock.mock.calls[0]?.[1].action).toMatchObject({
+      kind: 'create',
+      title: 'T',
+      allowDuplicate: true
+    })
+    await BOT_HANDLERS['bot task create'](ctx([['title', 'U']]))
+    expect(callMock.mock.calls[1]?.[1].action).not.toHaveProperty('allowDuplicate')
+  })
+
   it('binds a task by id', async () => {
     await BOT_HANDLERS['bot task bind'](ctx([['task', '20261230-x-a1b2c3d4']]))
     expect(callMock).toHaveBeenCalledWith('bot.context', {

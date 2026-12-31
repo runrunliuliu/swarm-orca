@@ -18,7 +18,9 @@ const BOT_CONTEXT_MUTATING_KINDS = new Set([
   'update',
   'archive',
   'snapshot',
-  'review'
+  'review',
+  'write-doc',
+  'restore-snapshot'
 ])
 
 export function getDefaultBotHomePath(): string {
@@ -55,7 +57,12 @@ export async function runBotContextAction(
 ): Promise<BotContext> {
   const store = await getBotContextStore()
   const result = await store.run(tabId, action)
-  if (BOT_CONTEXT_MUTATING_KINDS.has(action.kind)) {
+  // Conflicts and duplicate candidates changed nothing readers must re-pull.
+  const mutated =
+    BOT_CONTEXT_MUTATING_KINDS.has(action.kind) &&
+    result.docConflict === undefined &&
+    result.duplicateCandidates === undefined
+  if (mutated) {
     broadcastBotContextChanged(tabId)
   }
   return result
