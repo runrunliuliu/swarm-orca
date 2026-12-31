@@ -73,6 +73,10 @@ export type AutoEvolveCenterModel = {
   /** Issue #770: persist the direction anchor. Never bumps goals.version and
    *  never clears judgement caches. */
   saveGoalDirection?: (repo: string, docPaths: string[], summary: string) => Promise<boolean>
+  /** Issue #784: non-blocking manual Goals re-evaluation (`--manual --live`).
+   *  Returns true when the backend accepted the spawn; progress and the last
+   *  result surface through `goalProposals[].evaluate` on the next snapshot. */
+  evaluateGoals?: (repo: string) => Promise<boolean>
   /** AD2 (#697): persist one project's delivery policy; `enabled` never
    *  implies any allow flag — the backend normalizes and bumps revision. */
   saveDelivery: (repo: string, policy: AutoEvolveDeliveryPolicyInput) => Promise<boolean>
@@ -354,6 +358,26 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const evaluateGoals = useCallback(
+    async (repo: string) => {
+      const ok =
+        (await runAction(`goals-proposal-evaluate:${repo}`, {
+          action: 'goals-proposal-evaluate',
+          repo
+        })) !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.goals.evaluateStarted',
+            'Goals re-evaluation started.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
   const saveGoalDirection = useCallback(
     async (repo: string, docPaths: string[], summary: string) => {
       const ok =
@@ -370,10 +394,13 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
             'Project direction saved; goals version unchanged.'
           )
         )
+        // Issue #784: a direction update permits an immediate re-evaluation;
+        // the spawn is non-blocking and deduped by the backend run-state.
+        void evaluateGoals(repo)
       }
       return ok
     },
-    [runAction]
+    [runAction, evaluateGoals]
   )
 
   const saveDelivery = useCallback(
@@ -723,6 +750,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       saveGoals,
       decideGoalProposal,
       saveGoalDirection,
+      evaluateGoals,
       saveDelivery,
       resumePool,
       resumeGlobal,
@@ -755,6 +783,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       saveGoals,
       decideGoalProposal,
       saveGoalDirection,
+      evaluateGoals,
       saveDelivery,
       resumePool,
       resumeGlobal,

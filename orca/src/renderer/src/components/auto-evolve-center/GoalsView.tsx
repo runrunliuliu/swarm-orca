@@ -175,6 +175,38 @@ export function GoalsView({
     ? (snapshot.goalProposals ?? []).find((entry) => sameAutoEvolveRepo(entry.repo, project.repo))
     : undefined
   const pendingProposal = proposalEntry?.pending ?? null
+  // Issue #784: manual re-evaluation state; the button stays disabled while
+  // the backend reports a run in flight (or this click is still pending).
+  const evaluateState = proposalEntry?.evaluate ?? null
+  const evaluateRunning = evaluateState?.running === true
+  const evaluatePending = project
+    ? pending.has(`goals-proposal-evaluate:${project.repo}`)
+    : false
+  const evaluateNote = !project
+    ? null
+    : evaluateRunning || evaluatePending
+      ? translate(
+          'auto.components.auto-evolve-center.goals.evaluatingNote',
+          'Planner is running; the result lands on the next snapshot.'
+        )
+      : evaluateState?.lastResult === 'error'
+        ? translate(
+            'auto.components.auto-evolve-center.goals.evaluateFailed',
+            'Last evaluation failed: {{error}}',
+            { error: evaluateState.lastError ?? 'unknown' }
+          )
+        : evaluateState?.lastResult === 'proposed'
+          ? translate(
+              'auto.components.auto-evolve-center.goals.evaluateProposed',
+              'Last evaluation drafted a proposal — review it in Decisions.'
+            )
+          : evaluateState?.lastResult
+            ? translate(
+                'auto.components.auto-evolve-center.goals.evaluateDone',
+                'Last evaluation: {{result}}',
+                { result: evaluateState.lastResult }
+              )
+            : null
   const direction = project
     ? (snapshot.goalDirections ?? []).find((entry) => sameAutoEvolveRepo(entry.repo, project.repo))
     : undefined
@@ -286,6 +318,14 @@ export function GoalsView({
         saving={saving}
         proposalBaseVersion={
           draftProposal ? (draftProposal.baseVersion ?? currentVersion ?? 0) : null
+        }
+        evaluateRunning={evaluateRunning}
+        evaluatePending={evaluatePending}
+        evaluateNote={evaluateNote}
+        onEvaluate={
+          project && model.evaluateGoals
+            ? () => void model.evaluateGoals?.(project.repo)
+            : undefined
         }
         onSelectRepo={(repo) => {
           setSelectedRepo(repo)

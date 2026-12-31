@@ -45,6 +45,10 @@ export function GoalsToolbar({
   draftValid,
   saving,
   proposalBaseVersion,
+  evaluateRunning = false,
+  evaluatePending = false,
+  evaluateNote = null,
+  onEvaluate,
   onSelectRepo,
   onStartEdit,
   onCancelEdit,
@@ -61,6 +65,11 @@ export function GoalsToolbar({
   draftValid: boolean
   saving: boolean
   proposalBaseVersion: number | null
+  /** Issue #784: manual re-evaluation state from `goalProposals[].evaluate`. */
+  evaluateRunning?: boolean
+  evaluatePending?: boolean
+  evaluateNote?: string | null
+  onEvaluate?: () => void
   onSelectRepo: (repo: string) => void
   onStartEdit: () => void
   onCancelEdit: () => void
@@ -102,6 +111,41 @@ export function GoalsToolbar({
         </span>
       ) : null}
       <span className="ml-auto flex items-center gap-1.5">
+        {evaluateNote ? (
+          <span
+            className="max-w-64 truncate text-[10.5px] text-muted-foreground"
+            data-testid="ae-goals-evaluate-note"
+          >
+            {evaluateNote}
+          </span>
+        ) : null}
+        {onEvaluate ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={onEvaluate}
+            disabled={evaluateRunning || evaluatePending}
+            title={
+              evaluateNote ??
+              translate(
+                'auto.components.auto-evolve-center.goals.evaluateHint',
+                'Run the read-only Goals planner once for this project.'
+              )
+            }
+            data-testid="ae-goals-evaluate"
+          >
+            {evaluateRunning || evaluatePending
+              ? translate(
+                  'auto.components.auto-evolve-center.goals.evaluating',
+                  'Evaluating…'
+                )
+              : translate(
+                  'auto.components.auto-evolve-center.goals.evaluate',
+                  'Re-evaluate goals'
+                )}
+          </Button>
+        ) : null}
         {editing ? (
           <>
             <label

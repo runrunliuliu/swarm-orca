@@ -504,6 +504,64 @@ describe('useAutoEvolveCenter', () => {
     expect(mocks.toastError).toHaveBeenCalled()
   })
 
+  it('sends the goals-proposal-evaluate payload for a manual re-evaluation', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    let ok = false
+    await act(async () => {
+      ok = (await result.current.evaluateGoals?.('id:repo-1')) === true
+    })
+    expect(ok).toBe(true)
+    expect(mocks.request).toHaveBeenCalledWith(
+      { action: 'goals-proposal-evaluate', repo: 'id:repo-1' },
+      expect.objectContaining({ trigger: 'page-action' })
+    )
+  })
+
+  it('triggers a non-blocking re-evaluation after a direction save', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    await act(async () => {
+      await result.current.saveGoalDirection?.('id:repo-1', ['README.md'], 'north star')
+    })
+    // The re-evaluation spawn is intentionally not awaited by the save.
+    await vi.waitFor(() => {
+      const actions = mocks.request.mock.calls.map((call) => call[0].action)
+      expect(actions).toEqual(['goals-direction-save', 'goals-proposal-evaluate'])
+    })
+    expect(mocks.request).toHaveBeenLastCalledWith(
+      { action: 'goals-proposal-evaluate', repo: 'id:repo-1' },
+      expect.objectContaining({ trigger: 'page-action' })
+    )
+  })
+
+  it('does not re-evaluate when the direction save fails', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    mocks.request.mockRejectedValueOnce(new Error('boom'))
+    let ok = true
+    await act(async () => {
+      ok = (await result.current.saveGoalDirection?.('id:repo-1', [], 'x')) === true
+    })
+    expect(ok).toBe(false)
+    expect(mocks.request).not.toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'goals-proposal-evaluate' }),
+      expect.anything()
+    )
+  })
+
   it('requires a fresh successful push from the same runtime for navigation', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
     act(() => emitOk())
