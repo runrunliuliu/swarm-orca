@@ -24,6 +24,7 @@ import type {
   AntigravityUsageScanState,
   AntigravityUsageSummary
 } from '../../../../shared/antigravity-usage-types'
+import type { TraeUsageScanState, TraeUsageSummary } from '../../../../shared/trae-usage-types'
 import { bestDayOf, getRecentUsageDays, withWindowIntensity } from './usage-overview-daily-series'
 import {
   buildUsageOverview,
@@ -763,5 +764,102 @@ describe('usage overview completeness', () => {
     expect(window.map((entry) => entry.intensity)).toEqual([4, 1])
     expect(bestDayOf(window)?.day).toBe('2026-01-01')
     expect(bestDayOf([])).toBeNull()
+  })
+})
+
+describe('trae cache telemetry in the overview', () => {
+  function enabledTraeScanState(): TraeUsageScanState {
+    return {
+      enabled: true,
+      isScanning: false,
+      lastScanStartedAt: 1,
+      lastScanCompletedAt: 2,
+      lastScanError: null,
+      hasAnyTraeData: true
+    }
+  }
+
+  function traeSummary(overrides: Partial<TraeUsageSummary> = {}): TraeUsageSummary {
+    return {
+      scope: 'orca',
+      range: '30d',
+      sessions: 1,
+      events: 2,
+      inputTokens: 100_000,
+      cachedInputTokens: 0,
+      outputTokens: 1_000,
+      reasoningOutputTokens: 0,
+      totalTokens: 101_000,
+      unmeasuredInputTokens: 100_000,
+      hasReportedCache: false,
+      topModel: 'DeepSeek-V4.1-Flash',
+      topProject: 'orca',
+      hasAnyTraeData: true,
+      ...overrides
+    }
+  }
+
+  it('keeps cache-unreported Trae input out of the cache-share denominator', () => {
+    const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
+      codex: { scanState: enabledCodexScanState(), summary: codexSnapshotSummary(), daily: [] },
+      trae: {
+        scanState: enabledTraeScanState(),
+        summary: traeSummary(),
+        daily: []
+      }
+    })
+
+    const trae = overview.providers.find((provider) => provider.id === 'trae')
+    expect(trae).toMatchObject({
+      totalTokens: 101_000,
+      newInputTokens: 100_000,
+      cacheTokens: 0,
+      cacheUnmeasuredInputTokens: 100_000
+    })
+    // Codex alone is 800 / (1_200 + 800); Trae's unmeasured input dilutes nothing.
+    expect(overview.cacheShare).toBeCloseTo(800 / 2_000)
+    expect(overview.hasPartialCache).toBe(true)
+    // The display totals still carry the full input scale.
+    expect(overview.newInputTokens).toBe(101_200)
+    expect(overview.totalTokens).toBe(104_200)
+  })
+
+  it('reports a null cache share when every measured source lacks cache telemetry', () => {
+    const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
+      trae: {
+        scanState: enabledTraeScanState(),
+        summary: traeSummary(),
+        daily: []
+      }
+    })
+
+    expect(overview.cacheShare).toBeNull()
+    expect(overview.hasPartialCache).toBe(false)
+    expect(overview.totalTokens).toBe(101_000)
+  })
+
+  it('counts Trae input normally once the gateway reports cache fields', () => {
+    const overview = buildUsageOverview({
+      ...emptyOverviewInput(),
+      trae: {
+        scanState: enabledTraeScanState(),
+        summary: traeSummary({
+          inputTokens: 1_000,
+          cachedInputTokens: 400,
+          outputTokens: 100,
+          totalTokens: 1_100,
+          unmeasuredInputTokens: 0,
+          hasReportedCache: true
+        }),
+        daily: []
+      }
+    })
+
+    const trae = overview.providers.find((provider) => provider.id === 'trae')
+    expect(trae).toMatchObject({ newInputTokens: 600, cacheTokens: 400 })
+    expect(overview.cacheShare).toBeCloseTo(400 / 1_000)
+    expect(overview.hasPartialCache).toBe(false)
   })
 })

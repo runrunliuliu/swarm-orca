@@ -51,6 +51,73 @@ function extractModel(payload: JsonRecord): string | null {
   return null
 }
 
+// Cache fields the traecli Rust structs can serialize; the built-in `trae`
+// gateway omits all of them, so presence — not value — is the telemetry signal.
+const CACHE_READ_KEYS = ['cached_input_tokens', 'cachedInputTokens'] as const
+const CACHE_CREATION_KEYS = ['cache_creation_input_tokens', 'cacheCreationInputTokens'] as const
+const CACHE_TELEMETRY_KEYS = [...CACHE_READ_KEYS, ...CACHE_CREATION_KEYS] as const
+
+function firstFiniteNumber(source: JsonRecord | undefined, keys: readonly string[]): number | null {
+  if (!source) {
+    return null
+  }
+  for (const key of keys) {
+    const value = source[key]
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return value
+    }
+  }
+  return null
+}
+
+function perModelUsageRecords(payload: JsonRecord): JsonRecord[] {
+  const entries = record(payload.per_model_token_usage)?.entries
+  if (!Array.isArray(entries)) {
+    return []
+  }
+  const usages: JsonRecord[] = []
+  for (const entry of entries) {
+    const usage = record(record(entry)?.usage)
+    if (usage) {
+      usages.push(usage)
+    }
+  }
+  return usages
+}
+
+function hasCacheStats(payload: JsonRecord): boolean {
+  const contextUsage = record(payload.context_usage) ?? record(payload.contextUsage)
+  const cacheStats = record(contextUsage?.cache_stats) ?? record(contextUsage?.cacheStats)
+  return cacheStats !== undefined && Object.keys(cacheStats).length > 0
+}
+
+/**
+ * `cached_input_tokens` is a subset of `input_tokens`; per-model entries carry
+ * the same split under camelCase keys and only serve as the fallback when the
+ * top-level usage omits it. `reported` is true when any cache field — read,
+ * creation, per-model, or `cacheStats` — was actually serialized.
+ */
+function extractCacheTelemetry(
+  usage: JsonRecord,
+  payload: JsonRecord,
+  inputTokens: number
+): { cachedInputTokens: number; reported: boolean } {
+  const perModelUsages = perModelUsageRecords(payload)
+  const perModelCached = perModelUsages.reduce<number | null>((sum, entry) => {
+    const value = firstFiniteNumber(entry, CACHE_READ_KEYS)
+    return value === null ? sum : (sum ?? 0) + value
+  }, null)
+  const cachedInputTokens = Math.min(
+    firstFiniteNumber(usage, CACHE_READ_KEYS) ?? perModelCached ?? 0,
+    inputTokens
+  )
+  const reported =
+    firstFiniteNumber(usage, CACHE_TELEMETRY_KEYS) !== null ||
+    perModelUsages.some((entry) => firstFiniteNumber(entry, CACHE_TELEMETRY_KEYS) !== null) ||
+    hasCacheStats(payload)
+  return { cachedInputTokens, reported }
+}
+
 /** session_meta / turn_context carry no tokens but pin cwd (and session id) for later events. */
 function applyContextLine(line: string, context: TraeUsageParseContext): void {
   let parsed: JsonRecord | undefined
@@ -95,7 +162,8 @@ function applyContextLine(line: string, context: TraeUsageParseContext): void {
  * - `reasoning_output_tokens` is a subset of `output_tokens`.
  * - `total_tokens` is trusted when present; otherwise input + output.
  * - `cache_creation_input_tokens` has no bucket in the shared rollup shape and
- *   is left out of the subset counters (it is still inside `total_tokens`).
+ *   is left out of the subset counters (it is still inside `total_tokens`); its
+ *   presence still marks the record's cache split as reported.
  */
 export function parseTraeUsageLine(
   line: string,
@@ -139,11 +207,12 @@ export function parseTraeUsageLine(
   if (totalTokens === 0) {
     return []
   }
-  const cachedInputTokens = Math.min(ensureNumber(usage.cached_input_tokens), inputTokens)
-  const reasoningOutputTokens = Math.min(
-    ensureNumber(usage.reasoning_output_tokens),
-    outputTokens
+  const { cachedInputTokens, reported: cacheReported } = extractCacheTelemetry(
+    usage,
+    payload,
+    inputTokens
   )
+  const reasoningOutputTokens = Math.min(ensureNumber(usage.reasoning_output_tokens), outputTokens)
 
   // Why: the same request is re-emitted verbatim on resume/fork; identical
   // counts under one request identity are a duplicate, different counts are
@@ -151,6 +220,7 @@ export function parseTraeUsageLine(
   const countsSignature = [
     inputTokens,
     cachedInputTokens,
+    cacheReported ? 1 : 0,
     outputTokens,
     reasoningOutputTokens,
     totalTokens
@@ -171,6 +241,7 @@ export function parseTraeUsageLine(
       cwd: context.cwd,
       inputTokens,
       cachedInputTokens,
+      cacheReported,
       outputTokens,
       reasoningOutputTokens,
       totalTokens

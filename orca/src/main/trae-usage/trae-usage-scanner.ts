@@ -26,7 +26,17 @@ export const traeUsageAggregation = createUsageEventAggregation<
   TraeUsageAttributedEvent,
   TraeUsageMetric
 >({
-  metric: { empty: () => ({}), fromEvent: () => ({}), fold: () => {} },
+  metric: {
+    empty: () => ({ unmeasuredInputTokens: 0, cacheReportedEvents: 0 }),
+    fromEvent: (event) => ({
+      unmeasuredInputTokens: event.cacheReported ? 0 : event.inputTokens,
+      cacheReportedEvents: event.cacheReported ? 1 : 0
+    }),
+    fold: (target, source) => {
+      target.unmeasuredInputTokens += source.unmeasuredInputTokens
+      target.cacheReportedEvents += source.cacheReportedEvents
+    }
+  },
   cloneSessionForMerge: (session) => ({
     ...session,
     locationBreakdown: session.locationBreakdown.map((entry) => ({ ...entry })),

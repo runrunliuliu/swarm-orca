@@ -121,6 +121,29 @@ export function buildUsageOverview(
   }
   const newInputTokens = sumKnown((p) => p.newInputTokens)
   const cacheTokens = sumKnown((p) => p.cacheTokens)
+  // Cache share only counts input a source actually split into hit/miss; tokens
+  // with no cache telemetry (built-in Trae routes) stay in the display totals
+  // but never enter this ratio — the same honesty rule as unpriced cost.
+  let cacheShareNewInput: number | null = null
+  let cacheShareCacheTokens: number | null = null
+  for (const provider of included) {
+    if (provider.newInputTokens === null || provider.cacheTokens === null) {
+      continue
+    }
+    cacheShareNewInput =
+      (cacheShareNewInput ?? 0) +
+      Math.max(provider.newInputTokens - (provider.cacheUnmeasuredInputTokens ?? 0), 0)
+    cacheShareCacheTokens = (cacheShareCacheTokens ?? 0) + provider.cacheTokens
+  }
+  const cacheShare =
+    cacheShareNewInput !== null &&
+    cacheShareCacheTokens !== null &&
+    cacheShareNewInput + cacheShareCacheTokens > 0
+      ? cacheShareCacheTokens / (cacheShareNewInput + cacheShareCacheTokens)
+      : null
+  const hasPartialCache =
+    cacheShare !== null &&
+    included.some((provider) => (provider.cacheUnmeasuredInputTokens ?? 0) > 0)
   const knownCost = sumKnown((p) => p.estimatedCostUsd)
   const hasPartialCost =
     knownCost !== null &&
@@ -155,10 +178,8 @@ export function buildUsageOverview(
     activeDays: included.length ? activeDaysOf(daily) : null,
     estimatedCostUsd: knownCost,
     hasPartialCost,
-    cacheShare:
-      newInputTokens !== null && cacheTokens !== null && newInputTokens + cacheTokens > 0
-        ? cacheTokens / (newInputTokens + cacheTokens)
-        : null,
+    cacheShare,
+    hasPartialCache,
     daily,
     bestDay,
     lastUpdatedAt

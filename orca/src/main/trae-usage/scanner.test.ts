@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { UsageScanWorktreeRef } from '../usage/usage-provider-contract'
 import { parseTraeUsageLine } from './trae-usage-parser'
 import { scanTraeUsageFiles } from './trae-usage-scanner'
+import { buildTraeUsageSummary } from './snapshot-rollups'
 
 // Shapes mirror real Trae rollout JSONL records (codex-ark layout); ids are placeholders.
 const TS = '2026-12-21T07:36:47.813Z'
@@ -85,10 +86,79 @@ describe('parseTraeUsageLine', () => {
       cwd: '/work/repo',
       inputTokens: 1000,
       cachedInputTokens: 400,
+      cacheReported: true,
       outputTokens: 100,
       reasoningOutputTokens: 30,
       totalTokens: 1100
     })
+  })
+
+  it('marks records without any cache field as unmeasured, not zero-cache', () => {
+    const context = parseContext()
+    const events = parseTraeUsageLine(
+      JSON.stringify(
+        usageRecord(
+          { input_tokens: 1000, output_tokens: 100, total_tokens: 1100 },
+          { per_model_token_usage: undefined }
+        )
+      ),
+      context
+    )
+    expect(events[0]).toMatchObject({ cachedInputTokens: 0, cacheReported: false })
+  })
+
+  it('treats cache_creation_input_tokens and cacheStats as reported telemetry', () => {
+    const context = parseContext()
+    const creation = parseTraeUsageLine(
+      JSON.stringify(
+        usageRecord(
+          {
+            input_tokens: 500,
+            output_tokens: 50,
+            total_tokens: 550,
+            cache_creation_input_tokens: 200
+          },
+          { per_model_token_usage: undefined }
+        )
+      ),
+      context
+    )
+    expect(creation[0]).toMatchObject({ cachedInputTokens: 0, cacheReported: true })
+
+    const stats = parseTraeUsageLine(
+      JSON.stringify(
+        usageRecord(
+          { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+          {
+            per_model_token_usage: undefined,
+            context_usage: { cache_stats: { hit_rate: 0.5 } }
+          }
+        )
+      ),
+      parseContext()
+    )
+    expect(stats[0]).toMatchObject({ cacheReported: true })
+  })
+
+  it('falls back to per-model camelCase cache fields when usage omits them', () => {
+    const context = parseContext()
+    const events = parseTraeUsageLine(
+      JSON.stringify(
+        usageRecord(
+          { input_tokens: 1000, output_tokens: 100, total_tokens: 1100 },
+          {
+            per_model_token_usage: {
+              entries: [
+                { identity: { model: 'A' }, usage: { cachedInputTokens: 300 } },
+                { identity: { model: 'B' }, usage: { cachedInputTokens: 200 } }
+              ]
+            }
+          }
+        )
+      ),
+      context
+    )
+    expect(events[0]).toMatchObject({ cachedInputTokens: 500, cacheReported: true })
   })
 
   it('dedupes a re-emitted request and falls back to the turn_context model', () => {
@@ -213,6 +283,73 @@ describe('scanTraeUsageFiles', () => {
     })
     expect(byId.get('aaaaaaaa-1111-4222-8333-444455556666')).toMatchObject({ totalTokens: 10 })
     expect(result.dailyAggregates.reduce((sum, row) => sum + row.totalTokens, 0)).toBe(1660)
+  })
+
+  it('tracks cache-unreported input separately from measured cache hits', async () => {
+    writeSessionLog('21', SESSION_ID, [
+      metaRecord(worktreePath),
+      // Built-in trae gateway shape: usage carries no cache fields at all.
+      usageRecord(
+        { input_tokens: 1000, output_tokens: 100, total_tokens: 1100 },
+        { per_model_token_usage: undefined }
+      ),
+      usageRecord(
+        {
+          input_tokens: 500,
+          output_tokens: 50,
+          total_tokens: 550,
+          cached_input_tokens: 200
+        },
+        {
+          timestamp: '2026-12-21T08:01:00Z',
+          turn_id: 'turn-2',
+          response_id: 'resp-2',
+          per_model_token_usage: undefined
+        }
+      )
+    ])
+
+    const result = await scanTraeUsageFiles(worktrees(), [], { sessionsDir })
+
+    expect(result.sessions[0]).toMatchObject({
+      totalInputTokens: 1500,
+      totalCachedInputTokens: 200,
+      unmeasuredInputTokens: 1000,
+      cacheReportedEvents: 1
+    })
+    expect(result.dailyAggregates[0]).toMatchObject({
+      inputTokens: 1500,
+      cachedInputTokens: 200,
+      unmeasuredInputTokens: 1000,
+      cacheReportedEvents: 1
+    })
+    const summary = buildTraeUsageSummary('all', 'all', result.dailyAggregates, result.sessions)
+    expect(summary).toMatchObject({
+      inputTokens: 1500,
+      cachedInputTokens: 200,
+      unmeasuredInputTokens: 1000,
+      hasReportedCache: true
+    })
+  })
+
+  it('reports hasReportedCache false when no record carries cache fields', async () => {
+    writeSessionLog('21', SESSION_ID, [
+      metaRecord(worktreePath),
+      usageRecord(
+        { input_tokens: 1000, output_tokens: 100, total_tokens: 1100 },
+        { per_model_token_usage: undefined }
+      )
+    ])
+
+    const result = await scanTraeUsageFiles(worktrees(), [], { sessionsDir })
+    const summary = buildTraeUsageSummary('all', 'all', result.dailyAggregates, result.sessions)
+
+    expect(summary).toMatchObject({
+      inputTokens: 1000,
+      cachedInputTokens: 0,
+      unmeasuredInputTokens: 1000,
+      hasReportedCache: false
+    })
   })
 
   it('reuses unchanged files and reparses appended ones', async () => {

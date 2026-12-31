@@ -169,7 +169,7 @@ export function TraeUsagePane(): React.JSX.Element {
           />
           <StatCard
             label={translate('auto.components.stats.OpenCodeUsagePane.603504ee3b', 'Cached input')}
-            value={formatTokens(summary?.cachedInputTokens ?? 0)}
+            value={summary?.hasReportedCache ? formatTokens(summary.cachedInputTokens) : '—'}
             icon={<DatabaseZap className="size-4" />}
           />
           <StatCard
@@ -200,6 +200,14 @@ export function TraeUsagePane(): React.JSX.Element {
             'Trae session rollouts record tokens but not cost, so no cost estimate is shown.'
           )}
         </p>
+        {summary && !summary.hasReportedCache ? (
+          <p className="px-1 text-xs text-muted-foreground">
+            {translate(
+              'auto.components.stats.TraeUsagePane.noCacheNote',
+              'Built-in Trae routes do not report cache token breakdown, so cached input is unmeasured rather than zero.'
+            )}
+          </p>
+        ) : null}
 
         <TraeUsageDetails
           daily={daily}

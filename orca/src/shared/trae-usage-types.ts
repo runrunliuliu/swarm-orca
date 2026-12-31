@@ -26,6 +26,14 @@ export type TraeUsageSummary = TraeUsageTokenTotals & {
   range: TraeUsageRange
   sessions: number
   events: number
+  /**
+   * Input tokens whose records carried no cache fields (the built-in `trae`
+   * gateway omits them). Unmeasured, not a measured zero: the overview excludes
+   * this from the cache-share denominator.
+   */
+  unmeasuredInputTokens: number
+  /** True once any counted record reported cache telemetry. */
+  hasReportedCache: boolean
   topModel: string | null
   topProject: string | null
   hasAnyTraeData: boolean

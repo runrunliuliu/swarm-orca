@@ -115,6 +115,13 @@ export type UsageProviderOverview = {
   newInputTokens: number | null
   outputTokens: number | null
   cacheTokens: number | null
+  /**
+   * Input tokens inside `newInputTokens` whose cache split the source never
+   * reported (e.g. the built-in Trae gateway omits every cache field). They stay
+   * in the displayed totals but are excluded from `cacheShare`, so an
+   * unmeasured source never dilutes a measured one as a fake 0% hit rate.
+   */
+  cacheUnmeasuredInputTokens?: number
   reasoningTokens: number | null
   estimatedCostUsd: number | null
   /** The provider priced some of its tokens but not all, so `estimatedCostUsd` understates the bill. */
@@ -166,6 +173,11 @@ export type UsageOverviewModel = {
   estimatedCostUsd: number | null
   hasPartialCost: boolean
   cacheShare: number | null
+  /**
+   * `cacheShare` is computed, but at least one measured source contributed input
+   * tokens with no cache telemetry, so the ratio covers only part of the scope.
+   */
+  hasPartialCache: boolean
   daily: UsageOverviewDailyPoint[]
   bestDay: UsageOverviewDailyPoint | null
   lastUpdatedAt: number | null
