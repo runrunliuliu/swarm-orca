@@ -619,6 +619,52 @@ class RetryAndViewTests(QueueCase):
         self.assertEqual(view['resolved']['prUrl'], 'https://example.test/pr/7')
         self.assertEqual(view['operations'], [])
 
+    def test_sync_pending_allow_launch_and_skip_launch_tasks(self):
+        # Issue #761: suppressing new launches (queue-wide or per-task path
+        # stop) still resolves merged tasks and claims postMerge closeout.
+        self.enable()
+        delivery_queue.ensure_watermark(self.root, POLICY, 1000)
+        merged_ref = self.accepted(issue=753, attempt='attempt-m', at=2000)
+        pending_ref = self.accepted(issue=754, attempt='attempt-p', at=2100)
+        other_ref = self.accepted(issue=755, attempt='attempt-o', at=2200)
+        delivery_queue.sync_pending(self.root, policy=POLICY, at=2300,
+                                    claim=False)
+        # Put merged_ref into expired `launching` (phase: sent), then record
+        # the proven merge fact on taskFlow.
+        claim = delivery_queue.claim_delivery(
+            self.root, merged_ref['taskKey'], holder='tick:old',
+            lease_ms=500, at=2400)
+        delivery_queue.advance_delivery(
+            self.root, merged_ref['taskKey'], generation=claim['generation'],
+            op_key=claim['opKey'], stage='launching',
+            detail={'launch': {'phase': 'sent', 'opKey': claim['opKey'],
+                               'generation': claim['generation']}},
+            at=2500)
+        head = self.state(merged_ref)['request']['reviewedHead']
+        lifecycle.record_task_record(self.root, merged_ref['taskKey'], {
+            'recordType': 'delivery', 'merged': True, 'headSha': head,
+            'commit': 'f' * 40, 'sourceAttemptId': 'attempt-m'})
+
+        # allow_launch=False: resolves and claims merged_ref for postMerge,
+        # but never claims pending_ref or other_ref.
+        out = delivery_queue.sync_pending(
+            self.root, policy=dict(POLICY, maxConcurrent=3), at=4000,
+            holder='tick:rt', allow_launch=False)
+        self.assertIn(merged_ref['taskKey'], out['resolved'])
+        self.assertEqual([row['taskKey'] for row in out['claimed']],
+                         [merged_ref['taskKey']])
+        self.assertTrue(out['claimed'][0]['postMerge'])
+        self.assertEqual(self.state(pending_ref)['stage'], 'pending')
+        self.assertEqual(self.state(other_ref)['stage'], 'pending')
+
+        # skip_launch_tasks skips only the targeted task, allowing other_ref.
+        out2 = delivery_queue.sync_pending(
+            self.root, policy=dict(POLICY, maxConcurrent=3), at=4100,
+            holder='tick:rt2', skip_launch_tasks={pending_ref['taskKey']})
+        self.assertEqual([row['taskKey'] for row in out2['claimed']],
+                         [other_ref['taskKey']])
+        self.assertEqual(self.state(pending_ref)['stage'], 'pending')
+
 
 class ProjectionTests(QueueCase):
     def test_status_and_delivery_state_are_read_only(self):

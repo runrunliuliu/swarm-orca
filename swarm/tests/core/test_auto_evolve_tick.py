@@ -1383,3 +1383,157 @@ class TickTests(TickCase):
         quiet._sync_delivery_queue()
         self.assertNotIn('deliveryQueueSync', quiet.report)
         self.assertFalse((empty / 'delivery-queue').exists())
+
+    def test_delivery_queue_sweep_stop_scopes(self):
+        # Issue #761: unrelated pool/path/other-repo stops never block
+        # _sync_delivery_queue; global/user stops and matching repo stops
+        # still block new delivery launches and merge-train staging.
+        def setup_policy(root):
+            (root / 'delivery-policy.json').write_text(json.dumps({
+                'deliveryPolicy': {
+                    'schemaVersion': 1, 'revision': 1, 'enabled': True,
+                    'agent': 'pi', 'model': 'model',
+                    'target': {'repo': 'repo-test', 'remote': 'origin',
+                               'branch': 'main'},
+                    'integration': 'pr',
+                    'allow': {'commit': True, 'pushSource': True,
+                              'createPr': True},
+                    'maxConcurrent': 2, 'maxRetries': 2}}))
+
+        # 1. Global / user / matching repo stops block new launches and
+        #    merge-train staging for a pending request.
+        rnd = self.sweep_round()
+        root = rnd.root
+        setup_policy(root)
+        delivery_queue.sync_pending(root, at=self.at - 1000)
+        ref = delivered_attempt(root, issue=761, attempt='attempt-761',
+                                merged=None, at=self.at)
+        self.assertEqual(
+            delivery_queue.delivery_state(root, ref['taskKey'])['stage'],
+            'pending')
+
+        for stop in (
+            {'scope': 'global', 'target': '', 'code': 'authorization_expired'},
+            {'scope': 'user', 'target': 'operator', 'code': 'user_pause'},
+            {'scope': 'repo', 'target': 'id:repo-test', 'code': 'user_pause'},
+            {'scope': 'repo', 'target': 'repo-test', 'code': 'user_pause'},
+            {'scope': 'path', 'target': ref['taskKey'], 'code': 'path_frozen'},
+        ):
+            blocked = self.sweep_round()
+            blocked.report['stops'] = [stop]
+            with patch.object(tick.merge_train_sync, 'sync',
+                              return_value={'enabled': False}) as mt_sync:
+                blocked._sync_delivery_queue()
+            self.assertNotIn('deliveryQueueSync', blocked.report, stop)
+            self.assertEqual(
+                delivery_queue.delivery_state(root, ref['taskKey'])['stage'],
+                'pending', stop)
+            if stop['scope'] != 'path':
+                mt_sync.assert_not_called()
+
+        # 2. Unrelated pool, path, and other-repo stops allow the sweep to
+        #    proceed and claim/launch the pending delivery.
+        for stop in (
+            {'scope': 'pool', 'target': 'pool-other',
+             'code': 'admission_unverified'},
+            {'scope': 'path', 'target': 'task-other', 'code': 'path_frozen'},
+            {'scope': 'repo', 'target': 'id:other-repo', 'code': 'user_pause'},
+        ):
+            issue_num = 762 + ['pool', 'path', 'repo'].index(stop['scope'])
+            ref_i = delivered_attempt(
+                root, issue=issue_num, attempt='attempt-%d' % issue_num,
+                merged=None, at=self.at + issue_num)
+            allowed = self.sweep_round()
+            allowed.report['stops'] = [stop]
+            allowed._sync_delivery_queue()
+            sync = allowed.report.get('deliveryQueueSync')
+            self.assertIsNotNone(sync, stop)
+            self.assertIn(ref_i['taskKey'],
+                          [row['taskKey'] for row in sync['claimed']], stop)
+            self.assertIn(ref_i['taskKey'],
+                          [row['taskKey'] for row in sync['launches']], stop)
+
+    def test_delivery_queue_sweep_converges_merged_expired_launching_under_stops(self):
+        # Issue #761 regression: taskFlow is already merged while deliveryQueue
+        # is stuck in expired `launching` (phase: sent). One tick under an
+        # unrelated pool stop — and even under a matching repo stop — resolves
+        # the queue entry to `merged` and runs postMerge closeout, while a
+        # sibling pending task is not launched under the repo stop.
+        rnd = self.sweep_round()
+        root = rnd.root
+        (root / 'delivery-policy.json').write_text(json.dumps({
+            'deliveryPolicy': {
+                'schemaVersion': 1, 'revision': 1, 'enabled': True,
+                'agent': 'pi', 'model': 'model',
+                'target': {'repo': 'repo-test', 'remote': 'origin',
+                           'branch': 'main'},
+                'integration': 'pr',
+                'allow': {'commit': True, 'pushSource': True,
+                          'createPr': True},
+                'maxConcurrent': 2, 'maxRetries': 2}}))
+        delivery_queue.sync_pending(root, at=self.at - 10000)
+
+        def make_expired_launching_merged(issue_num, attempt_id):
+            ref = delivered_attempt(root, issue=issue_num, attempt=attempt_id,
+                                    merged=None, at=self.at - 5000)
+            claim = delivery_queue.claim_delivery(
+                root, ref['taskKey'], holder='tick:old',
+                lease_ms=1000, at=self.at - 4000)
+            delivery_queue.advance_delivery(
+                root, ref['taskKey'], generation=claim['generation'],
+                op_key=claim['opKey'], stage='launching',
+                detail={'launch': {'phase': 'sent', 'opKey': claim['opKey'],
+                                   'generation': claim['generation']}},
+                at=self.at - 3500)
+            state = delivery_queue.delivery_state(root, ref['taskKey'])
+            self.assertEqual(state['stage'], 'launching')
+            self.assertLess(state['lease']['expiresAt'], self.at)
+            tick.ledger.record_task_record(root, ref['taskKey'], {
+                'recordType': 'delivery', 'merged': True,
+                'headSha': state['request']['reviewedHead'],
+                'commit': 'e' * 40, 'sourceAttemptId': attempt_id})
+            return ref
+
+        # Case A: unrelated pool stop (e.g. admission_unverified / pool_held).
+        ref_pool = make_expired_launching_merged(753, 'attempt-753')
+        rnd_pool = self.sweep_round()
+        rnd_pool.report['stops'] = [
+            {'scope': 'pool', 'target': 'pool-unrelated',
+             'code': 'admission_unverified'},
+        ]
+        rnd_pool._sync_delivery_queue()
+        sync_pool = rnd_pool.report.get('deliveryQueueSync')
+        self.assertIsNotNone(sync_pool)
+        self.assertIn(ref_pool['taskKey'], sync_pool['resolved'])
+        self.assertEqual([row['taskKey'] for row in sync_pool['claimed']],
+                         [ref_pool['taskKey']])
+        self.assertTrue(sync_pool['claimed'][0]['postMerge'])
+        self.assertEqual([row['taskKey'] for row in sync_pool['closeouts']],
+                         [ref_pool['taskKey']])
+        self.assertNotIn('launches', sync_pool)
+        self.assertNotEqual(
+            delivery_queue.delivery_state(root, ref_pool['taskKey'])['stage'],
+            'launching')
+
+        # Case B: matching repo stop blocks a sibling pending task's launch
+        # while still resolving and settling an already-merged expired launch.
+        ref_repo = make_expired_launching_merged(754, 'attempt-754')
+        ref_pending = delivered_attempt(root, issue=755, attempt='attempt-755',
+                                        merged=None, at=self.at - 1000)
+        rnd_repo = self.sweep_round()
+        rnd_repo.report['stops'] = [
+            {'scope': 'repo', 'target': 'id:repo-test', 'code': 'user_pause'},
+        ]
+        rnd_repo._sync_delivery_queue()
+        sync_repo = rnd_repo.report.get('deliveryQueueSync')
+        self.assertIsNotNone(sync_repo)
+        self.assertIn(ref_repo['taskKey'], sync_repo['resolved'])
+        self.assertEqual([row['taskKey'] for row in sync_repo['claimed']],
+                         [ref_repo['taskKey']])
+        self.assertTrue(sync_repo['claimed'][0]['postMerge'])
+        self.assertEqual([row['taskKey'] for row in sync_repo['closeouts']],
+                         [ref_repo['taskKey']])
+        self.assertNotIn('launches', sync_repo)
+        self.assertEqual(
+            delivery_queue.delivery_state(root, ref_pending['taskKey'])['stage'],
+            'pending')
