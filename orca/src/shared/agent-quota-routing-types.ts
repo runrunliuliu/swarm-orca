@@ -48,13 +48,31 @@ export type QuotaPoolSoftBudgetConfig = {
   maxCostUsd?: number
 }
 
-export type QuotaPoolOffPeakDiscount = {
-  /** UTC start time in "HH:MM" (24h), e.g. "16:30" (00:30 UTC+8). */
+/** One UTC off-peak window ("HH:MM" bounds); wraps past midnight when end < start. */
+export type QuotaPoolOffPeakWindowUtc = {
   startUtc: string
-  /** UTC end time in "HH:MM" (24h), e.g. "00:30" (08:30 UTC+8). Wraps past midnight when endUtc < startUtc. */
   endUtc: string
+}
+
+export type QuotaPoolOffPeakDiscount = {
+  /** Legacy single off-peak window in UTC "HH:MM". Still honored (unioned with
+   *  `offPeakWindowsUtc`) so existing configs keep working. */
+  startUtc?: string
+  /** UTC end of the legacy window; wraps past midnight when endUtc < startUtc. */
+  endUtc?: string
   /** Effective price multiplier in (0, 1), e.g. 0.5 for 50% off. */
   discountMultiplier: number
+  /** Off-peak windows in UTC "HH:MM"; each may wrap past midnight. Unioned with
+   *  the legacy startUtc/endUtc pair when both are present. */
+  offPeakWindowsUtc?: QuotaPoolOffPeakWindowUtc[]
+  /** When true, every Saturday/Sunday in `timeZone` counts as off-peak. */
+  weekendsAllDay?: boolean
+  /** IANA zone used only for weekend classification; defaults to "UTC". */
+  timeZone?: string
+  /** Hard gate (issue #766): outside off-peak windows this pool's candidates are
+   *  skipped (`outside_off_peak_window`) instead of falling back to peak
+   *  pricing. Absent/false keeps the soft score-boost-only behaviour. */
+  onlyDuringOffPeak?: boolean
 }
 
 /** One necessary window's admission rule (auto-evolve AE-05). The rule binds
@@ -275,6 +293,7 @@ export type CandidateSkipReason =
   | 'launch_path_mismatch'
   | 'launch_pool_ambiguous'
   | 'launch_path_disabled'
+  | 'outside_off_peak_window'
 
 export type CandidateScoreBreakdown = {
   costTierScore: number

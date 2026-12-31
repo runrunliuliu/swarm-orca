@@ -1,11 +1,4 @@
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync
-} from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -14,10 +7,7 @@ import {
   collectModelResolverTerminals,
   type AgentModelResolver
 } from './agent-model-resolver'
-import {
-  collectPoolActivityEvidence,
-  type PoolActivityEvidence
-} from './pool-activity-evidence'
+import { collectPoolActivityEvidence, type PoolActivityEvidence } from './pool-activity-evidence'
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
 import { AUTO_CONFIG, autoLimits } from './auto-admission-fixture'
 import type { ProviderRateLimits } from '../../shared/rate-limit-types'
@@ -1067,6 +1057,59 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     expect(service.setPoolManualActivityPolicy('missing_pool', 'allow_parallel')).toBe(false)
   })
 
+  it('setPoolOffPeakOnly persists the gate and reloads it into status (issue #766)', async () => {
+    const config = {
+      schemaVersion: 1,
+      pools: [
+        {
+          poolId: 'api_pool',
+          label: 'API Pool',
+          kind: 'credits',
+          costTier: 'credits',
+          maxConcurrency: 2,
+          defaultCooldownSec: 60,
+          offPeakDiscount: {
+            discountMultiplier: 0.5,
+            offPeakWindowsUtc: [{ startUtc: '10:00', endUtc: '01:00' }]
+          }
+        }
+      ],
+      candidates: [
+        {
+          candidateId: 'pi:api',
+          agent: 'pi',
+          profile: 'default',
+          poolId: 'api_pool',
+          enabled: true,
+          allowedTaskTiers: ['light', 'standard', 'heavy'],
+          taskAffinity: {}
+        }
+      ]
+    }
+    const service = makeAutoService({ config })
+
+    expect(service.setPoolOffPeakOnly('api_pool', true)).toBe(true)
+    const onDisk: {
+      pools: { offPeakDiscount?: Record<string, unknown> }[]
+    } = JSON.parse(readFileSync(service.getConfigPath(), 'utf-8'))
+    expect(onDisk.pools[0].offPeakDiscount?.onlyDuringOffPeak).toBe(true)
+
+    const status = await service.getStatus()
+    expect(status.pools[0]?.config.offPeakDiscount?.onlyDuringOffPeak).toBe(true)
+
+    expect(service.setPoolOffPeakOnly('api_pool', false)).toBe(true)
+    const off: { pools: { offPeakDiscount?: Record<string, unknown> }[] } = JSON.parse(
+      readFileSync(service.getConfigPath(), 'utf-8')
+    )
+    expect(off.pools[0].offPeakDiscount?.onlyDuringOffPeak).toBe(false)
+  })
+
+  it('setPoolOffPeakOnly refuses pools without offPeakDiscount or unknown ids', () => {
+    const service = makeAutoService()
+    expect(service.setPoolOffPeakOnly('codex_pool', true)).toBe(false)
+    expect(service.setPoolOffPeakOnly('missing_pool', true)).toBe(false)
+  })
+
   it('verifies post-launch identity from the host status row and disables on mismatch', async () => {
     let statusRow: { agent: string | null; model: string | null } | null = {
       agent: 'codex',
@@ -2053,14 +2096,8 @@ describe('AgentQuotaRoutingService auto live-quota freshness refresh (issue #376
     const service = makeService({
       config: {
         schemaVersion: 1,
-        pools: [
-          ...AUTO_CONFIG.pools,
-          ...DEVIN_WINDOW_CONFIG.pools
-        ],
-        candidates: [
-          ...AUTO_CONFIG.candidates,
-          ...DEVIN_WINDOW_CONFIG.candidates
-        ]
+        pools: [...AUTO_CONFIG.pools, ...DEVIN_WINDOW_CONFIG.pools],
+        candidates: [...AUTO_CONFIG.candidates, ...DEVIN_WINDOW_CONFIG.candidates]
       },
       rateLimits: () => autoLimits(sampleAt),
       refreshRateLimits,
@@ -2169,10 +2206,7 @@ describe('AgentQuotaRoutingService auto soft-budget midnight refresh (issue #377
 
   it('refreshes yesterday stale daily soft-budget scan after midnight and admits 0% used', async () => {
     userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
-    writeFileSync(
-      join(userDataDir, 'agent-quota-routing.json'),
-      JSON.stringify(SOFT_DAILY_CONFIG)
-    )
+    writeFileSync(join(userDataDir, 'agent-quota-routing.json'), JSON.stringify(SOFT_DAILY_CONFIG))
     let lastScanCompletedAt = YESTERDAY_SCAN
     const refresh = vi.fn(async (force?: boolean) => {
       if (force) {
@@ -2356,10 +2390,7 @@ describe('AgentQuotaRoutingService auto soft-budget midnight refresh (issue #377
 
   it('verifies same-pool Devin in-flight launches when HTTP-hook rows omit terminalHandle (issue #795)', async () => {
     userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
-    writeFileSync(
-      join(userDataDir, 'agent-quota-routing.json'),
-      JSON.stringify(SOFT_DAILY_CONFIG)
-    )
+    writeFileSync(join(userDataDir, 'agent-quota-routing.json'), JSON.stringify(SOFT_DAILY_CONFIG))
     const now = AFTER_MIDNIGHT
     const poolId = 'devin_free_models'
     const candidateId = 'devin:free-flash'
@@ -2380,7 +2411,8 @@ describe('AgentQuotaRoutingService auto soft-budget midnight refresh (issue #377
           getCandidates: () => service.getCandidates(),
           isAutoEvolveRow: (status) =>
             service.autoEvolve.isAutoEvolveLaunchHandle(status.terminalHandle),
-          getLivePtyIdForPaneKey: (paneKey) => (handleByPane.has(paneKey) ? `pty-${paneKey}` : null),
+          getLivePtyIdForPaneKey: (paneKey) =>
+            handleByPane.has(paneKey) ? `pty-${paneKey}` : null,
           getTerminalHandleForPaneKey: (paneKey) => handleByPane.get(paneKey),
           getLastDrivingInputAt: () => null,
           getLastOutputAt: () => null
@@ -2432,10 +2464,7 @@ describe('AgentQuotaRoutingService auto soft-budget midnight refresh (issue #377
 
   it('stays fail-closed with quota_unobserved and backs off when midnight soft-budget refresh fails', async () => {
     userDataDir = mkdtempSync(join(tmpdir(), 'quota-routing-'))
-    writeFileSync(
-      join(userDataDir, 'agent-quota-routing.json'),
-      JSON.stringify(SOFT_DAILY_CONFIG)
-    )
+    writeFileSync(join(userDataDir, 'agent-quota-routing.json'), JSON.stringify(SOFT_DAILY_CONFIG))
     let lastScanError: string | null = null
     const refresh = vi.fn(async () => {
       lastScanError = 'disk read error'

@@ -110,6 +110,14 @@ export function rankCandidates(input: RankCandidatesInput): RoutingDecisionSnaps
       }
     }
     if (pool && snapshot) {
+      // Issue #766: pools opted into off-peak-only are ineligible outside their
+      // discount windows in every mode — no peak-price fallback.
+      if (
+        pool.offPeakDiscount?.onlyDuringOffPeak === true &&
+        !isOffPeakDiscountActive(pool.offPeakDiscount, now)
+      ) {
+        skipReasons.push('outside_off_peak_window')
+      }
       if (snapshot.cooldownUntil !== null && snapshot.cooldownUntil > now) {
         skipReasons.push('pool_cooldown')
       }
@@ -181,9 +189,7 @@ export function rankCandidates(input: RankCandidatesInput): RoutingDecisionSnaps
     // Issue #260: while the pool's near-reset upgrade window is open, a
     // candidate's configured per-tier fit adds a bounded bonus on top of the
     // ordinary affinity term. Capability gates above are unchanged.
-    const resetFitPoints = decision.resetFitActive
-      ? (candidate.resetFitBonus?.[taskTier] ?? 0)
-      : 0
+    const resetFitPoints = decision.resetFitActive ? (candidate.resetFitBonus?.[taskTier] ?? 0) : 0
     const breakdown = decision.breakdown(
       candidate.taskAffinity[taskTier] ?? 50,
       resetFitPoints,

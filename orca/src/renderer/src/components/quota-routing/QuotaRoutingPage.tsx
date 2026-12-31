@@ -111,10 +111,8 @@ function usePoolActions(
   reload: () => Promise<boolean>
   clearCooldown: (poolId: string) => Promise<void>
   setCooldown: (poolId: string) => Promise<void>
-  setManualActivityPolicy: (
-    poolId: string,
-    policy: PoolManualActivityPolicy
-  ) => Promise<void>
+  setManualActivityPolicy: (poolId: string, policy: PoolManualActivityPolicy) => Promise<void>
+  setOffPeakOnly: (poolId: string, onlyDuringOffPeak: boolean) => Promise<void>
 } {
   const [busyPoolId, setBusyPoolId] = useState<string | null>(null)
 
@@ -161,6 +159,13 @@ function usePoolActions(
       (poolId, policy) =>
         api
           ? runPoolAction(poolId, (id) => api.setPoolManualActivityPolicy(id, policy))
+          : Promise.resolve(),
+      [api, runPoolAction]
+    ),
+    setOffPeakOnly: useCallback(
+      (poolId, onlyDuringOffPeak) =>
+        api
+          ? runPoolAction(poolId, (id) => api.setPoolOffPeakOnly(id, onlyDuringOffPeak))
           : Promise.resolve(),
       [api, runPoolAction]
     )
@@ -274,6 +279,9 @@ function PageBody({
                   onSetCooldown={(poolId) => void actions.setCooldown(poolId)}
                   onSetManualActivityPolicy={(poolId, policy) =>
                     void actions.setManualActivityPolicy(poolId, policy)
+                  }
+                  onSetOffPeakOnly={(poolId, onlyDuringOffPeak) =>
+                    void actions.setOffPeakOnly(poolId, onlyDuringOffPeak)
                   }
                 />
               ))}

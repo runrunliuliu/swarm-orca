@@ -1060,7 +1060,9 @@ describe('pace penalty (issue #434)', () => {
     // 1/7 of the window elapsed but 30% used: 15 * (6/7 - 0.7) ≈ 2.36.
     expect(paceFor(makeSnapshot({ poolId: 'p', primaryWindow: weekly(30) }))).toBeCloseTo(2.36, 2)
     // On pace (~14.3% used at 1/7 elapsed) and behind pace (5% used) score nothing.
-    expect(paceFor(makeSnapshot({ poolId: 'p', primaryWindow: weekly(100 / 7) }))).toBeLessThan(0.01)
+    expect(paceFor(makeSnapshot({ poolId: 'p', primaryWindow: weekly(100 / 7) }))).toBeLessThan(
+      0.01
+    )
     expect(paceFor(makeSnapshot({ poolId: 'p', primaryWindow: weekly(5) }))).toBe(0)
   })
 
@@ -1068,7 +1070,12 @@ describe('pace penalty (issue #434)', () => {
     const pace = paceFor(
       makeSnapshot({
         poolId: 'p',
-        primaryWindow: { observedAt: NOW, usedPercent: 30, windowMinutes: 1440, resetsAt: NOW + 20 * 3_600_000 },
+        primaryWindow: {
+          observedAt: NOW,
+          usedPercent: 30,
+          windowMinutes: 1440,
+          resetsAt: NOW + 20 * 3_600_000
+        },
         secondaryWindow: weekly(50)
       })
     )
@@ -1183,9 +1190,94 @@ describe('pace penalty (issue #434)', () => {
       })
     ).toBe(0)
     expect(
-      paceFor(
-        makeSnapshot({ poolId: 'p', source: 'local_budget', primaryWindow: weekly(95) })
-      )
+      paceFor(makeSnapshot({ poolId: 'p', source: 'local_budget', primaryWindow: weekly(95) }))
     ).toBe(0)
+  })
+})
+
+describe('off-peak only gate (issue #766)', () => {
+  // DeepSeek-style valley windows: inactive Mon-Fri 01:00-04:00 & 06:00-10:00 UTC.
+  const offPeakDiscount = {
+    discountMultiplier: 0.5,
+    offPeakWindowsUtc: [
+      { startUtc: '04:00', endUtc: '06:00' },
+      { startUtc: '10:00', endUtc: '01:00' }
+    ],
+    weekendsAllDay: true,
+    timeZone: 'Asia/Shanghai'
+  }
+  const PEAK = Date.UTC(2026, 0, 5, 2, 30) // Mon 02:30 UTC = Beijing 10:30, peak
+  const VALLEY = Date.UTC(2026, 0, 5, 5, 0) // Mon 05:00 UTC = Beijing 13:00, valley
+
+  function gatedInput(mode?: 'advisory' | 'auto', onlyDuringOffPeak = true) {
+    return {
+      pools: [
+        makePool({
+          poolId: 'api_pool',
+          kind: 'credits',
+          costTier: 'credits',
+          maxConcurrency: 4,
+          offPeakDiscount: { ...offPeakDiscount, onlyDuringOffPeak }
+        })
+      ],
+      candidates: [makeCandidate({ candidateId: 'pi:api', agent: 'pi', poolId: 'api_pool' })],
+      poolSnapshots: {
+        api_pool: makeSnapshot({
+          poolId: 'api_pool',
+          source: 'local_budget' as const,
+          localBudgetUsedPercent: 10
+        })
+      },
+      mode
+    }
+  }
+
+  it.each(['advisory', 'auto'] as const)(
+    'skips the pool outside off-peak windows in %s mode',
+    (mode) => {
+      const decision = rankCandidates({ ...gatedInput(mode), now: PEAK })
+      const ranked = decision.rankedCandidates[0]
+      expect(ranked.eligible).toBe(false)
+      expect(ranked.skipReasons).toContain('outside_off_peak_window')
+      expect(ranked.summary).toContain('off-peak only')
+      // No peak-price fallback even when it is the only candidate.
+      expect(decision.selectedCandidateId).toBeNull()
+    }
+  )
+
+  it('restores eligibility once the discount window opens', () => {
+    for (const mode of ['advisory', 'auto'] as const) {
+      const decision = rankCandidates({ ...gatedInput(mode), now: VALLEY })
+      expect(decision.rankedCandidates[0].eligible).toBe(true)
+      expect(decision.rankedCandidates[0].skipReasons).toEqual([])
+      expect(decision.selectedCandidateId).toBe('pi:api')
+    }
+  })
+
+  it('keeps peak-time eligibility when onlyDuringOffPeak is unset or false', () => {
+    for (const discount of [offPeakDiscount, { ...offPeakDiscount, onlyDuringOffPeak: false }]) {
+      const decision = rankCandidates({
+        pools: [
+          makePool({
+            poolId: 'api_pool',
+            kind: 'credits',
+            costTier: 'credits',
+            maxConcurrency: 4,
+            offPeakDiscount: discount
+          })
+        ],
+        candidates: [makeCandidate({ candidateId: 'pi:api', agent: 'pi', poolId: 'api_pool' })],
+        poolSnapshots: {
+          api_pool: makeSnapshot({
+            poolId: 'api_pool',
+            source: 'local_budget',
+            localBudgetUsedPercent: 10
+          })
+        },
+        now: PEAK
+      })
+      expect(decision.rankedCandidates[0].eligible).toBe(true)
+      expect(decision.rankedCandidates[0].skipReasons).toEqual([])
+    }
   })
 })

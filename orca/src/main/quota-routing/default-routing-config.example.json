@@ -165,9 +165,13 @@
         "maxCostUsd": 5
       },
       "offPeakDiscount": {
-        "startUtc": "16:30",
-        "endUtc": "00:30",
-        "discountMultiplier": 0.5
+        "discountMultiplier": 0.5,
+        "offPeakWindowsUtc": [
+          { "startUtc": "04:00", "endUtc": "06:00" },
+          { "startUtc": "10:00", "endUtc": "01:00" }
+        ],
+        "weekendsAllDay": true,
+        "timeZone": "Asia/Shanghai"
       },
       "admission": {
         "softBudget": {
@@ -186,20 +190,13 @@
       "reasoningEffort": "medium",
       "poolId": "codex_code_plan",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard",
-        "heavy"
-      ],
+      "allowedTaskTiers": ["light", "standard", "heavy"],
       "taskAffinity": {
         "light": 75,
         "standard": 88,
         "heavy": 90
       },
-      "capabilities": [
-        "code",
-        "review"
-      ]
+      "capabilities": ["code", "review"]
     },
     {
       "candidateId": "codex:fast",
@@ -209,20 +206,13 @@
       "reasoningEffort": "medium",
       "poolId": "codex_code_plan",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard",
-        "heavy"
-      ],
+      "allowedTaskTiers": ["light", "standard", "heavy"],
       "taskAffinity": {
         "light": 75,
         "standard": 88,
         "heavy": 90
       },
-      "capabilities": [
-        "code",
-        "review"
-      ]
+      "capabilities": ["code", "review"]
     },
     {
       "candidateId": "antigravity:gemini-4-neon-medium",
@@ -230,21 +220,14 @@
       "profile": "gemini-4-neon-medium",
       "poolId": "antigravity_code_plan",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard",
-        "heavy"
-      ],
+      "allowedTaskTiers": ["light", "standard", "heavy"],
       "taskAffinity": {
         "light": 80,
         "standard": 85,
         "heavy": 85
       },
       "paceSensitivity": 2,
-      "capabilities": [
-        "code",
-        "review"
-      ],
+      "capabilities": ["code", "review"],
       "modelId": "gemini-4-neon-medium"
     },
     {
@@ -254,17 +237,12 @@
       "modelId": "swe-2-flash-medium",
       "poolId": "devin_free_models",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard"
-      ],
+      "allowedTaskTiers": ["light", "standard"],
       "taskAffinity": {
         "light": 85,
         "standard": 80
       },
-      "capabilities": [
-        "code"
-      ]
+      "capabilities": ["code"]
     },
     {
       "candidateId": "devin:gemini-4-neon",
@@ -273,10 +251,7 @@
       "modelId": "gemini-4-neon-medium",
       "poolId": "devin_code_plan",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard"
-      ],
+      "allowedTaskTiers": ["light", "standard"],
       "taskAffinity": {
         "light": 75,
         "standard": 85
@@ -286,9 +261,7 @@
         "standard": 3
       },
       "paceSensitivity": 2,
-      "capabilities": [
-        "code"
-      ]
+      "capabilities": ["code"]
     },
     {
       "candidateId": "devin:deepseek-v4.1-flash",
@@ -296,10 +269,7 @@
       "profile": "deepseek-v4.1-flash",
       "poolId": "devin_code_plan",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard"
-      ],
+      "allowedTaskTiers": ["light", "standard"],
       "taskAffinity": {
         "light": 82,
         "standard": 78
@@ -308,9 +278,7 @@
         "light": 8,
         "standard": 4
       },
-      "capabilities": [
-        "code"
-      ]
+      "capabilities": ["code"]
     },
     {
       "candidateId": "codebuddy:deepseek-v4.1-flash",
@@ -319,17 +287,12 @@
       "modelId": "deepseek-v4.1-flash",
       "poolId": "codebuddy_cn",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard"
-      ],
+      "allowedTaskTiers": ["light", "standard"],
       "taskAffinity": {
         "light": 85,
         "standard": 75
       },
-      "capabilities": [
-        "code"
-      ]
+      "capabilities": ["code"]
     },
     {
       "candidateId": "codebuddy:hy4.1-flash",
@@ -338,17 +301,12 @@
       "modelId": "hy4.1-flash",
       "poolId": "codebuddy_cn",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard"
-      ],
+      "allowedTaskTiers": ["light", "standard"],
       "taskAffinity": {
         "light": 85,
         "standard": 75
       },
-      "capabilities": [
-        "code"
-      ]
+      "capabilities": ["code"]
     },
     {
       "candidateId": "trae:deepseek-v4.1-flash",
@@ -357,20 +315,13 @@
       "modelId": "DeepSeek-V4.1-Flash",
       "poolId": "trae_code_plan",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard",
-        "heavy"
-      ],
+      "allowedTaskTiers": ["light", "standard", "heavy"],
       "taskAffinity": {
         "light": 75,
         "standard": 85,
         "heavy": 85
       },
-      "capabilities": [
-        "code",
-        "review"
-      ]
+      "capabilities": ["code", "review"]
     },
     {
       "candidateId": "trae:seed-2.2-turbo",
@@ -380,20 +331,13 @@
       "reasoningEffort": "high",
       "poolId": "trae_code_plan",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard",
-        "heavy"
-      ],
+      "allowedTaskTiers": ["light", "standard", "heavy"],
       "taskAffinity": {
         "light": 75,
         "standard": 85,
         "heavy": 85
       },
-      "capabilities": [
-        "code",
-        "review"
-      ]
+      "capabilities": ["code", "review"]
     },
     {
       "candidateId": "pi:proxy-intl-deepseek-v4.1-flash",
@@ -402,17 +346,12 @@
       "modelId": "rapidproxy/intl:deepseek-v4.1-flash",
       "poolId": "codebuddy_intl_free",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard"
-      ],
+      "allowedTaskTiers": ["light", "standard"],
       "taskAffinity": {
         "light": 80,
         "standard": 72
       },
-      "capabilities": [
-        "code"
-      ]
+      "capabilities": ["code"]
     },
     {
       "candidateId": "pi:proxy-deepseek-v4.1-flash",
@@ -421,17 +360,12 @@
       "modelId": "rapidproxy/deepseek-v4.1-flash",
       "poolId": "codebuddy_cn",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard"
-      ],
+      "allowedTaskTiers": ["light", "standard"],
       "taskAffinity": {
         "light": 80,
         "standard": 72
       },
-      "capabilities": [
-        "code"
-      ]
+      "capabilities": ["code"]
     },
     {
       "candidateId": "pi:official-deepseek-flash",
@@ -440,20 +374,13 @@
       "modelId": "deepseek/deepseek-flash",
       "poolId": "deepseek_official_api",
       "enabled": true,
-      "allowedTaskTiers": [
-        "light",
-        "standard",
-        "heavy"
-      ],
+      "allowedTaskTiers": ["light", "standard", "heavy"],
       "taskAffinity": {
         "light": 75,
         "standard": 80,
         "heavy": 80
       },
-      "capabilities": [
-        "code",
-        "review"
-      ]
+      "capabilities": ["code", "review"]
     }
   ],
   "activitySchedule": {

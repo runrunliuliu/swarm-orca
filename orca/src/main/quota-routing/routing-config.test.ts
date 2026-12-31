@@ -7,6 +7,7 @@ import {
   AGENT_QUOTA_ROUTING_CONFIG_FILENAME,
   loadAgentQuotaRoutingConfig,
   updatePoolManualActivityPolicy,
+  updatePoolOffPeakOnly,
   validateAgentQuotaRoutingConfig
 } from './routing-config'
 
@@ -418,9 +419,7 @@ describe('routing-config', () => {
     }
 
     // Absent stays legal and means 'hold'.
-    const absent = validateAgentQuotaRoutingConfig(
-      config({ manualActivityPolicy: undefined })
-    )
+    const absent = validateAgentQuotaRoutingConfig(config({ manualActivityPolicy: undefined }))
     expect(absent.ok).toBe(true)
     if (absent.ok) {
       expect(absent.config.pools[0].admission).not.toHaveProperty('manualActivityPolicy')
@@ -430,9 +429,7 @@ describe('routing-config', () => {
       const result = validateAgentQuotaRoutingConfig(config({ manualActivityPolicy: bad }))
       expect(result.ok).toBe(false)
       if (!result.ok) {
-        expect(
-          result.errors.some((error) => error.includes('manualActivityPolicy'))
-        ).toBe(true)
+        expect(result.errors.some((error) => error.includes('manualActivityPolicy'))).toBe(true)
       }
     }
   })
@@ -466,10 +463,7 @@ describe('routing-config', () => {
       ],
       candidates: []
     }
-    writeFileSync(
-      join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME),
-      JSON.stringify(document)
-    )
+    writeFileSync(join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME), JSON.stringify(document))
 
     expect(updatePoolManualActivityPolicy(dir, 'pool_a', 'allow_parallel')).toBe(true)
     const written: {
@@ -596,5 +590,161 @@ describe('routing-config', () => {
         expect(result.errors.some((error) => error.includes('paceSensitivity'))).toBe(true)
       }
     }
+  })
+
+  it('validates the extended offPeakDiscount shape and keeps legacy configs valid (issue #766)', () => {
+    const pool = (offPeakDiscount: unknown) => ({
+      schemaVersion: 1,
+      pools: [
+        {
+          poolId: 'api_pool',
+          label: 'API Pool',
+          kind: 'credits',
+          costTier: 'credits',
+          maxConcurrency: 2,
+          defaultCooldownSec: 120,
+          offPeakDiscount
+        }
+      ],
+      candidates: []
+    })
+
+    // Legacy single window still validates unchanged.
+    const legacy = validateAgentQuotaRoutingConfig(
+      pool({ startUtc: '16:30', endUtc: '00:30', discountMultiplier: 0.5 })
+    )
+    expect(legacy.ok).toBe(true)
+    if (legacy.ok) {
+      expect(legacy.config.pools[0].offPeakDiscount).toEqual({
+        startUtc: '16:30',
+        endUtc: '00:30',
+        discountMultiplier: 0.5
+      })
+    }
+
+    const extended = validateAgentQuotaRoutingConfig(
+      pool({
+        discountMultiplier: 0.5,
+        offPeakWindowsUtc: [
+          { startUtc: '04:00', endUtc: '06:00' },
+          { startUtc: '10:00', endUtc: '01:00' }
+        ],
+        weekendsAllDay: true,
+        timeZone: 'Asia/Shanghai',
+        onlyDuringOffPeak: true
+      })
+    )
+    expect(extended.ok).toBe(true)
+    if (extended.ok) {
+      expect(extended.config.pools[0].offPeakDiscount).toEqual({
+        discountMultiplier: 0.5,
+        offPeakWindowsUtc: [
+          { startUtc: '04:00', endUtc: '06:00' },
+          { startUtc: '10:00', endUtc: '01:00' }
+        ],
+        weekendsAllDay: true,
+        timeZone: 'Asia/Shanghai',
+        onlyDuringOffPeak: true
+      })
+    }
+
+    for (const bad of [
+      // No window source at all.
+      { discountMultiplier: 0.5 },
+      // Legacy pair split.
+      { startUtc: '16:30', discountMultiplier: 0.5 },
+      { endUtc: '00:30', discountMultiplier: 0.5 },
+      // Bad window entries.
+      { discountMultiplier: 0.5, offPeakWindowsUtc: [] },
+      { discountMultiplier: 0.5, offPeakWindowsUtc: [{ startUtc: '25:00', endUtc: '01:00' }] },
+      { discountMultiplier: 0.5, offPeakWindowsUtc: '04:00-06:00' },
+      // Bad optional fields.
+      {
+        startUtc: '16:30',
+        endUtc: '00:30',
+        discountMultiplier: 0.5,
+        weekendsAllDay: 'yes'
+      },
+      {
+        startUtc: '16:30',
+        endUtc: '00:30',
+        discountMultiplier: 0.5,
+        timeZone: 'Not/AZone'
+      },
+      {
+        startUtc: '16:30',
+        endUtc: '00:30',
+        discountMultiplier: 0.5,
+        onlyDuringOffPeak: 'true'
+      },
+      { startUtc: '16:30', endUtc: '00:30', discountMultiplier: 1 }
+    ]) {
+      const result = validateAgentQuotaRoutingConfig(pool(bad))
+      expect(result.ok).toBe(false)
+    }
+  })
+
+  it('updatePoolOffPeakOnly writes onlyDuringOffPeak atomically and preserves unrelated fields', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orca-routing-config-'))
+    tempDirs.push(dir)
+    const document = {
+      schemaVersion: 1,
+      customTopLevel: { keep: 'me' },
+      pools: [
+        {
+          poolId: 'api_pool',
+          label: 'API Pool',
+          kind: 'credits',
+          costTier: 'credits',
+          maxConcurrency: 2,
+          defaultCooldownSec: 120,
+          offPeakDiscount: {
+            discountMultiplier: 0.5,
+            offPeakWindowsUtc: [{ startUtc: '10:00', endUtc: '01:00' }],
+            weekendsAllDay: true,
+            timeZone: 'Asia/Shanghai'
+          }
+        },
+        {
+          poolId: 'plain_pool',
+          label: 'Plain Pool',
+          kind: 'window',
+          costTier: 'subscription',
+          maxConcurrency: 2,
+          defaultCooldownSec: 120
+        }
+      ],
+      candidates: []
+    }
+    writeFileSync(join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME), JSON.stringify(document))
+
+    expect(updatePoolOffPeakOnly(dir, 'api_pool', true)).toBe(true)
+    const written: {
+      customTopLevel: unknown
+      pools: { offPeakDiscount?: Record<string, unknown> }[]
+    } = JSON.parse(readFileSync(join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME), 'utf-8'))
+    expect(written.pools[0].offPeakDiscount?.onlyDuringOffPeak).toBe(true)
+    expect(written.pools[0].offPeakDiscount?.timeZone).toBe('Asia/Shanghai')
+    expect(written.customTopLevel).toEqual({ keep: 'me' })
+    expect(written.pools[1]).not.toHaveProperty('offPeakDiscount')
+
+    const loaded = loadAgentQuotaRoutingConfig(dir)
+    expect(loaded.status).toBe('loaded')
+    if (loaded.status === 'loaded') {
+      expect(loaded.config.pools[0].offPeakDiscount?.onlyDuringOffPeak).toBe(true)
+    }
+
+    // Switching back writes false explicitly.
+    expect(updatePoolOffPeakOnly(dir, 'api_pool', false)).toBe(true)
+    const disabled: { pools: { offPeakDiscount?: Record<string, unknown> }[] } = JSON.parse(
+      readFileSync(join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME), 'utf-8')
+    )
+    expect(disabled.pools[0].offPeakDiscount?.onlyDuringOffPeak).toBe(false)
+
+    // Refusals write nothing.
+    const before = readFileSync(join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME), 'utf-8')
+    expect(updatePoolOffPeakOnly(dir, 'plain_pool', true)).toBe(false)
+    expect(updatePoolOffPeakOnly(dir, 'missing', true)).toBe(false)
+    expect(readFileSync(join(dir, AGENT_QUOTA_ROUTING_CONFIG_FILENAME), 'utf-8')).toBe(before)
   })
 })

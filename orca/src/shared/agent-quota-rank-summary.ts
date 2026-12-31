@@ -5,7 +5,7 @@ import type {
   PoolWindowObservation,
   QuotaPoolConfig
 } from './agent-quota-routing-types'
-import { isOffPeakDiscountActive } from './agent-quota-off-peak-discount'
+import { isOffPeakDiscountActive, nextOffPeakActivationMs } from './agent-quota-off-peak-discount'
 
 export function formatDurationMinutes(ms: number): string {
   const totalSec = Math.max(1, Math.ceil(ms / 1000))
@@ -128,6 +128,14 @@ export function buildSkippedSummary(
         return snapshot?.admission?.status === 'held'
           ? snapshot.admission.detail
           : 'missing pool policy'
+      case 'outside_off_peak_window': {
+        const nextMs = pool?.offPeakDiscount
+          ? nextOffPeakActivationMs(pool.offPeakDiscount, now)
+          : null
+        return nextMs !== null
+          ? `off-peak only · peak pricing, discount resumes in ${formatDurationMinutes(nextMs - now)}`
+          : 'off-peak only · outside discount window'
+      }
       default:
         return reason.replaceAll('_', ' ')
     }

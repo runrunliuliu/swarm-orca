@@ -89,6 +89,14 @@ export function registerQuotaRoutingHandlers(): void {
   )
 
   ipcMain.handle(
+    'quotaRouting:setPoolOffPeakOnly',
+    (_event, poolId: string, onlyDuringOffPeak: boolean): boolean => {
+      const service = getInstalledAgentQuotaRoutingService()
+      return service ? service.setPoolOffPeakOnly(poolId, onlyDuringOffPeak) : false
+    }
+  )
+
+  ipcMain.handle(
     'quotaRouting:reserveLaunch',
     (_event, poolId: string, clientMutationId?: string): void => {
       getInstalledAgentQuotaRoutingService()?.reserveLaunch(poolId, undefined, clientMutationId)

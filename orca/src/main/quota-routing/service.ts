@@ -26,7 +26,8 @@ import {
   AGENT_QUOTA_ROUTING_CONFIG_FILENAME,
   loadAgentQuotaRoutingConfig,
   resolveAgentQuotaRoutingConfigPath,
-  updatePoolManualActivityPolicy
+  updatePoolManualActivityPolicy,
+  updatePoolOffPeakOnly
 } from './routing-config'
 
 export type AgentQuotaRoutingServiceDeps = Omit<PoolStateAggregatorDeps, 'agentModelResolver'> & {
@@ -288,8 +289,7 @@ export class AgentQuotaRoutingService {
     if (!this.modelResolver) {
       return
     }
-    const terminals =
-      this.getModelResolverTerminals?.() ?? this.getActiveAgentTerminals?.() ?? []
+    const terminals = this.getModelResolverTerminals?.() ?? this.getActiveAgentTerminals?.() ?? []
     if (terminals.length === 0) {
       return
     }
@@ -540,6 +540,22 @@ export class AgentQuotaRoutingService {
     return true
   }
 
+  /** Persist `offPeakDiscount.onlyDuringOffPeak` for one pool (issue #766) and
+   *  reload so ranking sees the gate immediately. Pools without an
+   *  `offPeakDiscount` block are refused — the toggle must not create a
+   *  discount config the user never asked for. */
+  setPoolOffPeakOnly(poolId: string, onlyDuringOffPeak: boolean): boolean {
+    const pool = this.cachedConfig?.pools.find((entry) => entry.poolId === poolId)
+    if (!pool?.offPeakDiscount) {
+      return false
+    }
+    if (!updatePoolOffPeakOnly(this.userDataDir, poolId, onlyDuringOffPeak)) {
+      return false
+    }
+    this.reloadConfig()
+    return true
+  }
+
   reserveLaunch(poolId: string, now = Date.now(), clientMutationId?: string): void {
     this.aggregator.reserveLaunch(poolId, now, clientMutationId)
   }
@@ -703,10 +719,8 @@ export class AgentQuotaRoutingService {
         staleDevinPoolIds.push(pool.poolId)
       }
     }
-    const needsProvider =
-      staleProviderPoolIds.length > 0 && this.refreshRateLimits !== undefined
-    const needsDevin =
-      staleDevinPoolIds.length > 0 && this.probeDevinQuotaWindows !== undefined
+    const needsProvider = staleProviderPoolIds.length > 0 && this.refreshRateLimits !== undefined
+    const needsDevin = staleDevinPoolIds.length > 0 && this.probeDevinQuotaWindows !== undefined
     if (!needsProvider && !needsDevin) {
       return
     }
@@ -894,7 +908,11 @@ export class AgentQuotaRoutingService {
     const tasks: Promise<unknown>[] = []
     const rateLimitRefresh = this.refreshRateLimits
     if (refreshProviders && rateLimitRefresh) {
-      tasks.push(Promise.resolve().then(() => rateLimitRefresh()).catch(() => undefined))
+      tasks.push(
+        Promise.resolve()
+          .then(() => rateLimitRefresh())
+          .catch(() => undefined)
+      )
     }
     if (probeDevin) {
       tasks.push(this.refreshDevinQuotaWindows(now).catch(() => undefined))
@@ -913,7 +931,13 @@ export class AgentQuotaRoutingService {
       timer.unref()
     })
     try {
-      return await Promise.race([refresh.then(() => true, () => false), bounded])
+      return await Promise.race([
+        refresh.then(
+          () => true,
+          () => false
+        ),
+        bounded
+      ])
     } finally {
       if (timer !== null) {
         clearTimeout(timer)
