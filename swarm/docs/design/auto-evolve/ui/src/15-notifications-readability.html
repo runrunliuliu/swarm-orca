@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Auto Evolve · Notifications Readability Redesign</title>
+<link rel="stylesheet" href="./base.css" />
+<style>
+  :root { --accent: #9ce6b5; --muted: #a1a1aa; --muted-2: #76767f; }
+  html, body { height: auto; overflow: auto; }
+  .main { height: auto; overflow: visible; padding: 18px 24px 26px; gap: 14px; }
+
+  .center-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .center-title strong { color: var(--fg); font-size: 20px; letter-spacing: -0.4px; }
+  .push { margin-left: auto; }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 550;
+    background: var(--accent-bg);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--fg-soft);
+    background: var(--surface-strong);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    white-space: nowrap;
+  }
+  .btn.sm { height: 24px; padding: 0 9px; font-size: 11.5px; }
+  .btn.ghost {
+    background: transparent;
+    box-shadow: none;
+    color: var(--muted);
+    height: 24px;
+    padding: 0 6px;
+    font-size: 11.5px;
+  }
+
+  .sub-tabs {
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .sub-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px 9px;
+    font-size: 12.5px;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    white-space: nowrap;
+  }
+  .sub-tab.active {
+    color: var(--fg);
+    font-weight: 600;
+    border-bottom-color: var(--accent);
+  }
+
+  .body-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 292px;
+    gap: 18px;
+    align-items: start;
+  }
+  .main-col, .rail-col {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .panel {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    gap: 10px;
+  }
+  .panel-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fg);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .panel-sub { font-size: 11.5px; color: var(--muted); }
+
+  /* Toolbar */
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .filter-pills { display: inline-flex; align-items: center; gap: 4px; }
+  .pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 25px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    color: var(--muted);
+    background: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+  .pill-btn.active {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--fg);
+    font-weight: 550;
+    box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .pill-btn .cnt { font-size: 10.5px; color: var(--muted-2); }
+  .pill-btn .cnt.red { color: var(--danger); font-weight: 600; }
+  .search-box {
+    margin-left: auto;
+    height: 26px;
+    width: 210px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.03);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex;
+    align-items: center;
+    font-size: 11.5px;
+    color: var(--muted-2);
+  }
+
+  /* Date divider */
+  .date-group {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 14px;
+    background: rgba(255, 255, 255, 0.022);
+    border-bottom: 1px solid var(--line);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  /* Notification Card Row */
+  .ntf-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--line);
+    border-left: 3px solid transparent;
+  }
+  .ntf-row:last-child { border-bottom: none; }
+  .ntf-row.sev-danger {
+    border-left-color: var(--danger);
+    background: rgba(248, 113, 113, 0.04);
+  }
+  .ntf-row.sev-warn {
+    border-left-color: var(--attention);
+    background: rgba(245, 158, 11, 0.035);
+  }
+  .ntf-row.sev-success {
+    border-left-color: var(--accent);
+  }
+
+  .ntf-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .sev-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    flex: none;
+  }
+  .sev-chip.red { background: var(--danger-bg); color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger-ring); }
+  .sev-chip.amber { background: var(--attention-bg); color: var(--attention); box-shadow: inset 0 0 0 1px var(--attention-ring); }
+  .sev-chip.green { background: var(--accent-bg); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+
+  .ntf-issue { font-size: 11.5px; color: var(--muted); flex: none; }
+  .ntf-title {
+    font-size: 13px;
+    font-weight: 550;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 1;
+  }
+  .ntf-time {
+    font-size: 11px;
+    color: var(--muted);
+    flex: none;
+    margin-left: 8px;
+  }
+
+  /* Readable multi-line reason (NOT single-line truncated) */
+  .ntf-reason {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--fg-soft);
+    padding-left: 2px;
+  }
+  .ntf-reason.muted { color: var(--muted); }
+
+  .ntf-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .chip-mono {
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--fg-soft);
+  }
+  .link-green { color: var(--accent); font-weight: 550; text-decoration: none; }
+  .details-toggle {
+    color: var(--muted-2);
+    font-size: 11px;
+    margin-left: auto;
+  }
+
+  /* Expanded technical details box */
+  .tech-box {
+    margin-top: 2px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: rgba(0, 0, 0, 0.28);
+    box-shadow: inset 0 0 0 1px var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .tech-row { display: flex; gap: 10px; }
+  .tech-k { width: 82px; flex: none; color: var(--muted-2); }
+  .tech-v { color: var(--fg-soft); min-width: 0; word-break: break-all; }
+
+  /* Right rail */
+  .rail-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; font-size: 12px; }
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: var(--fg); font-weight: 550; }
+  .divider { height: 1px; background: var(--line); margin: 2px 0; }
+</style>
+</head>
+<body>
+<div class="main">
+  <!-- Top run strip -->
+  <div class="center-title">
+    <strong>Auto Evolve</strong>
+    <span class="status-pill"><span class="dot green"></span>运行中</span>
+    <span>每个项目单并发 · 已授权 4 / 10</span>
+    <span class="push"></span>
+    <span class="btn">⏸ 暂停新任务</span>
+  </div>
+
+  <!-- Sub tabs -->
+  <div class="sub-tabs">
+    <div class="sub-tab">概览</div>
+    <div class="sub-tab">目标</div>
+    <div class="sub-tab">决策 <span class="badge amber">1</span></div>
+    <div class="sub-tab">审查 <span class="badge blue">1</span></div>
+    <div class="sub-tab">Merge Train</div>
+    <div class="sub-tab active">通知 <span class="badge red">2</span></div>
+    <div class="sub-tab">运行记录</div>
+    <span class="push"></span>
+    <div class="sub-tab">设置 ▾</div>
+  </div>
+
+  <!-- Main + Rail -->
+  <div class="body-grid">
+    <div class="main-col">
+      <section class="panel">
+        <!-- Filter & search toolbar -->
+        <div class="toolbar">
+          <div class="filter-pills tnum">
+            <span class="pill-btn active">全部 <span class="cnt">9</span></span>
+            <span class="pill-btn">需关注 <span class="cnt red">2</span></span>
+            <span class="pill-btn">可重试 <span class="cnt">1</span></span>
+            <span class="pill-btn">已合并 <span class="cnt">6</span></span>
+          </div>
+          <div class="search-box">筛选 #issue、标题或仓库…</div>
+        </div>
+
+        <!-- Date group: Today -->
+        <div class="date-group">
+          <span>今天（2026-12-31）</span>
+          <span class="tnum">3 条</span>
+        </div>
+
+        <!-- 1. Failed item with readable 2-line error + Retry action + collapsed tech details -->
+        <article class="ntf-row sev-danger">
+          <div class="ntf-top">
+            <span class="sev-chip red"><span class="dot red"></span>失败</span>
+            <span class="ntf-issue mono">#728</span>
+            <span class="ntf-title">feat(task-workbench): 手动 Deliver 确认弹窗展示脏树提醒并支持显式授权 commit</span>
+            <span class="ntf-time tnum">18 分钟前</span>
+          </div>
+          <div class="ntf-reason">
+            验证未通过：<code>TaskWorkbenchDelivery.deliver.test.tsx</code> 有 2 项断言失败（脏树未勾选授权时仍触发了提交按钮）。工作区已安全回收，可授权下一代重试。
+          </div>
+          <div class="ntf-footer">
+            <span>swarm-orca</span>
+            <span>·</span>
+            <span class="mono">devin:swe-2-flash</span>
+            <span class="btn sm">授权重试</span>
+            <span class="btn ghost">重新验证</span>
+            <span class="details-toggle">技术详情 ▸</span>
+          </div>
+        </article>
+
+        <!-- 2. Blocked item with warning severity + EXPANDED tech details demo -->
+        <article class="ntf-row sev-warn">
+          <div class="ntf-top">
+            <span class="sev-chip amber"><span class="dot amber"></span>已阻塞</span>
+            <span class="ntf-issue mono">#739</span>
+            <span class="ntf-title">bug(deliver): 交付中途失败或合并冲突时，archiveAfter 不应归档 worktree</span>
+            <span class="ntf-time tnum">42 分钟前</span>
+          </div>
+          <div class="ntf-reason">
+            合并到 <code>main</code> 时检测到 <code>worktree-archive.ts</code> 存在冲突，已暂停自动归档并保留工作区现场等待处理。
+          </div>
+          <div class="ntf-footer">
+            <span>swarm-orca</span>
+            <span>·</span>
+            <span class="mono">codex:gpt-5.4</span>
+            <span class="btn ghost">同步交付状态</span>
+            <span class="details-toggle" style="color: var(--fg-soft);">技术详情 ▾</span>
+          </div>
+          <div class="tech-box mono">
+            <div class="tech-row"><span class="tech-k">Head SHA</span><span class="tech-v">3f9bca00 · target: main</span></div>
+            <div class="tech-row"><span class="tech-k">资源占用</span><span class="tech-v">Claim active · Slot released · Reservation none</span></div>
+            <div class="tech-row"><span class="tech-k">重试门槛</span><span class="tech-v">retry blocked: active_worktree_retained</span></div>
+          </div>
+        </article>
+
+        <!-- 3. Merged item: clean single-line conclusion, historical attempt tucked away -->
+        <article class="ntf-row sev-success">
+          <div class="ntf-top">
+            <span class="sev-chip green"><span class="dot green"></span>已合并</span>
+            <span class="ntf-issue mono">#717</span>
+            <span class="ntf-title">feat(auto-evolve): AD9 在 Auto Evolve Center 增加 Merge Train 队列与验证池视图</span>
+            <span class="ntf-time tnum">1 小时前</span>
+          </div>
+          <div class="ntf-footer">
+            <span>swarm-orca</span>
+            <span>·</span>
+            <a class="link-green" href="#">PR #752 ↗</a>
+            <span class="chip-mono mono">b74d5dd2</span>
+            <span>· 证据已归档</span>
+            <span class="details-toggle">历史尝试 (1) ▸</span>
+          </div>
+        </article>
+
+        <!-- Date group: Yesterday -->
+        <div class="date-group">
+          <span>昨天（2026-12-30）</span>
+          <span class="tnum">6 条</span>
+        </div>
+
+        <article class="ntf-row sev-success">
+          <div class="ntf-top">
+            <span class="sev-chip green"><span class="dot green"></span>已合并</span>
+            <span class="ntf-issue mono">#701</span>
+            <span class="ntf-title">feat(auto-evolve): AD6 在 Center 展示交付进度、阻塞原因和恢复操作</span>
+            <span class="ntf-time tnum">昨天 19:26</span>
+          </div>
+          <div class="ntf-footer">
+            <span>swarm-orca</span>
+            <span>·</span>
+            <a class="link-green" href="#">PR #735 ↗</a>
+            <span class="chip-mono mono">772da9cc</span>
+            <span>· 证据已归档</span>
+            <span class="details-toggle">技术详情 ▸</span>
+          </div>
+        </article>
+
+        <article class="ntf-row sev-success">
+          <div class="ntf-top">
+            <span class="sev-chip green"><span class="dot green"></span>已合并</span>
+            <span class="ntf-issue mono">#702</span>
+            <span class="ntf-title">feat(auto-evolve): AD7 验证无人值守交付闭环与故障恢复，提供灰度手册</span>
+            <span class="ntf-time tnum">昨天 16:40</span>
+          </div>
+          <div class="ntf-footer">
+            <span>swarm-orca</span>
+            <span>·</span>
+            <a class="link-green" href="#">PR #731 ↗</a>
+            <span class="chip-mono mono">f054ed0e</span>
+            <span>· 证据已归档</span>
+            <span class="details-toggle">技术详情 ▸</span>
+          </div>
+        </article>
+      </section>
+    </div>
+
+    <!-- Right rail -->
+    <aside class="rail-col">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">通知摘要</div>
+          <span class="panel-sub">近 7 天</span>
+        </div>
+        <div class="rail-body tnum">
+          <div class="kv"><span class="k">需关注（失败/阻塞）</span><span class="v" style="color:var(--danger)">2</span></div>
+          <div class="kv"><span class="k">可授权重试</span><span class="v" style="color:var(--attention)">1</span></div>
+          <div class="kv"><span class="k">已合并交付</span><span class="v" style="color:var(--accent)">6</span></div>
+          <div class="divider"></div>
+          <div class="panel-sub">底层占槽（Claim/Slot）与历史失败尝试默认折叠，避免干扰结论阅读。</div>
+        </div>
+      </section>
+    </aside>
+  </div>
+</div>
+</body>
+</html>

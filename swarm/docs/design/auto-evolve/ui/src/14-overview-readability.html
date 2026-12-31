@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Auto Evolve · Overview Readability Redesign</title>
+<link rel="stylesheet" href="./base.css" />
+<style>
+  :root { --accent: #9ce6b5; --muted: #a1a1aa; --muted-2: #76767f; }
+  html, body { height: auto; overflow: auto; }
+  .main { height: auto; overflow: visible; padding: 18px 24px 26px; gap: 14px; }
+
+  .center-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .center-title strong { color: var(--fg); font-size: 20px; letter-spacing: -0.4px; }
+  .push { margin-left: auto; }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 550;
+    background: var(--accent-bg);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--fg-soft);
+    background: var(--surface-strong);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    white-space: nowrap;
+  }
+  .btn.primary {
+    background: #ececef;
+    color: #0d0d0f;
+    box-shadow: none;
+    font-weight: 600;
+  }
+  .btn.ghost {
+    background: transparent;
+    box-shadow: none;
+    color: var(--muted);
+    height: 24px;
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
+  .btn.sm { height: 24px; padding: 0 9px; font-size: 11.5px; }
+
+  .sub-tabs {
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .sub-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px 9px;
+    font-size: 12.5px;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    white-space: nowrap;
+  }
+  .sub-tab.active {
+    color: var(--fg);
+    font-weight: 600;
+    border-bottom-color: var(--accent);
+  }
+
+  /* Metrics Band */
+  .metrics {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .metric-cell {
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .metric-cell + .metric-cell { border-left: 1px solid var(--line); }
+  .metric-label { font-size: 11px; color: var(--muted); }
+  .metric-val { font-size: 20px; font-weight: 650; color: var(--fg); line-height: 1.2; }
+  .metric-val.green { color: var(--accent); }
+  .metric-val.amber { color: var(--attention); }
+  .metric-sub { font-size: 11px; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Two-column layout */
+  .body-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 292px;
+    gap: 18px;
+    align-items: start;
+  }
+  .main-col, .rail-col {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* Card */
+  .panel {
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+    gap: 10px;
+  }
+  .panel-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fg);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .panel-sub { font-size: 11.5px; color: var(--muted); }
+
+  /* Filter pills */
+  .filter-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    color: var(--muted);
+    background: transparent;
+  }
+  .pill-btn.active {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--fg);
+    font-weight: 550;
+  }
+  .pill-btn .cnt { color: var(--muted-2); font-size: 10.5px; }
+  .pill-btn.active .cnt { color: var(--fg-soft); }
+
+  /* Needs you rows */
+  .ny-row {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .ny-row:last-child { border-bottom: none; }
+  .ny-row.review { background: rgba(96, 165, 250, 0.045); }
+  .ny-row.decision { background: rgba(245, 158, 11, 0.045); }
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+  .tag.blue { background: var(--info-bg); color: var(--info); box-shadow: inset 0 0 0 1px var(--info-ring); }
+  .tag.amber { background: var(--attention-bg); color: var(--attention); box-shadow: inset 0 0 0 1px var(--attention-ring); }
+  .ny-title { font-size: 13px; font-weight: 550; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ny-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+  /* Group subheader inside Recent Runs */
+  .group-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 14px;
+    background: rgba(255, 255, 255, 0.02);
+    border-bottom: 1px solid var(--line);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+  }
+
+  /* Fixed-column Run Row */
+  .run-row {
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr) 172px 86px;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .run-row:last-child { border-bottom: none; }
+  .run-row.live { background: rgba(96, 165, 250, 0.03); }
+  .run-row.failed { background: rgba(248, 113, 113, 0.035); }
+
+  .col-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 550;
+    white-space: nowrap;
+  }
+  .col-status.green { color: var(--accent); }
+  .col-status.blue { color: var(--info); }
+  .col-status.red { color: var(--danger); }
+  .col-status.muted { color: var(--muted); }
+
+  .col-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .row-line1 {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .issue-id { font-size: 11.5px; color: var(--muted); flex: none; }
+  .row-title {
+    font-size: 13px;
+    font-weight: 550;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .row-line2 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+    min-width: 0;
+  }
+  .row-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sep { color: var(--muted-2); flex: none; }
+  .repo-tag { color: var(--muted-2); flex: none; }
+
+  .col-model {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    font-size: 11.5px;
+  }
+  .model-name {
+    color: var(--fg-soft);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pool-name {
+    font-size: 10.5px;
+    color: var(--muted-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .col-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .meta-age { color: var(--fg-soft); }
+  .meta-dur { font-size: 10.5px; color: var(--muted-2); }
+  .pr-link {
+    font-size: 11px;
+    color: var(--accent);
+    text-decoration: none;
+  }
+
+  /* Rendered Markdown Morning Report */
+  .report-body {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 12.5px;
+    color: var(--fg-soft);
+  }
+  .md-h4 {
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .md-list {
+    margin: 0;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--fg-soft);
+  }
+  .md-list code {
+    font-size: 11.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--fg);
+  }
+  .md-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.5px;
+  }
+  .md-table th, .md-table td {
+    text-align: left;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .md-table th {
+    color: var(--muted);
+    font-weight: 550;
+    background: rgba(255, 255, 255, 0.025);
+  }
+
+  /* Right rail */
+  .rail-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; font-size: 12px; }
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: var(--fg); font-weight: 550; }
+  .divider { height: 1px; background: var(--line); margin: 2px 0; }
+  .policy-card {
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.025);
+    box-shadow: inset 0 0 0 1px var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .policy-q { font-size: 12px; font-weight: 550; color: var(--fg); }
+  .policy-meta { font-size: 11px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="main">
+  <!-- Top run strip -->
+  <div class="center-title">
+    <strong>Auto Evolve</strong>
+    <span class="status-pill"><span class="dot green"></span>运行中</span>
+    <span>每个项目单并发 · 已授权 4 / 10</span>
+    <span class="push"></span>
+    <span class="btn">⏸ 暂停新任务</span>
+  </div>
+
+  <!-- Sub tabs -->
+  <div class="sub-tabs">
+    <div class="sub-tab active">概览</div>
+    <div class="sub-tab">目标</div>
+    <div class="sub-tab">决策 <span class="badge amber">1</span></div>
+    <div class="sub-tab">审查 <span class="badge blue">1</span></div>
+    <div class="sub-tab">Merge Train</div>
+    <div class="sub-tab">通知 <span class="badge muted">9</span></div>
+    <div class="sub-tab">运行记录</div>
+    <span class="push"></span>
+    <div class="sub-tab">设置 ▾</div>
+  </div>
+
+  <!-- Metrics band -->
+  <section class="metrics tnum">
+    <div class="metric-cell">
+      <span class="metric-label">今日已交付</span>
+      <span class="metric-val green">4</span>
+      <span class="metric-sub">今日统计 · 零干预 75%</span>
+    </div>
+    <div class="metric-cell">
+      <span class="metric-label">进行中</span>
+      <span class="metric-val">2</span>
+      <span class="metric-sub">1 运行中 · 1 验证中 · 0 排队</span>
+    </div>
+    <div class="metric-cell">
+      <span class="metric-label">待你处理</span>
+      <span class="metric-val amber">2</span>
+      <span class="metric-sub">1 项审查 · 1 项决策</span>
+    </div>
+    <div class="metric-cell">
+      <span class="metric-label">剩余授权</span>
+      <span class="metric-val">2d 14h</span>
+      <span class="metric-sub">swarm-orca</span>
+    </div>
+  </section>
+
+  <!-- Main + Rail -->
+  <div class="body-grid">
+    <div class="main-col">
+      <!-- Needs you -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">待你处理 <span class="badge amber">2</span></div>
+          <div class="filter-pills">
+            <span class="btn ghost">审查 (1)</span>
+            <span class="btn ghost">决策 (1)</span>
+          </div>
+        </div>
+        <div class="ny-row review">
+          <span class="tag blue">待审查</span>
+          <div class="col-main">
+            <div class="ny-title">#753 fix(e2e): 防止 linked worktree 的 Electron 测试改写共享 node_modules</div>
+            <div class="ny-sub">swarm-orca · 验证已通过（vitest 18/18） · 12 分钟前</div>
+          </div>
+          <span class="btn primary sm">审查</span>
+        </div>
+        <div class="ny-row decision">
+          <span class="tag amber">待决策</span>
+          <div class="col-main">
+            <div class="ny-title">是否授权将 #739 的合并冲突交由交付 Agent 自动 rebase？</div>
+            <div class="ny-sub">涉及 1 个任务 · 剩余有效期 23h · swarm-orca</div>
+          </div>
+          <span class="btn sm">查看决策</span>
+        </div>
+      </section>
+
+      <!-- Recent runs & deliveries (Structured + Aligned) -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">近期运行与交付</div>
+          <div class="filter-pills tnum">
+            <span class="pill-btn active">全部 <span class="cnt">6</span></span>
+            <span class="pill-btn">进行中 <span class="cnt">2</span></span>
+            <span class="pill-btn">已交付 <span class="cnt">3</span></span>
+            <span class="pill-btn">异常 <span class="cnt">1</span></span>
+          </div>
+        </div>
+
+        <div class="group-bar">
+          <span>正在进行（2）</span>
+          <span>实时同步</span>
+        </div>
+        <div class="run-row live">
+          <span class="col-status blue"><span class="dot blue"></span>运行中</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="issue-id mono">#740</span>
+              <span class="row-title">feat(compute): Phase 1 - Compute Provider 核心抽象层与 colab 插件</span>
+            </div>
+            <div class="row-line2">
+              <span class="row-summary">正在编写 provider-registry 与单元测试</span>
+              <span class="sep">·</span>
+              <span class="repo-tag">swarm-orca</span>
+            </div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">codex:gpt-5.4</span>
+            <span class="pool-name">standard_pool</span>
+          </div>
+          <div class="col-meta tnum">
+            <span class="meta-age">刚刚</span>
+            <span class="meta-dur">已耗时 14m</span>
+          </div>
+        </div>
+
+        <div class="run-row live">
+          <span class="col-status blue"><span class="dot blue"></span>验证中</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="issue-id mono">#747</span>
+              <span class="row-title">Merge Train: GitHub (gh api) PR adapter alongside Forgejo</span>
+            </div>
+            <div class="row-line2">
+              <span class="row-summary">运行离线测试与 blast radius 门禁</span>
+              <span class="sep">·</span>
+              <span class="repo-tag">swarm-orca</span>
+            </div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">claude:sonnet-4.6</span>
+            <span class="pool-name">standard_pool</span>
+          </div>
+          <div class="col-meta tnum">
+            <span class="meta-age">3 分钟前</span>
+            <span class="meta-dur">已耗时 22m</span>
+          </div>
+        </div>
+
+        <div class="group-bar">
+          <span>近期历史（已隐藏上方待办项）</span>
+          <span>按最近活动排序</span>
+        </div>
+
+        <div class="run-row">
+          <span class="col-status green"><span class="dot green"></span>已合并</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="issue-id mono">#717</span>
+              <span class="row-title">feat(auto-evolve): AD9 增加 Merge Train 队列与验证池视图</span>
+            </div>
+            <div class="row-line2">
+              <span class="row-summary">已合入 main · 证据已归档</span>
+              <span class="sep">·</span>
+              <span class="repo-tag">swarm-orca</span>
+            </div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">codex:gpt-5.4</span>
+            <span class="pool-name">standard_pool</span>
+          </div>
+          <div class="col-meta tnum">
+            <span class="pr-link">PR #752 ↗</span>
+            <span class="meta-dur">28m · 1h 前</span>
+          </div>
+        </div>
+
+        <div class="run-row failed">
+          <span class="col-status red"><span class="dot red"></span>失败</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="issue-id mono">#728</span>
+              <span class="row-title">feat(task-workbench): 手动 Deliver 弹窗展示脏树提醒并授权 commit</span>
+            </div>
+            <div class="row-line2">
+              <span class="row-summary" style="color: var(--danger);">验证未通过：vitest 2 项快照不匹配（点击查看详情）</span>
+              <span class="sep">·</span>
+              <span class="repo-tag">swarm-orca</span>
+            </div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">devin:swe-2-flash</span>
+            <span class="pool-name">free_models</span>
+          </div>
+          <div class="col-meta tnum">
+            <span class="meta-age">2h 前</span>
+            <span class="meta-dur">耗时 19m</span>
+          </div>
+        </div>
+
+        <div class="run-row">
+          <span class="col-status green"><span class="dot green"></span>已合并</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="issue-id mono">#701</span>
+              <span class="row-title">feat(auto-evolve): AD6 在 Center 展示交付进度与恢复操作</span>
+            </div>
+            <div class="row-line2">
+              <span class="row-summary">已合入 main · 证据已归档</span>
+              <span class="sep">·</span>
+              <span class="repo-tag">swarm-orca</span>
+            </div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">codex:gpt-5.4</span>
+            <span class="pool-name">standard_pool</span>
+          </div>
+          <div class="col-meta tnum">
+            <span class="pr-link">PR #735 ↗</span>
+            <span class="meta-dur">34m · 6h 前</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Morning report: rendered Markdown (NOT raw <pre>) -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">▾ 晨报 <span class="panel-sub tnum">· 今日已交付 4 · 待审查 1 · 平均耗时 26m · 零干预 75%</span></div>
+          <span class="panel-sub tnum">生成于 18 分钟前</span>
+        </div>
+        <div class="report-body">
+          <h4 class="md-h4">swarm-orca 昨日至今日进展摘要</h4>
+          <ul class="md-list">
+            <li>已完成 <code>AD9 (#717)</code> 与 <code>AD6 (#701)</code> 合并并归档证据，主线单测全绿。</li>
+            <li><code>#728</code> 在免费池执行时因前端快照差异失败，建议切换标准池或人工复核后重试。</li>
+          </ul>
+          <table class="md-table tnum">
+            <thead>
+              <tr><th>仓库</th><th>已交付</th><th>失败/阻塞</th><th>平均耗时</th><th>零干预率</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>swarm-orca</td><td style="color:var(--accent)">4</td><td style="color:var(--danger)">1</td><td>26m</td><td>75%</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- Right rail -->
+    <aside class="rail-col">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">授权与护栏</div>
+          <span class="badge green">运行中</span>
+        </div>
+        <div class="rail-body tnum">
+          <div class="kv"><span class="k">已用启动次数</span><span class="v">4 / 10</span></div>
+          <div class="kv"><span class="k">剩余授权</span><span class="v">2d 14h</span></div>
+          <div class="kv"><span class="k">当前目标版本</span><span class="v">v11（权威）</span></div>
+          <div class="divider"></div>
+          <div class="kv"><span class="k">swarm-orca</span><span class="v">4 / 10 · 运行中</span></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">显式策略</div>
+          <span class="panel-sub">可随时撤销</span>
+        </div>
+        <div class="rail-body">
+          <div class="policy-card">
+            <div class="policy-q">standard_pool 预算不足时自动暂停新任务</div>
+            <div class="policy-meta">v1 · 仅作用于 swarm-orca · 4 天后到期</div>
+            <div><span class="btn sm">撤销</span></div>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </div>
+</div>
+</body>
+</html>
