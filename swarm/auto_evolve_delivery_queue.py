@@ -27,7 +27,6 @@ import auto_evolve_lifecycle as lifecycle
 POLICY_FILE_NAME = 'delivery-policy.json'
 STATE_DIR_NAME = 'delivery-queue'
 DEFAULT_LEASE_MS = 15 * 60 * 1000
-SCAN_LIMIT = 64
 
 # Stage edges for holder write-backs; terminal stages are reached only through
 # ``complete`` (self-reported outcome) or ``resolved`` (ledger fact).
@@ -479,10 +478,28 @@ def sync_task(root, task_key, *, policy=None, at=None):
         return result
 
 
+def _needs_sync(path, events, state, policy):
+    """Advisory read only. sync_task rechecks mutations under the task lock."""
+    request = (state or {}).get('request')
+    if (request is not None
+            and state.get('stage') not in lifecycle.DELIVERY_QUEUE_TERMINAL):
+        return (request.get('attemptId') != lifecycle._latest_attempt_id(events)
+                or (not _post_merge(state) and _merged_covers(events, request)))
+
+    # A terminal request can be followed by a new acceptance or target.
+    fact = _acceptance_fact(events)
+    if fact is None or _merged_covers(events, fact):
+        return False
+    if request is None:
+        return True
+    task = lifecycle._read(path / 'task.json')
+    return state.get('requestKey') != _request_key(task, path.name, fact, policy)
+
+
 def sync_pending(root, *, policy=None, at=None, actor='system:tick',
-                 limit=SCAN_LIMIT, lease_ms=DEFAULT_LEASE_MS, holder=None,
+                 limit=None, lease_ms=DEFAULT_LEASE_MS, holder=None,
                  claim=True, allow_launch=True, skip_launch_tasks=None):
-    """Bounded execute-tick sweep: sync every task, then claim pending work.
+    """Sync every task, then claim at most ``limit`` pending requests.
 
     Claims stop at ``policy.maxConcurrent`` live leases counted across the
     scanned tasks; ``backlog`` requests are never claimed here — only an
@@ -503,13 +520,20 @@ def sync_pending(root, *, policy=None, at=None, actor='system:tick',
         return out
     states = {}
     for path in sorted(tasks_root.iterdir()):
-        if out['scanned'] >= limit:
-            break
         if not (path.is_dir() and lifecycle.TASK_KEY.fullmatch(path.name)):
             continue
         key = path.name
         out['scanned'] += 1
         try:
+            events = lifecycle._events(path)
+            if not normalized['enabled']:
+                continue
+            state = lifecycle._fold_delivery_queue(events)
+            if not _needs_sync(path, events, state, normalized):
+                if (state and state.get('stage')
+                        not in lifecycle.DELIVERY_QUEUE_TERMINAL):
+                    states[key] = state
+                continue
             result = sync_task(root, key, policy=normalized, at=at)
         except (lifecycle.LifecycleError, DeliveryQueueError, OSError,
                 ValueError) as error:
@@ -556,6 +580,8 @@ def sync_pending(root, *, policy=None, at=None, actor='system:tick',
          if isinstance(state, dict) and claimable(key, state)),
         key=lambda key: ((states[key].get('acceptedAt') or 0), key))
     for key in candidates:
+        if limit is not None and len(out['claimed']) >= limit:
+            break
         if active >= normalized['maxConcurrent']:
             break
         try:

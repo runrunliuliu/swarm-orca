@@ -20,6 +20,7 @@ import auto_evolve_lifecycle as lifecycle
 import auto_evolve_merge_train as merge_train_sync
 from peer_swarm.forgejo import ForgejoClient
 
+from core.test_auto_evolve_delivery_queue import delivered_history
 from core.test_auto_evolve_delivery_ad7 import Ad7Case, POLICY, policy_doc
 
 MERGE_SHA = 'b' * 40
@@ -345,7 +346,10 @@ class WriteBackTests(Ad8Case):
 
     def test_merge_fail_blocks_with_backoff_never_closing(self):
         ref = self.accepted()
+        delivered_history(self.root)
         transport = self._enqueued(ref)
+        candidates = merge_train_sync.pending_candidates(self.root, limit=1)
+        self.assertEqual([c['taskKey'] for c in candidates], [ref['taskKey']])
         self.merge_fail(ref, reason='forgejo_merge_rejected')
         result = self.sync_train(api=self.api())
         self.assertEqual(result['blocked'],

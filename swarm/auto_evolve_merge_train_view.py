@@ -22,7 +22,6 @@ import auto_evolve_lifecycle as lifecycle
 from peer_swarm.integrator import AppendLog, INTEGRATOR_JOURNAL, STATUS_FILE
 
 LEDGER_LIMIT = 40
-SCAN_LIMIT = 64
 BATCH_LIMIT = 8
 # Must match peer_swarm.merge_train.PAUSE_FILE (kept local to avoid importing
 # the heavy train module at projection time).
@@ -102,20 +101,18 @@ def _conflicts_by_sha(records):
     return index
 
 
-def _scan_isolated(root, ledger, limit, target_branch=None):
+def _scan_isolated(root, ledger, limit=None, target_branch=None):
     """Blocked deliveries isolated by the train (conflict/failure/closed PR)."""
     tasks_root = Path(root) / 'ledger' / 'tasks'
     if not tasks_root.is_dir():
         return []
     conflicts = _conflicts_by_sha(ledger)
     isolated = []
-    scanned = 0
     for path in sorted(tasks_root.iterdir()):
-        if scanned >= limit:
+        if limit is not None and len(isolated) >= limit:
             break
         if not (path.is_dir() and lifecycle.TASK_KEY.fullmatch(path.name)):
             continue
-        scanned += 1
         state = delivery_queue.delivery_state(root, path.name)
         if not isinstance(state, dict) or state.get('request') is None:
             continue
@@ -265,12 +262,12 @@ def build_view(root, *, policy=None, repo='', at=None):
         ledger = []
     try:
         import auto_evolve_merge_train as merge_train
-        candidates = merge_train.pending_candidates(root, SCAN_LIMIT)
+        candidates = merge_train.pending_candidates(root)
     except Exception:  # noqa: BLE001 - a projection never fails the snapshot
         candidates = []
     queue = _sanitize_queue(
         [c for c in candidates if _matches_target(c, target_branch)])
-    isolated = _scan_isolated(root, ledger, SCAN_LIMIT, target_branch)
+    isolated = _scan_isolated(root, ledger, target_branch=target_branch)
     if not enabled and not queue and not isolated:
         return None
     paused = is_paused(state_dir) if isinstance(state_dir, str) and state_dir else False

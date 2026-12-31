@@ -3,6 +3,7 @@
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import auto_evolve_delivery_policy as delivery_policy
 import auto_evolve_delivery_queue as delivery_queue
@@ -25,6 +26,18 @@ def policy_doc(**overrides):
 
 
 POLICY = policy_doc()
+
+
+def delivered_history(root):
+    """Sort 80 terminal requests ahead of the fixture's hashed task keys."""
+    for i in range(80):
+        path = root / 'ledger' / 'tasks' / f'{i:064x}'
+        (path / 'events').mkdir(parents=True)
+        delivery_queue._append_queue(path, 'request', {
+            'requestKey': 'old', 'request': {'attemptId': 'old'}, 'at': 1})
+        delivery_queue._append_queue(path, 'complete', {
+            'requestKey': 'old', 'generation': 0, 'at': 2,
+            'outcome': {'state': 'delivered'}})
 
 
 class QueueCase(LifecycleCase):
@@ -122,9 +135,10 @@ class SyncTests(QueueCase):
         lifecycle.record_task_record(self.root, ref['taskKey'], {
             'recordType': 'delivery', 'merged': True, 'headSha': head,
             'commit': 'd' * 40, 'sourceAttemptId': 'attempt-1'})
-        result = delivery_queue.sync_task(self.root, ref['taskKey'],
-                                          policy=POLICY, at=4000)
-        self.assertTrue(result['resolved'])
+        delivered_history(self.root)
+        result = delivery_queue.sync_pending(
+            self.root, policy=POLICY, at=4000, claim=False)
+        self.assertEqual(result['resolved'], [ref['taskKey']])
         state = self.state(ref)
         self.assertEqual(state['stage'], 'merged')
         self.assertEqual(state['resolved']['commit'], 'd' * 40)
@@ -426,9 +440,26 @@ class ClaimTests(QueueCase):
                          [ref['taskKey']])
         self.assertEqual(swept['claimed'][0]['generation'], 2)
 
+    def test_terminal_sweep_rechecks_new_acceptance(self):
+        key = self.pending()['taskKey']
+        path = self.root / 'ledger' / 'tasks' / key
+        claim = delivery_queue.claim_delivery(self.root, key, holder='tick', at=3000)
+        delivery_queue.complete_delivery(
+            self.root, key, generation=claim['generation'], op_key=claim['opKey'],
+            outcome={'state': 'delivered'}, at=4000)
+        with mock.patch.object(delivery_queue, 'sync_task') as sync:
+            delivery_queue.sync_pending(self.root, policy=POLICY, at=5000)
+            sync.assert_not_called()
+        lifecycle._append_event(path, 'transition', {
+            'attemptId': 'attempt-2', 'to': 'Accepted', 'at': 6000,
+            'evidence': {'reviewedHeadSha': 'b' * 40}})
+        swept = delivery_queue.sync_pending(self.root, policy=POLICY, at=7000)
+        self.assertEqual(swept['queued'], [key])
+
     def test_concurrent_claims_respect_max_concurrent(self):
         first = self.pending(issue=124, at=2000)
         second = self.pending(issue=125, at=2001)
+        delivered_history(self.root)
         policy = dict(POLICY, maxConcurrent=1)
         swept = delivery_queue.sync_pending(
             self.root, policy=policy, at=1000, holder='tick:rt')
@@ -437,6 +468,8 @@ class ClaimTests(QueueCase):
         ref = first if claimed_key == first['taskKey'] else second
         other = second if ref is first else first
         self.assertEqual(self.state(other)['stage'], 'pending')
+        self.assertEqual(delivery_queue.sync_pending(
+            self.root, policy=policy, at=1500, limit=1)['claimed'], [])
         # Completing the first frees the slot for the next sweep.
         state = self.state(ref)
         delivery_queue.complete_delivery(
