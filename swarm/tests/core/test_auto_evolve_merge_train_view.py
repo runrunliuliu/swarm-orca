@@ -161,17 +161,23 @@ class MergeTrainViewTests(unittest.TestCase):
         self.assertEqual(len(projection['queue']), 1)
 
     def test_queue_and_isolated_filtered_by_target_branch(self):
-        with mock.patch.object(merge_train, 'pending_candidates',
-                               return_value=[
-                                   {'taskKey': TASK, 'prIndex': 1,
-                                    'sourceSha': 'd' * 40, 'baseRef': 'main'},
-                                   {'taskKey': 'b' * 64, 'prIndex': 2,
-                                    'sourceSha': 'e' * 40,
-                                    'baseRef': 'release'}]):
+        def state(root, key):
+            branch = 'main' if key.startswith(('a', 'b')) else 'release'
+            if key == 'b' * 64:
+                return {'stage': 'blocked', 'request': {'target': {'branch': branch}},
+                        'lastError': {'code': 'merge_conflict'}}
+            return {'stage': 'pending_merge', 'request': {},
+                    'detail': {'mergeTrain': {'prIndex': 1, 'sourceSha': 'd' * 40,
+                                              'sourceBranch': 'fix', 'baseRef': branch}}}
+
+        for key in [f'{i:064x}' for i in range(80)] + [TASK, 'b' * 64]:
+            (self.root / 'ledger' / 'tasks' / key).mkdir(parents=True)
+        with mock.patch.object(delivery_queue, 'delivery_state', state):
             projection = view.build_view(
                 self.root, policy=_policy(self.state), repo='id:repo-test',
                 at=NOW)
-        self.assertEqual([item['prIndex'] for item in projection['queue']], [1])
+        self.assertEqual([item['taskKey'] for item in projection['queue']], [TASK])
+        self.assertEqual([item['taskKey'] for item in projection['isolated']], ['b' * 64])
 
 
 if __name__ == '__main__':

@@ -47,7 +47,6 @@ from peer_swarm.integrator import INTEGRATOR_JOURNAL
 from peer_swarm.merge_train import MergeTrain, load_scope_policy
 
 BACKOFF_MS = 10 * 60 * 1000
-SCAN_LIMIT = 64
 MAX_PULL_PAGES = 4
 PULL_PAGE_LIMIT = 50
 
@@ -69,18 +68,14 @@ def require(condition, code, detail=None):
 # ------------------------------------------------------------------ states
 
 
-def _delivery_states(root, limit=SCAN_LIMIT):
-    """``(task_key, folded_state)`` for tasks carrying a live request."""
+def _delivery_states(root):
+    """``(task_key, folded_state)`` for tasks carrying a request."""
     tasks_root = Path(root) / 'ledger' / 'tasks'
     if not tasks_root.is_dir():
         return
-    scanned = 0
     for path in sorted(tasks_root.iterdir()):
-        if scanned >= limit:
-            break
         if not (path.is_dir() and lifecycle.TASK_KEY.fullmatch(path.name)):
             continue
-        scanned += 1
         state = delivery_queue.delivery_state(root, path.name)
         if isinstance(state, dict) and state.get('request') is not None:
             yield path.name, state
@@ -163,7 +158,7 @@ def _open_pull_for(api, *, reviewed_head, target_branch):
 # ------------------------------------------------------------------ enqueue
 
 
-def enqueue_verifying(root, *, policy, api, at, limit=SCAN_LIMIT):
+def enqueue_verifying(root, *, policy, api, at, limit=None):
     """Advance ``verifying`` requests with a proven open PR to ``pending_merge``.
 
     The agent slot is released: ``pending_merge`` holds no concurrency slot and
@@ -172,7 +167,9 @@ def enqueue_verifying(root, *, policy, api, at, limit=SCAN_LIMIT):
     no record-merge, archive or completion write happens here.
     """
     enqueued = []
-    for task_key, state in _delivery_states(root, limit):
+    for task_key, state in _delivery_states(root):
+        if limit is not None and len(enqueued) >= limit:
+            break
         if state.get('stage') != 'verifying':
             continue
         request = state.get('request') or {}
@@ -222,10 +219,12 @@ def enqueue_verifying(root, *, policy, api, at, limit=SCAN_LIMIT):
 # ------------------------------------------------------------------ sources
 
 
-def pending_candidates(root, limit=SCAN_LIMIT):
+def pending_candidates(root, limit=None):
     """Merge Train ``pr_source`` items for every ``pending_merge`` request."""
     items = []
-    for task_key, state in _delivery_states(root, limit):
+    for task_key, state in _delivery_states(root):
+        if limit is not None and len(items) >= limit:
+            break
         if state.get('stage') != 'pending_merge':
             continue
         train = _train_detail(state)
@@ -353,7 +352,7 @@ def _block_request(root, task_key, state, code, *, at, backoff_ms=BACKOFF_MS):
 
 
 def settle_journal(root, *, policy, at, api=None, backoff_ms=BACKOFF_MS,
-                   limit=SCAN_LIMIT):
+                   limit=None):
     """Write train outcomes back into the delivery queues.
 
     ``merge_ok`` -> proven ``delivery`` task record -> ``resolved``/``merged``
@@ -366,7 +365,9 @@ def settle_journal(root, *, policy, at, api=None, backoff_ms=BACKOFF_MS,
         return {'settled': [], 'blocked': [], 'skipped': 'no_merge_train'}
     outcomes = _journal_outcomes(block['stateDir'])
     settled, blocked = [], []
-    for task_key, state in _delivery_states(root, limit):
+    for task_key, state in _delivery_states(root):
+        if limit is not None and len(settled) + len(blocked) >= limit:
+            break
         if state.get('stage') != 'pending_merge':
             continue
         train = _train_detail(state)
