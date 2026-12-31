@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Auto Evolve · 决策流（多项目 & 跨项目聚合）</title>
+<link rel="stylesheet" href="./base.css" />
+<style>
+  :root {
+    --accent: #9ce6b5;
+    --muted: #a1a1aa;
+    --muted-2: #76767f;
+    --p1: #34d399; --p1-bg: rgba(52, 211, 153, 0.11); --p1-ring: rgba(52, 211, 153, 0.28);
+    --p2: #818cf8; --p2-bg: rgba(129, 140, 248, 0.13); --p2-ring: rgba(129, 140, 248, 0.32);
+    --p3: #c084fc; --p3-bg: rgba(192, 132, 252, 0.12); --p3-ring: rgba(192, 132, 252, 0.30);
+  }
+  html, body { height: auto; overflow: auto; }
+  .main { height: auto; overflow: visible; padding: 18px 24px 26px; gap: 14px; }
+
+  .center-title { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
+  .center-title strong { color: var(--fg); font-size: 20px; letter-spacing: -0.4px; }
+  .push { margin-left: auto; }
+
+  .project-switcher {
+    display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px;
+    border-radius: var(--radius-sm); font-size: 12px; font-weight: 550; color: var(--fg);
+    background: var(--surface-strong); box-shadow: inset 0 0 0 1px var(--ring-strong);
+  }
+  .project-switcher .dots { display: inline-flex; align-items: center; gap: 3px; }
+  .project-switcher .dots i { width: 6px; height: 6px; border-radius: 50%; display: block; }
+
+  .proj-badge {
+    display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px;
+    border-radius: 5px; font-size: 11px; font-weight: 600; white-space: nowrap; flex: none;
+  }
+  .proj-badge i { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+  .proj-badge.p1 { background: var(--p1-bg); color: var(--p1); box-shadow: inset 0 0 0 1px var(--p1-ring); }
+  .proj-badge.p1 i { background: var(--p1); }
+  .proj-badge.p2 { background: var(--p2-bg); color: var(--p2); box-shadow: inset 0 0 0 1px var(--p2-ring); }
+  .proj-badge.p2 i { background: var(--p2); }
+  .proj-badge.p3 { background: var(--p3-bg); color: var(--p3); box-shadow: inset 0 0 0 1px var(--p3-ring); }
+  .proj-badge.p3 i { background: var(--p3); }
+
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 550; background: var(--accent-bg); color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px;
+    border-radius: var(--radius-sm); font-size: 12px; font-weight: 500;
+    color: var(--fg-soft); background: var(--surface-strong); box-shadow: inset 0 0 0 1px var(--ring); white-space: nowrap;
+  }
+  .btn.primary { background: #ececef; color: #0d0d0f; box-shadow: none; font-weight: 600; }
+  .btn.ghost { background: transparent; box-shadow: none; color: var(--muted); }
+
+  .sub-tabs { border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 4px; }
+  .sub-tab {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 9px;
+    font-size: 12.5px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
+  }
+  .sub-tab.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
+
+  .body-grid { display: grid; grid-template-columns: minmax(0, 1fr) 304px; gap: 18px; align-items: start; }
+  .main-col, .rail-col { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+
+  .stream-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); }
+  .filter-pills { display: inline-flex; align-items: center; gap: 4px; }
+  .pill-btn {
+    display: inline-flex; align-items: center; height: 24px; padding: 0 10px;
+    border-radius: 999px; font-size: 11px; color: var(--muted);
+  }
+  .pill-btn.active { background: rgba(255,255,255,0.09); color: var(--fg); font-weight: 550; }
+
+  .d-card {
+    border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring);
+    padding: 15px 16px; display: flex; flex-direction: column; gap: 11px;
+  }
+  .d-card.cross { box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.32); }
+  .d-head { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+  .outline-pill {
+    display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px;
+    font-size: 11px; color: var(--fg-soft); background: rgba(255,255,255,0.04); box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .cross-pill {
+    display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 5px;
+    font-size: 11px; font-weight: 600; color: var(--attention); background: var(--attention-bg);
+    box-shadow: inset 0 0 0 1px var(--attention-ring);
+  }
+  .d-valid { margin-left: auto; font-size: 11px; color: var(--muted); }
+  .d-q { margin: 0; font-size: 14.5px; font-weight: 650; color: var(--fg); }
+  .d-desc { margin: 0; font-size: 12px; color: var(--muted); }
+
+  .opt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .opt-box {
+    padding: 10px 12px; border-radius: 7px; background: rgba(255,255,255,0.032);
+    box-shadow: inset 0 0 0 1px var(--ring); display: flex; flex-direction: column; gap: 4px;
+  }
+  .opt-title { font-size: 12.5px; font-weight: 600; color: var(--fg); display: flex; align-items: center; gap: 6px; }
+  .opt-sub { font-size: 11px; color: var(--muted); }
+
+  .blocked-row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted);
+  }
+  .task-chip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 5px;
+    background: rgba(255,255,255,0.05); color: var(--fg-soft); font-size: 11px;
+  }
+  .d-foot { display: flex; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+
+  .panel {
+    border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-bottom: 1px solid var(--line);
+  }
+  .panel-title { font-size: 13px; font-weight: 600; color: var(--fg); }
+  .rail-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; font-size: 12px; }
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .kv .k { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+  .kv .v { color: var(--fg); font-weight: 550; }
+  .pm-dot { width: 7px; height: 7px; border-radius: 50%; }
+  .caption { font-size: 11px; color: var(--muted-2); text-align: right; margin-top: 2px; }
+</style>
+</head>
+<body>
+<div class="main">
+  <!-- Top bar -->
+  <div class="center-title">
+    <strong>Auto Evolve</strong>
+    <div class="project-switcher">
+      <span class="dots">
+        <i style="background:var(--p1)"></i>
+        <i style="background:var(--p2)"></i>
+        <i style="background:var(--p3)"></i>
+      </span>
+      <span>全部项目 (3)</span>
+      <span style="color:var(--muted);font-size:11px">▾</span>
+    </div>
+    <span class="status-pill"><span class="dot green"></span>2 个运行中 · 1 个暂停</span>
+    <span class="push"></span>
+    <span class="btn">⏸ 暂停全部新任务</span>
+  </div>
+
+  <div class="sub-tabs">
+    <div class="sub-tab">概览</div>
+    <div class="sub-tab">目标</div>
+    <div class="sub-tab active">决策 <span class="badge amber">2</span></div>
+    <div class="sub-tab">审查 <span class="badge blue">1</span></div>
+    <div class="sub-tab">Merge Train</div>
+    <div class="sub-tab">通知 <span class="badge muted">9</span></div>
+    <div class="sub-tab">运行记录</div>
+    <span class="push"></span>
+    <div class="sub-tab">设置 ▾</div>
+  </div>
+
+  <div class="body-grid">
+    <div class="main-col">
+      <div class="stream-bar">
+        <span>只有会改变下一步动作的选择会进入这里；配额等待与常规进展留在通知页。</span>
+        <div class="filter-pills">
+          <span class="pill-btn active">全部</span>
+          <span class="pill-btn">权限</span>
+          <span class="pill-btn">交付</span>
+        </div>
+      </div>
+
+      <!-- Card 1: Single-project decision -->
+      <article class="d-card">
+        <div class="d-head">
+          <span class="proj-badge p2"><i></i>AutoFA</span>
+          <span class="outline-pill">权限</span>
+          <span class="outline-pill">阻塞 2 项</span>
+          <span class="outline-pill">可回滚</span>
+          <span class="d-valid tnum">有效期 18h · 每项任务独立复核</span>
+        </div>
+        <h3 class="d-q">允许测试阶段安装 Playwright 浏览器二进制依赖？</h3>
+        <p class="d-desc">两个 E2E 任务在运行前需要下载 Chromium 二进制（约 160MB），当前权限策略未放行外部二进制下载。</p>
+        <div class="opt-grid">
+          <div class="opt-box">
+            <div class="opt-title">允许下载并缓存 <span class="badge green" style="font-size:10px;height:16px">推荐</span></div>
+            <div class="opt-sub">收益：解除 2 个任务阻塞 · 风险：仅限测试缓存目录</div>
+          </div>
+          <div class="opt-box">
+            <div class="opt-title">保持禁止，改用单元测试</div>
+            <div class="opt-sub">收益：无外部下载 · 代价：跳过端到端校验</div>
+          </div>
+        </div>
+        <div class="blocked-row">
+          <span>受影响任务：</span>
+          <span class="task-chip mono"><span class="pm-dot" style="background:var(--p2)"></span>AutoFA #118</span>
+          <span class="task-chip mono"><span class="pm-dot" style="background:var(--p2)"></span>AutoFA #121</span>
+          <span class="push mono" style="font-size:11px">head 8a3f1c20</span>
+        </div>
+        <div class="d-foot">
+          <span class="btn primary">选择方案…</span>
+          <span class="btn ghost">证据与回滚路径</span>
+        </div>
+      </article>
+
+      <!-- Card 2: Cross-project aggregated decision -->
+      <article class="d-card cross">
+        <div class="d-head">
+          <span class="proj-badge p1"><i></i>swarm-orca</span>
+          <span class="proj-badge p3"><i></i>em-discovery-agent</span>
+          <span class="cross-pill">跨 2 个项目</span>
+          <span class="outline-pill">交付</span>
+          <span class="outline-pill">阻塞 2 项</span>
+          <span class="d-valid tnum">有效期 23h · 每项任务独立复核</span>
+        </div>
+        <h3 class="d-q">合并冲突交由交付 Agent 自动 rebase 并重跑验证？</h3>
+        <p class="d-desc">相同决策键同时命中 2 个仓库；若按单项目筛选仍会显示此卡，并明确提示跨项目影响范围。</p>
+        <div class="opt-grid">
+          <div class="opt-box">
+            <div class="opt-title">自动 rebase 并重跑验证 <span class="badge green" style="font-size:10px;height:16px">推荐</span></div>
+            <div class="opt-sub">收益：无需人工介入冲突 · 风险：低（仍需全部测试通过）</div>
+          </div>
+          <div class="opt-box">
+            <div class="opt-title">暂停交付，转人工处理</div>
+            <div class="opt-sub">收益：完全人工掌控 · 代价：2 个项目任务保持挂起</div>
+          </div>
+        </div>
+        <div class="blocked-row">
+          <span>受影响任务：</span>
+          <span class="task-chip mono"><span class="pm-dot" style="background:var(--p1)"></span>swarm-orca #739</span>
+          <span class="task-chip mono"><span class="pm-dot" style="background:var(--p3)"></span>em-discovery-agent #45</span>
+        </div>
+        <div class="d-foot">
+          <span class="btn primary">选择方案…</span>
+          <span class="btn ghost">证据与回滚路径</span>
+        </div>
+      </article>
+    </div>
+
+    <aside class="rail-col">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">各项目待决策分布</div>
+        </div>
+        <div class="rail-body tnum">
+          <div class="kv">
+            <span class="k"><span class="pm-dot" style="background:var(--p2)"></span>AutoFA</span>
+            <span class="v" style="color:var(--attention)">1 项待决策</span>
+          </div>
+          <div class="kv">
+            <span class="k"><span class="pm-dot" style="background:var(--p1)"></span>swarm-orca</span>
+            <span class="v" style="color:var(--attention)">1 项（跨项目）</span>
+          </div>
+          <div class="kv">
+            <span class="k"><span class="pm-dot" style="background:var(--p3)"></span>em-discovery-agent</span>
+            <span class="v" style="color:var(--attention)">1 项（跨项目）</span>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </div>
+  <div class="caption">图 3 / 3 · 决策中心「决策」流— 单项目卡片与跨项目聚合卡片的显著归属标识</div>
+</div>
+</body>
+</html>

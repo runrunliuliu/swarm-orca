@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Auto Evolve · 单项目聚焦视图（AutoFA）</title>
+<link rel="stylesheet" href="./base.css" />
+<style>
+  :root {
+    --accent: #9ce6b5;
+    --muted: #a1a1aa;
+    --muted-2: #76767f;
+    --p2: #818cf8; --p2-bg: rgba(129, 140, 248, 0.13); --p2-ring: rgba(129, 140, 248, 0.34);
+  }
+  html, body { height: auto; overflow: auto; }
+  .main { height: auto; overflow: visible; padding: 18px 24px 26px; gap: 14px; }
+
+  .center-title {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted); font-size: 12px;
+  }
+  .center-title strong { color: var(--fg); font-size: 20px; letter-spacing: -0.4px; }
+  .push { margin-left: auto; }
+
+  /* Selected Project Switcher */
+  .project-switcher-selected {
+    display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px 0 10px;
+    border-radius: var(--radius-sm); font-size: 12px; font-weight: 600;
+    color: var(--p2); background: var(--p2-bg); box-shadow: inset 0 0 0 1px var(--p2-ring);
+  }
+  .project-switcher-selected .dot-p { width: 7px; height: 7px; border-radius: 50%; background: var(--p2); }
+  .project-switcher-selected .clear-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 18px; height: 18px; border-radius: 4px; font-size: 11px; color: var(--p2);
+    background: rgba(129, 140, 248, 0.16); margin-left: 2px;
+  }
+  .scope-hint {
+    font-size: 11.5px; color: var(--muted);
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 550; background: var(--accent-bg); color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px;
+    border-radius: var(--radius-sm); font-size: 12px; font-weight: 500;
+    color: var(--fg-soft); background: var(--surface-strong); box-shadow: inset 0 0 0 1px var(--ring); white-space: nowrap;
+  }
+  .btn.ghost { background: transparent; box-shadow: none; color: var(--muted); height: 24px; padding: 0 7px; font-size: 11.5px; }
+  .btn.sm { height: 24px; padding: 0 9px; font-size: 11.5px; }
+
+  .sub-tabs { border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 4px; }
+  .sub-tab {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 9px;
+    font-size: 12.5px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
+  }
+  .sub-tab.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--p2); }
+
+  .metrics {
+    display: grid; grid-template-columns: repeat(4, 1fr);
+    border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring);
+  }
+  .metric-cell { padding: 12px 16px; display: flex; flex-direction: column; gap: 3px; }
+  .metric-cell + .metric-cell { border-left: 1px solid var(--line); }
+  .metric-label { font-size: 11px; color: var(--muted); }
+  .metric-val { font-size: 20px; font-weight: 650; color: var(--fg); line-height: 1.2; }
+  .metric-val.green { color: var(--accent); }
+  .metric-val.amber { color: var(--attention); }
+  .metric-sub { font-size: 11px; color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .body-grid { display: grid; grid-template-columns: minmax(0, 1fr) 304px; gap: 18px; align-items: start; }
+  .main-col, .rail-col { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+
+  .panel {
+    border-radius: var(--radius); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-bottom: 1px solid var(--line); gap: 10px;
+  }
+  .panel-title { font-size: 13px; font-weight: 600; color: var(--fg); display: flex; align-items: center; gap: 8px; }
+
+  .filter-pills { display: inline-flex; align-items: center; gap: 4px; }
+  .pill-btn {
+    display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+    border-radius: 999px; font-size: 11px; color: var(--muted); background: transparent;
+  }
+  .pill-btn.active { background: rgba(255, 255, 255, 0.09); color: var(--fg); font-weight: 550; }
+  .pill-btn .cnt { color: var(--muted-2); font-size: 10.5px; }
+
+  .ny-row {
+    display: grid; grid-template-columns: 62px minmax(0, 1fr) auto; align-items: center;
+    gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line);
+  }
+  .ny-row.decision { background: rgba(245, 158, 11, 0.045); }
+  .tag {
+    display: inline-flex; align-items: center; justify-content: center; height: 20px; padding: 0 7px;
+    border-radius: 999px; font-size: 10.5px; font-weight: 600;
+  }
+  .tag.amber { background: var(--attention-bg); color: var(--attention); box-shadow: inset 0 0 0 1px var(--attention-ring); }
+  .ny-title { font-size: 13px; font-weight: 550; color: var(--fg); }
+  .ny-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+  .group-bar {
+    display: flex; align-items: center; justify-content: space-between; padding: 6px 14px;
+    background: rgba(255, 255, 255, 0.02); border-bottom: 1px solid var(--line);
+    font-size: 11px; font-weight: 600; color: var(--muted);
+  }
+
+  .run-row {
+    display: grid; grid-template-columns: 82px minmax(0, 1fr) 168px 86px; align-items: center;
+    gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line);
+  }
+  .run-row:last-child { border-bottom: none; }
+  .run-row.live { background: rgba(96, 165, 250, 0.03); }
+  .col-status { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 550; white-space: nowrap; }
+  .col-status.green { color: var(--accent); }
+  .col-status.blue { color: var(--info); }
+  .col-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .row-line1 { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .issue-id { font-size: 11.5px; color: var(--muted); flex: none; }
+  .row-title { font-size: 13px; font-weight: 550; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-line2 { font-size: 11.5px; color: var(--muted); }
+  .col-model { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 11.5px; }
+  .model-name { color: var(--fg-soft); }
+  .pool-name { font-size: 10.5px; color: var(--muted-2); }
+  .col-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 11.5px; white-space: nowrap; }
+  .meta-age { color: var(--fg-soft); }
+  .meta-dur { font-size: 10.5px; color: var(--muted-2); }
+  .pr-link { font-size: 11px; color: var(--accent); text-decoration: none; }
+
+  .rail-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 9px; font-size: 12px; }
+  .kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: var(--fg); font-weight: 550; }
+  .divider { height: 1px; background: var(--line); margin: 2px 0; }
+  .policy-card {
+    padding: 9px 11px; border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.025); box-shadow: inset 0 0 0 1px var(--line);
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .policy-q { font-size: 11.5px; font-weight: 550; color: var(--fg); }
+  .policy-meta { font-size: 10.5px; color: var(--muted); }
+  .caption { font-size: 11px; color: var(--muted-2); text-align: right; margin-top: 2px; }
+</style>
+</head>
+<body>
+<div class="main">
+  <!-- Top run strip with Single Project Focused -->
+  <div class="center-title">
+    <strong>Auto Evolve</strong>
+    <div class="project-switcher-selected">
+      <span class="dot-p"></span>
+      <span>AutoFA</span>
+      <span style="font-size:10px;opacity:0.75">▾</span>
+      <span class="clear-btn" title="返回全部项目">×</span>
+    </div>
+    <span class="status-pill"><span class="dot green"></span>运行中</span>
+    <span class="scope-hint">仅展示 AutoFA · 切换「目标 / 交付设置」将自动同步此项目</span>
+    <span class="push"></span>
+    <span class="btn">⏸ 暂停新任务</span>
+  </div>
+
+  <!-- Sub tabs (counts scoped to AutoFA!) -->
+  <div class="sub-tabs">
+    <div class="sub-tab active">概览</div>
+    <div class="sub-tab">目标</div>
+    <div class="sub-tab">决策 <span class="badge amber">1</span></div>
+    <div class="sub-tab">审查</div>
+    <div class="sub-tab">Merge Train</div>
+    <div class="sub-tab">通知 <span class="badge muted">3</span></div>
+    <div class="sub-tab">运行记录</div>
+    <span class="push"></span>
+    <div class="sub-tab">设置 ▾</div>
+  </div>
+
+  <!-- Metrics band (scoped to AutoFA) -->
+  <section class="metrics tnum">
+    <div class="metric-cell">
+      <span class="metric-label">今日已交付</span>
+      <span class="metric-val green">2</span>
+      <span class="metric-sub">今日统计 · 零干预 100%</span>
+    </div>
+    <div class="metric-cell">
+      <span class="metric-label">进行中</span>
+      <span class="metric-val">1</span>
+      <span class="metric-sub">1 运行中 · 0 验证中 · 0 排队</span>
+    </div>
+    <div class="metric-cell">
+      <span class="metric-label">待你处理</span>
+      <span class="metric-val amber">1</span>
+      <span class="metric-sub">0 项审查 · 1 项决策</span>
+    </div>
+    <div class="metric-cell">
+      <span class="metric-label">剩余授权</span>
+      <span class="metric-val">1d 06h</span>
+      <span class="metric-sub">AutoFA · 已用 5 / 10</span>
+    </div>
+  </section>
+
+  <!-- Main + Rail -->
+  <div class="body-grid">
+    <div class="main-col">
+      <!-- Needs you -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">待你处理 <span class="badge amber">1</span></div>
+          <div class="filter-pills">
+            <span class="btn ghost">决策 (1)</span>
+          </div>
+        </div>
+        <div class="ny-row decision">
+          <span class="tag amber">待决策</span>
+          <div class="col-main">
+            <div class="ny-title">允许测试阶段安装 Playwright 浏览器二进制依赖？</div>
+            <div class="ny-sub">涉及 2 个任务（#118, #121） · 剩余有效期 18h</div>
+          </div>
+          <span class="btn sm">查看决策</span>
+        </div>
+      </section>
+
+      <!-- Recent runs & deliveries (clean without repetitive project badges) -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">最近运行与交付</div>
+          <div class="filter-pills tnum">
+            <span class="pill-btn active">全部 <span class="cnt">3</span></span>
+            <span class="pill-btn">进行中 <span class="cnt">1</span></span>
+            <span class="pill-btn">已交付 <span class="cnt">2</span></span>
+            <span class="pill-btn">异常 <span class="cnt">0</span></span>
+          </div>
+        </div>
+
+        <div class="group-bar">
+          <span>进行中 (1)</span>
+          <span>实时同步</span>
+        </div>
+        <div class="run-row live">
+          <span class="col-status blue"><span class="dot blue"></span>运行中</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="issue-id mono">#124</span>
+              <span class="row-title">feat(pipeline): 支持多账号并发回测任务调度</span>
+            </div>
+            <div class="row-line2">正在执行单元测试与回归验证</div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">codex:gpt-5.4</span>
+            <span class="pool-name">pool-codex-main</span>
+          </div>
+          <div class="col-meta tnum">
+            <span class="meta-age">2m 前</span>
+            <span class="meta-dur">已耗时 9m</span>
+          </div>
+        </div>
+
+        <div class="group-bar">
+          <span>最近历史</span>
+          <span>按最新活动排序</span>
+        </div>
+        <div class="run-row">
+          <span class="col-status green"><span class="dot green"></span>已合并</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="issue-id mono">#120</span>
+              <span class="row-title">fix(broker): 修正盘后委托撤单状态机边界</span>
+            </div>
+            <div class="row-line2">已自动合并到 main</div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">codex:gpt-5.4</span>
+            <span class="pool-name">pool-codex-main</span>
+          </div>
+          <div class="col-meta tnum">
+            <a class="pr-link" href="#">PR #122 ↗</a>
+            <span class="meta-dur">11m · 2h 前</span>
+          </div>
+        </div>
+        <div class="run-row">
+          <span class="col-status green"><span class="dot green"></span>已合并</span>
+          <div class="col-main">
+            <div class="row-line1">
+              <span class="issue-id mono">#115</span>
+              <span class="row-title">chore(ci): 补充风控规则快照测试</span>
+            </div>
+            <div class="row-line2">已自动合并到 main</div>
+          </div>
+          <div class="col-model mono">
+            <span class="model-name">codex:gpt-5.4</span>
+            <span class="pool-name">pool-codex-main</span>
+          </div>
+          <div class="col-meta tnum">
+            <a class="pr-link" href="#">PR #117 ↗</a>
+            <span class="meta-dur">8m · 5h 前</span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Right rail (scoped to AutoFA) -->
+    <aside class="rail-col">
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">AutoFA · 授权与护栏</div>
+          <span class="badge green">运行中</span>
+        </div>
+        <div class="rail-body tnum">
+          <div class="kv"><span class="k">已用启动</span><span class="v">5 / 10</span></div>
+          <div class="bar"><i style="width:50%;background:var(--p2)"></i></div>
+          <div class="kv"><span class="k">剩余授权</span><span class="v">1d 06h</span></div>
+          <div class="kv"><span class="k">护栏状态</span><span class="v" style="color:var(--accent)">正常</span></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div class="panel-title">生效策略</div>
+          <span style="font-size:10.5px;color:var(--muted)">随时可撤销</span>
+        </div>
+        <div class="rail-body">
+          <div class="policy-card">
+            <div class="policy-q">低风险文档与测试修复自动合并 · 允许</div>
+            <div class="policy-meta">v1 · 仅本项目 · AutoFA · 6d 后过期</div>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </div>
+  <div class="caption">图 2 / 3 · 决策中心「概览」— 单项目聚焦视角（指标带、Tab 计数、列表、右侧 Rail 同步收敛到 AutoFA，点击 × 一键回到全部项目）</div>
+</div>
+</body>
+</html>
