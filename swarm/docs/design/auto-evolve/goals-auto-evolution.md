@@ -37,7 +37,7 @@
 - **独立存储**：存放在 `<state_dir>/goals-direction.json`（或 `goals.json` 顶层非版本化元数据），**严禁放进 `goals.vN` 版本流**。
   - 原因：`goal-judgements.json` 与 `goal-rankings.json` 均以 `goalsVersion` 作为缓存失效键；修改一句路线图描述不应触发 `version + 1` 清空全库语义判定缓存，也不应切碎 `version_stats` 样本。
 - **结构**：
-  - `docPaths`: 仓库相对路径列表（如 `README.md`、`ROADMAP.md`），读取时**必须校验非 symlink、严格限制在 repo root 内并截断最大字节数**。
+  - `docPaths`: 仓库相对路径列表（支持 `README.md#roadmap` 锚点片段语法）；读取时**先剥离 `#anchor` 再校验非 symlink、严格限制在 repo root 内并截断最大字节数**；若带 `#anchor` 则优先提取对应 Markdown 标题小节，未命中时降级截取文件头部并在状态中轻提示，不按路径报错失败。
   - `summary`: 用户在 Goals 页维护的覆盖/补充方向说明（受信配置，优先级高于自动提取的文档摘要）。
   - `updatedAt`: 修改方向时不升 `goals.version`，仅标记「方向已更新，允许立即触发一次 Goals Planner 评估」。
 
@@ -89,13 +89,14 @@
   - `AutoEvolveCenterSnapshot` 新增顶层只读字段 `goalProposals?: AutoEvolveGoalsProposal[]`。
   - 新增专用后端 action：
     - `goals-proposal-decide`：`{ repo, proposalId, baseVersion, mode: 'authoritative' | 'observe' | 'dismiss', editedGoals?: AutoEvolveGoal[] }`；校验 `baseVersion === current.version` 乐观锁，采纳时复用既有 `save_goals` append 写入 `goals.v(N+1)` 并记录 `updatedBy`。
+    - `goals-rollback`（或复用 `save_goals`）：由于 `auto_evolve_goals.py` 为严格 append-only 账本，回滚至 `goals.v3` 需复制 `v3` 配置追加写入新版本（如 `goals.v5`，`updatedBy: 'operator:rollback:v3'`），同时把该新版本自动记入 Planner 的冷却/抑制指纹，防止回滚后下一轮巡检立刻重新弹出同一份提案。
     - `goals-direction-save`：`{ repo, docPaths, summary }`，写入 `goals-direction.json`（不升 `goals.version`）。
 - **前端体验（单状态源、双入口合流）**：
   1. **决策中心 `Decisions` 页顶部（`design-19`）**：归入 `product` 筛选，渲染专属 `GoalsProposalCard`，展示 `goals.vN → goals.v(N+1)` Diff、归档/保留/新增理由、未来线索 chip、预期重排 Top 3 与 4 个动作（采纳生效 / 观察模式试跑 / 载入 Goals 编辑器微调 / 暂缓本版本）。
   2. **`Goals` 页顶部（`design-20`）**：
      - 展示同一条待决提案 Banner（点「载入编辑器微调」直接把 `draftGoals` 灌入 `GoalsEditor`）；
      - 展示独立的「项目大方向（Direction / North Star）」卡片；
-     - **采纳后过渡态**：当 `current.version !== comparison.snapshotGoalsVersion` 时，明确展示 `Pending next collect judge` 提示条并暂显刚采纳提案的 `expectedImpact` 预览，消除下一轮快照到来前「0 命中 / 回退基线」的错觉。
+     - **采纳后过渡态与运行时互斥**：`design-20` 为在一张静态稿里完整展示组件而同屏画了「新提案待确认 Banner」与「已采纳 `Pending next collect judge` 过渡条」；**真实状态机中二者前后互斥**——待确认时生效版本为 `vN`（显示蓝色待决 Banner，无下方琥珀色过渡条）；采纳升至 `v(N+1)` 后蓝色 Banner 与导航栏待办角标立即消退，当 `current.version !== comparison.snapshotGoalsVersion` 时下方出现琥珀色 `Pending next collect judge` 过渡条并暂显刚采纳提案的 `expectedImpact` 预览，消除下一轮快照到来前「0 命中 / 回退基线」的错觉。
 
 ---
 
