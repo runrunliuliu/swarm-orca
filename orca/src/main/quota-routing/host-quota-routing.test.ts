@@ -187,8 +187,8 @@ it('resolves missing HTTP-hook terminalHandle from paneKey for same-pool auto-ev
     hooks: { getStatusSnapshot: () => rows },
     getRateLimitState: () => {
       const limits = autoLimits(NOW)
-      limits.codex.session!.usedPercent = 20
-      limits.codex.weekly!.usedPercent = 20
+      limits.codex!.session!.usedPercent = 20
+      limits.codex!.weekly!.usedPercent = 20
       return limits
     },
     readDefaultLaunchIdentity: () => ({ profile: 'default', modelId: 'gpt-5.2-codex' }),
