@@ -129,7 +129,10 @@ export const TERMINAL_LIFECYCLE_METHODS = [
   defineMethod({
     name: 'terminal.closeAll',
     params: TerminalCloseAll,
-    handler: async (params, { runtime }) => runtime.closeTerminalsForWorktree(params.worktree)
+    handler: async (params, { runtime }) =>
+      runtime.closeTerminalsForWorktree(params.worktree, {
+        excludeTerminal: params.excludeTerminal
+      })
   }),
   defineMethod({
     name: 'terminal.sleep',

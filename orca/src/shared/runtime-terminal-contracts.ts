@@ -161,6 +161,8 @@ export type RuntimeWorktreeTerminalCloseResult = {
   closed: number
   stopped: number
   retiredSurfaces: true
+  /** The caller-named terminal kept alive by `excludeTerminal`; absent when nothing was excluded. */
+  excludedTerminal?: string
   ptyStopVerdict?: 'live' | 'unverifiable'
   ptyStopReason?: string
 }

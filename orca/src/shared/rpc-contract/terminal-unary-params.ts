@@ -280,7 +280,10 @@ export const TerminalStop = z.object({
   worktree: requiredString('Missing worktree selector')
 })
 
-export const TerminalCloseAll = TerminalStop
+export const TerminalCloseAll = TerminalStop.extend({
+  // Why: a delivery agent closing its own workspace must not kill the PTY it runs in (#808).
+  excludeTerminal: OptionalString
+})
 
 export const TerminalSleep = TerminalStop
 

@@ -6,6 +6,7 @@ import {
 } from './runtime-worktree-path-identity'
 import { teardownRpcDeadline } from './worktree-teardown'
 import type {
+  RuntimeMobileSessionTabsResult,
   RuntimeWorktreeTerminalCloseResult,
   RuntimeWorktreeTerminalSleepResult
 } from '../../shared/runtime-types'
@@ -58,8 +59,90 @@ export class OrcaRuntimeWithStopTerminalsForWorktree extends OrcaRuntimeWithReso
       : { resolvedConnectionId: parsedHost?.kind === 'ssh' ? parsedHost.targetId : null }
   }
 
+  /**
+   * Resolve `excludeTerminal` against this worktree's live surfaces. The whole
+   * session tab holding the named terminal is retained — closing half a tab's
+   * PTYs would leave dead panes in a tab the caller asked to keep — so every
+   * PTY bound to that tab is excluded from the stop sweep as well.
+   */
+  private resolveWorktreeCloseExclusion(
+    worktreeId: string,
+    excludeTerminal: string | undefined,
+    snapshot: RuntimeMobileSessionTabsResult
+  ): { active: boolean; parentTabIds: Set<string>; ptyIds: Set<string> } {
+    const parentTabIds = new Set<string>()
+    const ptyIds = new Set<string>()
+    if (!excludeTerminal) {
+      return { active: false, parentTabIds, ptyIds }
+    }
+    // Why fail-closed: an unresolvable or stale handle must never degrade into
+    // the unfiltered sweep that killed the caller's own PTY (#808).
+    const live = this.resolveLiveLeafForHandle(excludeTerminal)
+    const record = this.handles.get(excludeTerminal)
+    if (!live || !record) {
+      throw new Error('terminal_handle_stale')
+    }
+    if (!runtimeWorktreeIdsEqual(record.worktreeId, worktreeId)) {
+      return { active: false, parentTabIds, ptyIds }
+    }
+    const seedPtyIds = new Set<string>()
+    if (record.ptyId) {
+      seedPtyIds.add(record.ptyId)
+    }
+    if (live.ptyId) {
+      seedPtyIds.add(live.ptyId)
+    }
+    for (const tab of snapshot.tabs) {
+      if (tab.type !== 'terminal') {
+        continue
+      }
+      const tabPtyId =
+        tab.ptyId ?? tab.parentLayout?.ptyIdsByLeafId?.[tab.leafId] ?? null
+      const matches =
+        (tab.parentTabId === record.tabId && tab.leafId === record.leafId) ||
+        (tabPtyId !== null && seedPtyIds.has(tabPtyId))
+      if (matches && tab.parentTabId) {
+        parentTabIds.add(tab.parentTabId)
+      }
+    }
+    // A 'pty:'-recorded headless surface has no leaf binding; keep its session
+    // tab id too when the snapshot did not name a parent for it.
+    if (record.tabId && !record.tabId.startsWith('pty:')) {
+      parentTabIds.add(record.tabId)
+    }
+    for (const leaf of this.leaves.values()) {
+      if (
+        runtimeWorktreeIdsEqual(leaf.worktreeId, worktreeId) &&
+        leaf.ptyId &&
+        parentTabIds.has(leaf.tabId)
+      ) {
+        ptyIds.add(leaf.ptyId)
+      }
+    }
+    for (const pty of this.ptysById.values()) {
+      if (!runtimeWorktreeIdsEqual(pty.worktreeId, worktreeId)) {
+        continue
+      }
+      const paneBound =
+        (pty.tabId !== null && parentTabIds.has(pty.tabId)) ||
+        [...parentTabIds].some(
+          (tabId) =>
+            pty.paneKey?.startsWith(`${tabId}:`) ||
+            pty.spawnPaneKey?.startsWith(`${tabId}:`)
+        )
+      if (paneBound) {
+        ptyIds.add(pty.ptyId)
+      }
+    }
+    for (const ptyId of seedPtyIds) {
+      ptyIds.add(ptyId)
+    }
+    return { active: parentTabIds.size > 0 || ptyIds.size > 0, parentTabIds, ptyIds }
+  }
+
   async closeTerminalsForWorktree(
-    worktreeSelector: string
+    worktreeSelector: string,
+    options: { excludeTerminal?: string } = {}
   ): Promise<RuntimeWorktreeTerminalCloseResult> {
     const graphEpoch = this.captureReadyGraphEpoch()
     const worktree = await this.resolveWorktreeSelector(worktreeSelector)
@@ -71,10 +154,22 @@ export class OrcaRuntimeWithStopTerminalsForWorktree extends OrcaRuntimeWithReso
       // records cleared below live in the partition that owned the tabs at the start.
       const sessionHostId = this.getWorkspaceSessionHostIdForWorktree(worktree.id)
       const snapshot = await this.listMobileSessionTabs(`id:${worktree.id}`)
+      const exclusion = this.resolveWorktreeCloseExclusion(
+        worktree.id,
+        options.excludeTerminal,
+        snapshot
+      )
       const targetPtyIds = this.collectWorktreePtyIds(worktree.id, hostFence, true)
+      for (const ptyId of exclusion.ptyIds) {
+        targetPtyIds.delete(ptyId)
+      }
       const parentTabIds = [
         ...new Set(
-          snapshot.tabs.flatMap((tab) => (tab.type === 'terminal' ? [tab.parentTabId] : []))
+          snapshot.tabs.flatMap((tab) =>
+            tab.type === 'terminal' && !exclusion.parentTabIds.has(tab.parentTabId)
+              ? [tab.parentTabId]
+              : []
+          )
         )
       ]
       let closed = 0
@@ -89,10 +184,16 @@ export class OrcaRuntimeWithStopTerminalsForWorktree extends OrcaRuntimeWithReso
         }
         closed += 1
       }
-      await this.clearWorktreeTerminalResumeRecords(worktree.id, sessionHostId, parentTabIds)
+      await this.clearWorktreeTerminalResumeRecords(
+        worktree.id,
+        sessionHostId,
+        parentTabIds,
+        exclusion.parentTabIds
+      )
       const { stopped } = await this.stopTerminalsForWorktree(`id:${worktree.id}`, {
         resolvedWorktreeId: worktree.id,
-        ...hostFence
+        ...hostFence,
+        excludePtyIds: exclusion.ptyIds
       })
       const ptyStop = summarizeWorktreePtyStopVerdict(
         targetPtyIds,
@@ -105,6 +206,9 @@ export class OrcaRuntimeWithStopTerminalsForWorktree extends OrcaRuntimeWithReso
         closed,
         stopped,
         retiredSurfaces: true,
+        ...(exclusion.active && options.excludeTerminal
+          ? { excludedTerminal: options.excludeTerminal }
+          : {}),
         ...ptyStop
       }
     })
@@ -113,7 +217,8 @@ export class OrcaRuntimeWithStopTerminalsForWorktree extends OrcaRuntimeWithReso
   private async clearWorktreeTerminalResumeRecords(
     worktreeId: string,
     hostId: ExecutionHostId,
-    closedTabIds: readonly string[]
+    closedTabIds: readonly string[],
+    retainedTabIds: ReadonlySet<string> = new Set()
   ): Promise<void> {
     if (
       !this.store?.getWorkspaceSession ||
@@ -126,7 +231,9 @@ export class OrcaRuntimeWithStopTerminalsForWorktree extends OrcaRuntimeWithReso
       const session = cloneWorkspaceSessionState(this.store.getWorkspaceSession(hostId))
       const sleepingAgentSessionsByPaneKey = Object.fromEntries(
         Object.entries(session.sleepingAgentSessionsByPaneKey ?? {}).filter(
-          ([, record]) => record.worktreeId !== worktreeId
+          ([paneKey, record]) =>
+            record.worktreeId !== worktreeId ||
+            [...retainedTabIds].some((tabId) => paneKey.startsWith(`${tabId}:`))
         )
       )
       const terminalPtyIncarnationsByPaneKey = Object.fromEntries(
@@ -134,9 +241,13 @@ export class OrcaRuntimeWithStopTerminalsForWorktree extends OrcaRuntimeWithReso
           ([paneKey]) => !closedTabIds.some((tabId) => paneKey.startsWith(`${tabId}:`))
         )
       )
-      const remainingTerminalRows = session.tabsByWorktree[worktreeId] ?? []
+      // Why: tabs retained by excludeTerminal keep their rows and resume records;
+      // only a worktree with no surviving terminal surface may clear them.
+      const remainingTerminalRows = (session.tabsByWorktree[worktreeId] ?? []).filter(
+        (tab) => !retainedTabIds.has(tab.id)
+      )
       const remainingUnifiedTerminalTabs = (session.unifiedTabs?.[worktreeId] ?? []).filter(
-        (tab) => tab.contentType === 'terminal'
+        (tab) => tab.contentType === 'terminal' && !retainedTabIds.has(tab.id)
       )
       if (remainingTerminalRows.length > 0 || remainingUnifiedTerminalTabs.length > 0) {
         return { value: new Error('terminal_close_incomplete'), persist: false }
@@ -184,6 +295,8 @@ export class OrcaRuntimeWithStopTerminalsForWorktree extends OrcaRuntimeWithReso
       resolvedWorktreeId?: string
       resolvedConnectionId?: string | null
       resolvedRuntimeEnvironmentId?: string
+      /** PTYs the caller asked to keep alive (terminal.closeAll excludeTerminal). */
+      excludePtyIds?: ReadonlySet<string>
     } = {}
   ): Promise<{ stopped: number }> {
     // Why: this mutates live PTYs, so reject while the graph is reloading rather than act on cached leaf ownership.
@@ -203,6 +316,11 @@ export class OrcaRuntimeWithStopTerminalsForWorktree extends OrcaRuntimeWithReso
         ? options
         : this.getWorktreeHostFence(worktree)
     const ptyIds = this.collectWorktreePtyIds(worktree.id, hostFence)
+    if (options.excludePtyIds) {
+      for (const ptyId of options.excludePtyIds) {
+        ptyIds.delete(ptyId)
+      }
+    }
 
     let stopped = 0
     for (const ptyId of ptyIds) {
