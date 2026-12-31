@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-types'
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
+import { verifyAutoEvolveInFlight } from './auto-evolve-in-flight'
 import {
   collectPoolActivityEvidence,
   type PoolActivityEvidenceDeps
 } from './pool-activity-evidence'
+import {
+  MANUAL_IDLE_COOLDOWN_MS,
+  MANUAL_INPUT_PENDING_MS,
+  MANUAL_OUTPUT_QUIET_MS
+} from './pool-admission'
 import type { PoolModelResolver } from './pool-terminal-attribution'
 
 const candidate: AgentCandidateConfig = {
@@ -97,9 +103,9 @@ describe('collectPoolActivityEvidence', () => {
   })
 
   it.each(['pty-1', undefined] as const)(
-    'still holds unattributed live or unanswerable rows (livePtyId=%s)',
+    'still holds active or unanswerable unattributed rows (livePtyId=%s)',
     (livePtyId) => {
-      const live = { ...historical, paneKey: 'live-pane' }
+      const live = { ...historical, state: 'working' as const, paneKey: 'live-pane' }
       const pools = collect([live], {
         getCandidates: () => twoPoolCandidates,
         getLivePtyIdForPaneKey: () => livePtyId,
@@ -149,8 +155,8 @@ describe('collectPoolActivityEvidence', () => {
   it.each([
     { connectionId: 'ssh' },
     { structuredHost: 'owned' as const },
-    { restoredUnconfirmed: true }
-  ] as const)('keeps unobservable rows conservative with %o', (fields) => {
+    { state: 'working' as const, restoredUnconfirmed: true }
+  ] as const)('keeps unobservable or active unattributed rows conservative with %o', (fields) => {
     const pools = collect([historical, { ...historical, ...fields }], {
       getLivePtyIdForPaneKey: () => 'pty-1',
       getLastDrivingInputAt: () => null
@@ -227,15 +233,21 @@ describe('collectPoolActivityEvidence', () => {
           resolveModelFamily: () => 'unmapped-family'
         }
       }
-    ])('stays fail-closed when $name', ({ resolver }) => {
-      const pools = poolsWithResolver(resolver)
+    ])('stays fail-closed for active rows when $name', ({ resolver }) => {
+      const pools = collect([{ ...liveModelLessRow, state: 'working' as const }], {
+        getCandidates: () => twoDevinPoolCandidates,
+        modelResolver: resolver,
+        getLivePtyIdForPaneKey: () => 'pty-1',
+        getLastDrivingInputAt: () => null,
+        getLastOutputAt: () => null
+      })
       for (const id of ['flash', 'plan']) {
         expect(pools.get(id)?.evidenceAvailable).toBe(false)
       }
     })
 
-    it('stays fail-closed for a model-less restoredUnconfirmed row even when the resolver matches', () => {
-      const row = { ...liveModelLessRow, restoredUnconfirmed: true }
+    it('stays fail-closed for an active model-less restoredUnconfirmed row even when the resolver matches', () => {
+      const row = { ...liveModelLessRow, state: 'working' as const, restoredUnconfirmed: true }
       const pools = collect([row], {
         getCandidates: () => twoDevinPoolCandidates,
         modelResolver: {
@@ -250,5 +262,230 @@ describe('collectPoolActivityEvidence', () => {
         expect(pools.get(id)?.evidenceAvailable).toBe(false)
       }
     })
+  })
+
+  describe('unattributed idle vs active/unobservable rows (issue #787)', () => {
+    const NOW = 1_800_000_000_000
+    const INPUT_QUIET_WINDOW_MS = MANUAL_INPUT_PENDING_MS + MANUAL_IDLE_COOLDOWN_MS
+    const OUTPUT_QUIET_WINDOW_MS = MANUAL_OUTPUT_QUIET_MS + MANUAL_IDLE_COOLDOWN_MS
+    const inFlightLaunch = { clientMutationId: 'mut-1', terminalHandle: 'term-auto-1' }
+    const attributedAutoRow: AgentStatusIpcPayload = {
+      ...historical,
+      paneKey: 'auto-pane',
+      terminalHandle: inFlightLaunch.terminalHandle,
+      state: 'working',
+      model: 'swe-2-flash'
+    }
+
+    it.each([
+      {
+        name: 'ready with null timestamps',
+        state: 'ready' as const,
+        inputAt: null,
+        outputAt: null
+      },
+      { name: 'idle with null timestamps', state: 'idle' as const, inputAt: null, outputAt: null },
+      {
+        name: 'done with timestamps past quiet window',
+        state: 'done' as const,
+        inputAt: NOW - INPUT_QUIET_WINDOW_MS,
+        outputAt: NOW - OUTPUT_QUIET_WINDOW_MS
+      },
+      {
+        name: 'restoredUnconfirmed idle with stateStartedAt older than cooldown',
+        state: 'idle' as const,
+        restoredUnconfirmed: true,
+        stateStartedAt: NOW - MANUAL_IDLE_COOLDOWN_MS,
+        receivedAt: NOW - MANUAL_IDLE_COOLDOWN_MS,
+        inputAt: null,
+        outputAt: null
+      }
+    ])(
+      'skips quiet idle unattributed local row ($name) and allows verifyAutoEvolveInFlight',
+      ({ state, restoredUnconfirmed, stateStartedAt, receivedAt, inputAt, outputAt }) => {
+        const unattributedRow: AgentStatusIpcPayload = {
+          ...historical,
+          paneKey: 'idle-unattributed-pane',
+          state,
+          ...(stateStartedAt !== undefined ? { stateStartedAt } : {}),
+          ...(receivedAt !== undefined ? { receivedAt } : {}),
+          ...(restoredUnconfirmed ? { restoredUnconfirmed: true } : {})
+        }
+        const activity = collectPoolActivityEvidence({
+          getStatusRows: () => [attributedAutoRow, unattributedRow],
+          getCandidates: () => twoDevinPoolCandidates,
+          isAutoEvolveRow: (row) => row === attributedAutoRow,
+          getLivePtyIdForPaneKey: (paneKey) => (paneKey === 'auto-pane' ? 'pty-auto' : 'pty-idle'),
+          getLastDrivingInputAt: (ptyId) => (ptyId === 'pty-idle' ? inputAt : null),
+          getLastOutputAt: (ptyId) => (ptyId === 'pty-idle' ? outputAt : null),
+          now: NOW
+        })
+        expect(activity.poolsWithUnattributedRows.size).toBe(0)
+        expect(activity.byPool.get('flash')?.evidenceAvailable).toBe(true)
+        expect(activity.byPool.get('plan')).toBeUndefined()
+
+        const verified = verifyAutoEvolveInFlight(
+          { poolId: 'flash', launches: [inFlightLaunch] },
+          activity,
+          [
+            {
+              agent: 'devin',
+              profile: 'swe-2-flash',
+              connectionId: null,
+              paneKey: 'auto-pane',
+              terminalHandle: inFlightLaunch.terminalHandle
+            }
+          ],
+          [inFlightLaunch.clientMutationId],
+          twoDevinPoolCandidates,
+          () => true
+        )
+        expect(verified).toEqual([inFlightLaunch])
+      }
+    )
+
+    it.each([
+      { name: 'working state', state: 'working' as const, inputAt: null, outputAt: null },
+      { name: 'blocked state', state: 'blocked' as const, inputAt: null, outputAt: null },
+      {
+        name: 'recent driving input within quiet window',
+        state: 'ready' as const,
+        inputAt: NOW - INPUT_QUIET_WINDOW_MS + 1,
+        outputAt: null
+      },
+      {
+        name: 'recent output within quiet window',
+        state: 'idle' as const,
+        inputAt: null,
+        outputAt: NOW - OUTPUT_QUIET_WINDOW_MS + 1
+      },
+      {
+        name: 'restoredUnconfirmed idle with stateStartedAt within cooldown',
+        state: 'idle' as const,
+        restoredUnconfirmed: true,
+        stateStartedAt: NOW - MANUAL_IDLE_COOLDOWN_MS + 1,
+        receivedAt: NOW - MANUAL_IDLE_COOLDOWN_MS + 1,
+        inputAt: null,
+        outputAt: null
+      },
+      {
+        name: 'unattributed auto-evolve launch row even when idle and quiet',
+        state: 'done' as const,
+        autoEvolve: true,
+        inputAt: null,
+        outputAt: null
+      }
+    ])(
+      'keeps active or recently active unattributed row fail-closed ($name)',
+      ({
+        state,
+        restoredUnconfirmed,
+        stateStartedAt,
+        receivedAt,
+        autoEvolve,
+        inputAt,
+        outputAt
+      }) => {
+        const unattributedRow: AgentStatusIpcPayload = {
+          ...historical,
+          paneKey: 'unattributed-pane',
+          state,
+          ...(stateStartedAt !== undefined ? { stateStartedAt } : {}),
+          ...(receivedAt !== undefined ? { receivedAt } : {}),
+          ...(restoredUnconfirmed ? { restoredUnconfirmed: true } : {})
+        }
+        const activity = collectPoolActivityEvidence({
+          getStatusRows: () => [attributedAutoRow, unattributedRow],
+          getCandidates: () => twoDevinPoolCandidates,
+          isAutoEvolveRow: (row) =>
+            row === attributedAutoRow || (autoEvolve === true && row === unattributedRow),
+          getLivePtyIdForPaneKey: (paneKey) =>
+            paneKey === 'auto-pane' ? 'pty-auto' : 'pty-unattributed',
+          getLastDrivingInputAt: (ptyId) => (ptyId === 'pty-unattributed' ? inputAt : null),
+          getLastOutputAt: (ptyId) => (ptyId === 'pty-unattributed' ? outputAt : null),
+          now: NOW
+        })
+        expect(activity.poolsWithUnattributedRows).toEqual(new Set(['flash', 'plan']))
+        expect(activity.byPool.get('flash')?.evidenceAvailable).toBe(false)
+        expect(activity.byPool.get('plan')?.evidenceAvailable).toBe(false)
+
+        const verified = verifyAutoEvolveInFlight(
+          { poolId: 'flash', launches: [inFlightLaunch] },
+          activity,
+          [
+            {
+              agent: 'devin',
+              profile: 'swe-2-flash',
+              connectionId: null,
+              paneKey: 'auto-pane',
+              terminalHandle: inFlightLaunch.terminalHandle
+            }
+          ],
+          [inFlightLaunch.clientMutationId],
+          twoDevinPoolCandidates,
+          () => true
+        )
+        expect(verified).toBeUndefined()
+      }
+    )
+
+    it.each([
+      {
+        name: 'remote SSH terminal',
+        row: { ...historical, paneKey: 'ssh-pane', state: 'idle' as const, connectionId: 'ssh-1' },
+        livePtyId: 'pty-ssh' as string | undefined,
+        inputAt: null as number | null | undefined,
+        outputAt: null as number | null | undefined
+      },
+      {
+        name: 'structured-session terminal',
+        row: {
+          ...historical,
+          paneKey: 'struct-pane',
+          state: 'idle' as const,
+          structuredHost: 'owned' as const
+        },
+        livePtyId: 'pty-struct' as string | undefined,
+        inputAt: null as number | null | undefined,
+        outputAt: null as number | null | undefined
+      },
+      {
+        name: 'unobservable livePtyId',
+        row: { ...historical, paneKey: 'unknown-pty-pane', state: 'idle' as const },
+        livePtyId: undefined,
+        inputAt: null as number | null | undefined,
+        outputAt: null as number | null | undefined
+      },
+      {
+        name: 'unobservable inputAt',
+        row: { ...historical, paneKey: 'no-input-pane', state: 'idle' as const },
+        livePtyId: 'pty-no-input' as string | undefined,
+        inputAt: undefined,
+        outputAt: null as number | null | undefined
+      },
+      {
+        name: 'unobservable outputAt',
+        row: { ...historical, paneKey: 'no-output-pane', state: 'idle' as const },
+        livePtyId: 'pty-no-output' as string | undefined,
+        inputAt: null as number | null | undefined,
+        outputAt: undefined
+      }
+    ])(
+      'keeps unobservable unattributed row fail-closed ($name)',
+      ({ row, livePtyId, inputAt, outputAt }) => {
+        const activity = collectPoolActivityEvidence({
+          getStatusRows: () => [row],
+          getCandidates: () => twoDevinPoolCandidates,
+          getLivePtyIdForPaneKey: () => livePtyId,
+          getLastDrivingInputAt: () => inputAt,
+          getLastOutputAt: () => outputAt,
+          now: NOW
+        })
+        expect(activity.poolsWithUnattributedRows).toEqual(new Set(['flash', 'plan']))
+        for (const id of ['flash', 'plan']) {
+          expect(activity.byPool.get(id)?.evidenceAvailable).toBe(false)
+        }
+      }
+    )
   })
 })

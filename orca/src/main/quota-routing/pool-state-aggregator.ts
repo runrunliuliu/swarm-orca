@@ -49,7 +49,7 @@ export type PoolStateAggregatorDeps = {
   getActiveAgentTerminals?: () => readonly ActiveAgentTerminal[]
   /** AE-05 manual-activity evidence. Absent means the host cannot prove
    *  human/non-auto activity for ANY pool — configured pools must hold. */
-  getPoolActivityEvidence?: () => PoolActivityEvidence
+  getPoolActivityEvidence?: (now: number) => PoolActivityEvidence
   agentModelResolver?: PoolModelResolver
   reservationTtlMs?: number
   staleThresholdMs?: number
@@ -240,7 +240,7 @@ export class PoolStateAggregator {
     const traeUsageReader = safeGetUsageReader(this.deps.getTraeUsageReader)
     const activeTerminals = this.deps.getActiveAgentTerminals?.() ?? []
     const activityEvidence = pools.some((pool) => pool.admission)
-      ? this.deps.getPoolActivityEvidence?.()
+      ? this.deps.getPoolActivityEvidence?.(now)
       : undefined
 
     const terminalCountsByPool = countPoolTerminals(

@@ -60,7 +60,7 @@ export function createHostQuotaRoutingService({
         // No runtime yet cannot answer — undefined keeps the row conservative.
         return runtime ? runtime.getLivePtyIdForPaneKey(paneKey) : undefined
       }),
-    getPoolActivityEvidence: () =>
+    getPoolActivityEvidence: (now) =>
       collectPoolActivityEvidence({
         getStatusRows: () => hooks.getStatusSnapshot(),
         getCandidates: () => service.getCandidates(),
@@ -73,7 +73,8 @@ export function createHostQuotaRoutingService({
         },
         getLastDrivingInputAt: (ptyId) =>
           getRuntime()?.terminalRunFacts.readLastDrivingInputAt(ptyId),
-        getLastOutputAt: (ptyId) => getRuntime()?.getLastOutputAt(ptyId)
+        getLastOutputAt: (ptyId) => getRuntime()?.getLastOutputAt(ptyId),
+        now
       })
   })
   service.startDevinQuotaProbing()

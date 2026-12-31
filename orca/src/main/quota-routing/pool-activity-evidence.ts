@@ -1,7 +1,13 @@
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
 import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-types'
 import { piSessionForRow } from './pi-session-model'
-import type { PoolActivityObservation, PtyActivityTimestamps } from './pool-admission'
+import {
+  MANUAL_IDLE_COOLDOWN_MS,
+  MANUAL_INPUT_PENDING_MS,
+  MANUAL_OUTPUT_QUIET_MS,
+  type PoolActivityObservation,
+  type PtyActivityTimestamps
+} from './pool-admission'
 import {
   resolvePoolIdForTerminal,
   type ActiveAgentTerminal,
@@ -32,6 +38,8 @@ export type PoolActivityEvidenceDeps = {
   getLastDrivingInputAt?: (ptyId: string) => number | null | undefined
   /** Latest live output, null before any output, or undefined if unobservable. */
   getLastOutputAt?: (ptyId: string) => number | null | undefined
+  /** Reference timestamp for manual-activity quiet windows (defaults to Date.now()). */
+  now?: number
 }
 
 function toTerminal(row: AgentStatusIpcPayload): ActiveAgentTerminal {
@@ -48,6 +56,32 @@ function toTerminal(row: AgentStatusIpcPayload): ActiveAgentTerminal {
 }
 
 const ACTIVE_STATES = new Set(['working', 'blocked'])
+
+function isUnattributedRowQuiet(
+  row: Pick<AgentStatusIpcPayload, 'receivedAt' | 'stateStartedAt'>,
+  inputAt: number | null,
+  outputAt: number | null,
+  now: number
+): boolean {
+  const rowTimestamp = Math.max(row.stateStartedAt, row.receivedAt)
+  if (!Number.isFinite(rowTimestamp) || now < rowTimestamp + MANUAL_IDLE_COOLDOWN_MS) {
+    return false
+  }
+  if (
+    inputAt !== null &&
+    (!Number.isFinite(inputAt) || now < inputAt + MANUAL_INPUT_PENDING_MS + MANUAL_IDLE_COOLDOWN_MS)
+  ) {
+    return false
+  }
+  if (
+    outputAt !== null &&
+    (!Number.isFinite(outputAt) ||
+      now < outputAt + MANUAL_OUTPUT_QUIET_MS + MANUAL_IDLE_COOLDOWN_MS)
+  ) {
+    return false
+  }
+  return true
+}
 
 export type PoolActivityEvidence = {
   /** Per-pool observations; a pool absent here had no attributed agent
@@ -68,6 +102,7 @@ export type PoolActivityEvidence = {
  *  unattributed row of the same agent could touch, reports
  *  `evidenceAvailable: false` — auto admission treats that as closed. */
 export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): PoolActivityEvidence {
+  const now = deps.now ?? Date.now()
   const candidates = deps.getCandidates()
   const poolsByAgent = new Map<string, Set<string>>()
   for (const candidate of candidates) {
@@ -115,11 +150,23 @@ export function collectPoolActivityEvidence(deps: PoolActivityEvidenceDeps): Poo
       ambiguous || row.restoredUnconfirmed
         ? null
         : resolvePoolIdForTerminal(terminal, candidates, deps.modelResolver)
+    const auto = deps.isAutoEvolveRow?.(row) === true
     if (!poolId) {
-      unattributedAgents.add(row.agentType)
+      if (auto || ACTIVE_STATES.has(row.state) || !localPaneRow || typeof livePtyId !== 'string') {
+        unattributedAgents.add(row.agentType)
+        continue
+      }
+      const inputAt = deps.getLastDrivingInputAt?.(livePtyId)
+      const outputAt = deps.getLastOutputAt?.(livePtyId)
+      if (
+        inputAt === undefined ||
+        outputAt === undefined ||
+        !isUnattributedRowQuiet(row, inputAt, outputAt, now)
+      ) {
+        unattributedAgents.add(row.agentType)
+      }
       continue
     }
-    const auto = deps.isAutoEvolveRow?.(row) === true
     let entry = evidence.get(poolId)
     if (!entry) {
       entry = { nonAutoAgentActive: false, ptyActivity: [], allObservable: true }
