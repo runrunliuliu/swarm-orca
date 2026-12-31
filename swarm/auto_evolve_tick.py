@@ -984,27 +984,70 @@ class Round:
                 task_key, evidence_box),
             report=report)
 
+    @staticmethod
+    def _normalize_repo_id(repo):
+        if not isinstance(repo, str) or not repo.strip():
+            return None
+        value = repo.strip()
+        return value[3:] if value.startswith('id:') else value
+
+    @classmethod
+    def _delivery_queue_stops(cls, stops, target_repo):
+        """Classify active stops for the delivery queue sweep (issue #761).
+
+        Follows ``auto_evolve_tick_rpc.blocking_stops`` scope semantics:
+        - ``global``, ``user``, or missing/unknown scope blocks all new launches.
+        - ``repo`` blocks new launches only when its target matches
+          ``target_repo`` (with or without ``id:`` prefix).
+        - ``path`` blocks new launches only for its targeted ``taskKey``.
+        - ``pool`` does not block the delivery queue.
+        """
+        target_id = cls._normalize_repo_id(target_repo)
+        queue_stops = []
+        path_stops = set()
+        for stop in stops or []:
+            if not isinstance(stop, dict):
+                continue
+            scope = stop.get('scope')
+            if scope == 'pool':
+                continue
+            if scope == 'path':
+                target = stop.get('target')
+                if isinstance(target, str) and target:
+                    path_stops.add(target)
+                continue
+            if scope == 'repo':
+                if target_id is not None \
+                        and cls._normalize_repo_id(stop.get('target')) == target_id:
+                    queue_stops.append(stop)
+                continue
+            queue_stops.append(stop)
+        return queue_stops, path_stops
+
     def _sync_delivery_queue(self):
         """Issue #698 AD3: delivery queue sync + mutex claims, execute only.
 
-        Post-round and failure-isolated like ``_sync_task_deliveries``, but a
-        queue claim is a write intent, so it additionally skips a
-        ``writer_busy`` round, any active stop and an unresolvable or
-        disabled policy — the same gates that keep a paused project from
-        starting work.
+        Post-round and failure-isolated like ``_sync_task_deliveries``.
+        Unrelated ``pool`` / ``path`` / other-repo stops never block the sweep;
+        a global/user stop or a ``repo`` stop matching the policy's target
+        repo suppresses merge-train staging and new delivery launches while
+        still allowing already-merged deliveries to resolve and finish
+        deterministic post-merge closeout (issue #761).
         """
         if not self.execute:
             return
         result = self.report.get('result')
         if isinstance(result, dict) and result.get('reason') == 'writer_busy':
             return
-        if self.report.get('stops'):
-            return
+        stops = self.report.get('stops') or []
         try:
             policy = delivery_queue.resolve_policy(
                 self.root, launch_file=getattr(self.args, 'launch_file', None),
                 host_config=getattr(self.args, 'host_config', None))
         except Exception as error:
+            queue_stops, _ = self._delivery_queue_stops(stops, None)
+            if queue_stops:
+                return
             self.report['deliveryQueueSync'] = {
                 'skipped': getattr(error, 'code', None)
                 or type(error).__name__}
@@ -1017,26 +1060,33 @@ class Round:
             except Exception:
                 pass
             return
+        target = policy.get('target') if isinstance(policy, dict) else None
+        target_repo = target.get('repo') if isinstance(target, dict) else None
+        queue_stops, path_stops = self._delivery_queue_stops(stops, target_repo)
+        allow_launch = not queue_stops
         # Issue #703 AD8: when the policy carries a mergeTrain block, stage
         # proven PR deliveries through the peer Merge Train first — enqueue,
         # one train tick, then journal write-back — so a merge_ok settled
         # this sweep is already `merged` and claimable for closeout below.
         # Failure-isolated like every other post-round side path.
         merge_train_outcome = None
-        try:
-            merge_train_outcome = merge_train_sync.sync(
-                self.root, policy=policy, at=self.clock(),
-                launch_file=getattr(self.args, 'launch_file', None),
-                host_config=getattr(self.args, 'host_config', None))
-        except Exception as error:
-            merge_train_outcome = {'enabled': True,
-                                   'error': getattr(error, 'code', None)
-                                   or type(error).__name__}
+        if allow_launch:
+            try:
+                merge_train_outcome = merge_train_sync.sync(
+                    self.root, policy=policy, at=self.clock(),
+                    launch_file=getattr(self.args, 'launch_file', None),
+                    host_config=getattr(self.args, 'host_config', None))
+            except Exception as error:
+                merge_train_outcome = {'enabled': True,
+                                       'error': getattr(error, 'code', None)
+                                       or type(error).__name__}
         try:
             outcome = delivery_queue.sync_pending(
                 self.root, policy=policy, at=self.clock(),
                 actor='system:tick',
-                holder='tick:%s' % getattr(self.args, 'runtime_id', 'unknown'))
+                holder='tick:%s' % getattr(self.args, 'runtime_id', 'unknown'),
+                allow_launch=allow_launch,
+                skip_launch_tasks=path_stops)
         except Exception:
             return
         # Issue #699 AD4: each fresh launch claim goes through the shared

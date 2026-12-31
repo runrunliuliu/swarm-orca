@@ -481,12 +481,15 @@ def sync_task(root, task_key, *, policy=None, at=None):
 
 def sync_pending(root, *, policy=None, at=None, actor='system:tick',
                  limit=SCAN_LIMIT, lease_ms=DEFAULT_LEASE_MS, holder=None,
-                 claim=True):
+                 claim=True, allow_launch=True, skip_launch_tasks=None):
     """Bounded execute-tick sweep: sync every task, then claim pending work.
 
     Claims stop at ``policy.maxConcurrent`` live leases counted across the
     scanned tasks; ``backlog`` requests are never claimed here — only an
-    explicit ``promote_delivery`` makes them pending.
+    explicit ``promote_delivery`` makes them pending. When ``allow_launch`` is
+    False (or a task key is in ``skip_launch_tasks``), only post-merge
+    closeout claims are eligible; new launches and pre-merge retries are
+    skipped.
     """
     at = lifecycle._at(at)
     normalized = _policy(policy, root)
@@ -527,8 +530,12 @@ def sync_pending(root, *, policy=None, at=None, actor='system:tick',
         and state.get('stage') in lifecycle.DELIVERY_QUEUE_ACTIVE
         and type((state.get('lease') or {}).get('expiresAt')) is int
         and state['lease']['expiresAt'] > at)
-    def claimable(state):
+    skip_launch = frozenset(skip_launch_tasks or ())
+
+    def claimable(key, state):
         stage = state.get('stage')
+        if not _post_merge(state) and (not allow_launch or key in skip_launch):
+            return False
         if stage == 'pending':
             return True
         if stage == 'merged':
@@ -546,7 +553,7 @@ def sync_pending(root, *, policy=None, at=None, actor='system:tick',
 
     candidates = sorted(
         (key for key, state in states.items()
-         if isinstance(state, dict) and claimable(state)),
+         if isinstance(state, dict) and claimable(key, state)),
         key=lambda key: ((states[key].get('acceptedAt') or 0), key))
     for key in candidates:
         if active >= normalized['maxConcurrent']:
