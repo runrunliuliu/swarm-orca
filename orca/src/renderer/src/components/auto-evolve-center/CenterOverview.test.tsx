@@ -501,4 +501,169 @@ describe('CenterOverview', () => {
       expect(screen.queryByTestId('authorization-renew-id:repo-1')).not.toBeInTheDocument()
     }
   )
+
+  it('partitions in-flight runs above recent history, filters by pill, shows PR links and expands failed reasons', () => {
+    const snapshot = makeSnapshot({
+      items: [
+        makeItem({
+          id: 'pending-review',
+          issue: 753,
+          title: 'Pending review stays in needs-you',
+          state: 'ReadyForReview',
+          kind: 'review'
+        }),
+        makeItem({
+          id: 'run-740',
+          issue: 740,
+          title: 'Compute provider phase 1',
+          state: 'Running',
+          kind: 'notification',
+          reason: 'Writing provider registry',
+          agent: 'codex',
+          modelId: 'gpt-5.4',
+          poolId: 'standard_pool',
+          activityAt: NOW - 30_000,
+          durationMs: 14 * 60_000
+        }),
+        makeItem({
+          id: 'val-747',
+          issue: 747,
+          title: 'GitHub PR adapter',
+          state: 'Validating',
+          kind: 'notification',
+          reason: 'Running offline tests',
+          agent: 'claude',
+          modelId: 'sonnet-4.6',
+          poolId: 'standard_pool',
+          activityAt: NOW - 3 * 60_000,
+          durationMs: 22 * 60_000
+        }),
+        makeItem({
+          id: 'merged-717',
+          issue: 717,
+          title: 'Merge Train queue view',
+          state: 'Accepted',
+          kind: 'notification',
+          merged: true,
+          mergePrUrl: 'https://github.com/runrunliuliu/swarm-orca/pull/752',
+          reason: 'Merged to main',
+          agent: 'codex',
+          modelId: 'gpt-5.4',
+          poolId: 'standard_pool',
+          activityAt: NOW - 60 * 60_000,
+          durationMs: 28 * 60_000
+        }),
+        makeItem({
+          id: 'failed-728',
+          issue: 728,
+          title: 'Manual Deliver dirty tree prompt',
+          state: 'Failed',
+          kind: 'notification',
+          reason: 'Verification failed: vitest 2 snapshot mismatches',
+          agent: 'devin',
+          modelId: 'swe-2-flash',
+          poolId: 'free_models',
+          activityAt: NOW - 2 * 60 * 60_000,
+          durationMs: 19 * 60_000
+        })
+      ]
+    })
+
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />)
+
+    // In-flight group is rendered above recent history and pending review is excluded.
+    const inFlightGroup = screen.getByTestId('overview-group-in-flight')
+    const historyGroup = screen.getByTestId('overview-group-history')
+    expect(inFlightGroup.compareDocumentPosition(historyGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(inFlightGroup).getByText('In flight (2)')).toBeInTheDocument()
+    expect(within(inFlightGroup).getByText('Compute provider phase 1')).toBeInTheDocument()
+    expect(within(inFlightGroup).getByText('GitHub PR adapter')).toBeInTheDocument()
+    expect(within(inFlightGroup).getByText('Elapsed 14m')).toBeInTheDocument()
+
+    expect(within(historyGroup).getByText('Recent history (pending items hidden above)')).toBeInTheDocument()
+    expect(within(historyGroup).getByText('Merge Train queue view')).toBeInTheDocument()
+    expect(within(historyGroup).getByRole('link', { name: 'PR #752 ↗' })).toHaveAttribute(
+      'href',
+      'https://github.com/runrunliuliu/swarm-orca/pull/752'
+    )
+    expect(within(historyGroup).queryByText('Pending review stays in needs-you')).not.toBeInTheDocument()
+
+    // Failed summary highlights in danger tone and expands on click.
+    const failedSummaryBtn = within(historyGroup).getByRole('button', {
+      name: 'Verification failed: vitest 2 snapshot mismatches'
+    })
+    expect(failedSummaryBtn).toHaveClass('text-destructive')
+    expect(screen.queryByTestId('overview-row-expanded-reason')).not.toBeInTheDocument()
+    fireEvent.click(failedSummaryBtn)
+    expect(screen.getByTestId('overview-row-expanded-reason')).toHaveTextContent(
+      'Verification failed: vitest 2 snapshot mismatches'
+    )
+
+    // Filter pills show exact counts and filter rows in place.
+    expect(screen.getByTestId('overview-filter-all')).toHaveTextContent('All4')
+    expect(screen.getByTestId('overview-filter-in_flight')).toHaveTextContent('In flight2')
+    expect(screen.getByTestId('overview-filter-delivered')).toHaveTextContent('Delivered1')
+    expect(screen.getByTestId('overview-filter-abnormal')).toHaveTextContent('Issues1')
+
+    fireEvent.click(screen.getByTestId('overview-filter-in_flight'))
+    expect(screen.getByTestId('overview-group-in-flight')).toBeInTheDocument()
+    expect(screen.queryByTestId('overview-group-history')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('overview-filter-delivered'))
+    expect(screen.queryByTestId('overview-group-in-flight')).not.toBeInTheDocument()
+    expect(screen.getByText('Merge Train queue view')).toBeInTheDocument()
+    expect(screen.queryByText('Manual Deliver dirty tree prompt')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('overview-filter-abnormal'))
+    expect(screen.getByText('Manual Deliver dirty tree prompt')).toBeInTheDocument()
+    expect(screen.queryByText('Merge Train queue view')).not.toBeInTheDocument()
+  })
+
+  it('renders morning report as safe Markdown without raw syntax or raw HTML execution', () => {
+    const markdown = [
+      '#### swarm-orca daily summary',
+      '',
+      '- Completed `AD9 (#717)` and **AD6 (#701)** with [PR #752](https://github.com/runrunliuliu/swarm-orca/pull/752).',
+      '- Unsafe [click](javascript:alert(1)) stays inert.',
+      '',
+      '| Repo | Delivered | Failed |',
+      '| --- | --- | --- |',
+      '| swarm-orca | 4 | 1 |',
+      '',
+      '<script>window.__xss = 1</script><img src="x" onerror="window.__xss = 2" />'
+    ].join('\n')
+
+    const snapshot = makeSnapshot({
+      report: {
+        generatedAt: NOW - 18 * 60_000,
+        reports: [{ repo: 'swarm-orca', project: 'swarm-orca', markdown }]
+      }
+    })
+
+    render(<CenterOverview model={makeModel(snapshot)} snapshot={snapshot} onOpenView={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('auto-evolve-report-bar'))
+
+    const reportEl = screen.getByTestId('auto-evolve-report-markdown')
+    expect(within(reportEl).getByRole('heading', { level: 4, name: 'swarm-orca daily summary' })).toBeInTheDocument()
+    expect(reportEl.querySelector('ul li code')).toHaveTextContent('AD9 (#717)')
+    expect(reportEl.querySelector('ul li strong')).toHaveTextContent('AD6 (#701)')
+    expect(within(reportEl).getByRole('link', { name: 'PR #752' })).toHaveAttribute(
+      'href',
+      'https://github.com/runrunliuliu/swarm-orca/pull/752'
+    )
+    // Unsafe javascript: protocol must never produce an anchor.
+    expect(within(reportEl).queryByRole('link', { name: 'click' })).not.toBeInTheDocument()
+    expect(within(reportEl).getByText('click')).toBeInTheDocument()
+
+    // GFM table renders real table elements without raw pipe characters.
+    expect(within(reportEl).getByRole('table')).toBeInTheDocument()
+    expect(within(reportEl).getByRole('columnheader', { name: 'Delivered' })).toBeInTheDocument()
+    expect(within(reportEl).getByRole('cell', { name: 'swarm-orca' })).toBeInTheDocument()
+    expect(reportEl.textContent).not.toContain('####')
+    expect(reportEl.textContent).not.toContain('| --- |')
+
+    // Raw HTML tags are strictly stripped / never injected into the DOM.
+    expect(reportEl.querySelector('script')).toBeNull()
+    expect(reportEl.querySelector('img')).toBeNull()
+  })
 })
