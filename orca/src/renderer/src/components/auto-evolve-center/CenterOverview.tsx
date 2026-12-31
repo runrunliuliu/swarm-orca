@@ -351,23 +351,25 @@ export function CenterOverview({
             </span>
           </button>
           {reportOpen ? (
-            <div className="scrollbar-sleek flex max-h-80 flex-col gap-3 overflow-y-auto border-t border-[var(--ae-line)] px-4 py-3">
+            <div className="flex flex-col gap-3 border-t border-[var(--ae-line)] px-4 py-3">
               <CenterMorningCockpit
                 reports={reports}
                 onOpenView={onOpenView}
                 stoppedRepos={stoppedRepos}
                 showProjectBadges={showProjectBadges}
               />
-              {reports.map((report, index) => (
-                <div key={report.repo || index} className="flex flex-col gap-1.5">
-                  {reports.length > 1 ? (
-                    <span className="text-[10.5px] font-medium text-muted-foreground">
-                      {report.project || report.repo}
-                    </span>
-                  ) : null}
-                  <MorningReportMarkdown markdown={report.markdown} />
-                </div>
-              ))}
+              <div className="scrollbar-sleek flex max-h-64 flex-col gap-3 overflow-y-auto">
+                {reports.map((report, index) => (
+                  <div key={report.repo || index} className="flex flex-col gap-1.5">
+                    {reports.length > 1 ? (
+                      <span className="text-[10.5px] font-medium text-muted-foreground">
+                        {report.project || report.repo}
+                      </span>
+                    ) : null}
+                    <MorningReportMarkdown markdown={report.markdown} />
+                  </div>
+                ))}
+              </div>
             </div>
           ) : null}
         </section>

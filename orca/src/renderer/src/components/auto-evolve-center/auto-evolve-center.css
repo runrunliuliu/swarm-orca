@@ -1922,6 +1922,10 @@ input.ae-field[type='number'],
 .ae-cockpit {
   display: flex;
   flex-direction: column;
+  /* overflow:hidden zeroes the automatic minimum size, so inside the report
+     scroller's flex column this item would shrink to a sliver and clip
+     everything instead of letting the scroller scroll. */
+  flex-shrink: 0;
   border: 1px solid var(--ae-line);
   border-radius: var(--radius-sm);
   overflow: hidden;

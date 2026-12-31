@@ -533,12 +533,14 @@ export function CenterMorningCockpit({
             </tr>
           </thead>
           <tbody>
-            <ProjectCockpitRow
-              row={{ summary: true, aggregate }}
-              aggregate={aggregate}
-              stoppedRepos={stoppedRepos}
-              showBadge={showProjectBadges}
-            />
+            {rows.length > 1 ? (
+              <ProjectCockpitRow
+                row={{ summary: true, aggregate }}
+                aggregate={aggregate}
+                stoppedRepos={stoppedRepos}
+                showBadge={showProjectBadges}
+              />
+            ) : null}
             {rows.map((row) => (
               <ProjectCockpitRow
                 key={row.repo || row.project}
