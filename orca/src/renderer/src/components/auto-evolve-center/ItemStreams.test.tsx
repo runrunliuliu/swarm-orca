@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 
 import '@testing-library/jest-dom/vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AutoEvolveItem } from '../../../../shared/auto-evolve-center-types'
 import type { AutoEvolveCenterModel } from './use-auto-evolve-center'
-import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
+import { DeliveryStream, ReviewStream } from './ItemStreams'
+import { NotificationStream } from './NotificationStream'
+import { NotificationSummaryRail } from './NotificationSummaryRail'
 
 function makeModel(overrides: Partial<AutoEvolveCenterModel> = {}): AutoEvolveCenterModel {
   return {
@@ -289,8 +291,10 @@ describe('NotificationStream', () => {
       />
     )
     expect(screen.getByText('Quota wait')).toBeInTheDocument()
-    expect(screen.getByText('delivered · waiting for pool capacity')).toBeInTheDocument()
-    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(screen.getByText('waiting for pool capacity')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Authorize retry' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Re-verify' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sync delivery' })).not.toBeInTheDocument()
   })
 
   it('shows the retry gate reason while the attempt is not eligible', () => {
@@ -313,10 +317,10 @@ describe('NotificationStream', () => {
         ]}
       />
     )
-    expect(
-      screen.getByText('Retry blocked: Original process not proven terminated')
-    ).toBeInTheDocument()
-    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Technical details' }))
+    expect(screen.getByText('Retry gate')).toBeInTheDocument()
+    expect(screen.getByText('process_not_terminated')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Authorize retry' })).not.toBeInTheDocument()
   })
 
   it('confirms retry authorization against the displayed attempt', async () => {
@@ -380,7 +384,9 @@ describe('NotificationStream', () => {
     expect(
       screen.getByText('Retry authorized — applies to the next generation only.')
     ).toBeInTheDocument()
-    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Authorize retry' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Re-verify' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sync delivery' })).not.toBeInTheDocument()
   })
 
   it('renders a task-flow merged Failed attempt as merged, not failed', () => {
@@ -404,17 +410,21 @@ describe('NotificationStream', () => {
         ]}
       />
     )
-    expect(screen.getByText('Merged')).toBeInTheDocument()
-    // The historical attempt stays inspectable, but is not the active status.
-    expect(screen.getByText(/Historical attempt: Failed/)).toBeInTheDocument()
+    expect(screen.getByText('Merged', { selector: '.ae-pill' })).toBeInTheDocument()
     expect(screen.queryByText('Failed')).not.toBeInTheDocument()
     expect(screen.getByText('abcdef12')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'PR' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /PR #9/ })).toHaveAttribute(
       'href',
       'https://github.com/acme/demo/pull/9'
     )
+    // The historical attempt stays inspectable inside collapsed tech details.
+    fireEvent.click(screen.getByRole('button', { name: 'Technical details' }))
+    expect(screen.getByText('Historical attempt')).toBeInTheDocument()
+    expect(screen.getByText('Failed · attempt_failed')).toBeInTheDocument()
     // A delivered task is history: no retry approval and no recovery actions.
-    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Authorize retry' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Re-verify' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sync delivery' })).not.toBeInTheDocument()
   })
 
   it('offers re-verify and sync for a failed task-flow item, passing the branch', () => {
@@ -443,4 +453,207 @@ describe('NotificationStream', () => {
     expect(model.taskSyncDelivery).toHaveBeenCalledWith('flow-1', 'main')
   })
 
+  it('filters by attention pill and search query', () => {
+    render(
+      <NotificationStream
+        model={makeModel()}
+        items={[
+          makeReviewItem({
+            id: 'n-fail',
+            kind: 'notification',
+            state: 'Failed',
+            title: 'Broken build',
+            issue: 11,
+            repo: 'repo-a',
+            reason: 'boom'
+          }),
+          makeReviewItem({
+            id: 'n-merge',
+            kind: 'notification',
+            state: 'Failed',
+            title: 'Landed fix',
+            issue: 22,
+            repo: 'repo-b',
+            taskFlow: { state: 'merged', commit: 'abc123', prUrl: 'https://example.com/pull/1' }
+          }),
+          makeReviewItem({
+            id: 'n-quiet',
+            kind: 'notification',
+            state: 'delivered',
+            title: 'Quota wait',
+            issue: 33,
+            repo: 'repo-c',
+            reason: 'waiting'
+          })
+        ]}
+      />
+    )
+    expect(screen.getByText('Broken build')).toBeInTheDocument()
+    expect(screen.getByText('Landed fix')).toBeInTheDocument()
+    expect(screen.getByText('Quota wait')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('notification-filter-attention'))
+    expect(screen.getByText('Broken build')).toBeInTheDocument()
+    expect(screen.queryByText('Landed fix')).not.toBeInTheDocument()
+    expect(screen.queryByText('Quota wait')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('notification-filter-all'))
+    fireEvent.change(screen.getByLabelText('Search notifications'), {
+      target: { value: '#22' }
+    })
+    expect(screen.getByText('Landed fix')).toBeInTheDocument()
+    expect(screen.queryByText('Broken build')).not.toBeInTheDocument()
+    expect(screen.queryByText('Quota wait')).not.toBeInTheDocument()
+  })
+
+  it('groups notifications by day with explicit times', () => {
+    const now = Date.now()
+    const yesterday = new Date(now)
+    yesterday.setDate(yesterday.getDate() - 1)
+    yesterday.setHours(9, 0, 0, 0)
+    const older = new Date(now)
+    older.setDate(older.getDate() - 3)
+    older.setHours(8, 0, 0, 0)
+    render(
+      <NotificationStream
+        model={makeModel({ now })}
+        items={[
+          makeReviewItem({
+            id: 'n-today',
+            kind: 'notification',
+            title: 'Today task',
+            activityAt: now - 5 * 60_000
+          }),
+          makeReviewItem({
+            id: 'n-yesterday',
+            kind: 'notification',
+            title: 'Yesterday task',
+            activityAt: yesterday.getTime()
+          }),
+          makeReviewItem({
+            id: 'n-older',
+            kind: 'notification',
+            title: 'Older task',
+            activityAt: older.getTime()
+          })
+        ]}
+      />
+    )
+    expect(screen.getByTestId('notification-group-today')).toBeInTheDocument()
+    expect(screen.getByTestId('notification-group-yesterday')).toBeInTheDocument()
+    expect(screen.getByTestId('notification-group-date')).toBeInTheDocument()
+    expect(screen.getByText('5m ago')).toBeInTheDocument()
+    expect(screen.getByText(/Yesterday \d/)).toBeInTheDocument()
+  })
+
+  it('clamps long reasons and expands on demand', () => {
+    const longReason = `failure detail ${'x'.repeat(220)}`
+    render(
+      <NotificationStream
+        model={makeModel()}
+        items={[
+          makeReviewItem({
+            id: 'n-long',
+            kind: 'notification',
+            state: 'Failed',
+            title: 'Long failure',
+            reason: longReason
+          })
+        ]}
+      />
+    )
+    const reason = screen.getByText(longReason)
+    expect(reason).toHaveClass('is-clamped')
+    fireEvent.click(screen.getByRole('button', { name: 'Show full reason' }))
+    expect(screen.getByText(longReason)).not.toHaveClass('is-clamped')
+    expect(screen.getByRole('button', { name: 'Collapse reason' })).toBeInTheDocument()
+  })
+
+  it('keeps occupancy and retry gate behind technical details', () => {
+    render(
+      <NotificationStream
+        model={makeModel()}
+        items={[
+          makeReviewItem({
+            id: 'n-tech',
+            kind: 'notification',
+            state: 'Failed',
+            title: 'Tech heavy',
+            reason: 'boom',
+            taskKey: 'task-1',
+            occupancy: { issueClaim: 'claim-1', executionSlot: 'slot-1', reservation: 'res-1' },
+            retry: {
+              attemptId: 'attempt-1',
+              eligible: false,
+              authorized: false,
+              reason: 'process_not_terminated'
+            }
+          })
+        ]}
+      />
+    )
+    expect(screen.queryByText(/Claim claim-1/)).not.toBeInTheDocument()
+    expect(screen.queryByText('process_not_terminated')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Technical details' }))
+    expect(screen.getByText(/Claim claim-1/)).toBeInTheDocument()
+    expect(screen.getByText('process_not_terminated')).toBeInTheDocument()
+  })
+})
+
+describe('NotificationSummaryRail', () => {
+  it('summarizes attention, retryable and merged notifications over 7 days', () => {
+    const now = Date.now()
+    const oldMerged = makeReviewItem({
+      id: 'n-old',
+      kind: 'notification',
+      state: 'Failed',
+      title: 'Old merge',
+      activityAt: now - 8 * 24 * 60 * 60 * 1000,
+      taskFlow: { state: 'merged', commit: 'old123' }
+    })
+    const rail = render(
+      <NotificationSummaryRail
+        now={now}
+        snapshot={{
+          runs: [],
+          policies: [],
+          items: [
+            makeReviewItem({
+              id: 'n-attention',
+              kind: 'notification',
+              state: 'Failed',
+              title: 'Attention',
+              activityAt: now - 60_000
+            }),
+            makeReviewItem({
+              id: 'n-retry',
+              kind: 'notification',
+              state: 'delivered',
+              title: 'Retryable',
+              activityAt: now - 120_000,
+              taskKey: 'task-2',
+              retry: { attemptId: 'attempt-2', eligible: true, authorized: false, reason: null }
+            }),
+            makeReviewItem({
+              id: 'n-merged',
+              kind: 'notification',
+              state: 'Failed',
+              title: 'Merged',
+              activityAt: now - 180_000,
+              taskFlow: { state: 'merged', commit: 'new123' }
+            }),
+            oldMerged
+          ]
+        }}
+      />
+    )
+    const values = Array.from(rail.container.querySelectorAll('.ae-v')).map(
+      (node) => node.textContent
+    )
+    expect(values).toEqual(['1', '1', '1'])
+    expect(screen.getByTestId('notification-summary-rail')).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('notification-summary-rail')).getByText('Needs attention')
+    ).toBeInTheDocument()
+  })
 })

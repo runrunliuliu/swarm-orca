@@ -18,9 +18,11 @@ import {
   type AutoEvolveCenterView
 } from './auto-evolve-center-tabs'
 import { partitionCenterItems } from './auto-evolve-center-model'
+import { notificationNeedsAttention } from './notification-stream-model'
 import { DecisionStream, type RequestedDecisionTarget } from './DecisionStream'
 import { centerAttention } from './auto-evolve-attention-model'
-import { DeliveryStream, NotificationStream, ReviewStream } from './ItemStreams'
+import { DeliveryStream, ReviewStream } from './ItemStreams'
+import { NotificationStream } from './NotificationStream'
 import { CenterRail } from './CenterRail'
 import { CenterMetricsBand } from './CenterMetricsBand'
 import { CenterOverview } from './CenterOverview'
@@ -176,10 +178,12 @@ function CenterBody({
   // count covers every listed group including expired ones (they keep their
   // badge in the stream), reviews stay a separate count.
   const attention = model.attention ?? centerAttention(snapshot, model.now)
+  const notificationAttentionCount = streams.notifications.filter(notificationNeedsAttention).length
   const counts: Record<AutoEvolveCenterStream, number> = {
     decisions: attention.decisions.length,
     reviews: attention.reviewCount,
-    notifications: streams.notifications.length
+    notifications:
+      notificationAttentionCount > 0 ? notificationAttentionCount : streams.notifications.length
   }
   const trainCount = (() => {
     const groups = mergeTrainGroups(snapshot)
@@ -253,7 +257,9 @@ function CenterBody({
                       ? 'ae-pill--info'
                       : id === 'decisions' || id === 'train'
                         ? 'ae-pill--warning'
-                        : 'ae-pill--neutral'
+                        : id === 'notifications' && notificationAttentionCount > 0
+                          ? 'ae-pill--danger'
+                          : 'ae-pill--neutral'
                   )}
                 >
                   {count}
