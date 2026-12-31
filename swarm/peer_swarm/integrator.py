@@ -62,7 +62,7 @@ _TRAILER_VALUE = re.compile(r"^%s\s*[:=]\s*(.*)$" % re.escape(TRAILER_KEY), re.I
 # Terminal journal types: a postId holding one of these never re-enters the queue.
 # `merge_ok` is written for real merges *and* for trailer-scan reconciliations.
 TERMINAL_TYPES = frozenset({
-    "merge_ok", "merge_conflict", "merge_fail",
+    "merge_ok", "merge_conflict", "merge_fail", "merge_cancelled",
     "rejected_missing_evidence", "rejected_invalid_patch_summary",
     "rejected_queue_full", "rejected_scope_violation",
 })

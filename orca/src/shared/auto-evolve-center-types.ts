@@ -829,6 +829,121 @@ export type AutoEvolveDeliveryPolicyInput = {
   maxRetries: number
 }
 
+/** AD9 (issue #717): read-only Merge Train projection. One entry per repo /
+ *  target branch, surfaced only when the train is enabled or a queue/isolation
+ *  list exists. Contains no host paths. `batches`/`verifierPool` are the last
+ *  tick's observation at `observedAt`, not a live in-progress read.
+ *  `state` is a plain string (like the wire schema) so a newer backend state
+ *  never fails snapshot parsing; the view switches on the known values. */
+export type AutoEvolveMergeTrainGuardrails = {
+  integration?: string | null
+  allowMerge?: boolean
+  allowCreatePr?: boolean
+  batchSize?: number | null
+  maxSpeculativeBatches?: number | null
+  verifierConcurrency?: number | null
+}
+
+export type AutoEvolveMergeTrainMetrics = {
+  pending?: number | null
+  queue?: number | null
+  journalRecords?: number | null
+  merged?: number | null
+  conflicts?: number | null
+  failed?: number | null
+  speculativePromoted?: number | null
+  speculativeDiscarded?: number | null
+}
+
+export type AutoEvolveMergeTrainQueueItem = {
+  taskKey?: string | null
+  requestKey?: string | null
+  attemptId?: string | null
+  generation?: number | null
+  prIndex?: number | null
+  prUrl?: string | null
+  sourceSha?: string | null
+  sourceBranch?: string | null
+  baseRef?: string | null
+  reviewedHead?: string | null
+  via?: string | null
+}
+
+export type AutoEvolveMergeTrainIsolatedItem = {
+  taskKey?: string | null
+  requestKey?: string | null
+  generation?: number | null
+  code?: string | null
+  reviewedHead?: string | null
+  targetBranch?: string | null
+  prIndex?: number | null
+  sourceSha?: string | null
+  conflicts?: string[]
+}
+
+export type AutoEvolveMergeTrainBatchCar = {
+  postId?: string | null
+  prIndex?: number | null
+  prUrl?: string | null
+  sourceSha?: string | null
+  sourceBranch?: string | null
+  taskKey?: string | null
+  via?: string | null
+  commitSha?: string | null
+}
+
+/** One assembled board batch from the last tick (historical, never "live"). */
+export type AutoEvolveMergeTrainBatch = {
+  batchIndex?: number
+  speculative?: boolean
+  baseSha?: string | null
+  tipSha?: string | null
+  candidates?: AutoEvolveMergeTrainBatchCar[]
+  conflictFiles?: string[]
+}
+
+export type AutoEvolveMergeTrainVerifierSlot = {
+  verifierId?: string | null
+  healthy?: boolean
+  inUse?: boolean
+}
+
+export type AutoEvolveMergeTrain = {
+  enabled?: boolean
+  repo?: string | null
+  targetBranch?: string | null
+  state?: string
+  paused?: boolean
+  /** Delivery-policy revision the projection was built from; pause/resume fence. */
+  policyRevision?: number | null
+  /** Epoch ms of the last train status observation; batches/pool are as-of this. */
+  observedAt?: number | null
+  /** 'verifying' while a tick is mid-verification (live), else 'idle'. */
+  phase?: string | null
+  mainSha?: string | null
+  guardrails?: AutoEvolveMergeTrainGuardrails
+  metrics?: AutoEvolveMergeTrainMetrics
+  sources?: string[]
+  queue?: AutoEvolveMergeTrainQueueItem[]
+  isolated?: AutoEvolveMergeTrainIsolatedItem[]
+  batches?: AutoEvolveMergeTrainBatch[]
+  /** Batches being verified right now (live), newest tick only. */
+  inFlightBatches?: AutoEvolveMergeTrainBatch[]
+  verifierPool?: AutoEvolveMergeTrainVerifierSlot[] | null
+  /** Sanitized recent `integrator.jsonl` records. */
+  ledger?: Record<string, unknown>[]
+  /** Server-accepted control operations (empty in the read-only slice). */
+  operations?: string[]
+  error?: string | null
+}
+
+export type AutoEvolveMergeTrainOp =
+  | 'reconcile'
+  | 'pause'
+  | 'resume'
+  | 'rerun'
+  | 'remove'
+
 export type AutoEvolveCenterSnapshot = {
   runs: AutoEvolveRun[]
   stops?: AutoEvolveStop[]
@@ -837,6 +952,7 @@ export type AutoEvolveCenterSnapshot = {
   report?: AutoEvolveCenterReport
   goals?: AutoEvolveGoalsProject[]
   delivery?: AutoEvolveDeliveryPolicyEntry[]
+  mergeTrain?: AutoEvolveMergeTrain[]
   ticks?: AutoEvolveTickEvent[]
   decisionRecords?: AutoEvolveDecisionRecord[]
   health?: AutoEvolveCenterHealth
@@ -994,6 +1110,24 @@ export type AutoEvolveCenterRequest =
       action: 'delivery-retry'
       id: string
       requestKey: string
+    }
+  | {
+      /** AD9 (issue #717): server-validated Merge Train control. `reconcile`
+       *  is a read-only projection refresh (never a publish); pause/resume are
+       *  train-scope (independent of the scheduler's global pause); rerun is
+       *  verification-only (no delivery relaunch); remove retires the journal
+       *  candidate. Every op re-checks policy, target branch and request id. */
+      action: 'merge-train'
+      op: AutoEvolveMergeTrainOp
+      repo: string
+      targetBranch: string
+      /** Generation displayed for the row; fences rerun/remove under the lock. */
+      generation?: number
+      /** Policy revision displayed; fences pause/resume against policy drift. */
+      policyRevision?: number
+      taskKey?: string
+      requestKey?: string
+      confirmed?: true
     }
 
 export type AutoEvolveCenterResult =

@@ -267,6 +267,40 @@ describe('useAutoEvolveCenter', () => {
     )
   })
 
+  it('passes the merge-train action through IPC with its fences', async () => {
+    const { result } = renderHook(() => useAutoEvolveCenter())
+    await act(async () => {
+      emitOk()
+    })
+    await waitFor(() => expect(result.current.status).toBe('ready'))
+
+    mocks.request.mockResolvedValueOnce({ status: 'ok', snapshot: EMPTY_SNAPSHOT })
+    let ok = false
+    await act(async () => {
+      ok = await result.current.mergeTrain!('remove', {
+        repo: 'id:repo-test',
+        targetBranch: 'main',
+        generation: 3,
+        taskKey: 'a'.repeat(64),
+        requestKey: 'rk-1'
+      })
+    })
+    expect(ok).toBe(true)
+    expect(mocks.request).toHaveBeenCalledWith(
+      {
+        action: 'merge-train',
+        op: 'remove',
+        repo: 'id:repo-test',
+        targetBranch: 'main',
+        confirmed: true,
+        generation: 3,
+        taskKey: 'a'.repeat(64),
+        requestKey: 'rk-1'
+      },
+      expect.objectContaining({ trigger: 'page-action' })
+    )
+  })
+
   it('drops a duplicate decide while the same id set is in flight', async () => {
     const { result } = renderHook(() => useAutoEvolveCenter())
     await act(async () => {

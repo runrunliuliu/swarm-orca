@@ -148,6 +148,8 @@ AD1 完成后并行推进 AD2、AD3。AD6 可与 AD4 并行。AD7 是普通交�
 
 验收要求为以下可观察结果。未启用 Merge Train 时不干扰普通单 PR 交付入口；启用后实时反映正式批次、推测批次、冲突隔离与 Verifier 状态，跨入口状态与 AD6 交付进度一致。暂停/移出/重跑等写操作均经服务端校验代次与权限，禁止前端绕过策略直接触发直推或合并。
 
+实现状态（#717）：Center 通过只读 `mergeTrain` 投影（[auto_evolve_merge_train_view.py](../../../auto_evolve_merge_train_view.py)）复用 AD8 的 `integration-status.json`、`integrator.jsonl` 与 AD6 交付队列，按仓库 + 目标分支聚合；未启用且无排队/隔离时隐藏标签。受控操作走服务端 `merge-train` action：对账只做非发布式 `settle_journal`；暂停/恢复仅写列车标记（与调度器全局暂停无关）；重跑为仅验证式重新入队（生成新 postId，不重启交付 Agent）；移出队列写入终态 `merge_cancelled` 以阻止陈旧候选继续合入。写操作校验目标分支、策略修订与代次，并在任务锁内复核。`batches`/`verifierPool` 在 tick 验证进行中写入即为实时观测，否则标注为上一次 tick。交付策略里的 `mergeTrain` 在渲染端线上类型中为可选（后端快照不下发 `plan`/`stateDir` 等主机路径，保留脱敏），因此旧快照仍可解析。隔离 Electron 已用桩后端在私有依赖副本中验证六个用例（未启用、启用、停用仍排队、深链与返回、切换目标分支、列车暂停独立性）并截图；类型检查按 `typecheck:node/web/cli/e2e` 项目配置执行，node/web/cli 无错误，e2e 仅剩与本议题无关的既有错误。
+
 ## 6. 验证、试点与回退
 
 - 每个工作包在所属层加入行为测试。Python 按 tests/run_blast.sh --range 选择模块，动态调用补跑相关模块。Orca 复用已准备依赖，Vitest 按文件小批量运行，--maxWorkers=2。界面端到端证据遵守现有 E2E 规范。

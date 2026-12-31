@@ -248,6 +248,7 @@ def pending_candidates(root, limit=SCAN_LIMIT):
             'taskKey': task_key,
             'requestKey': train.get('requestKey')
             or state.get('requestKey'),
+            'generation': state.get('generation'),
             'attemptId': (state.get('request') or {}).get('attemptId'),
             'reviewedHead': (state.get('request') or {})
             .get('reviewedHead')})

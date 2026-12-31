@@ -9,17 +9,19 @@ export type AutoEvolveCenterView =
   | 'goals'
   | 'delivery'
   | AutoEvolveCenterStream
+  | 'train'
   | 'activity'
   | 'discovery'
 
-/** Top-level nav order (#718): overview, goals, decisions, reviews, then a
- *  slot reserved for the #717 Merge Train tab, then notifications and tick
- *  activity. Nothing renders in the reserved slot until #717 lands. */
+/** Top-level nav order (#718): overview, goals, decisions, reviews, then the
+ *  #717 Merge Train slot, then notifications and tick activity. The train tab
+ *  is filtered out at render time unless a train is enabled or a queue exists. */
 export const AUTO_EVOLVE_CENTER_NAV_VIEWS: readonly AutoEvolveCenterView[] = [
   'overview',
   'goals',
   'decisions',
   'reviews',
+  'train',
   'notifications',
   'activity'
 ]

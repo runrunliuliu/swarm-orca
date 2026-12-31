@@ -191,6 +191,21 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
       lines: z.number().int().min(1).max(500).optional()
     })
     .strict(),
+  // AD9 (issue #717): server-validated Merge Train control. targetBranch is
+  // required; generation fences row writes, policyRevision fences pause/resume.
+  z
+    .object({
+      action: z.literal('merge-train'),
+      op: z.enum(['reconcile', 'pause', 'resume', 'rerun', 'remove']),
+      repo: z.string().min(1).max(MAX_TEXT_CHARS),
+      targetBranch: z.string().min(1).max(MAX_TEXT_CHARS),
+      generation: z.number().int().nonnegative().optional(),
+      policyRevision: z.number().int().nonnegative().optional(),
+      taskKey: z.string().min(1).max(MAX_TEXT_CHARS).optional(),
+      requestKey: z.string().min(1).max(MAX_TEXT_CHARS).optional(),
+      confirmed: z.literal(true).optional()
+    })
+    .strict(),
   z
     .object({
       action: z.literal('resume-pool'),
@@ -445,6 +460,117 @@ const AutoEvolveDeliveryQueueSchema = z
     operations: z.array(z.string()).optional(),
     humanNeeded: z.boolean().optional(),
     attention: z.string().nullable().optional()
+  })
+  .passthrough()
+
+// AD9 (issue #717): read-only Merge Train projection. `passthrough` keeps
+// additive backend fields; the projection never carries host paths.
+const AutoEvolveMergeTrainQueueSchema = z
+  .object({
+    taskKey: z.string().nullable().optional(),
+    requestKey: z.string().nullable().optional(),
+    attemptId: z.string().nullable().optional(),
+    generation: z.number().nullable().optional(),
+    prIndex: z.number().nullable().optional(),
+    prUrl: z.string().nullable().optional(),
+    sourceSha: z.string().nullable().optional(),
+    sourceBranch: z.string().nullable().optional(),
+    baseRef: z.string().nullable().optional(),
+    reviewedHead: z.string().nullable().optional(),
+    via: z.string().nullable().optional()
+  })
+  .passthrough()
+
+const AutoEvolveMergeTrainIsolatedSchema = z
+  .object({
+    taskKey: z.string().nullable().optional(),
+    requestKey: z.string().nullable().optional(),
+    generation: z.number().nullable().optional(),
+    code: z.string().nullable().optional(),
+    reviewedHead: z.string().nullable().optional(),
+    targetBranch: z.string().nullable().optional(),
+    prIndex: z.number().nullable().optional(),
+    sourceSha: z.string().nullable().optional(),
+    conflicts: z.array(z.string()).optional()
+  })
+  .passthrough()
+
+const AutoEvolveMergeTrainCarSchema = z
+  .object({
+    postId: z.string().nullable().optional(),
+    prIndex: z.number().nullable().optional(),
+    prUrl: z.string().nullable().optional(),
+    sourceSha: z.string().nullable().optional(),
+    sourceBranch: z.string().nullable().optional(),
+    taskKey: z.string().nullable().optional(),
+    via: z.string().nullable().optional(),
+    commitSha: z.string().nullable().optional()
+  })
+  .passthrough()
+
+const AutoEvolveMergeTrainBatchSchema = z
+  .object({
+    batchIndex: z.number().optional(),
+    speculative: z.boolean().optional(),
+    baseSha: z.string().nullable().optional(),
+    tipSha: z.string().nullable().optional(),
+    candidates: z.array(AutoEvolveMergeTrainCarSchema).optional(),
+    conflictFiles: z.array(z.string()).optional()
+  })
+  .passthrough()
+
+const AutoEvolveMergeTrainVerifierSchema = z
+  .object({
+    verifierId: z.string().nullable().optional(),
+    healthy: z.boolean().optional(),
+    inUse: z.boolean().optional()
+  })
+  .passthrough()
+
+const AutoEvolveMergeTrainSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    repo: z.string().nullable().optional(),
+    targetBranch: z.string().nullable().optional(),
+    state: z.string().optional(),
+    paused: z.boolean().optional(),
+    policyRevision: z.number().nullable().optional(),
+    observedAt: z.number().nullable().optional(),
+    phase: z.string().nullable().optional(),
+    mainSha: z.string().nullable().optional(),
+    guardrails: z
+      .object({
+        integration: z.string().nullable().optional(),
+        allowMerge: z.boolean().optional(),
+        allowCreatePr: z.boolean().optional(),
+        batchSize: z.number().nullable().optional(),
+        maxSpeculativeBatches: z.number().nullable().optional(),
+        verifierConcurrency: z.number().nullable().optional()
+      })
+      .passthrough()
+      .optional(),
+    metrics: z
+      .object({
+        pending: z.number().nullable().optional(),
+        queue: z.number().nullable().optional(),
+        journalRecords: z.number().nullable().optional(),
+        merged: z.number().nullable().optional(),
+        conflicts: z.number().nullable().optional(),
+        failed: z.number().nullable().optional(),
+        speculativePromoted: z.number().nullable().optional(),
+        speculativeDiscarded: z.number().nullable().optional()
+      })
+      .passthrough()
+      .optional(),
+    sources: z.array(z.string()).optional(),
+    queue: z.array(AutoEvolveMergeTrainQueueSchema).optional(),
+    isolated: z.array(AutoEvolveMergeTrainIsolatedSchema).optional(),
+    batches: z.array(AutoEvolveMergeTrainBatchSchema).optional(),
+    inFlightBatches: z.array(AutoEvolveMergeTrainBatchSchema).optional(),
+    verifierPool: z.array(AutoEvolveMergeTrainVerifierSchema).nullable().optional(),
+    ledger: z.array(z.record(z.string(), z.unknown())).optional(),
+    operations: z.array(z.string()).optional(),
+    error: z.string().nullable().optional()
   })
   .passthrough()
 
@@ -807,6 +933,7 @@ const AutoEvolveCenterSnapshotSchema = z.object({
   report: AutoEvolveCenterReportSchema.optional(),
   goals: z.array(AutoEvolveGoalsProjectSchema).optional(),
   delivery: z.array(AutoEvolveDeliveryEntrySchema).optional(),
+  mergeTrain: z.array(AutoEvolveMergeTrainSchema).optional(),
   ticks: z.array(AutoEvolveTickEventSchema).optional(),
   decisionRecords: z.array(AutoEvolveDecisionRecordSchema).optional(),
   health: AutoEvolveCenterHealthSchema.optional(),

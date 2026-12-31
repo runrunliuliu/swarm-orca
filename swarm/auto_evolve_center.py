@@ -19,6 +19,7 @@ import auto_evolve_evidence as evidence
 import auto_evolve_goals as goals_module
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_live_config as live_config
+import auto_evolve_merge_train_view as merge_train_view
 import auto_evolve_ops as ops
 import auto_evolve_plan as planner
 import auto_evolve_project_policy as project_policy
@@ -1183,6 +1184,7 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
                roots=len(roots), events=len(ticks))
     runs, items, targets, grants = [], [], {}, {}
     stops, health_projects, delivery_entries = [], [], []
+    merge_train_entries = []
     delivery_max_retries = {}
     file_counts = {'filesScanned': 0, 'filesRead': 0}
     stage = time.perf_counter()
@@ -1246,6 +1248,14 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
         })
         delivery_max_retries[root] = (delivery_policy_value or {}).get(
             'maxRetries')
+        try:
+            train_view = merge_train_view.build_view(
+                root, policy=delivery_policy_value,
+                repo=_root_delivery_repo(root, repo), at=at)
+        except Exception:  # noqa: BLE001 - a projection never fails the snapshot
+            train_view = None
+        if train_view is not None:
+            merge_train_entries.append(train_view)
     _diag_mark(_diag, 'snapshot.projects', stage,
                projects=len(health_projects), stops=len(stops), runs=len(runs),
                **file_counts)
@@ -1336,6 +1346,7 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
     return {'runs': runs, 'items': items, 'policies': policies, 'stops': stops,
             'goals': goals, 'ticks': ticks, 'decisionRecords': decision_records,
             'delivery': delivery_entries,
+            'mergeTrain': merge_train_entries,
             'health': {'generatedAt': at, 'projects': health_projects,
                        'launch': launch},
             'report': {'generatedAt': at, 'reports': reports}}, targets, grants
@@ -2040,6 +2051,99 @@ def _apply(roots, request, history, now, *, runtime_id=None,
                                getattr(error, 'detail', None)) from error
         return {'deliveryQueueResult': {
             'action': action, 'taskKey': task_key, **result}}
+
+    if action == 'merge-train':
+        # AD9 (issue #717): server-validated controlled operations. The
+        # projection's `operations` is a UI hint, not the gate: every op
+        # re-checks the live policy, target branch and request identity here.
+        op = request.get('op')
+        require(op in ('reconcile', 'pause', 'resume', 'rerun', 'remove'),
+                'merge_train_op_invalid', op)
+        repo = request.get('repo')
+        require(isinstance(repo, str) and repo.strip(),
+                'merge_train_repo_required')
+        root = _repo_root(roots, repo.strip(), at, 'merge_train_repo_ambiguous')
+        policy_value, _configured, policy_error = _delivery_policy_for_root(
+            root, launch_file_path=launch_file_path,
+            host_config_path=host_config_path, single_root=single_root)
+        require(policy_error is None, policy_error or 'delivery_policy_invalid')
+        block = delivery_policy.merge_train_block(policy_value)
+        require(block is not None, 'merge_train_disabled')
+        allow = (policy_value or {}).get('allow') or {}
+        require((policy_value or {}).get('integration') == 'pr'
+                and allow.get('merge') is True
+                and allow.get('createPr') is True, 'merge_train_disabled')
+        target = ((policy_value or {}).get('target') or {}).get('branch')
+        wanted_target = request.get('targetBranch')
+        require(isinstance(wanted_target, str) and wanted_target,
+                'merge_train_target_required')
+        require(wanted_target == target, 'merge_train_target_mismatch', target)
+        state_dir = block.get('stateDir')
+        require(isinstance(state_dir, str) and state_dir,
+                'merge_train_state_dir_missing')
+        if op == 'reconcile':
+            # Non-publishing reconciliation: apply journaled train outcomes to
+            # the delivery queue via settle_journal. Never MergeTrain.tick/drain
+            # or publish; the probe is the journal record, not a live merge.
+            # Failures surface (no silent false success).
+            import auto_evolve_merge_train as merge_train_sync
+            merge_train_sync.settle_journal(root, policy=policy_value, at=at)
+            return {}
+        require(request.get('confirmed') is True,
+                'merge_train_confirmation_required')
+        if op in ('pause', 'resume'):
+            # Fence on the policy revision the snapshot showed, so a stale UI
+            # cannot pause/resume after the policy changed elsewhere.
+            expected_revision = request.get('policyRevision')
+            require(isinstance(expected_revision, int)
+                    and not isinstance(expected_revision, bool),
+                    'merge_train_revision_required')
+            live_revision = (policy_value or {}).get('revision')
+            require(expected_revision == live_revision,
+                    'merge_train_revision_stale', live_revision)
+            # Train-scope marker only; never the scheduler's global pause.
+            merge_train_view.set_paused(state_dir, op == 'pause', at=at)
+            return {}
+        task_key = request.get('taskKey')
+        request_key = request.get('requestKey')
+        generation = request.get('generation')
+        require(isinstance(task_key, str) and task_key,
+                'merge_train_task_required')
+        require(isinstance(request_key, str) and request_key,
+                'merge_train_request_required')
+        require(isinstance(generation, int) and not isinstance(generation, bool),
+                'merge_train_generation_required')
+        state = delivery_queue.delivery_state(root, task_key)
+        require(isinstance(state, dict) and state.get('request') is not None,
+                'delivery_request_absent')
+        require(state.get('requestKey') == request_key,
+                'delivery_request_mismatch', request_key)
+        item_target = ((state.get('request') or {}).get('target') or {}).get('branch')
+        require(isinstance(item_target, str) and item_target,
+                'merge_train_target_required')
+        require(item_target == target, 'merge_train_target_mismatch', target)
+        # Generation fences the write under the task lock (requestKey alone
+        # survives a requeue/retry).
+        expect = {'requestKey': request_key, 'generation': generation}
+        try:
+            if op == 'rerun':
+                delivery_queue.requeue_verification(
+                    root, task_key, expect=expect, at=at)
+            else:  # remove
+                delivery_queue.cancel_delivery(
+                    root, task_key, expect=expect, at=at)
+                detail = state.get('detail')
+                train_detail = detail.get('mergeTrain') \
+                    if isinstance(detail, dict) else None
+                if isinstance(train_detail, dict):
+                    merge_train_view.retire_candidate(
+                        state_dir, train_detail, at=at)
+        except (delivery_queue.DeliveryQueueError,
+                lifecycle.LifecycleError) as error:
+            raise ops.OpsError(getattr(error, 'code', None)
+                               or 'merge_train_op_failed',
+                               getattr(error, 'detail', None)) from error
+        return {}
 
     decisions = [item for item in items.values() if item['kind'] == 'decision']
     event = None
