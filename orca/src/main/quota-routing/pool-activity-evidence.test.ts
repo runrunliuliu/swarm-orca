@@ -264,7 +264,7 @@ describe('collectPoolActivityEvidence', () => {
     })
   })
 
-  describe('unattributed idle vs active/unobservable rows (issue #787)', () => {
+  describe('unattributed non-active vs active/unobservable rows (issue #787)', () => {
     const NOW = 1_800_000_000_000
     const INPUT_QUIET_WINDOW_MS = MANUAL_INPUT_PENDING_MS + MANUAL_IDLE_COOLDOWN_MS
     const OUTPUT_QUIET_WINDOW_MS = MANUAL_OUTPUT_QUIET_MS + MANUAL_IDLE_COOLDOWN_MS
@@ -279,12 +279,12 @@ describe('collectPoolActivityEvidence', () => {
 
     it.each([
       {
-        name: 'ready with null timestamps',
-        state: 'ready' as const,
+        name: 'waiting with null timestamps',
+        state: 'waiting' as const,
         inputAt: null,
         outputAt: null
       },
-      { name: 'idle with null timestamps', state: 'idle' as const, inputAt: null, outputAt: null },
+      { name: 'done with null timestamps', state: 'done' as const, inputAt: null, outputAt: null },
       {
         name: 'done with timestamps past quiet window',
         state: 'done' as const,
@@ -292,8 +292,8 @@ describe('collectPoolActivityEvidence', () => {
         outputAt: NOW - OUTPUT_QUIET_WINDOW_MS
       },
       {
-        name: 'restoredUnconfirmed idle with stateStartedAt older than cooldown',
-        state: 'idle' as const,
+        name: 'restoredUnconfirmed done with stateStartedAt older than cooldown',
+        state: 'done' as const,
         restoredUnconfirmed: true,
         stateStartedAt: NOW - MANUAL_IDLE_COOLDOWN_MS,
         receivedAt: NOW - MANUAL_IDLE_COOLDOWN_MS,
@@ -301,7 +301,7 @@ describe('collectPoolActivityEvidence', () => {
         outputAt: null
       }
     ])(
-      'skips quiet idle unattributed local row ($name) and allows verifyAutoEvolveInFlight',
+      'skips quiet non-active unattributed local row ($name) and allows verifyAutoEvolveInFlight',
       ({ state, restoredUnconfirmed, stateStartedAt, receivedAt, inputAt, outputAt }) => {
         const unattributedRow: AgentStatusIpcPayload = {
           ...historical,
@@ -349,19 +349,19 @@ describe('collectPoolActivityEvidence', () => {
       { name: 'blocked state', state: 'blocked' as const, inputAt: null, outputAt: null },
       {
         name: 'recent driving input within quiet window',
-        state: 'ready' as const,
+        state: 'waiting' as const,
         inputAt: NOW - INPUT_QUIET_WINDOW_MS + 1,
         outputAt: null
       },
       {
         name: 'recent output within quiet window',
-        state: 'idle' as const,
+        state: 'done' as const,
         inputAt: null,
         outputAt: NOW - OUTPUT_QUIET_WINDOW_MS + 1
       },
       {
-        name: 'restoredUnconfirmed idle with stateStartedAt within cooldown',
-        state: 'idle' as const,
+        name: 'restoredUnconfirmed done with stateStartedAt within cooldown',
+        state: 'done' as const,
         restoredUnconfirmed: true,
         stateStartedAt: NOW - MANUAL_IDLE_COOLDOWN_MS + 1,
         receivedAt: NOW - MANUAL_IDLE_COOLDOWN_MS + 1,
@@ -432,7 +432,7 @@ describe('collectPoolActivityEvidence', () => {
     it.each([
       {
         name: 'remote SSH terminal',
-        row: { ...historical, paneKey: 'ssh-pane', state: 'idle' as const, connectionId: 'ssh-1' },
+        row: { ...historical, paneKey: 'ssh-pane', state: 'done' as const, connectionId: 'ssh-1' },
         livePtyId: 'pty-ssh' as string | undefined,
         inputAt: null as number | null | undefined,
         outputAt: null as number | null | undefined
@@ -442,7 +442,7 @@ describe('collectPoolActivityEvidence', () => {
         row: {
           ...historical,
           paneKey: 'struct-pane',
-          state: 'idle' as const,
+          state: 'done' as const,
           structuredHost: 'owned' as const
         },
         livePtyId: 'pty-struct' as string | undefined,
@@ -451,21 +451,21 @@ describe('collectPoolActivityEvidence', () => {
       },
       {
         name: 'unobservable livePtyId',
-        row: { ...historical, paneKey: 'unknown-pty-pane', state: 'idle' as const },
+        row: { ...historical, paneKey: 'unknown-pty-pane', state: 'done' as const },
         livePtyId: undefined,
         inputAt: null as number | null | undefined,
         outputAt: null as number | null | undefined
       },
       {
         name: 'unobservable inputAt',
-        row: { ...historical, paneKey: 'no-input-pane', state: 'idle' as const },
+        row: { ...historical, paneKey: 'no-input-pane', state: 'done' as const },
         livePtyId: 'pty-no-input' as string | undefined,
         inputAt: undefined,
         outputAt: null as number | null | undefined
       },
       {
         name: 'unobservable outputAt',
-        row: { ...historical, paneKey: 'no-output-pane', state: 'idle' as const },
+        row: { ...historical, paneKey: 'no-output-pane', state: 'done' as const },
         livePtyId: 'pty-no-output' as string | undefined,
         inputAt: null as number | null | undefined,
         outputAt: undefined
