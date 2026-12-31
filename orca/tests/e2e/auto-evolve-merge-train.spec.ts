@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+  unlinkSync,
+  readFileSync
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { Page, TestInfo } from '@stablyai/playwright-test'
@@ -79,7 +87,8 @@ def train(repo, branch, *, isolated, merged, queue, verifier, paused):
 
 def snapshot(mode):
     paused = read('train-paused') == '1'
-    out = {'runs': [RUN], 'stops': [], 'items': [], 'policies': []}
+    out = {'runs': [dict(RUN, paused=read('global-paused') == '1')],
+           'stops': [], 'items': [], 'policies': []}
     if mode == 'enabled':
         out['mergeTrain'] = [train('id:repo-a', 'main', isolated=1, merged=3,
                                    queue=2, verifier='verifier-a', paused=paused)]
@@ -110,6 +119,8 @@ if raw:
         request = json.loads(raw)
     except Exception:
         request = {}
+    with open(os.path.join(STATE, 'requests.log'), 'a') as handle:
+        handle.write(raw + '\n')
 
 if request.get('action') == 'merge-train':
     op = request.get('op')
@@ -120,6 +131,8 @@ if request.get('action') == 'merge-train':
             os.unlink(os.path.join(STATE, 'train-paused'))
         except OSError:
             pass
+elif request.get('action') == 'pause':
+    write('global-paused', '1')
 
 print(json.dumps(snapshot(read('mode') or 'none')))
 `
@@ -173,6 +186,11 @@ test('tab hidden when unconfigured; ordinary nav unaffected', async ({ orcaPage 
     .getByRole('button', { name: 'Overview' })
     .click()
   await expect(orcaPage.getByTestId('auto-evolve-metrics')).toBeVisible()
+  // Ordinary delivery/settings entry stays reachable with no Merge Train.
+  const nav = orcaPage.getByRole('navigation', { name: 'Auto Evolve' })
+  await nav.getByRole('button', { name: 'Settings' }).click()
+  await orcaPage.getByRole('menuitem', { name: 'Delivery' }).click()
+  await expect(orcaPage.getByTestId('auto-evolve-delivery-settings')).toBeVisible()
 })
 
 test('enabled train renders; wide/narrow light/dark; nav away/back', async ({ orcaPage }, testInfo) => {
@@ -200,6 +218,19 @@ test('enabled train renders; wide/narrow light/dark; nav away/back', async ({ or
   await screenshot(orcaPage, testInfo, 'merge-train-narrow-dark.png')
   await orcaPage.setViewportSize(wide ?? { width: 1280, height: 800 })
   await screenshot(orcaPage, testInfo, 'merge-train-wide-dark.png')
+  writeFileSync(
+    path.join(SHOT_DIR, 'shots-meta.json'),
+    JSON.stringify(
+      {
+        wide: wide ?? { width: 1280, height: 800 },
+        narrow: { width: 720, height: 900 },
+        themes: ['light', 'dark'],
+        design: 'design-12-merge-train; deviations: read-only ops (M3), historical batch/pool label, no drag-reorder'
+      },
+      null,
+      2
+    )
+  )
 
   const nav = orcaPage.getByRole('navigation', { name: 'Auto Evolve' })
   await nav.getByRole('button', { name: 'Overview' }).click()
@@ -262,20 +293,47 @@ test('switching target branch updates metrics, badge and verifier pool', async (
   await orcaPage.getByRole('combobox').selectOption({ index: 1 })
   await expect(orcaPage.getByRole('combobox')).toHaveValue('id:repo-b::release')
   await expect(orcaPage.getByTestId('merge-train-pool')).toContainText('verifier-b')
+  await expect(orcaPage.getByTestId('merge-train-metric-queued')).toHaveText('5')
   await expect(trainTab(orcaPage)).toContainText('2') // repo-b has 2 isolated
 })
 
-test('train pause is train-scoped (resume offered) while runs stay unpaused', async ({ orcaPage }) => {
+test('train pause and global Pause-new-tasks are independent (distinct IPC, persisted states)', async ({
+  orcaPage
+}) => {
   setMode('enabled')
   await orcaPage.reload()
   await english(orcaPage)
+  const reqLog = path.join(STATE_DIR, 'requests.log')
+  const trainMarker = path.join(STATE_DIR, 'train-paused')
+  const globalMarker = path.join(STATE_DIR, 'global-paused')
   await openCenter(orcaPage)
   await trainTab(orcaPage).click()
   const view = orcaPage.getByTestId('merge-train-view')
   await expect(view).toBeVisible()
+
+  // Direction A: train pause persists; the global scheduler is not paused.
   await view.getByRole('button', { name: 'Pause train' }).click()
   await expect(view.getByText('Train paused')).toBeVisible()
   await expect(view.getByRole('button', { name: 'Resume train' })).toBeVisible()
-  // The stub keeps runs[].paused false: the global scheduler is not paused.
-  await expect(orcaPage.getByText('Resume train')).toBeVisible()
+  await expect.poll(() => existsSync(trainMarker)).toBe(true)
+  expect(existsSync(globalMarker)).toBe(false)
+  const afterTrain = existsSync(reqLog) ? readFileSync(reqLog, 'utf8') : ''
+  expect(afterTrain).toMatch(/"action":\s*"merge-train"/)
+  expect(afterTrain).not.toMatch(/"action":\s*"pause"/)
+
+  // Direction B: global "Pause new tasks" through the real IPC request; the
+  // train's paused state is untouched (independent), and both requests differ.
+  await orcaPage.evaluate(async () => {
+    const api = (
+      window as unknown as {
+        api: { autoEvolveCenter: { request: (r: unknown) => Promise<unknown> } }
+      }
+    ).api
+    await api.autoEvolveCenter.request({ action: 'pause' })
+  })
+  await expect.poll(() => existsSync(globalMarker)).toBe(true)
+  expect(existsSync(trainMarker)).toBe(true)
+  const afterGlobal = readFileSync(reqLog, 'utf8')
+  expect(afterGlobal).toMatch(/"action":\s*"merge-train"/)
+  expect(afterGlobal).toMatch(/"action":\s*"pause"/)
 })

@@ -33,17 +33,20 @@ function MetricCell({
   label,
   value,
   sub,
-  valueClassName
+  valueClassName,
+  testId
 }: {
   label: string
   value: React.ReactNode
   sub?: string
   valueClassName?: string
+  testId?: string
 }): React.JSX.Element {
   return (
     <div className="flex min-w-0 flex-col gap-0.5 px-4 py-3">
       <span className="text-[11px] text-muted-foreground">{label}</span>
       <span
+        data-testid={testId}
         className={cn(
           'text-lg font-semibold tabular-nums text-foreground',
           valueClassName
@@ -335,6 +338,7 @@ export function MergeTrainView({
           label={translate('auto.components.auto-evolve-center.train.queued', 'Queued')}
           value={metrics.pending}
           sub={translate('auto.components.auto-evolve-center.train.serialNote', 'PRs merge serially')}
+          testId="merge-train-metric-queued"
         />
         <MetricCell
           label={translate('auto.components.auto-evolve-center.train.isolated', 'Isolated')}
