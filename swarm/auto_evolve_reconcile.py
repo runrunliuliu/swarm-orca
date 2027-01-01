@@ -114,6 +114,24 @@ def _pair_mentor_terminal(known, worker_handle, terminal):
             and bound_worker == worker_handle)
 
 
+def _terminal_agent_free(ctx, terminal):
+    """True only when the host attests no agent process on this terminal.
+
+    A missing handle, a refused or malformed status read, or any
+    ``isRunningAgent`` other than an explicit ``False`` is not proof of
+    exit: the terminal still counts as a possible surviving agent and the
+    attempt keeps its slot (issue #823).
+    """
+    handle = terminal.get('handle')
+    if not (isinstance(handle, str) and handle):
+        return False
+    try:
+        status = rpc.read_agent_status(ctx.args, handle, ctx.transport)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return status.get('isRunningAgent') is False
+
+
 def observe(ctx, request, known, *, probe_identity=False, runtime_adopted=False):
     # ``runtime_adopted`` lets an orphaned attempt keep its workspace /
     # terminal / agent checks once the scheduler row carries this runtime's
@@ -159,13 +177,15 @@ def observe(ctx, request, known, *, probe_identity=False, runtime_adopted=False)
         if not matches:
             # Another terminal in the same workspace may be a surviving
             # agent under a fresh handle: absence is only provable when
-            # the workspace has no terminal left at all — the verified
-            # Mentor terminal of the recorded active pair aside (#594
-            # verdict gates + #599 runtime pair).
+            # every other terminal in the workspace is proven to run no
+            # agent process — the verified Mentor terminal of the recorded
+            # active pair aside (#594 verdict gates + #599 runtime pair,
+            # #823 cross-restart survivor probe).
             survivors = [t for t in entries
                          if t.get('worktreeId') == wid
                          and not _pair_mentor_terminal(known, expected, t)]
-            rpc.require(not survivors, 'terminal_not_unique')
+            live = [t for t in survivors if not _terminal_agent_free(ctx, t)]
+            rpc.require(not live, 'terminal_not_unique')
             # A complete binding-scoped listing no longer contains the
             # recorded terminal: the original process handle is gone
             # (e.g. after an Orca/runtime restart). Workspace binding was

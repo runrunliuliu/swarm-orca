@@ -48,6 +48,8 @@ class TickCase(LifecycleCase):
         self.lost = False
         self.status = 'working'
         self.is_running_agent = True
+        self.agent_status_overrides = {}
+        self.agent_status_refusals = set()
         self.identity = {'status': 'verified', 'poolId': 'pool'}
         self.turn_evidence = None
         self.turn_evidence_capability = False
@@ -133,9 +135,14 @@ class TickCase(LifecycleCase):
                 return {'ok': False, 'error': {'code': 'close_refused'}}
             result = {'close': {'handle': params['terminal']}}
         elif method == 'terminal.agentStatus':
-            result = {'agentStatus': {'handle': terminal['handle'],
-                                      'isRunningAgent': self.is_running_agent,
-                                      'status': self.status}}
+            handle = params.get('terminal')
+            if handle in self.agent_status_refusals:
+                return {'ok': False, 'error': {'code': 'agent_status_refused'}}
+            override = self.agent_status_overrides.get(handle) or {}
+            result = {'agentStatus': {'handle': handle,
+                                      'isRunningAgent': override.get(
+                                          'isRunningAgent', self.is_running_agent),
+                                      'status': override.get('status', self.status)}}
         elif method == 'terminal.agentTurnEvidence':
             result = {'turnEvidence': self.turn_evidence}
         elif method == 'terminal.startupFollowup':
