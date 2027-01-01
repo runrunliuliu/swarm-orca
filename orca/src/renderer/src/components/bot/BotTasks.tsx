@@ -1,20 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { TriangleAlert } from 'lucide-react'
 import type { BotContext, BotContextAction, BotTask } from '../../../../shared/bot-context'
-import { BOT_WORKTREE_ID } from '../../../../shared/constants'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
-import { findRegisteredTerminalTab } from '@/runtime/sync-runtime-graph/graph-state'
 import { pasteTerminalText } from '../terminal-pane/terminal-bracketed-paste'
+import { botTerminal, terminalExcerpt } from './use-bot-memory'
+import { BotTaskChoices, type DuplicateChoice } from './BotTaskChoices'
 import { botMemoryDraft } from './bot-memory-draft'
-
-function botTerminal(tabId: string) {
-  const manager = findRegisteredTerminalTab(tabId, BOT_WORKTREE_ID)?.tab.getManager()
-  return (manager?.getActivePane() ?? manager?.getPanes()[0])?.terminal
-}
 
 function formatSyncAgo(timestamp: number, now = Date.now()): string {
   const seconds = Math.max(0, Math.floor((now - timestamp) / 1000))
@@ -34,35 +29,34 @@ function formatSyncAgo(timestamp: number, now = Date.now()): string {
   })
 }
 
-function terminalExcerpt(tabId: string): string {
-  const buffer = botTerminal(tabId)?.buffer.active
-  if (!buffer) {
-    return ''
-  }
-  const lines: string[] = []
-  for (let i = Math.max(0, buffer.length - 1000); i < buffer.length; i++) {
-    lines.push(buffer.getLine(i)?.translateToString(true) ?? '')
-  }
-  return lines.join('\n').trim().slice(-64000)
-}
-
 export function BotTasks({
   tabId,
-  defaultTitle
+  defaultTitle,
+  createRef,
+  onConflict
 }: {
   tabId: string
+  createRef?: React.Ref<() => void>
+  onConflict?: (conflict: boolean) => void
   defaultTitle: string
 }): React.JSX.Element | null {
   const request = window.api?.app?.botContext
+  const [open, setOpen] = useState(false)
   const [context, setContext] = useState<BotContext>()
+  const [now, setNow] = useState(Date.now)
   const [tasks, setTasks] = useState<BotTask[]>([])
   const [title, setTitle] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [duplicate, setDuplicate] = useState<DuplicateChoice>()
+  const writing = useRef(false)
   const sequence = useRef(0)
   const run = useCallback(
-    async (action: BotContextAction) => {
+    async (action: BotContextAction, bindFirst = false) => {
       if (!request) {
+        return
+      }
+      if (writing.current) {
         return
       }
       const token = ++sequence.current
@@ -71,29 +65,44 @@ export function BotTasks({
       const clearsTitle =
         action.kind === 'create' || (action.kind === 'update' && action.patch.title !== undefined)
       if (!readOnly) {
+        writing.current = true
         setBusy(true)
       }
       try {
+        if ((action.kind === 'archive' || action.kind === 'update') && bindFirst) {
+          setContext(await request(tabId, { kind: 'bind', taskId: action.taskId }))
+        }
         const result = await request(tabId, action)
         if (token !== sequence.current) {
           return
         }
+        setNow(Date.now())
         setContext(result)
         if (result.tasks) {
           setTasks(result.tasks)
         }
         if (!readOnly) {
           setError('')
+          if (action.kind === 'create' && result.duplicateCandidates?.length) {
+            setOpen(true)
+            setDuplicate({ action, candidates: result.duplicateCandidates })
+            return
+          }
+          setDuplicate(undefined)
         }
-        if (clearsTitle) {
+        if (clearsTitle || action.kind === 'bind') {
           setTitle('')
         }
       } catch (e) {
         if (token === sequence.current) {
+          if (action.kind === 'create') {
+            setOpen(true)
+          }
           setError(String(e))
         }
       } finally {
         if (token === sequence.current) {
+          writing.current = false
           setBusy(false)
         }
       }
@@ -115,6 +124,7 @@ export function BotTasks({
     })
   }, [run, tabId])
   const current = context?.current
+  useEffect(() => onConflict?.(!!context?.conflict), [onConflict, context?.conflict])
   useEffect(() => {
     if (!current || busy) {
       return
@@ -123,6 +133,7 @@ export function BotTasks({
     return () => window.clearInterval(timer)
   }, [current, busy, run])
 
+  React.useImperativeHandle(createRef, () => () => create(false))
   if (!request) {
     return null
   }
@@ -141,7 +152,9 @@ export function BotTasks({
 
   return (
     <Popover
+      open={open}
       onOpenChange={(open) => {
+        setOpen(open)
         if (open) {
           void run({ kind: 'list' })
         }
@@ -286,7 +299,10 @@ export function BotTasks({
             placeholder={defaultTitle}
             maxLength={160}
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => {
+              setDuplicate(undefined)
+              setTitle(e.target.value)
+            }}
           />
           <div className="flex flex-wrap gap-1">
             <Button size="xs" onClick={() => create(false)}>
@@ -307,27 +323,14 @@ export function BotTasks({
               </Button>
             )}
           </div>
-          <p className="text-muted-foreground">
-            {translate(
-              'bot.tasks.scope',
-              'Save chat copies recent terminal text. Snapshots only save task files.'
-            )}
-          </p>
-          <div className="scrollbar-sleek flex max-h-40 flex-col items-start overflow-auto">
-            {tasks
-              .filter((task) => task.taskId !== current?.taskId)
-              .map((task) => (
-                <Button
-                  key={task.taskId}
-                  variant="ghost"
-                  size="xs"
-                  title={task.taskId}
-                  onClick={() => void run({ kind: 'bind', taskId: task.taskId })}
-                >
-                  <span className="max-w-48 truncate">{task.title}</span> · {task.status}
-                </Button>
-              ))}
-          </div>
+          <BotTaskChoices
+            duplicate={duplicate}
+            tasks={tasks}
+            current={current}
+            now={now}
+            conflict={context?.conflict}
+            run={run}
+          />
         </fieldset>
       </PopoverContent>
     </Popover>

@@ -304,6 +304,8 @@ it('persists Tasks menu creation, conversation capture, switching and archive th
     await click('New task')
     const first = await binding()
     await click('Save chat as task')
+    expect(await binding()).toBe(first)
+    await click('Create a separate task')
     const second = await binding()
     expect(second).not.toBe(first)
     expect(await readFile(join(home, 'tasks', second, 'CONTEXT.md'), 'utf8')).toContain(

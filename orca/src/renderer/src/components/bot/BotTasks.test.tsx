@@ -142,3 +142,30 @@ describe('BotTasks', () => {
     expect(input.value).toBe('typed title')
   })
 })
+
+it('binds a duplicate and scopes quick pause to a folded stale active task', async () => {
+  const recent = { ...BOUND_TASK, taskId: 'recent', updatedAt: Date.now() }
+  mocks.context.current = { ...UNBOUND, tasks: [BOUND_TASK, recent] }
+  render()
+  await flush()
+  async function click(text: string) {
+    const button = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes(text)
+    )!
+    await act(async () => button.click())
+  }
+  await click('Tasks')
+  const group = document.querySelector('details')!
+  expect(group.open).toBe(false)
+  expect(group.querySelector('summary')?.textContent).toContain('(1)')
+  group.open = true
+  await click('Bind & pause')
+  expect(mocks.botContext.mock.calls.slice(-2).map((call) => call[1])).toEqual([
+    { kind: 'bind', taskId: BOUND_TASK.taskId },
+    { kind: 'update', taskId: BOUND_TASK.taskId, patch: { status: 'paused' } }
+  ])
+  mocks.botContext.mockResolvedValueOnce({ ...UNBOUND, duplicateCandidates: [recent] })
+  await click('New task')
+  await click('Bind existing task')
+  expect(mocks.botContext).toHaveBeenLastCalledWith('t1', { kind: 'bind', taskId: 'recent' })
+})

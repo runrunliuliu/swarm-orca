@@ -113,6 +113,7 @@ vi.mock('@/lib/focus-terminal-tab-surface', () => ({
   focusTerminalTabSurface: mocks.focusTerminalTabSurface
 }))
 
+import { SYNC_FIT_PANES_EVENT } from '@/constants/terminal'
 import BotViewContainer from './BotViewContainer'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -158,6 +159,30 @@ afterEach(() => {
 })
 
 describe('BotViewContainer keepalive', () => {
+  it('refits without remounting the active terminal on both drawer transitions', async () => {
+    act(() => root!.render(<BotViewContainer isActive />))
+    const pane = container!.querySelector('[data-tab="t1"]')!
+    const toggle = Array.from(container!.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Memory'
+    )!
+    const fit = vi.fn()
+    const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    await frame()
+    window.addEventListener(SYNC_FIT_PANES_EVENT, fit)
+    try {
+      for (const expanded of ['true', 'false']) {
+        act(() => toggle.click())
+        await frame()
+        expect(toggle.getAttribute('aria-expanded')).toBe(expanded)
+        expect(container!.querySelector('[data-tab="t1"]')).toBe(pane)
+        expect(fit).toHaveBeenCalledOnce()
+        fit.mockClear()
+      }
+    } finally {
+      window.removeEventListener(SYNC_FIT_PANES_EVENT, fit)
+    }
+  })
+
   it('hides with hidden+inert+aria-hidden without unmounting terminal panes when switching views', () => {
     act(() => {
       root!.render(<BotViewContainer isActive />)

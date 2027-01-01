@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Gauge, RotateCcw, Settings, Sparkles } from 'lucide-react'
+import { BookOpen, Gauge, RotateCcw, Settings, Sparkles } from 'lucide-react'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
@@ -12,6 +12,7 @@ import {
   loadBotWorkspaceDirectories,
   resolveBotExecutionDirectory
 } from '@/lib/bot-workspace-directories'
+import { Button } from '@/components/ui/button'
 import { BotTasks } from './BotTasks'
 import { useBotTabLaunchInfo } from './bot-tab-launch-info'
 
@@ -92,6 +93,9 @@ function BotCwdLabel({ tab }: { tab: TerminalTab }): React.JSX.Element | null {
 }
 
 export function BotHeaderBar({
+  memoryOpen,
+  onToggleMemory,
+  tasksRef,
   isActive,
   tabs,
   activeTabId,
@@ -102,6 +106,9 @@ export function BotHeaderBar({
   onConfirmRestart,
   onCancelRestart
 }: {
+  memoryOpen?: boolean
+  onToggleMemory?: () => void
+  tasksRef?: React.Ref<() => void>
   isActive: boolean
   tabs: readonly TerminalTab[]
   activeTabId: string | null
@@ -112,6 +119,7 @@ export function BotHeaderBar({
   onConfirmRestart: (tabId: string) => void
   onCancelRestart: () => void
 }): React.JSX.Element | null {
+  const [conflictTab, setConflictTab] = useState<string | null>(null)
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const launchInfo = useBotTabLaunchInfo(activeTab?.id ?? null)
   const quota = useQuotaRoutingRecommendation({ enabled: isActive, taskTier: 'heavy' })
@@ -174,6 +182,8 @@ export function BotHeaderBar({
         <BotCwdLabel tab={activeTab} />
         {isActive && !restartingTabId && (
           <BotTasks
+            createRef={tasksRef}
+            onConflict={(conflict) => setConflictTab(conflict ? activeTab.id : null)}
             key={activeTab.id}
             tabId={activeTab.id}
             defaultTitle={activeTab.customTitle ?? activeTab.title ?? 'BOT'}
@@ -216,6 +226,24 @@ export function BotHeaderBar({
             </button>
           </span>
         ) : null}
+        {onToggleMemory && (
+          <Button
+            variant={memoryOpen ? 'secondary' : 'ghost'}
+            size="xs"
+            aria-expanded={memoryOpen}
+            onClick={onToggleMemory}
+          >
+            <BookOpen />
+            {translate('bot.memory.label', 'Memory')}
+            {conflictTab === activeTab.id && (
+              <span
+                role="img"
+                aria-label={translate('bot.tasks.warning', 'Review task memory')}
+                className="size-1.5 rounded-full bg-status-warning"
+              />
+            )}
+          </Button>
+        )}
         <button
           type="button"
           aria-label={translate(
