@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from 'react'
+import React, { useCallback, useEffect, useMemo } from 'react'
 import { useAppStore } from '@/store'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -20,7 +20,10 @@ import type { VirtualizedScrollAnchor } from '@/hooks/useVirtualizedScrollAnchor
 import { SidebarWorktreeListDialogs } from './worktree-list/rows/ProjectGroupDialogs'
 import { SidebarWorktreeListEmptyState } from './worktree-list/listing/EmptyState'
 import { VirtualizedWorktreeViewport } from './worktree-list/viewport/VirtualizedWorktreeViewport'
-import { markSidebarWorktreeActiveImmediately } from './worktree-list/rows/option-dom'
+import {
+  clearSidebarWorktreeActiveMarks,
+  markSidebarWorktreeActiveImmediately
+} from './worktree-list/rows/option-dom'
 import { startAgentInRepoCheckout } from '@/lib/start-agent-in-repo-checkout'
 import { EMPTY_PROJECT_GROUPS } from './worktree-list/viewport/viewport-props'
 import { NOOP_WORKSPACE_BOARD_DRAG_PREVIEW_CALLBACK } from './worktree-list/drag/drop-commit-context'
@@ -195,6 +198,22 @@ const WorktreeList = React.memo(function WorktreeList({
     markSidebarWorktreeActiveImmediately(worktreeId, rowKey)
   }, [])
 
+  // Why: full-page nav views aren't scoped to a worktree, so no sidebar card should look selected.
+  const sidebarActiveWorktreeId =
+    activeView === 'tasks' ||
+    activeView === 'auto-evolve' ||
+    activeView === 'activity' ||
+    activeView === 'bot'
+      ? null
+      : currentSidebarWorktreeId
+  useEffect(() => {
+    // Why: marks written by markSidebarWorktreeActiveImmediately can outlive the vdom
+    // values that produced them; sweep them whenever the sidebar selection is suppressed.
+    if (sidebarActiveWorktreeId === null) {
+      clearSidebarWorktreeActiveMarks()
+    }
+  }, [sidebarActiveWorktreeId, activeView])
+
   const handleCreateForRepo = useCallback(
     (projectId: string) => {
       openModal('new-workspace-composer', { initialRepoId: projectId, telemetrySource: 'sidebar' })
@@ -290,12 +309,7 @@ const WorktreeList = React.memo(function WorktreeList({
         // Why: status headers move during wake (inactive -> active); key only on grouping mode so row identity survives.
         key={`group:${groupBy}:host:${filterState.visibleWorkspaceHostIds?.join(',') ?? 'all'}:lineage`}
         rows={rowModel.sectionRows}
-        // Why: full-page nav views aren't scoped to a worktree, so no sidebar card should look selected.
-        activeWorktreeId={
-          activeView === 'tasks' || activeView === 'auto-evolve' || activeView === 'activity'
-            ? null
-            : currentSidebarWorktreeId
-        }
+        activeWorktreeId={sidebarActiveWorktreeId}
         activeWorkspaceExecutionHostId={activeWorkspaceExecutionHostId}
         currentWorktreeId={currentSidebarWorktreeId}
         groupBy={groupBy}

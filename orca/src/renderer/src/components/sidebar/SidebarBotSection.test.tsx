@@ -191,6 +191,55 @@ describe('SidebarBotSection', () => {
     expect(container!.querySelector('[aria-label="Working"]')).toBeNull()
   })
 
+  it('renders the run status in the reserved left slot ahead of the BOT icon', () => {
+    const paneKey = 't1:11111111-1111-4111-8111-111111111111'
+    mocks.state.agentStatusByPaneKey = {
+      [paneKey]: {
+        paneKey,
+        state: 'working',
+        updatedAt: Date.now(),
+        stateStartedAt: Date.now(),
+        stateHistory: [],
+        prompt: '',
+        agentType: 'claude'
+      }
+    }
+    renderSection()
+    const card = entryCard()
+    const slot = card.querySelector<HTMLElement>('[data-bot-status-slot]')
+    expect(slot).not.toBeNull()
+    expect(slot!.querySelector('[aria-label="Working"]')).not.toBeNull()
+    const botIcon = card.querySelector('svg.lucide-bot')
+    expect(botIcon).not.toBeNull()
+    expect(slot!.compareDocumentPosition(botIcon!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(card.querySelectorAll('[aria-label="Working"]')).toHaveLength(1)
+  })
+
+  it('keeps the left status slot reserved when no BOT session is running', () => {
+    setState({ ptyIdsByTabId: {} })
+    renderSection()
+    const card = entryCard()
+    const slot = card.querySelector<HTMLElement>('[data-bot-status-slot]')
+    expect(slot).not.toBeNull()
+    expect(slot!.querySelector('[aria-label]')).toBeNull()
+    expect(card.firstElementChild).toBe(slot)
+  })
+
+  it('stays borderless until the BOT view is active, then shows the selected frame', () => {
+    renderSection()
+    let card = entryCard()
+    expect(card.className).toContain('border-transparent')
+    expect(card.className).not.toContain('border-worktree-sidebar-border')
+    expect(card.getAttribute('aria-current')).toBeNull()
+
+    mocks.state.activeView = 'bot'
+    renderSection()
+    card = entryCard()
+    expect(card.className).toContain('border-worktree-sidebar-border')
+    expect(card.className).toContain('bg-worktree-sidebar-accent')
+    expect(card.getAttribute('aria-current')).toBe('page')
+  })
+
   it('hides the section from its context menu', () => {
     renderSection()
     const hideButton = Array.from(container!.querySelectorAll<HTMLButtonElement>('button')).find(

@@ -151,9 +151,14 @@ export default function SidebarBotSection(): React.JSX.Element | null {
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-worktree-sidebar-ring',
               active
                 ? 'border-worktree-sidebar-border bg-worktree-sidebar-accent text-worktree-sidebar-accent-foreground'
-                : 'border-worktree-sidebar-border/60 bg-worktree-sidebar-accent/40 hover:bg-worktree-sidebar-accent/80'
+                : 'border-transparent worktree-sidebar-card-hover'
             )}
           >
+            <span className="flex w-5 shrink-0 items-center justify-center" data-bot-status-slot="">
+              {summary.running > 0 ? (
+                <AgentStateDot state={summary.dotState} size="sm" title={null} />
+              ) : null}
+            </span>
             <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
               <Bot className="size-3.5" strokeWidth={2} />
             </span>
@@ -175,9 +180,6 @@ export default function SidebarBotSection(): React.JSX.Element | null {
                 {subtitle}
               </span>
             </span>
-            {summary.running > 0 ? (
-              <AgentStateDot state={summary.dotState} size="sm" title={null} />
-            ) : null}
             <span className="sr-only">
               {translate(
                 'auto.components.sidebar.SidebarBotSection.status',
