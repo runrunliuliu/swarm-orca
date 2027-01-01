@@ -29,12 +29,13 @@ import {
   resolveAutoEvolveCenterConfig,
   type AutoEvolveCenterConfig
 } from './config'
-import type {
-  AutoEvolveCenterDiagnosticsContext,
-  AutoEvolveCenterRequest,
-  AutoEvolveCenterResult,
-  AutoEvolveCenterSnapshot,
-  AutoEvolveDeliveryClaimResult
+import {
+  AUTO_EVOLVE_AUTHORIZATION_MAX_STARTS,
+  type AutoEvolveCenterDiagnosticsContext,
+  type AutoEvolveCenterRequest,
+  type AutoEvolveCenterResult,
+  type AutoEvolveCenterSnapshot,
+  type AutoEvolveDeliveryClaimResult
 } from '../../shared/auto-evolve-center-types'
 
 export { AUTO_EVOLVE_CENTER_CONFIG_FILENAME, resolveAutoEvolveCenterConfig }
@@ -271,7 +272,7 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
     .object({
       action: z.literal('renew-authorization'),
       repo: z.string().min(1).max(MAX_TEXT_CHARS),
-      maxStarts: z.number().int().min(1).max(5).optional(),
+      maxStarts: z.number().int().min(1).max(AUTO_EVOLVE_AUTHORIZATION_MAX_STARTS).optional(),
       durationHours: z.number().int().min(1).max(12).optional(),
       confirmed: z.literal(true)
     })
