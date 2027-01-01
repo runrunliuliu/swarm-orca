@@ -20,6 +20,7 @@ export function RunsCatalogue({
   loadedCount,
   selectedRunId,
   selectedRunChip,
+  mentoredRunIds,
   onSelect,
   loading,
   error,
@@ -35,6 +36,8 @@ export function RunsCatalogue({
   selectedRunId: string | null
   /** Board state of the selected Run, or `null` while nothing has been observed. */
   selectedRunChip: string | null
+  /** Exact Run ids with a durable mentored-pair record; absent until the pair list is `ok`. */
+  mentoredRunIds?: ReadonlySet<string>
   onSelect: (runId: string) => void
   loading: boolean
   error: string | null
@@ -46,7 +49,10 @@ export function RunsCatalogue({
   onFilterChange: (value: string) => void
 }): React.JSX.Element {
   return (
-    <section className="space-y-2" aria-label={translate('components.runs.catalogue.title', 'Runs on this host')}>
+    <section
+      className="space-y-2"
+      aria-label={translate('components.runs.catalogue.title', 'Runs on this host')}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[12px] font-semibold uppercase tracking-wide text-muted-foreground">
           {translate('components.runs.catalogue.title', 'Runs on this host')}
@@ -59,7 +65,10 @@ export function RunsCatalogue({
         <span className="ml-auto flex items-center gap-1 text-[10.5px] uppercase tracking-wide text-muted-foreground">
           {translate('components.runs.catalogue.boardColumn', 'Board')}
           <InfoHint
-            label={translate('components.runs.catalogue.boardColumnAbout', 'About the Board column')}
+            label={translate(
+              'components.runs.catalogue.boardColumnAbout',
+              'About the Board column'
+            )}
             text={translate(
               'components.runs.catalogue.unobserved',
               '— = no Board observation for this selection. Other Runs are not queried in the background.'
@@ -121,6 +130,14 @@ export function RunsCatalogue({
                   <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
                     {run.objective?.trim() || run.id}
                   </span>
+                  {mentoredRunIds?.has(run.id) ? (
+                    <span
+                      className="shrink-0 rounded border border-ai-action-accent/40 bg-ai-action-accent/10 px-1 text-[10px] font-medium text-ai-action-accent"
+                      data-runs-run-pair="mentored"
+                    >
+                      {translate('components.runs.catalogue.mentored', 'Mentored')}
+                    </span>
+                  ) : null}
                   <span
                     className="shrink-0 rounded border border-border/60 px-1 text-[10.5px] text-muted-foreground"
                     data-runs-run-state={chip}

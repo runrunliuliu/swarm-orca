@@ -9,11 +9,9 @@ import {
 } from '../../../../shared/peer-trial'
 import { readPeerLaunchReceipts } from '../../../../shared/peer-launch-receipts'
 import type { RunListWire, WorkerListWire } from '@/lib/runs-wire-types'
+import { listRuntimeMentoredPairs } from '@/lib/mentor-pair-persistence'
 import { requestPeerTrialStop } from '@/lib/peer-launch-client'
-import {
-  createBoardInspectCall,
-  createBoardRevisionSubscription
-} from './board-inspect-transport'
+import { createBoardInspectCall, createBoardRevisionSubscription } from './board-inspect-transport'
 import { RunsPageView } from './RunsPage'
 import { translate } from '@/i18n/i18n'
 
@@ -46,6 +44,15 @@ export default function RunsPage(): React.JSX.Element {
       }),
     [call]
   )
+  const callInbox = React.useCallback(
+    (args: { run: string; limit?: number }) =>
+      call<{ messages?: unknown }>('orchestration.inbox', {
+        run: args.run,
+        limit: args.limit ?? 200
+      }),
+    [call]
+  )
+  const callMentoredPairList = React.useCallback(() => listRuntimeMentoredPairs(target), [target])
   const callBoardInspect = React.useMemo(() => createBoardInspectCall(call), [call])
   const callPeerStatus = React.useCallback(
     async (launchId: string) =>
@@ -91,6 +98,8 @@ export default function RunsPage(): React.JSX.Element {
       callRunList={callRunList}
       callWorkerList={callWorkerList}
       callBoardInspect={callBoardInspect}
+      callInbox={callInbox}
+      callMentoredPairList={callMentoredPairList}
       callPeerStatus={callPeerStatus}
       callPeerList={callPeerList}
       callPeerStop={callPeerStop}

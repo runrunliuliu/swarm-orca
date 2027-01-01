@@ -401,9 +401,10 @@ describe('RunsPageView', () => {
       run.click()
     })
     // The Run detail opens on the Board (design §2); Workers stays an explicit tab.
-    const workersTab = [...container.querySelectorAll('[role="tab"]')].find(
-      (tab) => tab.textContent === 'Workers'
-    ) as HTMLButtonElement
+    const workersTab = container.querySelector<HTMLElement>('[data-runs-tab="workers"]')
+    if (!workersTab) {
+      throw new Error('missing workers tab')
+    }
     await act(async () => {
       workersTab.click()
     })
