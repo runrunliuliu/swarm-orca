@@ -33,6 +33,14 @@ from auto_evolve_scheduler_store import (
 class _AttemptMethods:
     """SchedulerStore methods for the scheduler attempt lifecycle layer."""
 
+    @staticmethod
+    def _launch_worktree(connection, attempt_id):
+        event = connection.execute(
+            "SELECT detail FROM events WHERE attempt_id = ? AND kind = 'launch-receipt' "
+            "ORDER BY seq LIMIT 1", (attempt_id,)).fetchone()
+        receipt = (_load(event['detail']).get('outcome') or {}) if event else {}
+        return receipt.get('worktree')
+
     def _parallel_constraint(self, connection, held, pool_id):
         if not held or not pool_id:
             return None
@@ -42,11 +50,7 @@ class _AttemptMethods:
             if (row['poolId'] != pool_id or row['state'] != 'Running'
                     or row['identityStatus'] != 'verified'):
                 return None
-            event = connection.execute(
-                "SELECT detail FROM events WHERE attempt_id = ? AND kind = 'launch-receipt' "
-                "ORDER BY seq LIMIT 1", (row['attemptId'],)).fetchone()
-            receipt = (_load(event['detail']).get('outcome') or {}) if event else {}
-            original = receipt.get('worktree')
+            original = self._launch_worktree(connection, row['attemptId'])
             current = row['worktree']
             if not isinstance(original, dict) or not isinstance(current, dict):
                 return None
@@ -58,6 +62,48 @@ class _AttemptMethods:
             handles.add(handle)
             launches.append({'clientMutationId': row['attemptId'], 'terminalHandle': handle})
         return {'poolId': pool_id, 'launches': launches}
+
+    def _mentor_window_reasons(self, connection, held, pool, scope, at, max_age, pool_id):
+        # The unrestricted host read has no Worker launch echo. Count only
+        # live Mentors traceable to a verified pair's original receipt.
+        handles = set()
+        for row in held:
+            request = row.get('request') or {}
+            tree = row.get('worktree') or {}
+            mentor = tree.get('mentor') or {}
+            if (row['state'] != 'Running' or row['identityStatus'] != 'verified'
+                    or request.get('launchMode') != 'mentored'
+                    or (request.get('mentor') or {}).get('poolId') != pool_id
+                    or not isinstance(mentor, dict) or mentor.get('status') != 'active'
+                    or mentor.get('mentorPoolId') != pool_id or mentor.get('mentorClosed')
+                    or (tree.get('mentorRecycle') or {}).get('closed')):
+                continue
+            handle = mentor.get('mentorHandle')
+            original = self._launch_worktree(connection, row['attemptId'])
+            # The watch loop updates workerTask after launch. Only the pair
+            # identity and active status must match the original receipt.
+            initial = original.get('mentor') if isinstance(original, dict) else None
+            identity = ('status', 'runId', 'mentorHandle', 'mentorPoolId',
+                        'mentorCandidateId', 'workerHandle')
+            if (not isinstance(handle, str) or not handle or handle in handles
+                    or handle == tree.get('agentTerminalHandle')
+                    or mentor.get('workerHandle') != tree.get('agentTerminalHandle')
+                    or not isinstance(initial, dict) or not original.get('id')
+                    or original['id'] != tree.get('id')
+                    or any(not initial.get(k) or initial[k] != mentor.get(k) for k in identity)):
+                return [{'code': 'in_flight_unattributed'}]
+            handles.add(handle)
+        count = len(handles)
+        reasons = _window_reasons(pool, scope, at, max_age, pool_id=pool_id,
+                                  mentor_count=count)
+        if count and not reasons:
+            limit = pool.get('maxConcurrency')
+            if (pool.get('source') != 'live_quota' or pool.get('poolId') != pool_id
+                    or type(limit) is not int):
+                return [{'code': 'in_flight_unattributed'}]
+            if count >= min(limit, scope.get('poolConcurrency', {}).get(pool_id, limit)):
+                return [{'code': 'pool_held', 'detail': 'mentor_capacity'}]
+        return reasons
 
     def _mentored_failure_streak(self, connection, auth_id=None):
         """Consecutive latest mentored attempts that failed launch/pair setup.
@@ -251,11 +297,13 @@ class _AttemptMethods:
                 mentor_pool = mentor['poolId']
                 require(mentor_pool != pool_id, 'mentor_pool_shared', mentor_pool)
                 require(isinstance(mentor_pool_snapshot, dict),
-                        'pool_snapshot_missing', mentor_pool)
+                        'pool_snapshot_missing', {'mentorPool': mentor_pool})
                 scope = _load(auth['scope'])
-                reasons = _window_reasons(mentor_pool_snapshot, scope, at, max_age,
-                                          pool_id=mentor_pool)
-                require(not reasons, reasons[0]['code'] if reasons else None, reasons)
+                reasons = self._mentor_window_reasons(
+                    connection, held, mentor_pool_snapshot, scope, at, max_age, mentor_pool)
+                if reasons:
+                    raise SchedulerError(reasons[0]['code'],
+                                         {'mentorPool': mentor_pool, 'reasons': reasons})
             used_slots = {row['slotNumber'] for row in held}
             slot_number = next(number for number in range(1, len(held) + 2)
                                if number not in used_slots)

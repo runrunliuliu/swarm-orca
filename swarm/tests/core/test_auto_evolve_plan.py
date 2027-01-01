@@ -706,6 +706,41 @@ class PlanMentoredTests(unittest.TestCase):
         self.assertEqual(plan['recommended']['launchMode'], 'single')
         self.assertEqual(plan['recommended']['launchModeReason']['detail'], 'worker')
 
+    def test_parallel_mentor_decision(self):
+        launches = [{'clientMutationId': 'first', 'terminalHandle': 'term-1'}]
+        auth = self.mentored()
+        auth.update(schedulerCapacity={'poolId': 'pool', 'currentActive': 1,
+                                       'maxActive': 2, 'reason': None},
+                    parallelConstraint={'poolId': 'pool', 'launches': launches})
+        constrained = quota()
+        constrained['poolSnapshots']['pool'].update(
+            activeInFlight=1, maxConcurrency=2, autoEvolveInFlight=launches)
+        constrained['rankedCandidates'][1].update(
+            eligible=False, skipReasons=['auto_evolve_pool_excluded'])
+        for tier in ('standard', 'heavy'):
+            data = snapshot(authorization=auth, quotaDecision=constrained,
+                            issues=[issue(2, taskTier={'tier': tier, 'source': 'label'})])
+            if tier == 'heavy':
+                data['workerQuotaDecision'] = constrained
+            for state in ('healthy', 'held', 'cooldown', 'future', 'expired'):
+                with self.subTest(tier=tier, state=state):
+                    mentor = quota(selected='b')
+                    pool = mentor['poolSnapshots']['pool2']
+                    if state == 'held':
+                        pool['admission'] = {'status': 'held'}
+                    elif state == 'cooldown':
+                        pool['cooldownUntil'] = NOW + 1000
+                    elif state in ('future', 'expired'):
+                        mentor['decidedAt'] = NOW + 1 if state == 'future' else 0
+                    result = planner.build_plan(dict(data, mentorQuotaDecision=mentor))
+                    pick = result['recommended']
+                    self.assertEqual(pick['poolId'], 'pool')
+                    if state == 'healthy':
+                        self.assertEqual(pick['launchMode'], 'mentored')
+                        self.assertEqual(pick['mentor']['poolId'], 'pool2')
+                    else:
+                        self.assertEqual(pick['launchMode'], 'single')
+
     def test_worker_quota_decision_supplies_stepped_down_candidates(self):
         # Issue #561: the Worker half of a mentored pair comes from the
         # stepped-down quota decision while the Mentor stays on the issue tier.
@@ -1527,6 +1562,30 @@ class LiveEntryTests(unittest.TestCase):
                 self.assertNotIn('launchModeOverride', row)
                 off_plan = planner.build_plan(off, goals=goals)
                 self.assertNotIn('launchMode', off_plan['recommended'])
+
+    def test_parallel_mentor_after_single_skip(self):
+        launches = [{'clientMutationId': 'first', 'terminalHandle': 'term-1'}]
+        auth = authorization(
+            mentored={'tiers': ['standard']},
+            schedulerCapacity={'poolId': 'pool', 'currentActive': 1, 'maxActive': 2},
+            parallelConstraint={'poolId': 'pool', 'launches': launches})
+        constrained = quota()
+        constrained['poolSnapshots']['pool'].update(
+            activeInFlight=1, maxConcurrency=2, autoEvolveInFlight=launches)
+        constrained['rankedCandidates'][1].update(eligible=False)
+        data = snapshot(authorization=auth, quotaDecision=constrained,
+                        capabilities=[self.entry.POOL_CONSTRAINT_CAPABILITY],
+                        issues=[issue(n, labels=['agent-ready', 'task-tier:' + tier],
+                                      taskTier={'tier': tier, 'source': 'label'})
+                                for n, tier in ((1, 'light'), (2, 'standard'))])
+        transport = FakeTransport()
+        transport.quota_router = lambda params: (
+            constrained if 'autoEvolvePoolConstraint' in params else quota())
+        frozen = self.entry._with_dispatch_tier(
+            self.live_args(), transport, lambda: NOW / 1000, data)
+        self.assertEqual(transport.calls[-1][1], {'mode': 'auto', 'taskTier': 'standard'})
+        pick = planner.build_plan(frozen, exclude_issues={1})['recommended']
+        self.assertEqual((pick['issue'], pick['launchMode']), (2, 'mentored'))
 
     def test_mentored_heavy_reads_worker_quota_one_tier_down(self):
         # Issue #561: a mentored heavy dispatch pays a second quota read at

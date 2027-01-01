@@ -24,7 +24,71 @@ from auto_evolve_plan_fixture import NOW, issue, quota
 from core.test_auto_evolve_plan import FakeTransport
 from auto_evolve_scheduler_fixture import queue
 from core.test_auto_evolve_taskflow import commit_file, git
-from auto_evolve_tick_fixture import TickCase
+from auto_evolve_tick_fixture import MentoredTickCase, TickCase
+
+
+class ParallelMentorTests(MentoredTickCase):
+
+    def test_second_pair_uses_independent_mentor_admission(self):
+        self.enable_mentored()
+        self.auth.pop('concurrency')
+        self.authorize(scope={'poolConcurrency': {'pool': 2, 'pool2': 2}},
+                       launch_mode='mentored')
+        self.parallel_terminals = {}
+        self.pool_constraint_capability = True
+        self.unblock_issue2()
+        first = self.run_tick('--execute')['result']
+        receipt, tree = self.mentor_receipt(first['attemptId'])
+        self.assertEqual(receipt['status'], 'active')
+        receipt['workerTask'] = {**(receipt.get('workerTask') or {}), 'planGate': 'seen'}
+        self.store.record_launch(first['attemptId'], {'status': 'unconfirmed', 'worktree': tree})
+        binding = {'poolId': 'pool', 'launches': [
+            {'clientMutationId': first['attemptId'], 'terminalHandle': 'term-1'}]}
+        reads = []
+
+        def route(params):
+            reads.append(params)
+            decision = copy.deepcopy(self.fake.quota)
+            pools = decision['poolSnapshots']
+            pools['pool'].update(activeInFlight=1, maxConcurrency=2)
+            pools['pool2'].update(activeInFlight=1, maxConcurrency=4)
+            if params.get('autoEvolvePoolConstraint') == binding:
+                pools['pool']['autoEvolveInFlight'] = binding['launches']
+                decision['rankedCandidates'][1].update(
+                    eligible=False, skipReasons=['auto_evolve_pool_excluded'])
+            if 'autoEvolveCandidate' in params:
+                decision['autoEvolveCandidate'] = params['autoEvolveCandidate']
+                decision['selectedCandidateId'] = params['autoEvolveCandidate']['candidateId']
+            return decision
+
+        # Both the host and the grant can cap an otherwise healthy pool.
+        pool = route({})['poolSnapshots']['pool2']
+        scope = self.store.authorization()['scope']
+        with self.store._transaction() as connection:
+            held = self.store._held_locked(connection)
+            for host, grant in ((1, 2), (4, 1)):
+                reasons = self.store._mentor_window_reasons(
+                    connection, held, dict(pool, maxConcurrency=host),
+                    dict(scope, poolConcurrency={'pool2': grant}), NOW, 60000, 'pool2')
+                self.assertEqual(reasons[0]['code'], 'pool_held')
+        self.store.pause(scope='pool', target='pool2', code='pool_held', reason='previous hold')
+        cleared = self.store._recover_transient_stops(
+            {'quotaDecision': route({}), 'authorization': self.auth},
+            self.store.authorization(), at=NOW, max_age=60000)
+        self.assertEqual([row['target'] for row in cleared], ['pool2'])
+        reads.clear()
+        self.fake.quota_router = route
+        self.MENTOR = 'term-mentor-2'
+        self.RUN = 'run-mentor-2'
+        second = self.run_tick('--execute')['result']
+        self.assertEqual(second['plan']['recommended']['launchMode'], 'mentored')
+        self.assertEqual(second['state'], 'Running')
+        mentor, _ = self.mentor_receipt(second['attemptId'])
+        self.assertEqual((mentor['status'], mentor['mentorPoolId']), ('active', 'pool2'))
+        self.assertEqual([r.get('autoEvolvePoolConstraint') for r in reads],
+                         [binding, None, binding, None])
+        self.assertEqual([r['autoEvolveCandidate']['poolId'] for r in reads[-2:]],
+                         ['pool', 'pool2'])
 
 
 class TickTests(TickCase):
