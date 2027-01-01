@@ -16,6 +16,18 @@ export function getMountedWorktreeOptions(
   return result
 }
 
+// Why: marks written ahead of React are invisible to vdom diffing when the
+// row's own props did not change, so suppressed-selection views must clear them.
+export function clearSidebarWorktreeActiveMarks(): void {
+  const sidebar = document.querySelector<HTMLElement>('[data-worktree-sidebar]')
+  sidebar
+    ?.querySelectorAll<HTMLElement>('[role="option"][aria-current="page"]')
+    .forEach((option) => option.removeAttribute('aria-current'))
+  sidebar
+    ?.querySelectorAll<HTMLElement>('[data-worktree-card-surface][data-worktree-card-active]')
+    .forEach((surface) => surface.removeAttribute('data-worktree-card-active'))
+}
+
 export function markSidebarWorktreeActiveImmediately(
   worktreeId: string,
   primaryRowKey?: string
