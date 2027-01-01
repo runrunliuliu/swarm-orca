@@ -616,7 +616,43 @@ def _remote_matches(path, provider_identity):
         return True
     tail = '/%s/%s' % (owner, repo)
     normalized = url.strip().lower().removesuffix('.git')
-    return normalized.endswith(tail.lower()) or (':' + tail.lower()) in normalized
+    return (normalized.endswith(tail.lower()) or (':' + tail.lower()) in normalized
+            or _origin_identity_matches(url, identity))
+
+
+def _origin_identity_matches(url, identity):
+    if not url or not isinstance(identity, dict):
+        return False
+    host, owner, repo = (identity.get(k) for k in ('host', 'owner', 'repo'))
+    if not all(isinstance(v, str) and v.strip() for v in (host, owner, repo)):
+        return False
+    if '://' not in url:
+        # Git's scp-style [user@]host:owner/repo.git
+        server, sep, slug = url.partition(':')
+        if not sep or '/' in server:
+            return False
+        url = 'ssh://%s/%s' % (server, slug)
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    return (parsed.scheme in ('https', 'http', 'ssh', 'git')
+            and parsed.netloc.rsplit('@', 1)[-1].lower() == host.lower()
+            and parsed.path.lower().removesuffix('.git') == ('/%s/%s' % (owner, repo)).lower())
+
+
+def _origin_target(path, branch, identity):
+    """Only a positively identified origin can supply local tracking evidence."""
+    if branch.startswith(('refs/', 'origin/', '-')):
+        return None
+    if '/' in branch:
+        remotes = _git(path, 'remote')
+        if remotes is None or branch.split('/', 1)[0] in remotes.splitlines():
+            return None
+    if not _origin_identity_matches(_git(path, 'remote', 'get-url', 'origin'), identity):
+        return None
+    ref = 'refs/remotes/origin/' + branch
+    return _git(path, 'show-ref', '--verify', '--hash', ref)
 
 
 def _ancestor(path, commit, target_branch):
@@ -718,10 +754,17 @@ def _verify_merge(*, head_sha, target_branch, pr, repo_dir,
         if remote is False:
             return {'merged': False, 'reason': 'repo_mismatch',
                     'detail': repo_dir, 'local': local}
-        if _ancestor(repo_dir, head_sha, target_branch):
+        observed = target_branch
+        merged = _ancestor(repo_dir, head_sha, target_branch)
+        if not merged and remote is True:
+            tip = _origin_target(repo_dir, target_branch, provider_identity)
+            if tip and _ancestor(repo_dir, head_sha, tip):
+                observed = 'origin/' + target_branch
+                merged = True
+        if merged:
             return {'merged': True, 'commit': head_sha,
                     'basis': {'kind': 'ancestor', 'channel': 'head',
-                              'targetBranch': target_branch,
+                              'targetBranch': observed,
                               'repo': repo_dir,
                               'remote': 'matched' if remote else
                               ('absent' if remote is None else 'unverified'),
