@@ -17,6 +17,7 @@ import type {
   TaskResumeState,
   TopLevelView
 } from '../../../../../shared/ui-chrome-types'
+import type { BotBriefing } from '../../../../../shared/bot-briefing-types'
 
 export type PendingSidebarWorktreeReveal = {
   worktreeId: string
@@ -187,6 +188,13 @@ export type UISliceCore = {
   botViewMode: BotViewMode
   /** Whether the BOT companion drawer is docked beside the project view. */
   botDrawerOpen: boolean
+  /** Latest deterministic BOT daily briefing; null before the first run. */
+  botBriefing: BotBriefing | null
+  /** Session-scoped unread flag: set when a briefing lands while the BOT
+   *  surface is not on screen, cleared by viewing/dismissing the card. */
+  botBriefingUnread: boolean
+  applyBotBriefing: (briefing: BotBriefing | null, unread: boolean) => void
+  markBotBriefingRead: () => void
   /** Docked BOT drawer width in px. */
   botDrawerWidth: number
   setActiveView: (view: UISliceCore['activeView']) => void

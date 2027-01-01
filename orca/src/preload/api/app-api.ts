@@ -1,4 +1,5 @@
 import type { BotContext, BotContextAction } from '../../shared/bot-context'
+import type { BotBriefing, BotBriefingChangedEvent } from '../../shared/bot-briefing-types'
 import type { AppIdentity } from '../../shared/app-identity'
 import type { E2EConfig } from '../../shared/e2e-config'
 import type { ExecutionHostId } from '../../shared/execution-host'
@@ -75,6 +76,12 @@ export type AppApi = {
    *  is the tab whose session binding changed. */
   onBotContextChanged?: (callback: (event: { tabId: string }) => void) => () => void
   getBotWorkspaceDirectories: (configuredBotCwd?: string | null) => Promise<BotWorkspaceDirectories>
+  /** Latest deterministic BOT daily briefing, or null before the first run. */
+  getBotBriefing?: () => Promise<BotBriefing | null>
+  /** Forces a fresh read-only aggregation and rewrite of today's briefing. */
+  refreshBotBriefing?: () => Promise<BotBriefing>
+  /** Fires after the main process writes a new briefing; payload carries its date/stamp. */
+  onBotBriefingChanged?: (callback: (event: BotBriefingChangedEvent) => void) => () => void
   /** Resolves a per-draft scratch directory under app-owned userData. It is not
    *  a repository checkout and has no git worktree. */
   getTaskDraftDirectory: (args: { draftKey: string }) => Promise<string>

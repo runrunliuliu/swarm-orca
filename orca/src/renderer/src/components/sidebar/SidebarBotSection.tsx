@@ -72,6 +72,7 @@ export default function SidebarBotSection(): React.JSX.Element | null {
     (s) => s.activeGroupIdByWorktree ?? EMPTY_ACTIVE_GROUP_IDS
   )
   const unifiedTabsByWorktree = useAppStore((s) => s.unifiedTabsByWorktree ?? EMPTY_UNIFIED_TABS)
+  const botBriefingUnread = useAppStore((s) => s.botBriefingUnread)
 
   const activeTabId = useMemo(
     () =>
@@ -131,6 +132,15 @@ export default function SidebarBotSection(): React.JSX.Element | null {
     return null
   }
   const active = activeView === 'bot' || botDrawerOpen
+  // An unread briefing surfaces as the same 'done' dot a finished BOT turn
+  // uses; working/waiting tab states still outrank it, and it renders even
+  // with zero running sessions so the badge is not gated on tab count.
+  const briefingDot: BotTabLifecycle['work'] = botBriefingUnread ? 'done' : 'idle'
+  const dotState =
+    WORK_PRIORITY[summary.dotState] >= WORK_PRIORITY[briefingDot]
+      ? summary.dotState
+      : briefingDot
+  const showStatusDot = summary.running > 0 || dotState !== 'idle'
   const hideSection = (): void => {
     void updateSettings?.({ showBotSection: false })
   }
@@ -157,8 +167,8 @@ export default function SidebarBotSection(): React.JSX.Element | null {
             )}
           >
             <span className="flex w-5 shrink-0 items-center justify-center" data-bot-status-slot="">
-              {summary.running > 0 ? (
-                <AgentStateDot state={summary.dotState} size="sm" title={null} />
+              {showStatusDot ? (
+                <AgentStateDot state={dotState} size="sm" title={null} />
               ) : null}
             </span>
             <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">

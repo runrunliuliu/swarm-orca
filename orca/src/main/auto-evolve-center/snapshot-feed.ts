@@ -88,6 +88,12 @@ export class AutoEvolveCenterSnapshotFeed {
     this.createRequestId = deps.createRequestId ?? randomUUID
   }
 
+  /** Latest broadcast state without subscribing or kicking a fetch — the
+   *  read-only peek a background aggregator (BOT briefing) needs. */
+  currentMessage(): AutoEvolveCenterFeedMessage {
+    return messageOf(this.state)
+  }
+
   subscribe(sender: (message: AutoEvolveCenterFeedMessage) => void): () => void {
     this.subscribers.add(sender)
     if (this.subscribers.size === 1) {

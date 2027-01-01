@@ -23,6 +23,7 @@ import {
 } from './floating-workspace-directory'
 import { ensureTaskDraftDirectory } from './task-draft-directory'
 import { registerBotWorkspaceHandlers } from './bot-workspace'
+import { registerBotBriefingHandlers } from './bot-briefing'
 import { isMarkdownDocumentName, markdownDocumentFromFilePath } from './markdown-documents'
 import { registerMacSymbolicHotkeysProbeHandler } from './macos-symbolic-hotkeys-probe'
 import { registerRendererShutdownCheckpointHandler } from './renderer-shutdown-checkpoint'
@@ -327,6 +328,7 @@ export function registerAppHandlers(store: Store, options: RegisterAppHandlersOp
   ipcMain.handle('app:getFloatingMarkdownDirectory', () => ensureDefaultFloatingWorkspacePath())
 
   registerBotWorkspaceHandlers(store)
+  registerBotBriefingHandlers(store)
 
   ipcMain.handle('app:getTaskDraftDirectory', (_event, args: { draftKey: string }) =>
     ensureTaskDraftDirectory(args?.draftKey)

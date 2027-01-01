@@ -294,6 +294,10 @@ export type GlobalSettings = PeerLaunchSettings & {
   showBotSection?: boolean
   /** Execution directory for BOT tabs; empty keeps the default `~/.orca/bot` home. */
   botCwd?: string
+  /** Daily BOT briefing routine; default on. When off, no scheduled briefing is generated. */
+  botBriefingEnabled?: boolean
+  /** Local "HH:MM" time for the daily briefing; empty generates at first wake each day. */
+  botBriefingTime?: string
   /** Pinned workspaces show in one sidebar location by default; opt in to also show them in their natural groups. */
   showPinnedWorktreesInGroups?: boolean
   /** How Ctrl+Tab picks the next visible tab; optional (older profiles), readers default to MRU. */
