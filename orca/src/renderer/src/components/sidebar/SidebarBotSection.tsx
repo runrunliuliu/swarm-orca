@@ -16,10 +16,14 @@ import { EMPTY_BOT_TABS, resolveBotActiveTabId } from '../bot/bot-tab-actions'
 import { useBotTabLaunchInfo, type BotTabLaunchInfo } from '../bot/bot-tab-launch-info'
 import { HideSidebarMenu } from './sidebar-nav-controls'
 
-const WORK_PRIORITY = { idle: 0, done: 1, working: 2, waiting: 3 } satisfies Record<
-  BotTabLifecycle['work'],
-  number
->
+const WORK_PRIORITY = {
+  idle: 0,
+  done: 1,
+  working: 2,
+  interrupted: 3,
+  failed: 4,
+  waiting: 5
+} satisfies Record<BotTabLifecycle['work'], number>
 
 const EMPTY_PTY_IDS: AppState['ptyIdsByTabId'] = {}
 const EMPTY_LAYOUTS: AppState['terminalLayoutsByTabId'] = {}
@@ -101,20 +105,27 @@ export default function SidebarBotSection(): React.JSX.Element | null {
     }
     let dotState: BotTabLifecycle['work'] = 'idle'
     let running = 0
+    let hasUnread = false
     for (const tab of tabs) {
       const lifecycle: BotTabLifecycle = describeBotTabLifecycle({
         tab,
         state,
         viewMounted: activeView === 'bot' || botDrawerOpen
       })
-      if (lifecycle.pty !== 'exited') {
-        running += 1
+      if (lifecycle.unread) {
+        hasUnread = true
       }
+      // Exited sessions keep their own tab glyph; they must not inflate the
+      // card's live dot over sessions that are still running.
+      if (lifecycle.pty === 'exited') {
+        continue
+      }
+      running += 1
       if (WORK_PRIORITY[lifecycle.work] > WORK_PRIORITY[dotState]) {
         dotState = lifecycle.work
       }
     }
-    return { count: tabs.length, running, dotState }
+    return { count: tabs.length, running, dotState, hasUnread }
   }, [
     activeView,
     botDrawerOpen,
@@ -132,15 +143,14 @@ export default function SidebarBotSection(): React.JSX.Element | null {
     return null
   }
   const active = activeView === 'bot' || botDrawerOpen
-  // An unread briefing surfaces as the same 'done' dot a finished BOT turn
-  // uses; working/waiting tab states still outrank it, and it renders even
-  // with zero running sessions so the badge is not gated on tab count.
-  const briefingDot: BotTabLifecycle['work'] = botBriefingUnread ? 'done' : 'idle'
-  const dotState =
-    WORK_PRIORITY[summary.dotState] >= WORK_PRIORITY[briefingDot]
-      ? summary.dotState
-      : briefingDot
-  const showStatusDot = summary.running > 0 || dotState !== 'idle'
+  // Unread is an attention layer, not a lifecycle state: it badges the status
+  // slot like the worktree card's amber dot, and in-turn glyphs (working /
+  // waiting) already demand attention so the badge yields to them.
+  const showUnreadAlert =
+    (summary.hasUnread || botBriefingUnread) &&
+    summary.dotState !== 'working' &&
+    summary.dotState !== 'waiting'
+  const showStatusDot = summary.running > 0
   const hideSection = (): void => {
     void updateSettings?.({ showBotSection: false })
   }
@@ -166,9 +176,19 @@ export default function SidebarBotSection(): React.JSX.Element | null {
                 : 'border-transparent worktree-sidebar-card-hover'
             )}
           >
-            <span className="flex w-5 shrink-0 items-center justify-center" data-bot-status-slot="">
+            <span
+              className="relative flex w-5 shrink-0 items-center justify-center"
+              data-bot-status-slot=""
+            >
               {showStatusDot ? (
-                <AgentStateDot state={dotState} size="sm" title={null} />
+                <AgentStateDot state={summary.dotState} size="sm" title={null} />
+              ) : null}
+              {showUnreadAlert ? (
+                <span
+                  data-bot-unread-alert=""
+                  className="pointer-events-none absolute left-0 top-1/2 size-[6px] -translate-y-1/2 rounded-full bg-unread-badge ring-2 ring-sidebar"
+                  aria-hidden="true"
+                />
               ) : null}
             </span>
             <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
@@ -198,6 +218,9 @@ export default function SidebarBotSection(): React.JSX.Element | null {
                 '{{count}} BOT sessions',
                 { count: summary.count }
               )}
+              {showUnreadAlert
+                ? ` · ${translate('auto.components.sidebar.SidebarBotSection.unread', 'Unread')}`
+                : ''}
             </span>
           </button>
         </div>

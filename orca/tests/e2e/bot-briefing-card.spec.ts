@@ -2,7 +2,7 @@
  * Evidence capture for #781: the deterministic BOT daily briefing.
  *
  * Not a regression gate — it produces the Electron screenshots the issue
- * requires: (1) the sidebar BOT entry's unread 'done' dot while the BOT
+ * requires: (1) the sidebar BOT entry's amber unread badge while the BOT
  * surface is hidden, and (2) the expanded BotBriefingCard on the BOT page.
  * The spec seeds two stale BOT tasks into the isolated home, forces a
  * briefing refresh through the real IPC path, and asserts the DOM before
@@ -60,7 +60,7 @@ test('captures the BOT briefing unread dot and briefing card', async ({
   })
 
   // Refresh while the BOT surface is hidden: the changed broadcast must
-  // surface as the sidebar unread dot, not an immediate read receipt.
+  // surface as the sidebar unread badge, not an immediate read receipt.
   await orcaPage.evaluate(async () => {
     const briefing = await window.api?.app?.refreshBotBriefing?.()
     if (!briefing) {
@@ -68,8 +68,10 @@ test('captures the BOT briefing unread dot and briefing card', async ({
     }
   })
 
-  const statusDot = orcaPage.locator('[data-bot-entry-card] [data-bot-status-slot] svg')
-  await expect(statusDot).toHaveCount(1)
+  const unreadAlert = orcaPage.locator(
+    '[data-bot-entry-card] [data-bot-status-slot] [data-bot-unread-alert]'
+  )
+  await expect(unreadAlert).toHaveCount(1)
   const dotScreenshotPath =
     process.env.BOT_BRIEFING_DOT_SCREENSHOT_PATH ??
     testInfo.outputPath('bot-briefing-unread-dot.png')
@@ -91,8 +93,8 @@ test('captures the BOT briefing unread dot and briefing card', async ({
   await expect(card).toContainText('2 paused')
   await expect(card).toContainText('Fix login redirect loop')
   await expect(card).toContainText('Stale docs pass')
-  // Why: viewing the card is the read receipt — the dot must clear now.
-  await expect(statusDot).toHaveCount(0)
+  // Why: viewing the card is the read receipt — the badge must clear now.
+  await expect(unreadAlert).toHaveCount(0)
   // Why: let section rows and hover affordances settle before capture.
   await orcaPage.waitForTimeout(500)
 
