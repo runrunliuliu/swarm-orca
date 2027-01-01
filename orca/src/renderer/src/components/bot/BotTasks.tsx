@@ -34,11 +34,11 @@ export function BotTasks({
   tabId,
   defaultTitle,
   createRef,
-  onConflict
+  onInspectMemory
 }: {
   tabId: string
   createRef?: React.Ref<() => void>
-  onConflict?: (conflict: boolean) => void
+  onInspectMemory?: () => void
   defaultTitle: string
 }): React.JSX.Element | null {
   const request = window.api?.app?.botContext
@@ -125,7 +125,6 @@ export function BotTasks({
     })
   }, [run, tabId])
   const current = context?.current
-  useEffect(() => onConflict?.(!!context?.conflict), [onConflict, context?.conflict])
   useEffect(() => {
     if (!current || busy) {
       return
@@ -198,7 +197,7 @@ export function BotTasks({
               </span>
             </>
           )}
-          {(error || context?.conflict) && (
+          {error && (
             <TriangleAlert
               className="text-status-warning"
               aria-label={translate('bot.tasks.warning', 'Review task memory')}
@@ -249,26 +248,17 @@ export function BotTasks({
                 {translate('bot.tasks.snapshot', 'Last snapshot')} ·{' '}
                 {context.lastSnapshotAt && new Date(context.lastSnapshotAt).toLocaleString()}
               </p>
-              {context.conflict && context.revision && (
-                <div role="alert" className="text-status-warning">
-                  {translate(
-                    'bot.tasks.conflict',
-                    'Memory changed on disk. Check for edits from another tab before writing.'
-                  )}
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    onClick={() =>
-                      void run({
-                        kind: 'review',
-                        taskId: current.taskId,
-                        revision: context.revision ?? ''
-                      })
-                    }
-                  >
-                    {translate('bot.tasks.review', 'Accept disk version')}
-                  </Button>
-                </div>
+              {onInspectMemory && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    setOpen(false)
+                    onInspectMemory()
+                  }}
+                >
+                  {translate('bot.tasks.inspect', 'Inspect memory')}
+                </Button>
               )}
               <div className="flex flex-wrap gap-1">
                 <Button variant="outline" size="xs" onClick={() => void run({ kind: 'snapshot' })}>
@@ -292,7 +282,6 @@ export function BotTasks({
                 <Button
                   variant="ghost"
                   size="xs"
-                  disabled={context.conflict}
                   onClick={() => void run({ kind: 'archive', taskId: current.taskId })}
                 >
                   {translate('bot.tasks.archive', 'Finish & archive')}
@@ -338,7 +327,6 @@ export function BotTasks({
             tasks={tasks}
             current={current}
             now={now}
-            conflict={context?.conflict}
             run={run}
           />
         </fieldset>

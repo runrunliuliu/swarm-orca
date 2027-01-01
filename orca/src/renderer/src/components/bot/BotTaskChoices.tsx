@@ -12,14 +12,12 @@ export function BotTaskChoices({
   tasks,
   current,
   now,
-  conflict,
   run
 }: {
   duplicate?: DuplicateChoice
   tasks: BotTask[]
   current?: BotTask | null
   now: number
-  conflict?: boolean
   run: (action: BotContextAction, bindFirst?: boolean) => Promise<void>
 }) {
   const others = tasks.filter((task) => task.taskId !== current?.taskId)
@@ -89,7 +87,6 @@ export function BotTaskChoices({
               </Button>
               <div className="flex flex-wrap gap-1">
                 <Button
-                  disabled={conflict}
                   variant="outline"
                   size="xs"
                   onClick={() =>
@@ -99,7 +96,6 @@ export function BotTaskChoices({
                   {translate('bot.tasks.bindPause', 'Bind & pause')}
                 </Button>
                 <Button
-                  disabled={conflict}
                   variant="outline"
                   size="xs"
                   onClick={() => void run({ kind: 'archive', taskId }, true)}

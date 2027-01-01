@@ -25,12 +25,6 @@ import {
 
 export const BOT_SNAPSHOT_LIMIT = 10
 type Session = BotSession
-// Kinds where the writer is acknowledging the current revision, not just observing drift.
-const REVIEW_ADVANCING_KINDS = new Set<BotContextAction['kind']>([
-  'review',
-  'write-doc',
-  'restore-snapshot'
-])
 
 // Check each component before descending into agent-editable storage.
 async function directory(path: string): Promise<string> {
@@ -174,7 +168,14 @@ export class BotContextStore {
       throw new Error('Task changed again. Refresh before accepting.')
     }
     if (previous?.revision === revision && (action.kind === 'status' || action.kind === 'list')) {
-      return previous
+      if (previous.reviewed === revision) {
+        return previous
+      }
+      // Sessions written before reviewed tracked every checkpoint can lag behind;
+      // realign without minting a snapshot for an unchanged revision.
+      const aligned: Session = { ...previous, reviewed: revision }
+      await write(file, aligned)
+      return aligned
     }
     const snapshots = await directory(join(path, 'snapshots'))
     const files = (await readdir(snapshots)).filter((name) => /^\d{13}\.json$/.test(name)).sort()
@@ -187,7 +188,7 @@ export class BotContextStore {
       taskId: task.taskId,
       lastSnapshotAt,
       revision,
-      reviewed: previous && !REVIEW_ADVANCING_KINDS.has(action.kind) ? previous.reviewed : revision
+      reviewed: revision
     }
     await write(file, session)
     return session
@@ -289,9 +290,6 @@ export class BotContextStore {
         current = botTask.parse({ ...current, ...action.patch, updatedAt: Date.now() })
         await write(join(this.tasks, current.taskId, 'task.json'), current)
       } else if (current && action.kind === 'archive') {
-        if (session?.revision !== session?.reviewed) {
-          throw new Error('Review the changed memory before archiving.')
-        }
         await this.archive(current)
         current = null
         session = null

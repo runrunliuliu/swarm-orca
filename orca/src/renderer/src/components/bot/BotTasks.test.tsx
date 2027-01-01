@@ -132,6 +132,28 @@ describe('BotTasks', () => {
     expect(pill().textContent).toContain('Synced')
   })
 
+  it('renders no disk-conflict warning or disabled archive even if conflict is reported', async () => {
+    mocks.context.current = {
+      current: BOUND_TASK,
+      tasks: [BOUND_TASK],
+      lastSnapshotAt: Date.now(),
+      revision: 'rev-1',
+      conflict: true
+    }
+    render()
+    await flush()
+    await act(async () => {
+      container!.querySelector('button')!.click()
+      await Promise.resolve()
+    })
+    expect(document.body.textContent).not.toContain('Memory changed on disk')
+    expect(document.body.textContent).not.toContain('Accept disk version')
+    const archive = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Finish & archive')
+    )
+    expect(archive?.disabled).toBe(false)
+  })
+
   it('keeps typed title input when a background list refresh lands', async () => {
     render()
     await flush()
