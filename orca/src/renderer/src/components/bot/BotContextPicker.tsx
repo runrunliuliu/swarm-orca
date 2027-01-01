@@ -112,7 +112,7 @@ export function BotContextPicker(): React.JSX.Element {
           title={translate('bot.context.label', 'Choose BOT context')}
         >
           <AtSign />
-          {translate('bot.context.short', '@ Context')}
+          {translate('bot.context.short', 'Context')}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-80" data-testid="bot-context-picker">

@@ -20512,7 +20512,7 @@
     },
     "context": {
       "label": "Choose BOT context",
-      "short": "@ Context",
+      "short": "Context",
       "search": "Search repos and worktrees",
       "empty": "No matching context",
       "prompt": "Use {{path}} as BOT context.",

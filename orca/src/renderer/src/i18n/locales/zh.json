@@ -19701,7 +19701,7 @@
     },
     "context": {
       "label": "选择 BOT 上下文",
-      "short": "@ 上下文",
+      "short": "上下文",
       "search": "搜索仓库和 Worktree",
       "empty": "没有匹配的上下文",
       "prompt": "将 {{path}} 作为 BOT 上下文。",
