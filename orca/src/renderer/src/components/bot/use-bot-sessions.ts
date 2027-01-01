@@ -20,6 +20,10 @@ import { resolveBotTabTitle } from './bot-tab-title'
 import { useBotTabTaskTitles } from './use-bot-tab-task-titles'
 import { describeBotTabLifecycle, type BotTabLifecycle } from './bot-tab-lifecycle'
 import { getTerminalActivitySummariesByTabId } from '@/lib/terminal-activity-summary'
+import { getRuntimeEnvironmentIdForWorktree } from '@/lib/worktree-runtime-owner'
+import { isPairedWebClientWindow } from '@/lib/desktop-window-chrome'
+import { hasReceivedWebSessionTabsInventory } from '@/runtime/web-session-tabs-sync/tracking'
+import { lastVerifiedRuntimeStatus } from '../../../../shared/runtime-host-status'
 import type { TuiAgent } from '../../../../shared/tui-agent'
 
 /** A fresh object is stored per episode so UIs can key dismissal on identity. */
@@ -51,6 +55,23 @@ export function useBotSessions(isActive: boolean) {
     controller: BotSessionRelay
   } | null>(null)
   const [relay, setRelay] = useState<{ tabId: string; state: BotRelayState } | null>(null)
+  // Paired web: the BOT tab list only exists after the host's session.tabs
+  // inventory hydrates; auto-create must wait for that plus a live connection
+  // or it would spawn a duplicate tab on every cold open.
+  const remoteBotEnvId = useAppStore((state) =>
+    isPairedWebClientWindow()
+      ? getRuntimeEnvironmentIdForWorktree(state, BOT_WORKTREE_ID)
+      : null
+  )
+  const remoteBotLive = useAppStore((state) => {
+    if (!remoteBotEnvId) {
+      return false
+    }
+    return (
+      lastVerifiedRuntimeStatus(state.runtimeStatusByEnvironmentId.get(remoteBotEnvId)) != null
+    )
+  })
+  const [remoteHydrationTick, setRemoteHydrationTick] = useState(0)
 
   // Subscribing in an effect keeps the controller's stage publishes tied to
   // the view lifetime; unmount also aborts an in-flight relay before launch.
@@ -96,9 +117,25 @@ export function useBotSessions(isActive: boolean) {
     if (autoCreatedRef.current) {
       return
     }
+    if (isPairedWebClientWindow()) {
+      const hydrated =
+        remoteBotEnvId !== null &&
+        remoteBotLive &&
+        hasReceivedWebSessionTabsInventory(remoteBotEnvId)
+      if (!hydrated) {
+        // Inventory receipt is module state, not a store value; poll it on a
+        // timer while the connection/env selectors above drive re-evaluation.
+        const timer = window.setTimeout(
+          () => setRemoteHydrationTick((tick) => tick + 1),
+          1000
+        )
+        return () => window.clearTimeout(timer)
+      }
+    }
     autoCreatedRef.current = true
     void createTab()
-  }, [isActive, tabs.length, createTab])
+    return undefined
+  }, [isActive, tabs.length, createTab, remoteBotEnvId, remoteBotLive, remoteHydrationTick])
 
   useEffect(() => {
     if (pendingCloseTabId && !tabs.some((tab) => tab.id === pendingCloseTabId)) {

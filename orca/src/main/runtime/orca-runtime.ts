@@ -4,6 +4,8 @@ import { readHostRepoFacts, type HostRepoFacts } from './runtime-host-repo-facts
 import type { RuntimeCommandSurfaceHost } from './orca-runtime-core'
 import { registerWorktreeChangeInvalidator } from '../ipc/worktree-change-invalidators'
 import { registerDetectedWorktreeScanInvalidation } from '../ipc/worktrees/listing/register-detected-worktree-scan-invalidation'
+import { resolveBotWorkspaceDirectories } from '../ipc/bot-workspace'
+import type { BotWorkspaceDirectories } from '../../shared/ui-chrome-types'
 
 class OrcaRuntimeService extends OrcaRuntimeWithResolveWaiter {
   constructor(...args: ConstructorParameters<typeof OrcaRuntimeWithResolveWaiter>) {
@@ -25,6 +27,17 @@ class OrcaRuntimeService extends OrcaRuntimeWithResolveWaiter {
    */
   getHostRepoFacts(repoId: string): Promise<HostRepoFacts | null> {
     return readHostRepoFacts({ store: this.store, repoId })
+  }
+
+  /** Host-side BOT home/execution directories for paired clients; the same
+   *  resolution the desktop `app:getBotWorkspaceDirectories` IPC handler runs. */
+  getBotWorkspaceDirectories(
+    configuredBotCwd?: string | null
+  ): Promise<BotWorkspaceDirectories> {
+    return resolveBotWorkspaceDirectories(
+      { getSettings: () => this.requireStore().getSettings() },
+      configuredBotCwd
+    )
   }
 }
 type OrcaRuntimeServiceExport = RuntimeCommandSurfaceHost<OrcaRuntimeService>

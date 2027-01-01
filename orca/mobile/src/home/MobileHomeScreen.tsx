@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { Alert, StyleSheet } from 'react-native'
+import { Alert, StyleSheet, View } from 'react-native'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useOpenMobileAccounts } from '../accounts/use-open-mobile-accounts'
 import { getProvenCachedWorktrees } from '../cache/worktree-cache'
@@ -27,6 +27,8 @@ import type { HostCatalogEntry, HostProfile } from '../transport/types'
 import { useOpenMobileHostEdit } from '../transport/use-open-mobile-host-edit'
 import type { HomeWorktreeSummary } from '../worktree/home-worktree-info'
 import { isResumeTargetConfirmedMissing, type HomeResumeCard } from '../worktree/home-resume-card'
+import { MobileHomeBotCard } from '../bot/MobileHomeBotCard'
+import { botWorkspaceSessionPath } from '../session/bot-workspace'
 import { MobileHomeEmptyState } from './MobileHomeEmptyState'
 import { MobileHomeHostList } from './MobileHomeHostList'
 import { MobileHomeListFooter } from './MobileHomeListFooter'
@@ -124,6 +126,20 @@ export function MobileHomeScreen() {
       ) : (
         <MobileHomeHostList
           autoConnectHostIds={data.autoConnectHostIds}
+          botSection={
+            data.connectedHosts.length > 0 ? (
+              <View style={styles.botSection}>
+                {data.connectedHosts.map((host) => (
+                  <MobileHomeBotCard
+                    key={host.id}
+                    hostName={host.name}
+                    data={data.botByHost[host.id]}
+                    onOpen={() => data.router.push(botWorkspaceSessionPath(host.id))}
+                  />
+                ))}
+              </View>
+            ) : undefined
+          }
           bottomInset={insets.bottom}
           contentMaxWidth={contentMaxWidth}
           footer={
@@ -196,5 +212,6 @@ export function MobileHomeScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.bgBase }
+  container: { flex: 1, backgroundColor: colors.bgBase },
+  botSection: { gap: 8, marginBottom: 8 }
 })

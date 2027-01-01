@@ -19,31 +19,38 @@ const SURFACE_TAB_ID = `${PARENT_TAB_ID}::${LEAF_ID}`
  *  `session.tabs.list` contract so mock-server repros of tab, split-pane, and
  *  pane-attribution bugs aren't shape-incomplete. */
 function createMockSessionTabs(worktreeId: string): RuntimeMobileSessionTabsResult {
+  // The BOT workspace is host-owned: its tabs are agent sessions, not repo
+  // worktrees, so it gets its own parent/leaf ids matching the bot.* fixtures.
+  const isBotWorkspace = worktreeId === '__orca_bot__'
+  const parentTabId = isBotWorkspace ? 'bot-tab-1' : PARENT_TAB_ID
+  const leafId = isBotWorkspace ? 'b07ac10b-58cc-4372-a567-0e02b2c3d479' : LEAF_ID
+  const surfaceTabId = `${parentTabId}::${leafId}`
   return {
     worktree: worktreeId,
     publicationEpoch: PUBLICATION_EPOCH,
     snapshotVersion: 1,
     activeGroupId: GROUP_ID,
-    activeTabId: SURFACE_TAB_ID,
+    activeTabId: surfaceTabId,
     activeTabType: 'terminal',
     // Groups track top-level tabs, so they carry parentTabId, not surface ids.
     tabGroups: [
       {
         id: GROUP_ID,
-        activeTabId: PARENT_TAB_ID,
-        tabOrder: [PARENT_TAB_ID],
-        recentTabIds: [PARENT_TAB_ID]
+        activeTabId: parentTabId,
+        tabOrder: [parentTabId],
+        recentTabIds: [parentTabId]
       }
     ],
     tabs: [
       {
         type: 'terminal',
-        id: SURFACE_TAB_ID,
-        title: 'zsh',
-        parentTabId: PARENT_TAB_ID,
-        leafId: LEAF_ID,
+        id: surfaceTabId,
+        title: isBotWorkspace ? 'Claude' : 'zsh',
+        parentTabId,
+        leafId,
         status: 'ready',
         terminal: 'term-1',
+        ...(isBotWorkspace ? { launchAgent: 'claude' as const } : {}),
         isActive: true
       }
     ]

@@ -23,7 +23,7 @@ import type {
 } from '../../shared/terminal-surface-close-target'
 import { retireTerminalSurfacesFromSnapshot } from './mobile-session-terminal-retirement'
 import type { PtyControllerInventory } from './runtime-pty-controller-contract'
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../shared/constants'
+import { isSyntheticTerminalWorktreeId } from '../../shared/constants'
 import { captureAcknowledgedTerminalTabRetirement } from './workspace-session-terminal-tab-retirement-identity'
 
 export class OrcaRuntimeWithBuildHeadlessMobileSessionBrowserTabs extends OrcaRuntimeWithPersistTerminalSurfaceRetirements {
@@ -329,10 +329,10 @@ export class OrcaRuntimeWithBuildHeadlessMobileSessionBrowserTabs extends OrcaRu
   ): Promise<PtyControllerInventory | null> {
     // Targeted mobile polls must not queue behind an aggregate census that may
     // be waiting on an unrelated SSH provider.
-    if (targetWorktreeId !== null && targetWorktreeId !== FLOATING_TERMINAL_WORKTREE_ID) {
+    if (targetWorktreeId !== null && !isSyntheticTerminalWorktreeId(targetWorktreeId)) {
       return this.performMobileSessionPtyRecordsRefresh(targetWorktreeId)
     }
-    if (targetWorktreeId !== FLOATING_TERMINAL_WORKTREE_ID) {
+    if (!isSyntheticTerminalWorktreeId(targetWorktreeId)) {
       // Fleet-wide refreshes share one aggregate controller inventory.
       const pending = this.pendingMobileSessionPtyAggregateInventoryRefresh
       if (pending) {

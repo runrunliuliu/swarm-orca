@@ -89,6 +89,12 @@ export const FLOATING_TERMINAL_WORKTREE_ID = 'global-floating-terminal'
 // Why: one global BOT workspace, local-only and separate from project worktrees and the floating panel.
 export const BOT_WORKTREE_ID = '__orca_bot__'
 
+/** Workspaces with no backing repo/worktree record: terminal launch and mobile
+ *  session resolution must never send their ids through `resolveWorktreeSelector`. */
+export function isSyntheticTerminalWorktreeId(id: string | null | undefined): boolean {
+  return id === FLOATING_TERMINAL_WORKTREE_ID || id === BOT_WORKTREE_ID
+}
+
 // Why: the companion drawer defaults inside the issue's 420–520px band; the floor keeps a
 // usable terminal column and the ceiling mirrors the other persisted panel widths.
 export const BOT_DRAWER_MIN_WIDTH = 320

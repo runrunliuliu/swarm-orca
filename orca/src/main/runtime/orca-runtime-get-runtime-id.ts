@@ -14,7 +14,7 @@ import {
 } from '../../shared/execution-host'
 import type { RuntimeTerminalSummary } from '../../shared/runtime-types'
 import type { ResolvedWorktree } from './runtime-worktree-path-identity'
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../shared/constants'
+import { isSyntheticTerminalWorktreeId } from '../../shared/constants'
 import type { WorkspaceSessionState } from '../../shared/workspace-session-state-types'
 
 export class OrcaRuntimeWithGetRuntimeId extends OrcaRuntimeWithHasExactPersistedTerminalSurfaceIdentity {
@@ -108,7 +108,7 @@ export class OrcaRuntimeWithGetRuntimeId extends OrcaRuntimeWithHasExactPersiste
   ): { hostIds: ExecutionHostId[]; omittedHostIds: ExecutionHostId[] } {
     const known = this.listKnownExecutionHostIds(
       queriedHostIds,
-      targetWorktreeId !== FLOATING_TERMINAL_WORKTREE_ID
+      !isSyntheticTerminalWorktreeId(targetWorktreeId)
     )
     let targetHost: ExecutionHostId | null = null
     for (const worktree of worktrees) {

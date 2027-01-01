@@ -224,10 +224,15 @@ export default function BotViewContainer({
                       'auto.components.bot.BotViewContainer.routingUnavailable',
                       'No BOT agent can launch right now — every quota pool is cooling down or at capacity.'
                     )
-                  : translate(
-                      'auto.components.bot.BotViewContainer.noAgent',
-                      'No local TUI agent is available for BOT sessions.'
-                    )}
+                  : launchNotice.reason === 'remote-error'
+                    ? translate(
+                        'auto.components.bot.BotViewContainer.remoteError',
+                        'The paired host could not start a BOT session.'
+                      )
+                    : translate(
+                        'auto.components.bot.BotViewContainer.noAgent',
+                        'No local TUI agent is available for BOT sessions.'
+                      )}
                 {launchNotice.detail ? ` — ${launchNotice.detail}` : ''}
               </span>
               <button
@@ -348,10 +353,15 @@ export default function BotViewContainer({
                       'auto.components.bot.BotViewContainer.routingUnavailable',
                       'No BOT agent can launch right now — every quota pool is cooling down or at capacity.'
                     )
-                  : translate(
-                      'auto.components.bot.BotViewContainer.noAgent',
-                      'No local TUI agent is available for BOT sessions.'
-                    )}
+                  : launchNotice.reason === 'remote-error'
+                    ? translate(
+                        'auto.components.bot.BotViewContainer.remoteError',
+                        'The paired host could not start a BOT session.'
+                      )
+                    : translate(
+                        'auto.components.bot.BotViewContainer.noAgent',
+                        'No local TUI agent is available for BOT sessions.'
+                      )}
               </p>
               {launchNotice.detail ? (
                 <p className="max-w-md text-xs text-muted-foreground/80">{launchNotice.detail}</p>

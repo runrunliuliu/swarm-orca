@@ -8,11 +8,25 @@ import { BotBriefingService } from '../bot-briefing-service'
 
 let briefingService: BotBriefingService | null = null
 
+const botBriefingChangedListeners = new Set<(event: { generatedAt: number; date: string }) => void>()
+
+/** Remote clients (paired web, mobile) subscribe via the runtime RPC stream;
+ *  the Electron channel only reaches desktop windows. */
+export function onBotBriefingChanged(
+  listener: (event: { generatedAt: number; date: string }) => void
+): () => void {
+  botBriefingChangedListeners.add(listener)
+  return () => botBriefingChangedListeners.delete(listener)
+}
+
 function broadcastBriefingChanged(event: { generatedAt: number; date: string }): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
       win.webContents.send(BOT_BRIEFING_CHANGED_CHANNEL, event)
     }
+  }
+  for (const listener of botBriefingChangedListeners) {
+    listener(event)
   }
 }
 

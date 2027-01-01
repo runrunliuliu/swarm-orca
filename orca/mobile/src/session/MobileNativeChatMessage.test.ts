@@ -3,6 +3,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MAX_TOOL_DETAIL_LENGTH } from '../../../src/shared/native-chat-tool-summary'
 import type { NativeChatMessage } from '../../../src/shared/native-chat-types'
+import type { BotProposal } from '../../../src/shared/native-chat-bot-proposal'
 
 vi.mock('react-native', async () => {
   const React = await import('react')
@@ -70,6 +71,7 @@ describe('MobileNativeChatMessage', () => {
         workedSeconds: number | null
       } | null
       onToggleTurn?: () => void
+      onConfirmBotProposal?: (proposal: BotProposal) => Promise<void>
     } = {}
   ): ReactTestRenderer {
     act(() => {
@@ -117,9 +119,44 @@ describe('MobileNativeChatMessage', () => {
 
   it('routes assistant prose through selectable Markdown', () => {
     const tree = render(toolMessage([{ type: 'text', text: 'Agent reply prose' }]))
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: findByType matches on the display name string; the test renderer types host components as never.
     const markdown = tree.root.findByType('MobileMarkdown' as never)
     expect(markdown.props.content).toBe('Agent reply prose')
     expect(markdown.props.rangeSelectable).toBe(true)
+  })
+
+  it('strips a bot-proposal fence from prose and renders the confirm card', async () => {
+    const fence = '```bot-proposal\n{"kind":"save-task","title":"Ship it"}\n```'
+    const onConfirm = vi.fn(async () => {})
+    const tree = render(
+      toolMessage([{ type: 'text', text: `Agent reply prose\n\n${fence}` }]),
+      { onConfirmBotProposal: onConfirm }
+    )
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: findByType matches on the display name string; the test renderer types host components as never.
+    const markdown = tree.root.findByType('MobileMarkdown' as never)
+    expect(markdown.props.content).toBe('Agent reply prose')
+    const texts = textIn(tree.root)
+    expect(texts.some((text) => text.includes('Save task'))).toBe(true)
+    const confirmButton = tree.root
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: findAllByType matches on the display name string; the test renderer types host components as never.
+      .findAllByType('Pressable' as never)
+      .find((node) => textIn(node).includes('Confirm'))
+    expect(confirmButton).toBeDefined()
+    await act(async () => {
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: findAllByType returns untyped test instances; onPress is the Pressable prop under test.
+      ;(confirmButton as ReactTestInstance).props.onPress()
+    })
+    expect(onConfirm).toHaveBeenCalledWith({ kind: 'save-task', title: 'Ship it' })
+  })
+
+  it('leaves a bot-proposal fence in user messages untouched', () => {
+    const fence = '```bot-proposal\n{"kind":"save-task","title":"Not mine"}\n```'
+    const tree = render(
+      userMessage([{ type: 'text', text: `Look at this:\n${fence}` }]),
+      { onConfirmBotProposal: vi.fn(async () => {}) }
+    )
+    const texts = textIn(tree.root)
+    expect(texts.some((text) => text.includes('Not mine'))).toBe(true)
   })
 
   it('labels a tool row with the target path instead of raw input JSON', () => {

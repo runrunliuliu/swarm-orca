@@ -26,6 +26,12 @@ import {
 } from './bot-tab-launch-info'
 import { botMemoryDraft } from './bot-memory-draft'
 import { runBotSessionRestart, type BotSessionRestartResult } from './bot-session-restart'
+import {
+  isRemoteBotSession,
+  remoteCloseBotTab,
+  remoteCreateBotTab,
+  remoteRestartBotTab
+} from './bot-remote-client'
 
 export const EMPTY_BOT_TABS: TerminalTab[] = []
 
@@ -90,6 +96,11 @@ export function activateBotTab(tabId: string): void {
 }
 
 export function closeBotTabNow(tabId: string): void {
+  if (isRemoteBotSession()) {
+    // The host owns the snapshot+close sequence for mirrored BOT tabs.
+    void remoteCloseBotTab(tabId)
+    return
+  }
   const snapshot = window.api?.app?.botContext?.(tabId, { kind: 'snapshot' })
   if (!snapshot) {
     stopBotTab(tabId)
@@ -209,6 +220,15 @@ export async function createBotTab(options?: {
   /** Optional execution directory override for this tab (for example an @Context pick). */
   cwd?: string
 }): Promise<CreateBotTabResult> {
+  if (isRemoteBotSession()) {
+    // The host resolves quota routing and launch targets; this client only
+    // mirrors the resulting tab back through session.tabs.
+    const result = await remoteCreateBotTab(options)
+    if (result.status === 'created') {
+      activateBotTab(result.tab.id)
+    }
+    return result
+  }
   const context = await resolveBotDirectoriesAndContext()
   const target = options?.agent
     ? await resolveBotAgentLaunchTarget({
@@ -247,6 +267,9 @@ export async function createBotTab(options?: {
 }
 
 export async function restartBotTab(tabId: string): Promise<BotSessionRestartResult> {
+  if (isRemoteBotSession()) {
+    return remoteRestartBotTab(tabId)
+  }
   const tab = selectBotTabs(useAppStore.getState()).find((entry) => entry.id === tabId)
   let taskId: string | undefined
   return runBotSessionRestart({

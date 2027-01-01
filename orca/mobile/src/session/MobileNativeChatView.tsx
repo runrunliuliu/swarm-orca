@@ -13,6 +13,7 @@ import { GestureDetector, GestureHandlerRootView } from 'react-native-gesture-ha
 import { ArrowDown, ChevronsDownUp, ChevronsUpDown, Square } from 'lucide-react-native'
 import type { AskAnswerSelection, AskPrompt } from '../../../src/shared/native-chat-ask'
 import type { NativeChatMessage } from '../../../src/shared/native-chat-types'
+import type { BotProposal } from '../../../src/shared/native-chat-bot-proposal'
 import type {
   NativeChatLiveTurnIndicator,
   NativeChatSettledTurns
@@ -138,6 +139,8 @@ type Props = MobileQueuedSlotProps & {
   /** Pixels to lift the composer by when the soft keyboard is open. The route
    *  owns keyboard tracking (the app uses manual lift, not KeyboardAvoidingView). */
   keyboardInset?: number
+  /** BOT worktree sessions only: confirms a `bot-proposal` fence on the host. */
+  onConfirmBotProposal?: (proposal: BotProposal) => Promise<void>
 }
 
 export function MobileNativeChatView({
@@ -193,7 +196,8 @@ export function MobileNativeChatView({
   onRespondPermission,
   queuedSlot: { cards: queuedCards, composerInputRef: inputRef } = NO_QUEUED_SLOT,
   onOpenFile,
-  keyboardInset = 0
+  keyboardInset = 0,
+  onConfirmBotProposal
 }: Props): React.JSX.Element {
   const insets = useSafeAreaInsets()
   const [toolsExpanded, setToolsExpanded] = useState(false)
@@ -289,10 +293,11 @@ export function MobileNativeChatView({
         onOpenFile={onOpenFile}
         structuredActivityUi={structuredActivityUi}
         onToggleTurn={turns.onToggleTurn}
+        onConfirmBotProposal={onConfirmBotProposal}
         {...turns.resolveRow(index, item)}
       />
     ),
-    [toolsExpanded, fontScale, onOpenFile, structuredActivityUi, turns]
+    [toolsExpanded, fontScale, onOpenFile, structuredActivityUi, turns, onConfirmBotProposal]
   )
 
   const liveStatus =

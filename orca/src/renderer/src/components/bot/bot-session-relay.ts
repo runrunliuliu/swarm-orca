@@ -22,11 +22,14 @@ export type BotRelayState = {
 export type BotRelayResult =
   | {
       status: 'relayed'
-      tab: TerminalTab
-      taskId: string
+      /** Null when a remote (paired web) relay succeeded host-side but the new
+       *  tab has not mirrored into this client's inventory yet. */
+      tab: TerminalTab | null
+      taskId: string | null
       /** 'updated' means CONTEXT.md moved past the baseline revision; 'snapshot'
-       *  means the relay fell back to the terminal excerpt (timeout, skip, dead PTY). */
-      flush: 'updated' | 'snapshot'
+       *  means the relay fell back to the terminal excerpt (timeout, skip, dead PTY);
+       *  'unknown' means the host ran the whole flush and did not report which. */
+      flush: 'updated' | 'snapshot' | 'unknown'
     }
   | { status: 'unavailable'; target: Extract<BotLaunchTarget, { kind: 'unavailable' }> }
   | { status: 'task-conflict'; candidates: BotTask[] }

@@ -41,7 +41,7 @@ export type BotDefaultAgentTarget = {
   agent: TuiAgent
 }
 
-export type BotUnavailableReason = 'no-local-agent' | 'routing-unavailable'
+export type BotUnavailableReason = 'no-local-agent' | 'routing-unavailable' | 'remote-error'
 
 export type BotUnavailableTarget = {
   kind: 'unavailable'

@@ -8,6 +8,7 @@ import {
   type TerminalQuickCommandMutation
 } from '../../src/shared/terminal-quick-commands'
 import type { TerminalQuickCommand } from '../../src/shared/terminal-quick-command-types'
+import { handleMockBotRequest } from './mock-server-bot-fixture'
 import { handleMockFilePreviewRequest } from './mock-server-file-preview-data'
 import { handleMockGitRequest } from './mock-server-git-state'
 import { handleMockAccountRequest } from './mock-server-account-rpc'
@@ -130,6 +131,7 @@ export function handleRequest(
     handleMockAccountRequest(request, respond, success, error) ||
     handleMockNativeChatRequest(request, respond, success, error, ws) ||
     handleMockSessionTabsRequest(request, respond, success, terminalListWorktreeId) ||
+    handleMockBotRequest(request, respond, success) ||
     handleMockTerminalRequest(request, respond, success, ws, terminalListWorktreeId)
   ) {
     return

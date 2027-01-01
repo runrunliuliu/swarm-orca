@@ -3,7 +3,6 @@ import { Bot } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { AgentStateDot } from '@/components/AgentStateDot'
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
-import { isPairedWebClientWindow } from '@/lib/desktop-window-chrome'
 import { getAgentLabel } from '@/lib/agent-catalog'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
@@ -128,7 +127,7 @@ export default function SidebarBotSection(): React.JSX.Element | null {
     unreadAgentCompletionPanes
   ])
 
-  if (!showBotSection || isPairedWebClientWindow()) {
+  if (!showBotSection) {
     return null
   }
   const active = activeView === 'bot' || botDrawerOpen

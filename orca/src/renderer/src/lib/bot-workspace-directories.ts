@@ -1,5 +1,4 @@
 import type { BotWorkspaceDirectories } from '../../../shared/ui-chrome-types'
-import { isPairedWebClientWindow } from './desktop-window-chrome'
 
 const EMPTY_BOT_DIRECTORIES: BotWorkspaceDirectories = { botHome: '', botCwd: '' }
 let cachedBotDirectories = new Map<string, Promise<BotWorkspaceDirectories>>()
@@ -15,9 +14,6 @@ export function invalidateBotWorkspaceDirectoriesCache(): void {
 export async function loadBotWorkspaceDirectories(
   configuredBotCwd?: string | null
 ): Promise<BotWorkspaceDirectories> {
-  if (isPairedWebClientWindow()) {
-    return EMPTY_BOT_DIRECTORIES
-  }
   const cacheKey = configuredBotCwd?.trim() ?? ''
   const cached = cachedBotDirectories.get(cacheKey)
   if (cached) {

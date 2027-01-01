@@ -252,14 +252,15 @@ describe('SidebarBotSection', () => {
     expect(mocks.updateSettings).toHaveBeenCalledWith({ showBotSection: false })
   })
 
-  it('stays hidden when disabled in settings or in a paired web client', () => {
+  it('stays hidden when disabled in settings', () => {
     setState({ settings: { showBotSection: false } })
     renderSection()
     expect(container!.textContent).toBe('')
+  })
 
-    setState()
+  it('renders for paired web clients, whose BOT sessions live on the host', () => {
     Reflect.set(globalThis, '__ORCA_WEB_CLIENT__', true)
     renderSection()
-    expect(container!.textContent).toBe('')
+    expect(container!.textContent).not.toBe('')
   })
 })

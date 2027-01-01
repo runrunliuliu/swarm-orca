@@ -1,4 +1,8 @@
+import { useMemo } from 'react'
 import { Animated, View, Text, Pressable, ActivityIndicator } from 'react-native'
+import type { BotProposal } from '../../../src/shared/native-chat-bot-proposal'
+import { botProposalConfirm } from '../bot/bot-operations'
+import { isBotWorkspaceWorktreeId } from './bot-workspace'
 import { saveTerminalTextScale } from '../storage/preferences'
 import { MobileBrowserPane } from '../browser/MobileBrowserPane'
 import { TerminalPaneView } from './TerminalPaneView'
@@ -79,8 +83,38 @@ export function MobileSessionActiveContent({
     keyboardLift,
     activeTerminalKeyboardLift,
     toastAnimatedStyle,
-    createTabBusy
+    createTabBusy,
+    fetchSessionTabs,
+    sessionTabs,
+    activeSessionTabId
   } = controller
+  // Why: bot.proposal.confirm binds context under the parent BOT tab id, so a
+  // terminal leaf resolves to its parent before the call crosses the wire.
+  const botProposalTabId = useMemo(() => {
+    if (!isBotWorkspaceWorktreeId(worktreeId) || !activeSessionTabId) {
+      return null
+    }
+    const activeTab = sessionTabs.find((tab) => tab.id === activeSessionTabId)
+    return (
+      (activeTab && 'parentTabId' in activeTab ? activeTab.parentTabId : undefined) ??
+      activeSessionTabId
+    )
+  }, [worktreeId, sessionTabs, activeSessionTabId])
+  const onConfirmBotProposal = useMemo(() => {
+    if (!client || !botProposalTabId) {
+      return undefined
+    }
+    return async (proposal: BotProposal): Promise<void> => {
+      const response = await botProposalConfirm.request(client, {
+        tabId: botProposalTabId,
+        proposal
+      })
+      botProposalConfirm.interpret(response)
+      // new-tab and dispatch-worktree confirms change the host tab set; save-task
+      // only rewrites context, so one refresh covers every kind.
+      void fetchSessionTabs()
+    }
+  }, [client, botProposalTabId, fetchSessionTabs])
   const content = showLoadingState ? (
     <View style={styles.emptyState}>
       <ActivityIndicator size="small" color={colors.textSecondary} />
@@ -238,6 +272,7 @@ export function MobileSessionActiveContent({
         sendSurfaceId={controller.nativeChatScopeKey ?? ''}
         getSendCompletionGeneration={controller.getSendCompletionGeneration}
         keyboardInset={keyboardLift}
+        onConfirmBotProposal={onConfirmBotProposal}
       />
       {toastMessage && (
         <Animated.View pointerEvents="none" style={[styles.toast, toastAnimatedStyle]}>

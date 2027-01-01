@@ -1,6 +1,8 @@
 import { Pressable, RefreshControl, SectionList, Text, View } from 'react-native'
 import { ChevronDown, ChevronRight, Pin } from 'lucide-react-native'
 import { AuthFailedBanner } from '../components/AuthFailedBanner'
+import { MobileHomeBotCard } from '../bot/MobileHomeBotCard'
+import { botWorkspaceSessionPath } from '../session/bot-workspace'
 import { HostDiagnosticsLink } from '../components/HostDiagnosticsLink'
 import { HostRouteNoticeBanner } from '../components/HostRouteNoticeBanner'
 import { MobileRepoIcon } from '../components/MobileRepoIcon'
@@ -10,6 +12,7 @@ import { WorktreeListRow } from '../components/WorktreeListRow'
 import { colors, spacing } from '../theme/mobile-theme'
 import { getWorktreeRowIdentity } from '../worktree/worktree-host-row-identity'
 import { HostWorkspaceListStates } from '../worktree/host-workspace-list-states'
+import { useHostBotCardData } from './use-host-bot-card'
 import { getWorktreeStatus } from '../worktree/workspace-list-sections'
 import { repoColor } from '../worktree/repo-color'
 import { hostScreenStyles as styles } from './host-screen-styles'
@@ -20,11 +23,13 @@ export function HostWorkspaceList({ controller }: { controller: HostScreenContro
     actions,
     activeWorktreeScroll,
     catalog,
+    client,
     connState,
     contentMaxWidth,
     displayWorktrees,
     embedded,
     forceReconnectHost,
+    hostDisplay,
     hostId,
     insets,
     isReadOnly,
@@ -41,6 +46,7 @@ export function HostWorkspaceList({ controller }: { controller: HostScreenContro
     state
   } = controller
   const { rawSections, sections, uniqueRepoColors } = sectionsResult
+  const botCardData = useHostBotCardData({ client, connState, hostId })
 
   return (
     <>
@@ -97,6 +103,16 @@ export function HostWorkspaceList({ controller }: { controller: HostScreenContro
           />
         </View>
       )}
+
+      {connState === 'connected' && hostId ? (
+        <View style={styles.botCardWrap}>
+          <MobileHomeBotCard
+            hostName={hostDisplay.title}
+            data={botCardData}
+            onOpen={() => router.push(botWorkspaceSessionPath(hostId))}
+          />
+        </View>
+      ) : null}
 
       <HostWorkspaceListStates
         connState={connState}

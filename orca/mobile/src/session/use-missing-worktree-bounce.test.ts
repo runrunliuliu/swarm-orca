@@ -19,6 +19,8 @@ describe('shouldBounceMissingWorktree', () => {
     expect(isSyntheticWorkspaceRoute('folder:/Users/x/dir')).toBe(true)
     expect(shouldBounceMissingWorktree('folder:/Users/x/dir', 'missing')).toBe(false)
     expect(shouldBounceMissingWorktree('global-floating-terminal', 'missing')).toBe(false)
+    expect(isSyntheticWorkspaceRoute('__orca_bot__')).toBe(true)
+    expect(shouldBounceMissingWorktree('__orca_bot__', 'missing')).toBe(false)
   })
 })
 

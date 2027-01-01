@@ -182,9 +182,54 @@ export type UiCommandEventApi = {
   replyTerminalCreate: (reply: TerminalTabCreateReply) => void
   /** Main asks this renderer to open a clean BOT tab (bot.tab.create RPC). */
   onRequestBotTabCreate: (
-    callback: (data: { requestId: string; prompt?: string }) => void
+    callback: (data: {
+      requestId: string
+      prompt?: string
+      agent?: TuiAgent
+      cwd?: string
+    }) => void
   ) => () => void
   replyBotTabCreate: (reply: { requestId: string; tabId?: string; error?: string }) => void
+  /** Main asks this renderer to restart/relay/close a BOT tab on behalf of a
+   *  paired remote client (bot.tab.restart/relay/close RPC). */
+  onRequestBotTabRestart: (
+    callback: (data: { requestId: string; tabId: string }) => void
+  ) => () => void
+  replyBotTabRestart: (reply: {
+    requestId: string
+    status?: string
+    tabId?: string
+    detail?: string
+    reason?: string
+    error?: string
+  }) => void
+  onRequestBotTabRelay: (
+    callback: (data: {
+      requestId: string
+      tabId: string
+      agent?: TuiAgent
+      closeSource?: boolean
+    }) => void
+  ) => () => void
+  replyBotTabRelay: (reply: {
+    requestId: string
+    status?: string
+    tabId?: string
+    detail?: string
+    reason?: string
+    error?: string
+  }) => void
+  onRequestBotTabClose: (
+    callback: (data: { requestId: string; tabId: string }) => void
+  ) => () => void
+  replyBotTabClose: (reply: {
+    requestId: string
+    status?: string
+    tabId?: string
+    detail?: string
+    reason?: string
+    error?: string
+  }) => void
   onSplitTerminal: (
     callback: (data: {
       tabId: string

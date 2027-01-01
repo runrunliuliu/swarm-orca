@@ -12,6 +12,7 @@ import { useResponsiveLayout } from '../layout/responsive-layout'
 import { type ActivePanel, canDockSessionPanel } from './session-panel-host'
 import { useMobilePrBranchContext } from './use-mobile-pr-branch-context'
 import { isFloatingWorkspaceWorktreeId } from './floating-workspace'
+import { isBotWorkspaceWorktreeId } from './bot-workspace'
 import { useLiveWorktreeName } from './use-live-worktree-name'
 import { useMissingWorktreeBounce } from './use-missing-worktree-bounce'
 import { hostRouteWithNotice } from '../host-route-notice'
@@ -33,7 +34,10 @@ export function useMobileSessionFoundation() {
   }>()
   const isFolderWorkspaceRoute = worktreeId.startsWith('folder:') // Synthetic ids have no repo scope.
   // Why: the floating sentinel has no repo/worktree, so repo-backed surfaces hide.
-  const isFloatingWorkspaceRoute = isFloatingWorkspaceWorktreeId(worktreeId)
+  // The BOT sentinel is equally repo-less — every consumer of this flag gates on
+  // "no backing worktree", which is exactly what `__orca_bot__` is.
+  const isFloatingWorkspaceRoute =
+    isFloatingWorkspaceWorktreeId(worktreeId) || isBotWorkspaceWorktreeId(worktreeId)
   const router = useRouteHandoff()
   const insets = useSafeAreaInsets()
   // Why: shared client per host owned by RpcClientProvider (docs/mobile-shared-client-per-host.md).

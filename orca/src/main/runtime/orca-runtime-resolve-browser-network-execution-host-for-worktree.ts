@@ -19,7 +19,8 @@ import type { TerminalWorkspaceLaunchScope } from './runtime-legacy-worker-termi
 import { resolveTerminalStartupCwd } from '../../shared/terminal-startup-cwd'
 import type { ResolvedTerminalWorkspaceLaunchTarget } from './orca-runtime-core'
 import { AGENT_HOOK_RUNTIME_ENV_KEYS } from './orca-runtime-core'
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../shared/constants'
+import { FLOATING_TERMINAL_WORKTREE_ID, BOT_WORKTREE_ID } from '../../shared/constants'
+import { resolveBotWorkspaceDirectories } from '../ipc/bot-workspace'
 import { homedir } from 'node:os'
 import { getExplicitWorktreeIdSelector } from './runtime-worktree-selection'
 import { WORKTREE_ID_SEPARATOR } from '../../shared/worktree/id'
@@ -106,6 +107,25 @@ export class OrcaRuntimeWithResolveBrowserNetworkExecutionHostForWorktree extend
         scope: {
           id: FLOATING_TERMINAL_WORKTREE_ID,
           path: homedir(),
+          connectionId: null,
+          repo: null,
+          folderWorkspace: null
+        },
+        managedWorktree: null
+      }
+    }
+
+    // Why: the BOT workspace is equally repo-less; its execution directory is the
+    // configured bot home/cwd so agent tabs land where the desktop flow puts them.
+    const botSelector = selector === BOT_WORKTREE_ID || selector === `id:${BOT_WORKTREE_ID}`
+    if (botSelector) {
+      const directories = await resolveBotWorkspaceDirectories({
+        getSettings: () => this.requireStore().getSettings()
+      }).catch(() => null)
+      return {
+        scope: {
+          id: BOT_WORKTREE_ID,
+          path: directories?.botCwd ?? homedir(),
           connectionId: null,
           repo: null,
           folderWorkspace: null
