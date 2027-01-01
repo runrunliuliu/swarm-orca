@@ -71,24 +71,36 @@ it('keeps the goal separate and snapshots only the latest revisions, recoverable
   expect(await readFile(join(path, 'GOAL.md'), 'utf8')).toBe(goal)
 })
 
-it('keeps independent review hashes and refuses stale acknowledgements across tabs', async () => {
+it('realigns reviewed on disk drift and archives without a review gate', async () => {
   const taskId = (await store.run('a', { kind: 'create', title: 'shared' })).current!.taskId
   await store.run('b', { kind: 'bind', taskId })
   const file = join(home, 'tasks', taskId, 'CONTEXT.md')
+  const snapshotsDir = join(home, 'tasks', taskId, 'snapshots')
+
   await writeFile(file, 'one')
   const changed = await store.run('b', { kind: 'status' })
-  expect(changed.conflict).toBe(true)
-  const review = { kind: 'review', taskId, revision: changed.revision! } as const
-  expect((await store.run('a', review)).conflict).toBe(false)
-  expect((await store.run('b', { kind: 'status' })).conflict).toBe(true)
+  expect(changed.conflict).toBe(false)
+  expect((await store.run('a', { kind: 'status' })).conflict).toBe(false)
+
   await writeFile(file, 'two')
-  await expect(store.run('a', { kind: 'archive', taskId })).rejects.toThrow('Review')
-  await expect(store.run('b', review)).rejects.toThrow('changed again')
-  expect(await readFile(file, 'utf8')).toBe('two')
+  // A review acknowledgement still refuses a stale revision.
+  const review = { kind: 'review', taskId, revision: changed.revision! } as const
+  await expect(store.run('a', review)).rejects.toThrow('changed again')
   await store.run('a', {
     ...review,
     revision: (await store.run('a', { kind: 'status' })).revision!
   })
+
+  // A session file left drifted by an older build realigns on the next poll
+  // without minting another snapshot.
+  const sessionFile = join(home, 'sessions', 'a.json')
+  const drifted = JSON.parse(await readFile(sessionFile, 'utf8'))
+  await writeFile(sessionFile, JSON.stringify({ ...drifted, reviewed: 'stale' }))
+  const snapshotCount = (await readdir(snapshotsDir)).length
+  const polled = await store.run('a', { kind: 'status' })
+  expect(polled.conflict).toBe(false)
+  expect((await readdir(snapshotsDir)).length).toBe(snapshotCount)
+
   await store.run('a', { kind: 'archive', taskId })
   expect((await store.run('b', { kind: 'status' })).current).toBeNull()
   const [month] = await readdir(join(home, 'tasks', 'archive'))

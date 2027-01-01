@@ -19693,8 +19693,7 @@
       "resume": "恢复",
       "archive": "完成并归档",
       "rename": "重命名",
-      "review": "接受磁盘版本",
-      "conflict": "磁盘上的记忆已变更。写入前请检查其他标签页的编辑。"
+      "inspect": "查看记忆与快照"
     },
     "sendToBot": {
       "label": "发送给 BOT",

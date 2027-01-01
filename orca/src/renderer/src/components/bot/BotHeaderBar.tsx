@@ -132,7 +132,6 @@ export function BotHeaderBar({
   onRelaySkipFlush?: () => void
   onRelayCancel?: () => void
 }): React.JSX.Element | null {
-  const [conflictTab, setConflictTab] = useState<string | null>(null)
   const [relayCloseSource, setRelayCloseSource] = useState(false)
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const launchInfo = useBotTabLaunchInfo(activeTab?.id ?? null)
@@ -200,7 +199,7 @@ export function BotHeaderBar({
         {isActive && !restartingTabId && (
           <BotTasks
             createRef={tasksRef}
-            onConflict={(conflict) => setConflictTab(conflict ? activeTab.id : null)}
+            onInspectMemory={!memoryOpen ? onToggleMemory : undefined}
             key={activeTab.id}
             tabId={activeTab.id}
             defaultTitle={activeTab.customTitle ?? activeTab.title ?? 'BOT'}
@@ -262,13 +261,6 @@ export function BotHeaderBar({
           >
             <BookOpen />
             {translate('bot.memory.label', 'Memory')}
-            {conflictTab === activeTab.id && (
-              <span
-                role="img"
-                aria-label={translate('bot.tasks.warning', 'Review task memory')}
-                className="size-1.5 rounded-full bg-status-warning"
-              />
-            )}
           </Button>
         )}
         {onRelay ? (

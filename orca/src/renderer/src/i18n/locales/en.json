@@ -20504,8 +20504,7 @@
       "resume": "Resume",
       "archive": "Finish & archive",
       "rename": "Rename",
-      "review": "Accept disk version",
-      "conflict": "Memory changed on disk. Check for edits from another tab before writing."
+      "inspect": "Inspect memory"
     },
     "sendToBot": {
       "label": "Send to BOT",
