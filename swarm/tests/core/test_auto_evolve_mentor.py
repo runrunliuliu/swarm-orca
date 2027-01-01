@@ -15,6 +15,7 @@ from unittest.mock import patch
 import auto_evolve_center as center
 import auto_evolve_cli as cli
 import auto_evolve_evidence as evidence
+import auto_evolve_mentor as mentor
 import auto_evolve_taskflow as taskflow
 import auto_evolve_tick as tick
 from auto_evolve_fixture import LifecycleCase, change, params, window
@@ -22,7 +23,7 @@ from auto_evolve_plan_fixture import NOW, issue, quota
 from core.test_auto_evolve_plan import FakeTransport
 from auto_evolve_scheduler_fixture import queue
 from core.test_auto_evolve_taskflow import commit_file, git
-from auto_evolve_tick_fixture import MentoredTickCase
+from auto_evolve_tick_fixture import MentoredTickCase, TickCase
 
 
 class MentoredTickTests(MentoredTickCase):
@@ -1128,3 +1129,180 @@ class MentoredTickTests(MentoredTickCase):
         self.assertEqual(mentor['reason'], 'agent_turn_not_started')
         self.assertEqual(mentor['workerPrompt'], 'degraded_single')
         self.assertEqual(self.entry()['schedulerState'], 'Running')
+
+
+class WorkerTerminalRecycleTests(TickCase):
+    """Issue #822: a settled attempt recycles its Worker terminal once the
+    bound worktree is archived or gone."""
+
+    def _accepted(self):
+        wt, head = self.settle_ready()
+        self.run_tick('--execute')
+        self.assertEqual(self.entry()['schedulerState'], 'ReadyForReview')
+        aid = self.entry()['scheduler']['attemptId']
+        tick.ops.record_review(self.state, aid, verdict='accepted',
+                               reviewer='reviewer', reviewed_head=head,
+                               at=self.at)
+        self.assertEqual(self.entry()['schedulerState'], 'Accepted')
+        return aid
+
+    def _ctx(self):
+        return SimpleNamespace(
+            root=self.state, transport=self.transport,
+            args=SimpleNamespace(metadata='fake', runtime_id='rt',
+                                 status_timeout=30, timeout=60))
+
+    def test_archived_worktree_recycles_worker_terminal(self):
+        aid = self._accepted()
+        self.run_tick('--execute')
+        self.assertEqual(self.terminal_closes, [])
+        self.tree['isArchived'] = True
+        report = self.run_tick('--execute')
+        self.assertEqual(self.terminal_closes, [{'terminal': 'term'}])
+        recycle = self.store.attempt(aid)['worktree']['workerRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertTrue([f for f in report['reconciliation']
+                         if f.get('workerRecyclePending')])
+        # A later round finds nothing left: no close, no pending fact.
+        self.terminal_closes.clear()
+        report = self.run_tick('--execute')
+        self.assertEqual(self.terminal_closes, [])
+        self.assertFalse([f for f in report['reconciliation']
+                          if f.get('workerRecyclePending')])
+
+    def test_unarchived_worktree_keeps_worker_terminal(self):
+        aid = self._accepted()
+        report = self.run_tick('--execute')
+        self.assertEqual(self.terminal_closes, [])
+        self.assertNotIn('workerRecycle',
+                         self.store.attempt(aid)['worktree'])
+        self.assertFalse([f for f in report['reconciliation']
+                          if f.get('workerRecyclePending')])
+
+    def test_close_failure_stays_pending_and_retries(self):
+        aid = self._accepted()
+        self.tree['isArchived'] = True
+        self.terminal_close_ok = False
+        self.run_tick('--execute')
+        recycle = self.store.attempt(aid)['worktree']['workerRecycle']
+        self.assertFalse(recycle['closed'])
+        self.terminal_close_ok = True
+        self.run_tick('--execute')
+        recycle = self.store.attempt(aid)['worktree']['workerRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertEqual(len(self.terminal_closes), 2)
+
+    def test_gone_worktree_and_gone_terminal_settles_already_gone(self):
+        aid = self._accepted()
+        original = self.transport
+
+        def gone(metadata, runtime, method, params, timeout,
+                 orchestration_request_id=None):
+            if method == 'worktree.show':
+                return {'ok': False, 'error': {'code': 'selector_not_found'}}
+            if method == 'terminal.list':
+                return {'ok': False,
+                        'error': {'code': 'worktree_not_found'}}
+            if method == 'terminal.show':
+                return {'ok': False,
+                        'error': {'code': 'terminal_not_found'}}
+            return original(metadata, runtime, method, params, timeout,
+                            orchestration_request_id)
+
+        self.terminal_close_ok = False
+        with patch.object(self, 'transport', gone):
+            self.run_tick('--execute')
+        recycle = self.store.attempt(aid)['worktree']['workerRecycle']
+        self.assertTrue(recycle['closed'])
+        self.assertEqual(recycle['closeDetail'], 'already_gone')
+
+    def test_recycle_pending_guards(self):
+        aid = self._accepted()
+        row = self.store.attempt(aid)
+        ctx = self._ctx()
+        task_key = row['taskKey']
+        # A live holder of the same handle vetoes the close.
+        self.assertFalse(mentor.worker_recycle_pending(
+            row, ctx=ctx, task_key=task_key, live_handles={'term'}))
+        # Non-terminal states never recycle, archived or not.
+        self.tree['isArchived'] = True
+        self.assertFalse(mentor.worker_recycle_pending(
+            {**row, 'state': 'Running'}, ctx=ctx, task_key=task_key,
+            live_handles=set()))
+        # Unarchived worktree is not a teardown proof.
+        self.tree['isArchived'] = False
+        self.assertFalse(mentor.worker_recycle_pending(
+            row, ctx=ctx, task_key=task_key, live_handles=set()))
+        # Archived + no live holder + no recorded close: pending.
+        self.tree['isArchived'] = True
+        self.assertTrue(mentor.worker_recycle_pending(
+            row, ctx=ctx, task_key=task_key, live_handles=set()))
+        # A recorded close settles the receipt forever.
+        closed = {**row, 'worktree': {**row['worktree'],
+                                      'workerRecycle': {'closed': True}}}
+        self.assertFalse(mentor.worker_recycle_pending(
+            closed, ctx=ctx, task_key=task_key, live_handles=set()))
+        # Missing holder proof fails closed.
+        self.assertFalse(mentor.worker_recycle_pending(
+            row, ctx=ctx, task_key=task_key, live_handles=None))
+
+    def test_recycle_worker_terminal_fail_closed_guards(self):
+        aid = self._accepted()
+        row = self.store.attempt(aid)
+        ctx = self.observe_round()
+        ctx.execute = True
+        ctx.store = self.store
+        ctx.args.timeout = 60
+        facts = {}
+        # No holder proof: fail closed, no terminal.close.
+        mentor.recycle_worker_terminal(ctx, row, facts,
+                                       task_key=row['taskKey'],
+                                       live_handles=None)
+        self.assertEqual(self.terminal_closes, [])
+        self.assertNotIn('workerRecycle', facts)
+        # Unarchived worktree is not a teardown proof either.
+        mentor.recycle_worker_terminal(ctx, row, facts,
+                                       task_key=row['taskKey'],
+                                       live_handles=set())
+        self.assertEqual(self.terminal_closes, [])
+        self.assertNotIn('workerRecycle', facts)
+        # Archived + proven: the verified close lands and is receipted.
+        self.tree['isArchived'] = True
+        mentor.recycle_worker_terminal(ctx, row, facts,
+                                       task_key=row['taskKey'],
+                                       live_handles=set())
+        self.assertEqual(self.terminal_closes, [{'terminal': 'term'}])
+        self.assertTrue(facts['workerRecycle']['closed'])
+        self.assertTrue(self.store.attempt(aid)['worktree']
+                        ['workerRecycle']['closed'])
+
+
+class WorkerTerminalRecycleMentoredTests(MentoredTickCase):
+    """Issue #822: the Worker half follows the Mentor half, never races it."""
+
+    def test_mentored_pair_recycles_worker_after_mentor(self):
+        aid, _, head = self.mentored_settle()
+        self.set_mentor_inbox(self.mentor_message('go', 'pre-delivery', seq=2))
+        self.run_tick('--execute')
+        tick.ops.record_review(self.state, aid, verdict='accepted',
+                               reviewer='reviewer', reviewed_head=head,
+                               at=self.at)
+        tick.ledger.record_task_record(
+            self.state, self.entry()['taskKey'],
+            {'recordType': 'delivery', 'sourceAttemptId': aid,
+             'merged': True, 'commit': head, 'headSha': head,
+             'targetBranch': 'main', 'actor': 'operator'},
+            at=self.at)
+        self.tree['isArchived'] = True
+        # Mentor half first: close + unbind, Worker untouched this tick.
+        self.run_tick('--execute')
+        self.assertEqual(self.kinds()[-2:], ['close', 'unbind'])
+        self.assertEqual(self.pair_calls[-2][1], {'terminal': self.MENTOR})
+        self.assertNotIn('workerRecycle', self.store.attempt(aid)['worktree'])
+        # Next tick the Worker terminal closes through the same verified path.
+        self.run_tick('--execute')
+        closes = [params for kind, params in self.pair_calls
+                  if kind == 'close']
+        self.assertEqual(closes[-1], {'terminal': 'term'})
+        recycle = self.store.attempt(aid)['worktree']['workerRecycle']
+        self.assertTrue(recycle['closed'])
