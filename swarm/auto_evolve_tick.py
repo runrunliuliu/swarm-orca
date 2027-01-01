@@ -400,6 +400,39 @@ class Round:
         if planning_store is None and state['scheduler']['present']:
             planning_store = scheduler.SchedulerStore(self.root, clock=self.clock, read_only=True)
 
+        # Issue #821: local scheduler state can already prove this round
+        # cannot launch anything. Skip the remote snapshot (issue listing,
+        # quota recommend, goals judge) and hand _round a marker snapshot
+        # that reproduces the same no_launch/paused result. An expired or
+        # invalid authorization expiry falls through to collect_snapshot,
+        # which owns those refusals.
+        if (self.execute and planning_store is not None
+                and isinstance(auth_document, dict)):
+            expires_at = auth_document.get('expiresAt')
+            expires_ok = expires_at is None or (
+                type(expires_at) is int and self.clock() < expires_at)
+            if expires_ok:
+                policy_auth = {key: value for key, value in auth_document.items()
+                               if key not in ('schedulerCapacity', 'parallelConstraint')}
+                policy = planning_store.planning_policy(
+                    policy_auth, blocked=blocked,
+                    runtime_id=self.args.runtime_id)
+                capacity = policy.get('schedulerCapacity') or {}
+                reason = capacity.get('reason')
+                if reason in scheduler.COLLECT_SHORT_CIRCUIT_REASONS:
+                    self.snapshot = {
+                        'at': self.clock(),
+                        'authorization': policy,
+                        'schedulerCapacity': capacity,
+                        'schedulerOccupancyBlocked': blocked,
+                        'schedulerShortCircuit': reason,
+                        'schedulerShortCircuitPool': capacity.get('poolId'),
+                        'issues': [],
+                        'goalsDocument': goals_doc,
+                        'goalsError': goals_error,
+                    }
+                    return self.snapshot
+
         def resolver(authorization):
             if planning_store is not None:
                 return planning_store.planning_policy(
