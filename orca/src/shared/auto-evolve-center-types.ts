@@ -9,6 +9,9 @@ import type {
   AutoEvolveDeliveryTarget
 } from './auto-evolve-delivery-contract'
 
+/** Mirrors `swarm/auto_evolve_scheduler_common.py` `MAX_STARTS`; Python stays authoritative. */
+export const AUTO_EVOLVE_AUTHORIZATION_MAX_STARTS = 5
+
 export type AutoEvolveDecisionScope = 'once' | 'project' | 'all' | 'deny'
 
 /** Correlation id + coarse trigger for Auto Evolve latency diagnostics (#651).

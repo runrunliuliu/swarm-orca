@@ -1483,6 +1483,21 @@ class CenterTests(OpsCase):
         self.assertEqual(renewed['deadlineAt'], self.at + 4 * HOUR)
         self.assertEqual(view['runs'][0]['deadlineAt'], self.at + 4 * HOUR)
 
+    def test_renew_authorization_next_renewal_inherits_explicit_max_starts(self):
+        self.at = NOW + 13 * HOUR
+        self.renew(repo='id:repo-test', confirmed=True,
+                   maxStarts=4, durationHours=4)
+        renewed = self.store.latest_authorization()
+        self.assertEqual(renewed['maxStarts'], 4)
+
+        self.at += 5 * HOUR
+        self.renew(repo='id:repo-test', confirmed=True, durationHours=2)
+        followed = self.store.latest_authorization()
+        self.assertEqual(followed['status'], 'active')
+        self.assertNotEqual(followed['authId'], renewed['authId'])
+        self.assertEqual(followed['maxStarts'], 4)
+        self.assertEqual(followed['deadlineAt'], self.at + 2 * HOUR)
+
     def test_renew_authorization_fail_closed(self):
         repo = 'id:repo-test'
         base = {'repo': repo, 'confirmed': True}

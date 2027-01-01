@@ -18311,6 +18311,8 @@
           "expiredBadge": "Expired",
           "exhaustedBadge": "Limit reached",
           "button": "Renew authorization",
+          "maxStartsLabel": "Max starts",
+          "maxStartsInvalid": "Enter a whole number from 1 to {{max}}.",
           "confirmHint": "Project {{project}} · maxStarts {{maxStarts}} · duration {{hours}}h · write scope stays worktree-only.",
           "confirm": "Confirm renewal",
           "renewed": "Authorization renewed."

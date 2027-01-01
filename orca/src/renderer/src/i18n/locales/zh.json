@@ -17870,6 +17870,8 @@
           "expiredBadge": "已过期",
           "exhaustedBadge": "次数已用完",
           "button": "续签授权",
+          "maxStartsLabel": "最大启动次数",
+          "maxStartsInvalid": "请输入 1 到 {{max}} 之间的整数。",
           "confirmHint": "项目 {{project}} · maxStarts {{maxStarts}} · 时长 {{hours}} 小时 · 写入范围保持 worktree。",
           "confirm": "确认续签",
           "renewed": "授权已续签。"
