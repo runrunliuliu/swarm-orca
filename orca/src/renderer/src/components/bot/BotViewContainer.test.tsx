@@ -59,8 +59,14 @@ const mocks = vi.hoisted(() => {
     consumeTabStartupCommand: ReturnType<typeof vi.fn>
     clearTabPtyId: ReturnType<typeof vi.fn>
     setTabLayout: ReturnType<typeof vi.fn>
+    botDrawerWidth: number
+    setBotViewPresentation: ReturnType<typeof vi.fn>
+    setBotDrawerWidth: ReturnType<typeof vi.fn>
   } = {
     activeView: 'bot',
+    botDrawerWidth: 480,
+    setBotViewPresentation: vi.fn(),
+    setBotDrawerWidth: vi.fn(),
     keybindings: {},
     settings: { terminalShortcutPolicy: 'orca-first' },
     tabsByWorktree: {},
@@ -130,6 +136,9 @@ beforeEach(() => {
   mocks.state.consumeTabStartupCommand.mockClear()
   mocks.state.clearTabPtyId.mockClear()
   mocks.state.setTabLayout.mockClear()
+  mocks.state.setBotViewPresentation.mockClear()
+  mocks.state.setBotDrawerWidth.mockClear()
+  mocks.state.botDrawerWidth = 480
   mocks.state.pendingStartupByTabId = {}
   mocks.state.terminalLayoutsByTabId = {
     t1: { ptyIdsByLeafId: { leaf: 'pty-1' } }
@@ -160,7 +169,7 @@ afterEach(() => {
 
 describe('BotViewContainer keepalive', () => {
   it('refits without remounting the active terminal on both drawer transitions', async () => {
-    act(() => root!.render(<BotViewContainer isActive />))
+    act(() => root!.render(<BotViewContainer isActive presentation="fullscreen" />))
     const pane = container!.querySelector('[data-tab="t1"]')!
     const toggle = Array.from(container!.querySelectorAll('button')).find(
       (b) => b.textContent === 'Memory'
@@ -185,7 +194,7 @@ describe('BotViewContainer keepalive', () => {
 
   it('hides with hidden+inert+aria-hidden without unmounting terminal panes when switching views', () => {
     act(() => {
-      root!.render(<BotViewContainer isActive />)
+      root!.render(<BotViewContainer isActive presentation="fullscreen" />)
     })
     const view = container!.querySelector<HTMLDivElement>('[data-bot-view-container]')!
     const panesBefore = Array.from(container!.querySelectorAll('[data-testid="terminal-pane"]'))
@@ -194,7 +203,7 @@ describe('BotViewContainer keepalive', () => {
     expect(panesBefore).toHaveLength(2)
 
     act(() => {
-      root!.render(<BotViewContainer isActive={false} />)
+      root!.render(<BotViewContainer isActive={false} presentation="fullscreen" />)
     })
     const hiddenView = container!.querySelector<HTMLDivElement>('[data-bot-view-container]')!
     const panesHidden = Array.from(container!.querySelectorAll('[data-testid="terminal-pane"]'))
@@ -206,7 +215,7 @@ describe('BotViewContainer keepalive', () => {
     expect(panesHidden[1]).toBe(panesBefore[1])
 
     act(() => {
-      root!.render(<BotViewContainer isActive />)
+      root!.render(<BotViewContainer isActive presentation="fullscreen" />)
     })
     expect(container!.querySelector<HTMLDivElement>('[data-bot-view-container]')).toBe(view)
     expect(view.getAttribute('aria-hidden')).toBe('false')
@@ -214,7 +223,7 @@ describe('BotViewContainer keepalive', () => {
 
   it('keeps the tab mounted on normal PTY exit while clearing liveness state', () => {
     act(() => {
-      root!.render(<BotViewContainer isActive />)
+      root!.render(<BotViewContainer isActive presentation="fullscreen" />)
     })
     const paneProps = mocks.terminalPanePropsByTabId.get('t1')!
     expect(paneProps.tabId).toBe('t1')
@@ -235,7 +244,7 @@ describe('BotViewContainer keepalive', () => {
 
   it('routes IPC/native close through the view close request (confirmation path)', () => {
     act(() => {
-      root!.render(<BotViewContainer isActive />)
+      root!.render(<BotViewContainer isActive presentation="fullscreen" />)
     })
     const event = new CustomEvent(BOT_REQUEST_CLOSE_TAB_EVENT, {
       detail: { tabId: 't1' },
@@ -257,7 +266,7 @@ describe('BotViewContainer keepalive', () => {
       detail: 'claude_pool cooldown 30s'
     }
     act(() => {
-      root!.render(<BotViewContainer isActive />)
+      root!.render(<BotViewContainer isActive presentation="fullscreen" />)
     })
     // The running tab stays mounted and the reason is visible above it.
     expect(container!.textContent).toContain('claude_pool cooldown 30s')
@@ -274,9 +283,70 @@ describe('BotViewContainer keepalive', () => {
   it('shows a restart-failed notice without the routing shortcuts', () => {
     mocks.sessions.launchNotice = { kind: 'restart-failed' }
     act(() => {
-      root!.render(<BotViewContainer isActive />)
+      root!.render(<BotViewContainer isActive presentation="fullscreen" />)
     })
     expect(container!.textContent).toContain('could not be restarted')
     expect(container!.querySelector('button[aria-label="Open Quota Routing"]')).toBeNull()
+  })
+})
+
+describe('BotViewContainer drawer presentation', () => {
+  const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+
+  it('renders the docked drawer at the persisted width with resize + presentation controls', async () => {
+    act(() => {
+      root!.render(<BotViewContainer isActive presentation="drawer" />)
+    })
+    await frame()
+    const view = container!.querySelector<HTMLDivElement>('[data-bot-view-container]')!
+    expect(view.style.width).toBe('480px')
+    expect(view.classList.contains('border-l')).toBe(true)
+    expect(container!.querySelector('[role="separator"]')).not.toBeNull()
+    // Why: the drawer keeps the project column mounted beside it — panes stay live.
+    expect(container!.querySelectorAll('[data-testid="terminal-pane"]')).toHaveLength(2)
+  })
+
+  it('routes the chrome buttons to the presentation actions', () => {
+    act(() => {
+      root!.render(<BotViewContainer isActive presentation="drawer" />)
+    })
+    const click = (label: string): void => {
+      const button = container!.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+      act(() => {
+        button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+    }
+    click('Expand BOT to fullscreen')
+    expect(mocks.state.setBotViewPresentation).toHaveBeenLastCalledWith('fullscreen')
+    click('Hide BOT')
+    expect(mocks.state.setBotViewPresentation).toHaveBeenLastCalledWith('hidden')
+
+    act(() => {
+      root!.render(<BotViewContainer isActive presentation="fullscreen" />)
+    })
+    click('Dock BOT as side drawer')
+    expect(mocks.state.setBotViewPresentation).toHaveBeenLastCalledWith('drawer')
+  })
+
+  it('refits panes when the drawer width changes without remounting', async () => {
+    act(() => {
+      root!.render(<BotViewContainer isActive presentation="drawer" />)
+    })
+    const pane = container!.querySelector('[data-tab="t1"]')!
+    const fit = vi.fn()
+    window.addEventListener(SYNC_FIT_PANES_EVENT, fit)
+    try {
+      await frame()
+      fit.mockClear()
+      mocks.state.botDrawerWidth = 560
+      act(() => {
+        root!.render(<BotViewContainer isActive presentation="drawer" />)
+      })
+      await frame()
+      expect(fit).toHaveBeenCalled()
+      expect(container!.querySelector('[data-tab="t1"]')).toBe(pane)
+    } finally {
+      window.removeEventListener(SYNC_FIT_PANES_EVENT, fit)
+    }
   })
 })

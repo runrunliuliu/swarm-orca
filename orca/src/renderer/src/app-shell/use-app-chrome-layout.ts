@@ -21,6 +21,8 @@ export type AppChromeLayout = ReturnType<typeof useAppChromeLayout>
  */
 export function useAppChromeLayout() {
   const activeView = useAppStore((s) => s.activeView)
+  const botDrawerOpen = useAppStore((s) => s.botDrawerOpen)
+  const botDrawerWidth = useAppStore((s) => s.botDrawerWidth)
   const sidebarOpen = useAppStore((s) => s.sidebarOpen)
   const rightSidebarOpen = useAppStore((s) => s.rightSidebarOpen)
   const rightSidebarTab = useAppStore((s) => s.rightSidebarTab)
@@ -62,7 +64,9 @@ export function useAppChromeLayout() {
     setHasMountedTerminalWorkbench(true)
   }
   const [hasMountedBotView, setHasMountedBotView] = useState(false)
-  if (activeView === 'bot' && !hasMountedBotView) {
+  // Why: the drawer can open before the fullscreen view ever did; either surface
+  // latches the single BotViewContainer mount so PTYs survive presentation swaps.
+  if ((activeView === 'bot' || botDrawerOpen) && !hasMountedBotView) {
     setHasMountedBotView(true)
   }
   // Why: skip the terminal bundle on the landing path, but once mounted keep hidden panes alive through sleep/shutdown when activeWorktreeId briefly goes null.
@@ -93,7 +97,7 @@ export function useAppChromeLayout() {
   // Why: useLayoutEffect fires before paint, so dispatching SYNC_FIT_PANES_EVENT reflows the terminal in the same frame as the width change — no wrongly-sized transient.
   useLayoutEffect(() => {
     window.dispatchEvent(new CustomEvent(SYNC_FIT_PANES_EVENT))
-  }, [sidebarOpen, rightSidebarOpen])
+  }, [sidebarOpen, rightSidebarOpen, botDrawerOpen])
 
   const titlebarLeftControlsRef = useRef<HTMLDivElement | null>(null)
   const [collapsedSidebarHeaderWidth, setCollapsedSidebarHeaderWidth] = useState(0)
@@ -136,7 +140,13 @@ export function useAppChromeLayout() {
     rightSidebarOpen,
     rightSidebarTab,
     shouldMountTerminalWorkbench,
-    shouldMountBotView: activeView === 'bot' || hasMountedBotView,
+    botDrawerOpen,
+    botDrawerWidth,
+    // Why: fullscreen BOT and the docked drawer share one mounted container; either
+    // presentation counts as the BOT surface being live for isActive purposes.
+    botViewActive: activeView === 'bot' || botDrawerOpen,
+    botPresentation: activeView === 'bot' ? ('fullscreen' as const) : ('drawer' as const),
+    shouldMountBotView: activeView === 'bot' || botDrawerOpen || hasMountedBotView,
     showSidebar,
     // Full-page navigation surfaces own the whole content area, so suppress right-sidebar controls.
     showRightSidebarControls: !creationLayoutActive && canShowRightSidebarForView(activeView),

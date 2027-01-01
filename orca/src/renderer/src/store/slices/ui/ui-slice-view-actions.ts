@@ -1,5 +1,10 @@
 import type { UISlice, UISliceGet, UISliceSet } from './ui-slice-contract'
+import { BOT_DRAWER_MAX_WIDTH, BOT_DRAWER_MIN_WIDTH } from '../../../../../shared/constants'
 import { rewindHistoryIndexPastView } from '../worktree-nav-history'
+import {
+  captureBotReturnFocus,
+  restoreBotReturnFocus
+} from '../../../components/bot/bot-view-focus'
 
 export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<UISlice> {
   return {
@@ -163,7 +168,9 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
       get().recordViewVisit('bot')
       set((state) => ({
         activeView: 'bot',
-        previousViewBeforeBot: state.activeView === 'bot' ? state.previousViewBeforeBot : state.activeView
+        previousViewBeforeBot: state.activeView === 'bot' ? state.previousViewBeforeBot : state.activeView,
+        botViewMode: 'fullscreen',
+        botDrawerOpen: false
       }))
     },
     closeBotPage: () =>
@@ -171,6 +178,67 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
         activeView: state.previousViewBeforeBot,
         worktreeNavHistoryIndex: rewindHistoryIndexPastView(state, 'bot')
       })),
+    toggleBotView: () => {
+      const state = get()
+      if (state.activeView === 'bot') {
+        state.closeBotPage()
+        restoreBotReturnFocus()
+        return
+      }
+      if (state.botDrawerOpen) {
+        set({ botDrawerOpen: false })
+        restoreBotReturnFocus()
+        return
+      }
+      captureBotReturnFocus(state)
+      if (state.botViewMode === 'drawer') {
+        set({ botDrawerOpen: true })
+      } else {
+        state.openBotPage()
+      }
+    },
+    setBotViewPresentation: (presentation) => {
+      const state = get()
+      if (presentation === 'fullscreen') {
+        if (state.activeView !== 'bot') {
+          captureBotReturnFocus(state)
+          state.openBotPage()
+        }
+        set({ botViewMode: 'fullscreen', botDrawerOpen: false })
+        return
+      }
+      if (presentation === 'drawer') {
+        if (state.activeView === 'bot') {
+          // Dock the already-mounted BOT surface beside the project view.
+          set((s) => ({
+            activeView: s.previousViewBeforeBot,
+            worktreeNavHistoryIndex: rewindHistoryIndexPastView(s, 'bot'),
+            botViewMode: 'drawer',
+            botDrawerOpen: true
+          }))
+          return
+        }
+        if (!state.botDrawerOpen) {
+          captureBotReturnFocus(state)
+        }
+        set({ botViewMode: 'drawer', botDrawerOpen: true })
+        return
+      }
+      if (state.activeView === 'bot') {
+        state.closeBotPage()
+        restoreBotReturnFocus()
+      } else if (state.botDrawerOpen) {
+        set({ botDrawerOpen: false })
+        restoreBotReturnFocus()
+      }
+    },
+    setBotDrawerWidth: (width) =>
+      set({
+        botDrawerWidth: Math.min(
+          BOT_DRAWER_MAX_WIDTH,
+          Math.max(BOT_DRAWER_MIN_WIDTH, Math.round(width))
+        )
+      }),
     setNewWorkspaceDraft: (draft) => set({ newWorkspaceDraft: draft }),
     clearNewWorkspaceDraft: () => set({ newWorkspaceDraft: null })
   }

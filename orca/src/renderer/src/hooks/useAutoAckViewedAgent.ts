@@ -33,6 +33,7 @@ export function useAutoAckViewedAgent(floatingPanelVisible: boolean): void {
     // Init to undefined so the first maybeAck() (on mount) always passes the ref guard and scans.
     let lastActiveView: unknown = undefined
     let lastBotTabId: string | null = null
+    let lastBotDrawerOpen: unknown = undefined
     let lastActiveTabId: unknown = undefined
     let lastActiveWorktreeId: unknown = undefined
     let lastActiveWorkspaceGroupId: unknown = undefined
@@ -53,7 +54,8 @@ export function useAutoAckViewedAgent(floatingPanelVisible: boolean): void {
     )
     const maybeAck = (options?: { force?: boolean; presenceConfirmed?: boolean }): void => {
       const s = useAppStore.getState()
-      const botTabId = s.activeView === 'bot' ? resolveBotActiveTabId(s) : null
+      const botTabId =
+        s.activeView === 'bot' || s.botDrawerOpen ? resolveBotActiveTabId(s) : null
       const activeWorktreeId = s.activeWorktreeId
       const activeWorkspaceGroupId = activeWorktreeId
         ? (s.activeGroupIdByWorktree[activeWorktreeId] ?? null)
@@ -70,6 +72,7 @@ export function useAutoAckViewedAgent(floatingPanelVisible: boolean): void {
         !options?.force &&
         s.activeView === lastActiveView &&
         botTabId === lastBotTabId &&
+        s.botDrawerOpen === lastBotDrawerOpen &&
         s.activeTabId === lastActiveTabId &&
         activeWorktreeId === lastActiveWorktreeId &&
         activeWorkspaceGroupId === lastActiveWorkspaceGroupId &&
@@ -89,6 +92,7 @@ export function useAutoAckViewedAgent(floatingPanelVisible: boolean): void {
       // Presence signals force a rescan; unrelated writes must not retry an away result.
       lastActiveView = s.activeView
       lastBotTabId = botTabId
+      lastBotDrawerOpen = s.botDrawerOpen
       lastActiveTabId = s.activeTabId
       lastActiveWorktreeId = activeWorktreeId
       lastActiveWorkspaceGroupId = activeWorkspaceGroupId

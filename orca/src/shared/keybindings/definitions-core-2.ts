@@ -94,7 +94,8 @@ export const KEYBINDING_DEFINITION_CORE_2: readonly KeybindingDefinition[] = [
     group: 'Tabs',
     scope: 'tabs',
     searchKeywords: ['shortcut', 'tab', 'browser', 'new'],
-    defaultBindings: platformBindings(['Mod+Shift+B'])
+    // Why: Mod+Shift+B moved to view.toggleBot (#777); K keeps a free cross-platform chord.
+    defaultBindings: platformBindings(['Mod+Shift+K'])
   },
   {
     id: 'tab.newSimulator',

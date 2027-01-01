@@ -21,7 +21,12 @@ export const PAIRING_LOCAL_UI_FIELDS = [
   'agentsReadFilter',
   'agentsGroupBy',
   'activityClearedAtByPaneKey',
-  'manuallyUnreadTurnsByPaneKey'
+  'manuallyUnreadTurnsByPaneKey',
+  // BOT presentation is this window's own layout choice; syncing it would let one
+  // client yank another's drawer open, and old hosts reject the unknown strict-schema keys.
+  'botViewMode',
+  'botDrawerOpen',
+  'botDrawerWidth'
 ] as const satisfies readonly (keyof PersistedUIState)[]
 
 export type PairingLocalUiField = (typeof PAIRING_LOCAL_UI_FIELDS)[number]

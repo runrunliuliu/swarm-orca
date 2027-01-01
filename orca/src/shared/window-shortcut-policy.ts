@@ -41,6 +41,7 @@ export type WindowShortcutAction =
   | { type: 'deleteCurrentWorkspace' }
   | { type: 'openWorkspaceBoard' }
   | { type: 'openTasks' }
+  | { type: 'toggleBotView' }
   | { type: 'toggleAgentDashboard' }
   | { type: 'switchRecentTab' }
   | { type: 'jumpToWorktreeIndex'; index: number }
@@ -99,16 +100,7 @@ export function matchesRecentTabSwitcherChord(
 }
 
 function isControlKey(input: WindowShortcutInput): boolean {
-  return (
-    input.code === 'ControlLeft' ||
-    input.code === 'ControlRight' ||
-    input.code === 'Control' ||
-    input.key === 'Control'
-  )
-}
-
-function isTabKey(input: WindowShortcutInput): boolean {
-  return input.code === 'Tab' || input.key === 'Tab'
+  return (input.code ?? '').startsWith('Control') || input.key === 'Control'
 }
 
 export function isRecentTabSwitcherCommitRelease(input: WindowShortcutInput): boolean {
@@ -121,7 +113,7 @@ export function isRecentTabSwitcherCommitRelease(input: WindowShortcutInput): bo
   const control = input.control ?? input.ctrlKey
   // Why: some Electron surfaces report the final Ctrl+Tab release as Tab
   // keyup after Control is already up, so commit instead of stranding the UI.
-  return isTabKey(input) && control === false
+  return (input.code === 'Tab' || input.key === 'Tab') && control === false
 }
 
 function actionMatches(
@@ -252,6 +244,10 @@ export function resolveWindowShortcutAction(
     return { type: 'openTasks' }
   }
 
+  if (actionMatches('view.toggleBot', input, platform, keybindings, options)) {
+    return { type: 'toggleBotView' }
+  }
+
   if (actionMatches('dashboard.toggle', input, platform, keybindings, options)) {
     return { type: 'toggleAgentDashboard' }
   }
@@ -329,6 +325,8 @@ export function getWindowShortcutActionId(action: WindowShortcutAction): Keybind
       return 'workspace.openBoard'
     case 'openTasks':
       return 'view.tasks'
+    case 'toggleBotView':
+      return 'view.toggleBot'
     case 'toggleAgentDashboard':
       return 'dashboard.toggle'
     case 'switchRecentTab':

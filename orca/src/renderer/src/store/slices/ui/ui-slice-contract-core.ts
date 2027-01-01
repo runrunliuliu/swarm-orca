@@ -11,7 +11,12 @@ import type { TuiAgent } from '../../../../../shared/tui-agent'
 import type { LaunchSource } from '../../../../../shared/telemetry-events'
 import type { TaskSourceContext } from '../../../../../shared/task-source-context'
 import type { ExecutionHostId } from '../../../../../shared/execution-host'
-import type { TaskResumeState, TopLevelView } from '../../../../../shared/ui-chrome-types'
+import type {
+  BotViewMode,
+  BotViewPresentation,
+  TaskResumeState,
+  TopLevelView
+} from '../../../../../shared/ui-chrome-types'
 
 export type PendingSidebarWorktreeReveal = {
   worktreeId: string
@@ -178,6 +183,12 @@ export type UISliceCore = {
   previousViewBeforeStats: Exclude<UiViewHistory, 'stats'>
   previousViewBeforeQuotaRouting: Exclude<UiViewHistory, 'quota-routing'>
   previousViewBeforeBot: Exclude<UiViewHistory, 'bot'>
+  /** Last BOT presentation the user chose; `toggleBotView` reopens in this form. */
+  botViewMode: BotViewMode
+  /** Whether the BOT companion drawer is docked beside the project view. */
+  botDrawerOpen: boolean
+  /** Docked BOT drawer width in px. */
+  botDrawerWidth: number
   setActiveView: (view: UISliceCore['activeView']) => void
   taskPageData: TaskPageData
   taskResumeState: TaskResumeState | undefined
@@ -229,6 +240,11 @@ export type UISliceCore = {
   closeMobilePage: () => void
   openBotPage: () => void
   closeBotPage: () => void
+  /** `view.toggleBot`: round-trip between the project surface and the BOT surface in its preferred form. */
+  toggleBotView: () => void
+  /** Explicit presentation switch; fullscreen/drawer also become the remembered `botViewMode`, hide just closes the surface. */
+  setBotViewPresentation: (presentation: BotViewPresentation) => void
+  setBotDrawerWidth: (width: number) => void
   setNewWorkspaceDraft: (draft: NonNullable<UISliceCore['newWorkspaceDraft']>) => void
   clearNewWorkspaceDraft: () => void
   pendingRevealWorktree: PendingSidebarWorktreeReveal | null

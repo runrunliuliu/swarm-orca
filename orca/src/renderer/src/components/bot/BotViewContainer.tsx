@@ -6,23 +6,29 @@ import {
   invalidateBotWorkspaceDirectoriesCache,
   loadBotWorkspaceDirectories
 } from '@/lib/bot-workspace-directories'
-import type { BotWorkspaceDirectories } from '../../../../shared/ui-chrome-types'
+import type { BotViewMode, BotWorkspaceDirectories } from '../../../../shared/ui-chrome-types'
 import { focusTerminalTabSurface } from '@/lib/focus-terminal-tab-surface'
-import { getShortcutPlatform } from '@/lib/shortcut-platform'
 import { translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store'
 import { BOT_WORKTREE_ID } from '../../../../shared/constants'
-import { keybindingMatchesAction } from '../../../../shared/keybindings'
 import { isProvenProcessExit } from '../../../../shared/terminal-exit-cause'
 import TerminalPane from '../terminal-pane/TerminalPane'
 import { resolveBotActiveTabId } from './bot-tab-actions'
+import { BotDrawerChrome } from './BotDrawerChrome'
+import { useBotViewShortcuts } from './use-bot-view-shortcuts'
 import { useBotMemoryPanel } from './use-bot-memory'
 import { BotMemoryDrawer } from './BotMemoryDrawer'
 import { BotHeaderBar } from './BotHeaderBar'
 import { BotTabBar } from './BotTabBar'
 import { useBotSessions, type BotSessionLaunchNotice } from './use-bot-sessions'
 
-export default function BotViewContainer({ isActive }: { isActive: boolean }): React.JSX.Element {
+export default function BotViewContainer({
+  isActive,
+  presentation
+}: {
+  isActive: boolean
+  presentation: BotViewMode
+}): React.JSX.Element {
   const {
     tabs,
     activeTabId,
@@ -45,6 +51,7 @@ export default function BotViewContainer({ isActive }: { isActive: boolean }): R
   } = useBotSessions(isActive)
   const memory = useBotMemoryPanel(isActive)
   const configuredBotCwd = useAppStore((state) => state.settings?.botCwd)
+  const botDrawerWidth = useAppStore((state) => state.botDrawerWidth)
   const setTabCustomTitle = useAppStore((state) => state.setTabCustomTitle)
   const updateSettings = useAppStore((state) => state.updateSettings)
   const openQuotaRoutingPage = useAppStore((state) => state.openQuotaRoutingPage)
@@ -89,61 +96,19 @@ export default function BotViewContainer({ isActive }: { isActive: boolean }): R
     return () => cancelAnimationFrame(frameId)
   }, [activeTabId, isActive])
 
+  // Why: refit on every presentation/width change so xterm columns track the
+  // docked drawer drag and the fullscreen↔drawer swap without a remount (#777).
   useEffect(() => {
     if (!isActive) {
       return
     }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || event.repeat) {
-        return
-      }
-      const state = useAppStore.getState()
-      if (state.activeView !== 'bot') {
-        return
-      }
-      const context =
-        event.target instanceof HTMLElement &&
-        event.target.classList.contains('xterm-helper-textarea')
-          ? 'terminal'
-          : 'app'
-      const matches = (actionId: Parameters<typeof keybindingMatchesAction>[0]): boolean =>
-        keybindingMatchesAction(actionId, event, getShortcutPlatform(), state.keybindings, {
-          context,
-          terminalShortcutPolicy: state.settings?.terminalShortcutPolicy
-        })
-      const consume = (): void => {
-        event.preventDefault()
-        event.stopPropagation()
-        event.stopImmediatePropagation()
-      }
-      if (matches('tab.newTerminal')) {
-        consume()
-        createTab()
-        return
-      }
-      if (matches('tab.close')) {
-        const currentTabId = resolveBotActiveTabId(state)
-        if (currentTabId) {
-          consume()
-          requestClose(currentTabId)
-        }
-        return
-      }
-      const direction =
-        matches('tab.nextSameType') || matches('tab.nextAllTypes') || matches('tab.nextTerminal')
-          ? 1
-          : matches('tab.previousSameType') ||
-              matches('tab.previousAllTypes') ||
-              matches('tab.previousTerminal')
-            ? -1
-            : null
-      if (direction !== null && switchTab(direction)) {
-        consume()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, { capture: true })
-    return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
-  }, [createTab, isActive, requestClose, switchTab])
+    const frameId = requestAnimationFrame(() => {
+      window.dispatchEvent(new Event(SYNC_FIT_PANES_EVENT))
+    })
+    return () => cancelAnimationFrame(frameId)
+  }, [botDrawerWidth, isActive, presentation])
+
+  useBotViewShortcuts({ isActive, createTab, requestClose, switchTab })
 
   useEffect(() => {
     const onRequestClose = (event: Event): void => {
@@ -193,17 +158,24 @@ export default function BotViewContainer({ isActive }: { isActive: boolean }): R
     }
   }, [])
 
+  const isDrawer = presentation === 'drawer'
   return (
     <div
       className={
         isActive
-          ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+          ? isDrawer
+            ? // Why: relative anchors the drag handle; shrink-0 + fixed width keep the
+              // drawer from being squeezed by the project column's flex-1 claim.
+              'relative flex min-h-0 shrink-0 flex-col overflow-hidden border-l border-border'
+            : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
           : 'hidden min-h-0 min-w-0 flex-1 flex-col'
       }
+      style={isActive && isDrawer ? { width: botDrawerWidth } : undefined}
       inert={!isActive}
       aria-hidden={!isActive}
       data-bot-view-container=""
     >
+      <BotDrawerChrome presentation={presentation} />
       <BotTabBar
         tabs={tabs}
         activeTabId={activeTabId}

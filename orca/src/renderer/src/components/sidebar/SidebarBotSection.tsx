@@ -53,6 +53,7 @@ export default function SidebarBotSection(): React.JSX.Element | null {
   useTranslation()
   const showBotSection = useAppStore((s) => s.settings?.showBotSection !== false)
   const activeView = useAppStore((s) => s.activeView)
+  const botDrawerOpen = useAppStore((s) => s.botDrawerOpen)
   const openBotPage = useAppStore((s) => s.openBotPage)
   const updateSettings = useAppStore((s) => s.updateSettings)
   const tabs = useAppStore((s) => s.tabsByWorktree?.[BOT_WORKTREE_ID] ?? EMPTY_BOT_TABS)
@@ -103,7 +104,7 @@ export default function SidebarBotSection(): React.JSX.Element | null {
       const lifecycle: BotTabLifecycle = describeBotTabLifecycle({
         tab,
         state,
-        viewMounted: activeView === 'bot'
+        viewMounted: activeView === 'bot' || botDrawerOpen
       })
       if (lifecycle.pty !== 'exited') {
         running += 1
@@ -115,6 +116,7 @@ export default function SidebarBotSection(): React.JSX.Element | null {
     return { count: tabs.length, running, dotState }
   }, [
     activeView,
+    botDrawerOpen,
     agentStatusByPaneKey,
     agentStatusEpoch,
     pendingStartupByTabId,
@@ -128,7 +130,7 @@ export default function SidebarBotSection(): React.JSX.Element | null {
   if (!showBotSection || isPairedWebClientWindow()) {
     return null
   }
-  const active = activeView === 'bot'
+  const active = activeView === 'bot' || botDrawerOpen
   const hideSection = (): void => {
     void updateSettings?.({ showBotSection: false })
   }

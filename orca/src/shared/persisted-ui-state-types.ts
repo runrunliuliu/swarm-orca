@@ -9,6 +9,7 @@ import type { CustomPet } from './pet-types'
 import type {
   ActivityGroupBy,
   AgentActivityDisplayMode,
+  BotViewMode,
   ManualRepoOrderEntry,
   ProjectOrderBy,
   RightSidebarExplorerView,
@@ -37,6 +38,12 @@ export type PersistedUIState = {
   rightSidebarWidth: number
   markdownTocPanelWidth?: number
   combinedDiffFileTreeWidth?: number
+  /** Last BOT presentation the user picked; `view.toggleBot` reopens in this form. */
+  botViewMode?: BotViewMode
+  /** Whether the BOT companion drawer is docked beside the project view (ignored while `activeView === 'bot'`). */
+  botDrawerOpen?: boolean
+  /** Docked BOT drawer width in px; clamped on read like the other panel widths. */
+  botDrawerWidth?: number
   groupBy: 'none' | 'workspace-status' | 'repo' | 'pr-status'
   sortBy: 'name' | 'smart' | 'recent' | 'repo' | 'manual'
   /** Project header ordering in `groupBy: 'repo'`, independent of `sortBy`: 'manual' uses persisted order + header drag, 'recent' by latest visible activity. */

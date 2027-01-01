@@ -89,6 +89,12 @@ export const FLOATING_TERMINAL_WORKTREE_ID = 'global-floating-terminal'
 // Why: one global BOT workspace, local-only and separate from project worktrees and the floating panel.
 export const BOT_WORKTREE_ID = '__orca_bot__'
 
+// Why: the companion drawer defaults inside the issue's 420–520px band; the floor keeps a
+// usable terminal column and the ceiling mirrors the other persisted panel widths.
+export const BOT_DRAWER_MIN_WIDTH = 320
+export const BOT_DRAWER_DEFAULT_WIDTH = 480
+export const BOT_DRAWER_MAX_WIDTH = 4000
+
 export const REPO_COLORS = [
   '#737373', // neutral
   '#ef4444', // red
@@ -203,6 +209,9 @@ export function getDefaultUIState(): PersistedUIState {
     rightSidebarWidth: 350,
     markdownTocPanelWidth: 240,
     combinedDiffFileTreeWidth: 256,
+    botViewMode: 'fullscreen',
+    botDrawerOpen: false,
+    botDrawerWidth: BOT_DRAWER_DEFAULT_WIDTH,
     groupBy: 'repo',
     sortBy: 'recent',
     projectOrderBy: 'manual',

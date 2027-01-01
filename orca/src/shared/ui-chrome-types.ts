@@ -36,6 +36,12 @@ export type BotWorkspaceDirectories = {
 /** Presentation mode for the experimental Agent Dashboard. */
 export type AgentDashboardMode = 'in-window' | 'popout'
 
+/** How the BOT surface is presented: the full-page `bot` view or the right-hand companion drawer. */
+export type BotViewMode = 'fullscreen' | 'drawer'
+
+/** `BotViewMode` plus the transient hidden state used by presentation switches. */
+export type BotViewPresentation = BotViewMode | 'hidden'
+
 export type WorktreeCardProperty =
   | 'status'
   | 'unread'

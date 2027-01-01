@@ -253,6 +253,10 @@ export function createAppCommandHandlers(
       }
     ],
     [
+      'view.toggleBot',
+      () => claim('view.toggleBot', () => useAppStore.getState().toggleBotView())
+    ],
+    [
       'sidebar.right.toggle',
       () =>
         canRevealRightSidebar

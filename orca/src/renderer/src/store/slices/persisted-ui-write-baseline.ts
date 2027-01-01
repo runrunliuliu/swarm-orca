@@ -16,6 +16,9 @@ export type PersistedUIWriteBaseline = {
   rightSidebarWidth: number
   markdownTocPanelWidth: number
   combinedDiffFileTreeWidth: number
+  botViewMode: NonNullable<PersistedUIState['botViewMode']>
+  botDrawerOpen: boolean
+  botDrawerWidth: number
   groupBy: PersistedUIState['groupBy']
   sortBy: PersistedUIState['sortBy']
   projectOrderBy: PersistedUIState['projectOrderBy']
@@ -46,6 +49,9 @@ const PERSISTED_UI_WRITE_BASELINE_FIELD_SET = {
   rightSidebarWidth: true,
   markdownTocPanelWidth: true,
   combinedDiffFileTreeWidth: true,
+  botViewMode: true,
+  botDrawerOpen: true,
+  botDrawerWidth: true,
   groupBy: true,
   sortBy: true,
   projectOrderBy: true,

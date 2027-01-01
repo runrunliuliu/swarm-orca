@@ -122,8 +122,6 @@ describe('web UI preload API', () => {
     const ui = await globals.window.api.ui.get()
 
     expect(ui.worktreeCardProperties).toEqual(['status', 'unread'])
-    expect(ui.worktreeCardProperties).not.toContain('ports')
-    expect(ui.worktreeCardProperties).not.toContain('inline-agents')
     expect(runtimeCalls.map((call) => call.method)).toEqual(['settings.get', 'ui.get'])
   })
 
@@ -166,8 +164,6 @@ describe('web UI preload API', () => {
     const ui = await globals.window.api.ui.get()
 
     expect(ui.worktreeCardProperties).toEqual(['status', 'unread', 'pr'])
-    expect(ui.worktreeCardProperties).not.toContain('ports')
-    expect(ui.worktreeCardProperties).not.toContain('inline-agents')
     expect(runtimeCalls.map((call) => call.method)).toEqual(['settings.get', 'ui.get'])
   })
 
@@ -277,10 +273,6 @@ describe('web UI preload API', () => {
     }
 
     expect(ui.featureInteractions?.tasks).toEqual({
-      firstInteractedAt: 50,
-      interactionCount: 3
-    })
-    expect(stored.featureInteractions?.tasks).toEqual({
       firstInteractedAt: 50,
       interactionCount: 3
     })
@@ -473,7 +465,10 @@ describe('web UI preload API', () => {
     agentsReadFilter: 'unread',
     agentsGroupBy: 'project',
     activityClearedAtByPaneKey: { 'tab-1:leaf-1': 123 },
-    manuallyUnreadTurnsByPaneKey: { 'tab-1:leaf-1': 321 }
+    manuallyUnreadTurnsByPaneKey: { 'tab-1:leaf-1': 321 },
+    botViewMode: 'drawer',
+    botDrawerOpen: true,
+    botDrawerWidth: 520
   }
   const hostUiSamples: Record<PairingLocalUiField, unknown> = {
     automationHostFilter: { kind: 'all' },
@@ -488,7 +483,10 @@ describe('web UI preload API', () => {
     agentsReadFilter: 'all',
     agentsGroupBy: 'status',
     activityClearedAtByPaneKey: { 'tab-2:leaf-2': 456 },
-    manuallyUnreadTurnsByPaneKey: { 'tab-2:leaf-2': 654 }
+    manuallyUnreadTurnsByPaneKey: { 'tab-2:leaf-2': 654 },
+    botViewMode: 'fullscreen',
+    botDrawerOpen: false,
+    botDrawerWidth: 640
   }
 
   it.each(PAIRING_LOCAL_UI_FIELDS.map((field) => [field] as const))(

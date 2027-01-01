@@ -189,28 +189,58 @@ export function AppWorkspaceShell(props: {
                     {layout.showRightSidebarControls ? <RightSidebarToggle /> : null}
                   </div>
                 )}
-                <div className="flex flex-1 min-w-0 min-h-0 flex-col">
-                  {layout.shouldMountTerminalWorkbench ? (
-                    <TerminalWorkbenchContainer isVisible={layout.terminalWorkbenchVisible}>
-                      <Suspense fallback={null}>
-                        <RecoverableRenderErrorBoundary
-                          boundaryId="terminal.workbench"
-                          surface="terminal-workbench"
-                          resetKey="terminal"
-                          title={translate(
-                            'auto.App.5a9519aef0',
-                            'The workspace workbench hit an error.'
-                          )}
-                          description={translate(
-                            'auto.App.98d4ea2823',
-                            'Terminal, browser, or editor rendering failed in this workspace. Retry to remount it.'
-                          )}
-                        >
-                          <Terminal />
-                        </RecoverableRenderErrorBoundary>
-                      </Suspense>
-                    </TerminalWorkbenchContainer>
-                  ) : null}
+                {/* Why: one row hosts the project column and the BOT slot; BotViewContainer keeps
+                    a single mount path and only its presentation (fullscreen flex-1 vs docked
+                    fixed-width) changes, so PTYs never remount (#777). */}
+                <div className="flex flex-1 min-w-0 min-h-0">
+                  <div
+                    className={
+                      // Why: `hidden` (display:none) on this ancestor would park every browser
+                      // <webview> guest and kill their paint retention; absolute+opacity keeps
+                      // them compositing while inert makes the stack unreachable (#777).
+                      layout.activeView === 'bot'
+                        ? 'absolute inset-0 flex min-w-0 min-h-0 flex-col opacity-0 pointer-events-none'
+                        : 'flex min-w-0 min-h-0 flex-1 flex-col'
+                    }
+                    inert={layout.activeView === 'bot'}
+                    aria-hidden={layout.activeView === 'bot'}
+                  >
+                    {layout.shouldMountTerminalWorkbench ? (
+                      <TerminalWorkbenchContainer isVisible={layout.terminalWorkbenchVisible}>
+                        <Suspense fallback={null}>
+                          <RecoverableRenderErrorBoundary
+                            boundaryId="terminal.workbench"
+                            surface="terminal-workbench"
+                            resetKey="terminal"
+                            title={translate(
+                              'auto.App.5a9519aef0',
+                              'The workspace workbench hit an error.'
+                            )}
+                            description={translate(
+                              'auto.App.98d4ea2823',
+                              'Terminal, browser, or editor rendering failed in this workspace. Retry to remount it.'
+                            )}
+                          >
+                            <Terminal />
+                          </RecoverableRenderErrorBoundary>
+                        </Suspense>
+                      </TerminalWorkbenchContainer>
+                    ) : null}
+                    <Suspense fallback={null}>
+                      <RecoverableRenderErrorBoundary
+                        boundaryId={`page.${layout.activeView}`}
+                        surface="page"
+                        resetKey={layout.activeView}
+                        title={translate('auto.App.b7a714db1e', 'This page hit an error.')}
+                        description={translate(
+                          'auto.App.03a14f6b5b',
+                          'Retry the page or navigate to another Orca surface.'
+                        )}
+                      >
+                        <ActivePage layout={layout} />
+                      </RecoverableRenderErrorBoundary>
+                    </Suspense>
+                  </div>
                   {layout.shouldMountBotView ? (
                     <Suspense fallback={null}>
                       <RecoverableRenderErrorBoundary
@@ -223,24 +253,13 @@ export function AppWorkspaceShell(props: {
                           'Retry the BOT view or switch back to another surface.'
                         )}
                       >
-                        <BotViewContainer isActive={layout.activeView === 'bot'} />
+                        <BotViewContainer
+                          isActive={layout.botViewActive}
+                          presentation={layout.botPresentation}
+                        />
                       </RecoverableRenderErrorBoundary>
                     </Suspense>
                   ) : null}
-                  <Suspense fallback={null}>
-                    <RecoverableRenderErrorBoundary
-                      boundaryId={`page.${layout.activeView}`}
-                      surface="page"
-                      resetKey={layout.activeView}
-                      title={translate('auto.App.b7a714db1e', 'This page hit an error.')}
-                      description={translate(
-                        'auto.App.03a14f6b5b',
-                        'Retry the page or navigate to another Orca surface.'
-                      )}
-                    >
-                      <ActivePage layout={layout} />
-                    </RecoverableRenderErrorBoundary>
-                  </Suspense>
                 </div>
                 {floatingWorkspace.showToggleButton ? (
                   <FloatingTerminalToggleButton
