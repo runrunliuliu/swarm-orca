@@ -242,6 +242,10 @@ export type PoolRuntimeSnapshot = {
   activeInFlight: number
   maxConcurrency?: number
   autoEvolveInFlight?: AutoEvolveLaunchBinding[]
+  /** Set only when an `autoEvolvePoolConstraint` verification failed, naming
+   *  the fail-closed branch that fired (issue #820). Absent on success and on
+   *  snapshots built before this field. */
+  autoEvolveInFlightFailure?: AutoEvolveInFlightFailure
   localBudgetProjectedUsedPercent?: number
   /** Auto-evolve admission verdict; absent when the pool configures no gate. */
   admission?: PoolAdmissionVerdict
@@ -346,6 +350,31 @@ export type AutoEvolveCandidate = Required<
 export type AutoEvolveLaunchBinding = {
   clientMutationId: string
   terminalHandle: string
+}
+
+/** Why `verifyAutoEvolveInFlight` refused a constrained pool (issue #820).
+ *  Fail-closed is unchanged: every value still means "no verified in-flight
+ *  set", the code only names which gate fired. */
+export type AutoEvolveInFlightFailureReason =
+  /** No live-PTY map or the pool's activity observation is unavailable. */
+  | 'evidence_unavailable'
+  /** An unattributed agent-status row could touch this pool. */
+  | 'pool_unattributed_rows'
+  /** Empty launches or duplicate terminal handles / mutation ids. */
+  | 'launch_binding_invalid'
+  /** A bound launch has no live PTY (missing, null, or ambiguous duplicate). */
+  | 'launch_pty_missing'
+  /** The launch's post-launch identity no longer verifies. */
+  | 'launch_not_verified'
+  /** Reservations are duplicated or name an unknown mutation id. */
+  | 'reservation_mismatch'
+  /** A live terminal in the pool is not one of the bound launches. */
+  | 'untracked_active_terminal'
+
+export type AutoEvolveInFlightFailure = {
+  reason: AutoEvolveInFlightFailureReason
+  /** Bounded, non-sensitive locator (e.g. a terminal handle), when known. */
+  detail?: string
 }
 
 export type AutoEvolvePoolConstraint = {

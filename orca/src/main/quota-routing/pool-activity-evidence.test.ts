@@ -3,8 +3,10 @@ import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-type
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
 import { collectActiveAgentTerminals } from './agent-model-resolver'
 import { verifyAutoEvolveInFlight } from './auto-evolve-in-flight'
+import { findAgentStatusRowForHandle } from './auto-evolve-launches'
 import {
   collectPoolActivityEvidence,
+  type PoolActivityEvidence,
   type PoolActivityEvidenceDeps
 } from './pool-activity-evidence'
 import {
@@ -341,7 +343,7 @@ describe('collectPoolActivityEvidence', () => {
           twoDevinPoolCandidates,
           () => true
         )
-        expect(verified).toEqual([inFlightLaunch])
+        expect(verified).toEqual({ status: 'verified', launches: [inFlightLaunch] })
       }
     )
 
@@ -426,7 +428,7 @@ describe('collectPoolActivityEvidence', () => {
           twoDevinPoolCandidates,
           () => true
         )
-        expect(verified).toBeUndefined()
+        expect(verified).toMatchObject({ status: 'failed', reason: 'pool_unattributed_rows' })
       }
     )
 
@@ -531,7 +533,7 @@ describe('collectPoolActivityEvidence', () => {
           twoDevinPoolCandidates,
           () => true
         )
-      ).toEqual([inFlightLaunch])
+      ).toEqual({ status: 'verified', launches: [inFlightLaunch] })
     })
 
     it.each([
@@ -576,7 +578,215 @@ describe('collectPoolActivityEvidence', () => {
           twoDevinPoolCandidates,
           () => true
         )
-      ).toBeUndefined()
+      ).toMatchObject({ status: 'failed' })
+    })
+  })
+})
+
+describe('verifyAutoEvolveInFlight failure reasons (issue #820)', () => {
+  const launch = { clientMutationId: 'mut-1', terminalHandle: 'term-auto-1' }
+
+  function activity(overrides: Partial<PoolActivityEvidence> = {}): PoolActivityEvidence {
+    return {
+      byPool: new Map([
+        ['flash', { evidenceAvailable: true, nonAutoAgentActive: false, ptyActivity: [] }]
+      ]),
+      poolsWithUnattributedRows: new Set(),
+      livePtysByTerminalByPool: new Map([
+        ['flash', new Map([[launch.terminalHandle, 'pty-auto']])]
+      ]),
+      ...overrides
+    }
+  }
+
+  function verify(
+    evidence: PoolActivityEvidence | undefined,
+    launches = [launch],
+    reservations: (string | undefined)[] = [launch.clientMutationId],
+    terminals: Parameters<typeof verifyAutoEvolveInFlight>[2] = [],
+    verifyLaunch: Parameters<typeof verifyAutoEvolveInFlight>[5] = () => true
+  ) {
+    return verifyAutoEvolveInFlight(
+      { poolId: 'flash', launches },
+      evidence,
+      terminals,
+      reservations,
+      twoDevinPoolCandidates,
+      verifyLaunch
+    )
+  }
+
+  it('verifies a healthy constraint', () => {
+    expect(verify(activity())).toEqual({ status: 'verified', launches: [launch] })
+  })
+
+  it.each([
+    { name: 'no activity evidence', evidence: undefined },
+    {
+      name: 'observation missing',
+      evidence: activity({ byPool: new Map() })
+    },
+    {
+      name: 'evidence unavailable',
+      evidence: activity({
+        byPool: new Map([
+          ['flash', { evidenceAvailable: false, nonAutoAgentActive: false, ptyActivity: [] }]
+        ])
+      })
+    },
+    {
+      name: 'no live PTY map for the pool',
+      evidence: activity({ livePtysByTerminalByPool: new Map() })
+    }
+  ])('reports evidence_unavailable when $name', ({ evidence }) => {
+    expect(verify(evidence)).toMatchObject({ status: 'failed', reason: 'evidence_unavailable' })
+  })
+
+  it('reports pool_unattributed_rows ahead of evidence_unavailable', () => {
+    const evidence = activity({
+      poolsWithUnattributedRows: new Set(['flash']),
+      byPool: new Map([
+        ['flash', { evidenceAvailable: false, nonAutoAgentActive: false, ptyActivity: [] }]
+      ])
+    })
+    expect(verify(evidence)).toMatchObject({
+      status: 'failed',
+      reason: 'pool_unattributed_rows'
+    })
+  })
+
+  it.each([
+    { name: 'empty launches', launches: [] },
+    {
+      name: 'duplicate terminal handles',
+      launches: [launch, { ...launch, clientMutationId: 'mut-2' }]
+    },
+    {
+      name: 'duplicate client mutation ids',
+      launches: [launch, { ...launch, terminalHandle: 'term-auto-2' }]
+    }
+  ])('reports launch_binding_invalid for $name', ({ launches }) => {
+    expect(verify(activity(), launches)).toMatchObject({
+      status: 'failed',
+      reason: 'launch_binding_invalid'
+    })
+  })
+
+  it.each([
+    {
+      name: 'handle absent from the live map',
+      live: new Map<string, string | null>()
+    },
+    {
+      name: 'handle maps to a dead PTY',
+      live: new Map<string, string | null>([[launch.terminalHandle, null]])
+    },
+    {
+      name: 'two launches share one PTY',
+      live: new Map<string, string | null>([
+        [launch.terminalHandle, 'pty-auto'],
+        ['term-auto-2', 'pty-auto']
+      ])
+    }
+  ])('reports launch_pty_missing for $name', ({ live }) => {
+    const second = { clientMutationId: 'mut-2', terminalHandle: 'term-auto-2' }
+    const launches = live.size > 1 ? [launch, second] : [launch]
+    const evidence = activity({
+      livePtysByTerminalByPool: new Map([['flash', live]])
+    })
+    const reservations = launches.map((entry) => entry.clientMutationId)
+    const result = verify(evidence, launches, reservations)
+    expect(result).toMatchObject({ status: 'failed', reason: 'launch_pty_missing' })
+  })
+
+  it('reports launch_not_verified when the launch identity check fails', () => {
+    expect(verify(activity(), [launch], [launch.clientMutationId], [], () => false)).toEqual({
+      status: 'failed',
+      reason: 'launch_not_verified',
+      detail: launch.terminalHandle
+    })
+  })
+
+  it.each([
+    { name: 'duplicate reservations', reservations: ['mut-1', 'mut-1'] },
+    { name: 'reservation names an unknown mutation', reservations: ['other'] },
+    { name: 'reservation missing a mutation id', reservations: [undefined] }
+  ])('reports reservation_mismatch for $name', ({ reservations }) => {
+    expect(verify(activity(), [launch], reservations)).toMatchObject({
+      status: 'failed',
+      reason: 'reservation_mismatch'
+    })
+  })
+
+  it.each([
+    {
+      name: 'an extra attributed active terminal',
+      terminal: {
+        agent: 'devin',
+        profile: 'swe-2-flash',
+        connectionId: null,
+        paneKey: 'pane-other',
+        terminalHandle: 'term-other'
+      }
+    },
+    {
+      name: 'an unattributed active terminal of the same agent',
+      terminal: {
+        agent: 'devin',
+        profile: 'unknown-model',
+        connectionId: null,
+        paneKey: 'pane-other',
+        terminalHandle: 'term-other'
+      }
+    }
+  ])('reports untracked_active_terminal for $name', ({ terminal }) => {
+    expect(verify(activity(), [launch], [launch.clientMutationId], [terminal])).toMatchObject({
+      status: 'failed',
+      reason: 'untracked_active_terminal'
+    })
+  })
+
+  it('still verifies when the done row survives only as a providerSessionOnly remnant', () => {
+    // Issue #820: a finished turn dismissed in the UI leaves a resume-identity
+    // row; the live PTY must keep its pool attribution and launch verification.
+    const remnant: AgentStatusIpcPayload = {
+      ...historical,
+      paneKey: 'auto-pane',
+      terminalHandle: launch.terminalHandle,
+      providerSessionOnly: true,
+      providerSession: { key: 'session_id', id: 'devin-session-1' },
+      model: 'swe-2-flash'
+    }
+    const collected = collectPoolActivityEvidence({
+      getStatusRows: () => [remnant],
+      getCandidates: () => twoDevinPoolCandidates,
+      isAutoEvolveRow: (row) => row.terminalHandle === launch.terminalHandle,
+      getLivePtyIdForPaneKey: () => 'pty-auto',
+      getLastDrivingInputAt: () => null,
+      getLastOutputAt: () => null
+    })
+    expect(collected.livePtysByTerminalByPool?.get('flash')?.get(launch.terminalHandle)).toBe(
+      'pty-auto'
+    )
+    const row = findAgentStatusRowForHandle([remnant], launch.terminalHandle, 'auto-pane')
+    expect(row).toMatchObject({ agent: 'devin', model: 'swe-2-flash' })
+    expect(verify(collected)).toEqual({ status: 'verified', launches: [launch] })
+  })
+
+  it('fails closed with evidence_unavailable when the status row is gone entirely', () => {
+    // No row at all: the live PTY is unattributable, so verification cannot
+    // prove the bound launch — the reason now names the gate instead of
+    // returning a bare undefined.
+    const collected = collectPoolActivityEvidence({
+      getStatusRows: () => [],
+      getCandidates: () => twoDevinPoolCandidates,
+      getLivePtyIdForPaneKey: () => 'pty-auto',
+      getLastDrivingInputAt: () => null,
+      getLastOutputAt: () => null
+    })
+    expect(verify(collected)).toMatchObject({
+      status: 'failed',
+      reason: 'evidence_unavailable'
     })
   })
 })

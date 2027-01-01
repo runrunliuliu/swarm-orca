@@ -254,7 +254,7 @@ export class PoolStateAggregator {
       const cooldown = this.getActiveCooldown(pool.poolId, now)
       const reservations = this.pruneReservations(pool.poolId, now)
       const constraint = options?.poolConstraint
-      const autoEvolveInFlight =
+      const inFlightVerification =
         constraint?.poolId === pool.poolId
           ? verifyAutoEvolveInFlight(
               constraint,
@@ -265,6 +265,17 @@ export class PoolStateAggregator {
               options?.verifyAutoLaunch,
               this.deps.agentModelResolver
             )
+          : undefined
+      const autoEvolveInFlight =
+        inFlightVerification?.status === 'verified' ? inFlightVerification.launches : undefined
+      const autoEvolveInFlightFailure =
+        inFlightVerification?.status === 'failed'
+          ? {
+              reason: inFlightVerification.reason,
+              ...(inFlightVerification.detail !== undefined
+                ? { detail: inFlightVerification.detail }
+                : {})
+            }
           : undefined
       const activeInFlight =
         autoEvolveInFlight?.length ??
@@ -398,6 +409,7 @@ export class PoolStateAggregator {
         activeInFlight,
         maxConcurrency: pool.maxConcurrency,
         ...(autoEvolveInFlight ? { autoEvolveInFlight } : {}),
+        ...(autoEvolveInFlightFailure ? { autoEvolveInFlightFailure } : {}),
         ...(autoEvolveInFlight && pool.admission?.softBudget && localBudgetUsedPercent !== null
           ? {
               localBudgetProjectedUsedPercent:

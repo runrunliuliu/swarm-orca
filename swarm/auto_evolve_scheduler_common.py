@@ -696,13 +696,19 @@ def _reservation_buffers(pool, scope, pool_id=None):
     return (pool_scope or scope)['buffers']
 
 
+def _in_flight_failure_extra(pool):
+    failure = occupancy.in_flight_failure(pool)
+    return {'autoEvolveInFlightFailure': failure} if failure is not None else {}
+
+
 def _local_budget_reasons(pool, scope, *, pool_id=None, constraint=None):
     """Fail-closed check for `local_budget` pools: no subscription windows, only
     a fresh local usage scan behind `localBudgetUsedPercent`."""
     reasons = []
     in_flight = pool.get('activeInFlight')
     if not occupancy.in_flight_verified(pool, constraint):
-        reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight})
+        reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight,
+                        **_in_flight_failure_extra(pool)})
     if pool.get('localBudgetFreshness') != 'fresh':
         reasons.append({'code': 'window_unknown', 'detail': 'local_budget_freshness'})
     used = pool.get('localBudgetUsedPercent')
@@ -743,7 +749,8 @@ def _window_reasons(pool, scope, at, max_age, *, pool_id=None, constraint=None,
     host_limit = pool.get('maxConcurrency')
     if constraint and (type(host_limit) is not int
                        or host_limit <= len(constraint['launches'])):
-        reasons.append({'code': 'in_flight_unattributed', 'detail': 'host_capacity'})
+        reasons.append({'code': 'in_flight_unattributed', 'detail': 'host_capacity',
+                        **_in_flight_failure_extra(pool)})
     admission = pool.get('admission')
     if not isinstance(admission, dict):
         reasons.append({'code': 'admission_unverified'})
@@ -761,7 +768,8 @@ def _window_reasons(pool, scope, at, max_age, *, pool_id=None, constraint=None,
     # in-flight activity; admission failures are already reported above.
     if (pool.get('source') != 'live_quota'
             or not occupancy.in_flight_verified(pool, constraint, mentor_count=mentor_count)):
-        reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight})
+        reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight,
+                        **_in_flight_failure_extra(pool)})
     windows = _pool_windows(pool)
     by_minutes = {}
     duplicate_minutes = set()

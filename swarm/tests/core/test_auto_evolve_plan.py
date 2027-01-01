@@ -269,6 +269,29 @@ class PlanQuotaTests(unittest.TestCase):
         self.assertIsNone(plan['recommended'])
         self.assertIn('no_admitted_agent', [reason['code'] for reason in plan['reasons']])
 
+    def test_in_flight_unattributed_surfaces_host_failure_reason(self):
+        # Issue #820: a host that reports autoEvolveInFlightFailure keeps the
+        # subreason on the plan reason; an old host without it is unchanged.
+        launches = [{'clientMutationId': 'first', 'terminalHandle': 'term-1'}]
+        auth = authorization(
+            schedulerCapacity={'poolId': 'pool', 'currentActive': 1, 'maxActive': 2},
+            parallelConstraint={'poolId': 'pool', 'launches': launches})
+        failed = quota()
+        failed['poolSnapshots']['pool']['autoEvolveInFlightFailure'] = {
+            'reason': 'launch_not_verified', 'detail': 'term-1'}
+        plan = planner.build_plan(snapshot(authorization=auth, quotaDecision=failed))
+        reason = next(row for row in plan['reasons']
+                      if row['code'] == 'in_flight_unattributed')
+        self.assertEqual(reason['detail'], 'pool')
+        self.assertEqual(reason['autoEvolveInFlightFailure'],
+                         {'reason': 'launch_not_verified', 'detail': 'term-1'})
+
+        plain = quota()
+        plan = planner.build_plan(snapshot(authorization=auth, quotaDecision=plain))
+        reason = next(row for row in plan['reasons']
+                      if row['code'] == 'in_flight_unattributed')
+        self.assertNotIn('autoEvolveInFlightFailure', reason)
+
     def test_worktree_scope_incomplete_blocks(self):
         plan = planner.build_plan(snapshot(coverage={
             'issues': {'truncated': False},
