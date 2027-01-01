@@ -48,6 +48,10 @@ vi.mock('./bot-tab-actions', () => ({
   switchBotTab: vi.fn()
 }))
 
+vi.mock('./bot-tab-relay', () => ({
+  relayBotTab: vi.fn()
+}))
+
 import { useBotSessions } from './use-bot-sessions'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
