@@ -1191,3 +1191,166 @@ def _unbind_mentored_run(ctx, run_id, worker):
         return (isinstance(response, dict) and response.get('ok') is not False), None
     except (OSError, ValueError, KeyError, TypeError) as error:
         return False, getattr(error, 'code', None) or type(error).__name__
+
+
+# -------------------------------------- worker terminal recycle (issue #822)
+#
+# The delivery closeout archives the worktree (`worktree.set isArchived`)
+# but leaves the Worker agent terminal — and its agent subprocesses —
+# running: every `terminal.close` caller above is a Mentor-pair path that
+# deliberately never touches the Worker half. Once the attempt is
+# scheduler-terminal and the bound worktree is archived or gone, the same
+# verified-close + persisted-receipt pattern recycles the Worker terminal.
+# ReadyForReview, Blocked and ManualTakeover stay live for review, delivery
+# and human takeover, exactly like the Mentor half.
+
+WORKER_RECYCLE_STATES = MENTOR_RECYCLE_STATES
+TERMINAL_GONE_CODES = frozenset({'terminal_not_found', 'not_found'})
+
+
+def _mentor_teardown_outstanding(known):
+    """RPC-free check that the Mentor half still owes close/unbind."""
+    mentor = known.get('mentor')
+    if not isinstance(mentor, dict):
+        return False
+    recycle = known.get('mentorRecycle')
+    recycle = recycle if isinstance(recycle, dict) else {}
+    if mentor.get('status') == 'degraded':
+        closed = recycle.get('closed')
+        if closed is None:
+            closed = mentor.get('mentorClosed')
+        unbound = recycle.get('unbound')
+        if unbound is None:
+            unbound = mentor.get('runUnbound')
+        return not ((closed is True or not mentor.get('mentorHandle'))
+                    and (unbound is True
+                         or not (mentor.get('runId')
+                                 and mentor.get('workerHandle'))))
+    return not (recycle.get('closed') is True and recycle.get('unbound') is True)
+
+
+def _worker_terminal_handle(known):
+    handle = known.get('agentTerminalHandle')
+    if isinstance(handle, str) and handle:
+        return handle
+    mentor = known.get('mentor')
+    if isinstance(mentor, dict):
+        handle = mentor.get('workerHandle')
+        if isinstance(handle, str) and handle:
+            return handle
+    return None
+
+
+def worker_recycle_pending(row, *, ctx=None, task_key=None, live_handles=None):
+    """A settled attempt's Worker terminal still owes a verified close (#822).
+
+    ``live_handles`` is the caller's proof that no other non-terminal
+    attempt still holds this handle; ``None`` means that proof was never
+    produced, which fails closed like every other unverifiable guard here.
+    """
+    if not isinstance(row, dict) or row.get('state') not in WORKER_RECYCLE_STATES:
+        return False
+    known = row.get('worktree')
+    if not isinstance(known, dict):
+        return False
+    recycle = known.get('workerRecycle')
+    recycle = recycle if isinstance(recycle, dict) else {}
+    if recycle.get('closed') is True:
+        return False
+    handle = _worker_terminal_handle(known)
+    if handle is None or _mentor_teardown_outstanding(known):
+        return False
+    if live_handles is None or handle in live_handles:
+        return False
+    # A post-merge closeout still in flight holds the Worker too — the same
+    # hold the Mentor recycle honors for Accepted (issue #700 AD5).
+    if _closeout_hold(getattr(ctx, 'root', None), task_key):
+        return False
+    if ctx is None:
+        return False
+    return _worktree_teardown_reason(ctx, known) in (
+        'worktree_archived', 'worktree_absent')
+
+
+def _terminal_show_gone(ctx, handle):
+    """Positive proof the host no longer knows this terminal handle."""
+    try:
+        response = _invoke(ctx, ctx.transport, 'terminal.show',
+                           {'terminal': handle}, ctx.args.status_timeout)
+    except (RpcError, ValueError, OSError, KeyError, TypeError):
+        return False
+    if not isinstance(response, dict) or response.get('ok') is not False:
+        return False
+    return _response_error_code(response) in TERMINAL_GONE_CODES
+
+
+def _close_worker_terminal(ctx, row, handle, *, worktree_gone=False):
+    """Verified close of the Worker terminal; absence is the only other settle.
+
+    ``worktree_gone`` covers the ``worktree_absent`` teardown proof: a
+    gone worktree can make the binding-scoped ``terminal.list`` fail, so a
+    refused close falls back to ``terminal.show`` for the same
+    already-gone verdict instead of retrying forever.
+    """
+    detail = 'close_refused'
+    try:
+        response = _invoke(ctx, ctx.transport, 'terminal.close',
+                           {'terminal': handle}, ctx.args.timeout)
+        close = (response.get('result') or {}).get('close') or {}
+        if (isinstance(response, dict) and response.get('ok') is not False
+                and close.get('handle') == handle
+                and not close.get('ptyStopVerdict')
+                and not close.get('pendingKillRecorded')):
+            return True, None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        detail = getattr(error, 'code', None) or type(error).__name__
+    if _terminal_absent(ctx, row, handle):
+        return True, 'already_gone'
+    if worktree_gone and _terminal_show_gone(ctx, handle):
+        return True, 'already_gone'
+    return False, detail
+
+
+def recycle_worker_terminal(ctx, row, facts, *, task_key=None,
+                            live_handles=None):
+    """Close the settled attempt's Worker terminal; receipt rides the worktree.
+
+    Same contract as ``recycle_mentored``: execute mode only, the outcome
+    persists on the worktree receipt so a later round verifies or retries,
+    and a refused close keeps the recycle pending instead of pretending.
+    Every guard ``worker_recycle_pending`` applies is re-proven here on the
+    fresh row — a missing holder list, an unmet teardown proof or a live
+    closeout hold all fail closed without a ``terminal.close``.
+    """
+    if not ctx.execute or ctx.store is None:
+        return
+    current = ctx.store.attempt(row['attemptId'])
+    if current is None or current['state'] not in WORKER_RECYCLE_STATES:
+        return
+    known = current.get('worktree') or {}
+    recycle = dict(known.get('workerRecycle') or {})
+    if recycle.get('closed') is True:
+        return
+    handle = _worker_terminal_handle(known)
+    record = {'at': ctx.clock()}
+    if handle is None:
+        record['closed'] = True
+        record['closeDetail'] = 'no_handle'
+    elif _mentor_teardown_outstanding(known) \
+            or live_handles is None or handle in live_handles \
+            or _closeout_hold(getattr(ctx, 'root', None),
+                              task_key or row.get('taskKey')):
+        return
+    else:
+        teardown = _worktree_teardown_reason(ctx, known)
+        if teardown not in ('worktree_archived', 'worktree_absent'):
+            return
+        closed, detail = _close_worker_terminal(
+            ctx, current, handle, worktree_gone=teardown == 'worktree_absent')
+        record['closed'] = closed
+        if detail:
+            record['closeDetail'] = detail
+    merged = {**recycle, **record}
+    ctx.store.record_launch(row['attemptId'], {'status': 'unconfirmed',
+        'worktree': {**known, 'workerRecycle': merged}})
+    facts['workerRecycle'] = merged
