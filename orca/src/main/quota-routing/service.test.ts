@@ -1387,6 +1387,123 @@ describe('AgentQuotaRoutingService auto-evolve admission and launch binding', ()
     ).toEqual({ status: 'pending' })
   })
 
+  const LAUNCH_WORKSPACE = '/orca/workspaces/swarm-orca/issue-857-launch'
+
+  function makeHooklessDevinService(sessionModel: string | null) {
+    const resolveLaunchSessionModel = vi.fn(() => sessionModel)
+    const prepareLaunchWindow = vi.fn(async () => {})
+    const service = makeAutoService({
+      config: DEVIN_WINDOW_CONFIG,
+      launchIdentity: devinLaunchIdentity,
+      statusRow: () => null,
+      modelResolver: {
+        resolveTerminalModel: () => null,
+        resolveModelFamily: () => null,
+        prepare: async () => {},
+        prepareLaunchWindow,
+        resolveLaunchSessionModel
+      }
+    })
+    return { service, resolveLaunchSessionModel, prepareLaunchWindow }
+  }
+
+  function noteHooklessDevinLaunch(service: AgentQuotaRoutingService, terminalHandle: string) {
+    service.autoEvolve.noteAutoEvolveLaunch({
+      agent: 'devin',
+      profile: 'swe-2-flash',
+      modelId: 'swe-2-flash-medium',
+      candidateId: 'devin:swe-2-flash',
+      poolId: 'devin_pool',
+      terminalHandle,
+      workingDirectory: LAUNCH_WORKSPACE,
+      now: NOW
+    })
+  }
+
+  it('verifies a devin launch that never reported a hook row (issue #857)', async () => {
+    const { service, resolveLaunchSessionModel, prepareLaunchWindow } =
+      makeHooklessDevinService('swe-2-flash-medium')
+    noteHooklessDevinLaunch(service, 'term_devin_no_hook')
+
+    await service.prepareAutoEvolveLaunchOutcome('term_devin_no_hook')
+    expect(prepareLaunchWindow).toHaveBeenCalledWith({
+      workingDirectory: LAUNCH_WORKSPACE,
+      notBeforeMs: NOW,
+      nowMs: expect.any(Number)
+    })
+    expect(
+      service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_devin_no_hook', now: NOW })
+    ).toEqual({ status: 'verified', poolId: 'devin_pool' })
+    expect(resolveLaunchSessionModel).toHaveBeenCalledWith({
+      workingDirectory: LAUNCH_WORKSPACE,
+      notBeforeMs: NOW,
+      nowMs: NOW
+    })
+  })
+
+  it('keeps a hook-less devin launch pending while the workspace evidence is unresolved', async () => {
+    const { service } = makeHooklessDevinService(null)
+    noteHooklessDevinLaunch(service, 'term_devin_ambiguous')
+    expect(
+      service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_devin_ambiguous', now: NOW })
+    ).toEqual({ status: 'pending' })
+  })
+
+  it('refuses a hook-less devin launch whose session model contradicts the pinned one', async () => {
+    const { service } = makeHooklessDevinService('swe-1-lite')
+    noteHooklessDevinLaunch(service, 'term_devin_wrong_model')
+    expect(
+      service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_devin_wrong_model', now: NOW })
+    ).toEqual({
+      status: 'mismatch',
+      expectedPoolId: 'devin_pool',
+      observedPoolId: null
+    })
+    // The contradiction disables the path for later auto requests, exactly
+    // as a contradicting hook row does.
+    expect(service.autoEvolve.launchGateSkipReasons().get('devin:swe-2-flash')).toBe(
+      'launch_path_disabled'
+    )
+  })
+
+  it('does not consult workspace evidence when the hook row already names the model', () => {
+    const resolveLaunchSessionModel = vi.fn(() => 'swe-2-flash-medium')
+    const withRow = makeAutoService({
+      config: DEVIN_WINDOW_CONFIG,
+      launchIdentity: devinLaunchIdentity,
+      statusRow: () => ({ agent: 'devin', model: 'swe-2-flash-medium' }),
+      modelResolver: {
+        resolveTerminalModel: () => null,
+        resolveModelFamily: () => null,
+        prepare: async () => {},
+        resolveLaunchSessionModel
+      }
+    })
+    noteHooklessDevinLaunch(withRow, 'term_devin_with_row')
+    expect(
+      withRow.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_devin_with_row', now: NOW })
+    ).toEqual({ status: 'verified', poolId: 'devin_pool' })
+    expect(resolveLaunchSessionModel).not.toHaveBeenCalled()
+  })
+
+  it('never attributes a hook-less launch of another agent through devin sessions', () => {
+    const { service, resolveLaunchSessionModel } = makeHooklessDevinService('swe-2-flash-medium')
+    service.autoEvolve.noteAutoEvolveLaunch({
+      agent: 'codex',
+      profile: 'default',
+      modelId: 'gpt-5.2-codex',
+      candidateId: 'codex:default',
+      poolId: 'codex_pool',
+      terminalHandle: 'term_codex_no_hook',
+      workingDirectory: LAUNCH_WORKSPACE,
+      now: NOW
+    })
+    expect(
+      service.autoEvolve.recordLaunchOutcome({ terminalHandle: 'term_codex_no_hook', now: NOW })
+    ).toEqual({ status: 'pending' })
+    expect(resolveLaunchSessionModel).not.toHaveBeenCalled()
+  })
+
   it('holds devin window candidates ambiguous when two devin window pools exist', async () => {
     const twoPools = {
       ...DEVIN_WINDOW_CONFIG,

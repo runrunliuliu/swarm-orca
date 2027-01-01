@@ -1,23 +1,27 @@
 import { readOpenCodeDatabase } from '../ai-vault/session-scanner-opencode-sqlite-open'
 import { columnExists, tableExists } from '../opencode-usage/schema-helpers'
 import { asRecord } from '../ai-vault/session-scanner-record-value'
+import { numberValue } from '../ai-vault/session-scanner-token-values'
 import { extractString } from '../ai-vault/session-scanner-values'
 
 /**
  * The slice of Devin's `sessions.db` the usage scan needs: the transcript's
  * own `working_directory` field is absent on some installs, so the db is the
  * fallback for workspace attribution and the session's configured model.
- * Timestamps are unix SECONDS; only `id` is required by the schema.
+ * `createdAtSeconds` is what lets a launch that reported no hook event at all
+ * be recognized by its own workspace + start time (issue #857). Timestamps are
+ * unix SECONDS; only `id` is required by the schema.
  */
 export type DevinSessionIndexRow = {
   workingDirectory: string | null
   model: string | null
+  createdAtSeconds: number | null
 }
 
 export type DevinSessionIndex = Map<string, DevinSessionIndexRow>
 
 const SESSION_TABLE = 'sessions'
-const OPTIONAL_COLUMNS = ['working_directory', 'model'] as const
+const OPTIONAL_COLUMNS = ['working_directory', 'model', 'created_at'] as const
 
 /**
  * Read every session row from a Devin sessions.db. Returns an empty index when
@@ -44,10 +48,17 @@ export function readDevinSessionIndex(dbPath: string): DevinSessionIndex {
         }
         index.set(id, {
           workingDirectory: extractString(record.working_directory),
-          model: extractString(record.model)
+          model: extractString(record.model),
+          createdAtSeconds: positiveSeconds(record.created_at)
         })
       }
       return index
     }
   })
+}
+
+/** Absent or non-positive `created_at` stays unknown, never epoch zero. */
+function positiveSeconds(value: unknown): number | null {
+  const seconds = numberValue(value)
+  return seconds > 0 ? seconds : null
 }

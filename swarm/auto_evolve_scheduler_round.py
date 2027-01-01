@@ -557,6 +557,20 @@ class _RoundMethods:
                     'error': item.get('error'),
                     'actions': item.get('actions'),
                     **({'traeHook': item['traeHook']} if 'traeHook' in item else {}),
+                    # The terminal liveness this round already observed. The
+                    # decision center quotes it as host evidence for the
+                    # reconcile-blocked exit, so a later operator click never
+                    # has to trust its own claim about the agent (issue #857).
+                    'terminal': (
+                        {key: terminal[key] for key in ('gone', 'exited')
+                         if key in terminal}
+                        if isinstance(terminal := item.get('terminal'), dict)
+                        else None),
+                    'agentStatus': (
+                        {'isRunningAgent': status.get('isRunningAgent'),
+                         'status': status.get('status')}
+                        if isinstance(status := item.get('agentStatus'), dict)
+                        else None),
                     'recovery': ({
                         key: recovery[key]
                         for key in ('verdict', 'reason', 'runtimeId',

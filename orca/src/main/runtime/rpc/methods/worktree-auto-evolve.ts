@@ -55,7 +55,10 @@ export async function admitAutoEvolve(
     }
     quota.autoEvolve.noteAutoEvolveLaunch({
       ...recommendation,
-      terminalHandle: result.startupTerminal.handle
+      terminalHandle: result.startupTerminal.handle,
+      // The workspace this launch binds is what identifies it when the agent
+      // reports no hook event at all (issue #857).
+      workingDirectory: result.worktree.path
     })
     return explicit
   }

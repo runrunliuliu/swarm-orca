@@ -1,11 +1,16 @@
 import type { AgentCandidateConfig } from '../../shared/agent-quota-routing-types'
 import type { AgentStatusIpcPayload } from '../../shared/agent-status-ipc-payload'
+import { resolve } from 'node:path'
 import { runProcess } from '../../shared/child-process/run-process'
 import {
   DEVIN_MODEL_LIST_ARGS,
   parseDevinModelVariantIndex
 } from '../../shared/devin-model-list-probe'
-import { readDevinSessionIndex, type DevinSessionIndex } from '../devin-usage/devin-session-index'
+import {
+  readDevinSessionIndex,
+  type DevinSessionIndex,
+  type DevinSessionIndexRow
+} from '../devin-usage/devin-session-index'
 import { resolveDevinUsageRoots } from '../devin-usage/devin-usage-paths'
 import { piSessionForRow, PiSessionModels } from './pi-session-model'
 import type { ActiveAgentTerminal, PoolModelResolver } from './pool-terminal-attribution'
@@ -34,6 +39,29 @@ export type AgentModelResolver = PoolModelResolver & {
     terminals: readonly ActiveAgentTerminal[],
     candidates: readonly AgentCandidateConfig[]
   ): Promise<void>
+  /** Warm the same caches for a launch that reported no hook row at all, so
+   *  its local session evidence is ready before the synchronous outcome read
+   *  (issue #857). Absent or unavailable means the launch stays pending. */
+  prepareLaunchWindow?(window: LaunchWindow): Promise<void>
+  /** The model of the ONE local session a launch's workspace + start time
+   *  identify; 0 or 2+ candidate sessions resolve to null, never a guess. */
+  resolveLaunchSessionModel?(window: LaunchWindow): string | null
+}
+
+/** The evidence a hook-less launch leaves behind: the workspace it was
+ *  created in and the instant its launch was recorded. */
+export type LaunchWindow = {
+  workingDirectory: string
+  /** Launch-bind time; sessions created in the same second already count. */
+  notBeforeMs: number
+  nowMs: number
+}
+
+/** Devin records the cwd it was launched in, so both sides only need the
+ *  same path spelling; a case-insensitive filesystem also needs case folding. */
+function normalizeWorkspacePath(value: string): string {
+  const normalized = resolve(value)
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
 export type AgentModelResolverDeps = {
@@ -204,6 +232,40 @@ export class DevinAgentModelResolver implements AgentModelResolver {
     }
   }
 
+  async prepareLaunchWindow(): Promise<void> {
+    await this.awaitBounded(this.ensureSessionIndexFresh(false))
+  }
+
+  resolveLaunchSessionModel(window: LaunchWindow): string | null {
+    const index = this.sessionIndex
+    if (index === null) {
+      return null
+    }
+    const target = normalizeWorkspacePath(window.workingDirectory)
+    // Second granularity is all sessions.db records, so the bounds are
+    // truncated to match instead of excluding a session created in the same
+    // second as the launch.
+    const notBefore = Math.floor(window.notBeforeMs / 1000)
+    const notAfter = Math.floor(window.nowMs / 1000)
+    let found: DevinSessionIndexRow | null = null
+    for (const row of index.values()) {
+      if (row.workingDirectory === null || row.createdAtSeconds === null) {
+        continue
+      }
+      if (row.createdAtSeconds < notBefore || row.createdAtSeconds > notAfter) {
+        continue
+      }
+      if (normalizeWorkspacePath(row.workingDirectory) !== target) {
+        continue
+      }
+      if (found !== null) {
+        return null
+      }
+      found = row
+    }
+    return found?.model ?? null
+  }
+
   resolveTerminalModel(terminal: ActiveAgentTerminal): string | null {
     if (!isDevinBackfillCandidate(terminal)) {
       return null
@@ -230,13 +292,20 @@ export class DevinAgentModelResolver implements AgentModelResolver {
   }
 
   private ensureSessionIndexRefresh(needy: readonly ActiveAgentTerminal[]): Promise<void> | null {
+    const index = this.sessionIndex
+    const missed = needy.some((terminal) => !index?.has(terminal.providerSessionId ?? ''))
+    return this.ensureSessionIndexFresh(
+      missed &&
+        index !== null &&
+        this.now() - this.sessionIndexAttemptAt > this.sessionMissRefreshIntervalMs
+    )
+  }
+
+  private ensureSessionIndexFresh(forceRefresh: boolean): Promise<void> | null {
     const now = this.now()
     const index = this.sessionIndex
     const needsRefresh =
-      index === null ||
-      now - this.sessionIndexLoadedAt > this.sessionIndexTtlMs ||
-      (needy.some((terminal) => !index.has(terminal.providerSessionId ?? '')) &&
-        now - this.sessionIndexAttemptAt > this.sessionMissRefreshIntervalMs)
+      index === null || now - this.sessionIndexLoadedAt > this.sessionIndexTtlMs || forceRefresh
     if (!needsRefresh) {
       return this.sessionIndexInFlight
     }

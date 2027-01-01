@@ -15,6 +15,7 @@ import auto_evolve_ops as ops
 import auto_evolve_scheduler as scheduler
 import auto_evolve_taskflow as taskflow
 from auto_evolve_fixture import LifecycleCase, change, params
+from auto_evolve_plan_fixture import issue, snapshot as plan_snapshot
 
 
 def git(repo, *args, check=True):
@@ -313,6 +314,195 @@ class ReverifyTests(TaskflowCase):
         self.assertEqual(result['assessment']['verdict'], 'failed')
         self.assertNotEqual(result['assessment']['verdict'], 'ready')
         self.assertEqual(self.flow(ref, live=head)['state'], 'failed')
+
+
+class BlockedReverifyTests(TaskflowCase):
+    """Issue #857: the controlled exit for a reconcile-blocked attempt."""
+
+    def blocked_attempt(self, *, attempt='attempt-1'):
+        """One attempt driven Running -> Unconfirmed -> Reconciling -> Blocked.
+
+        No change evidence is recorded: the reconcile timeout is exactly the
+        case where the turn was never observed, so the worktree comparison is
+        what re-verify has to read.
+        """
+        self._issue += 1
+        self._attempt_issue = self._issue
+        request = params(attempt, self._issue)
+        request['baseBranch'] = self.base_sha
+        ref = lifecycle.attempt_ref(request)
+        lifecycle.reserve(
+            self.root, ref, lifecycle.task_record(request), {
+                'origin': 'auto_refill', 'runtimeId': 'runtime-test',
+                'recommendation': RECOMMENDATION, 'quotaOpening': None,
+                'retryAuthorized': False},
+            archive_dir=str(self.archive))
+        lifecycle.starting(self.root, ref)
+        lifecycle.record_delivery(self.root, ref, {
+            'verdict': 'development_started', 'evidence': {'reason': 'x'}})
+        lifecycle.record_identity(self.root, ref, {
+            'ok': True, 'result': {'status': 'verified', 'poolId': 'pool'}})
+        wt = str(self.repo)
+        lifecycle.record_worktree(self.root, ref, {'result': {'worktree': {
+            'id': 'wt-%s' % attempt, 'path': wt,
+            'head': taskflow.worktree_head(wt),
+            'branch': 'main', 'createdWithAgent': 'pi'}}})
+        lifecycle.transition(self.root, ref, 'Unconfirmed',
+                             reason='formal_turn_unconfirmed')
+        lifecycle.transition(self.root, ref, 'Reconciling',
+                             reason='reconcile_started')
+        lifecycle.transition(self.root, ref, 'Blocked',
+                             reason='reconcile_blocked')
+        return ref
+
+    def row(self, ref, **overrides):
+        row = {'attemptId': ref['attemptId'], 'state': 'Blocked',
+               'lastReason': 'reconcile_blocked', 'slot': 'held'}
+        row.update(overrides)
+        return row
+
+    def blockers(self, ref, terminal, **row_overrides):
+        return taskflow.blocked_reverify_blockers(
+            self.attempt(ref), self.row(ref, **row_overrides), terminal=terminal)
+
+    def test_gate_clears_only_for_reconcile_blocked_with_an_inactive_terminal(self):
+        ref = self.blocked_attempt()
+        commit_file(self.repo, 'app.py', 'later\n', 'later')
+        self.assertEqual(self.blockers(ref, {'isRunningAgent': False}), [])
+        # Every inactive shape the host can attest is accepted.
+        for terminal in ({'gone': True},
+                         {'isRunningAgent': True, 'status': 'idle'},
+                         {'isRunningAgent': True, 'status': 'done'}):
+            self.assertEqual(self.blockers(ref, terminal), [])
+
+    def test_gate_names_each_uncertain_condition(self):
+        ref = self.blocked_attempt()
+        commit_file(self.repo, 'app.py', 'later\n', 'later')
+        cases = [
+            ('terminal_active', {'isRunningAgent': True, 'status': 'working'}, {}),
+            ('terminal_status_unknown', None, {}),
+            ('terminal_status_unknown', {'isRunningAgent': None}, {}),
+            ('not_reconcile_blocked', {'gone': True},
+             {'lastReason': 'decision_expired'}),
+            ('slot_not_held', {'gone': True}, {'slot': 'released'}),
+        ]
+        for expected, terminal, overrides in cases:
+            with self.subTest(expected=expected, terminal=terminal):
+                self.assertIn(expected,
+                              self.blockers(ref, terminal, **overrides))
+
+    def test_gate_requires_commits_the_baseline_does_not_have(self):
+        ref = self.blocked_attempt()
+        # The worktree is still exactly the pinned baseline.
+        self.assertIn('no_new_commits', self.blockers(ref, {'gone': True}))
+
+    def test_gate_requires_the_archive_directory(self):
+        self.archive = self.scratch / 'no-such-archive'
+        ref = self.blocked_attempt()
+        commit_file(self.repo, 'app.py', 'later\n', 'later')
+        self.assertIn('archive_unavailable', self.blockers(ref, {'gone': True}))
+
+    def test_blocked_source_still_requires_the_operator_flag(self):
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.blocked_attempt()
+        self.write_verification(head)
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.reverify_task(self.root, ref['taskKey'], at=1000)
+        self.assertEqual(caught.exception.code, 'source_state_not_allowed')
+
+    def test_ready_reverify_converges_to_pending_review_without_leaving_blocked(self):
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.blocked_attempt()
+        self.write_verification(head)
+        result = taskflow.reverify_task(
+            self.root, ref['taskKey'], at=1000, allow_blocked_source=True,
+            terminal={'isRunningAgent': False}, scheduler_row=self.row(ref))
+        self.assertEqual(result['assessment']['verdict'], 'ready')
+        self.assertEqual(self.attempt(ref)['state'], 'Blocked')
+        flow = self.flow(ref, live=head)
+        self.assertEqual((flow['state'], flow['verification']),
+                         ('pending_review', 'passed'))
+        # The pending-review flow is reachable: the ready record is what admits
+        # the review, and the attempt still never left Blocked.
+        taskflow.record_task_review(self.root, ref['taskKey'], {
+            'verdict': 'accepted', 'reviewer': 'operator',
+            'reviewedHeadSha': head, 'targetBranch': 'main'}, at=1001)
+        self.assertEqual(self.flow(ref, live=head)['state'], 'pending_merge')
+        self.assertEqual(self.attempt(ref)['state'], 'Blocked')
+
+    def test_failed_assessment_is_refused_instead_of_recorded(self):
+        commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.blocked_attempt()
+        self.write_verification('e' * 40)
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.reverify_task(
+                self.root, ref['taskKey'], at=1000, allow_blocked_source=True,
+                terminal={'gone': True}, scheduler_row=self.row(ref))
+        self.assertEqual(caught.exception.code, 'blocked_reverify_not_ready')
+        # Nothing was appended, so the block keeps its own (empty) flow.
+        self.assertIsNone(self.flow(ref, live=taskflow.worktree_head(str(self.repo))))
+
+    def blocked_store(self, ref):
+        """A scheduler row at Blocked that mirrors the ledger attempt."""
+        number = self._attempt_issue
+        identity = plan_snapshot(at=1000, issues=[issue(number)])[
+            'authorization']['providerIdentity']
+        store = scheduler.open_store(self.root, clock=lambda: 1000)
+        store.authorize(repo='id:repo-test', runtime_id='runtime-test',
+                        deadline_at=1000 + 12 * 3600 * 1000,
+                        provider_identity=identity)
+        store.reserve(
+            attempt_id=ref['attemptId'],
+            request={'repo': 'id:repo-test', 'providerIdentity': identity,
+                     'runtimeId': 'runtime-test', 'issue': number,
+                     'poolId': 'pool', 'attemptId': ref['attemptId'],
+                     'authId': store.authorization()['authId']},
+            issue=number, task_key=ref['taskKey'], pool_id='pool')
+        store.start(ref['attemptId'])
+        store.settle(ref['attemptId'], 'Running', evidence={
+            'delivery': lifecycle.DELIVERY_STARTED,
+            'identity': {'status': 'verified', 'poolId': 'pool'}})
+        store.settle(ref['attemptId'], 'Unconfirmed',
+                     reason='formal_turn_unconfirmed')
+        store.settle(ref['attemptId'], 'Reconciling', reason='reconcile_started')
+        store.settle(ref['attemptId'], 'Blocked', reason='reconcile_blocked')
+        return store
+
+    def test_reverify_releases_the_blocked_slot_and_reservation(self):
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.blocked_attempt()
+        self.write_verification(head)
+        store = self.blocked_store(ref)
+        before = store.attempt(ref['attemptId'])
+        self.assertEqual((before['claim'], before['slot'], before['reservation']),
+                         ('held', 'held', 'held'))
+
+        result = ops.task_reverify(self.root, ref['taskKey'], at=1000,
+                                   terminal={'isRunningAgent': False})
+        self.assertEqual(result['assessment']['verdict'], 'ready')
+        self.assertEqual(result['release']['occupancy'],
+                         {'issueClaim': 'held', 'executionSlot': 'released',
+                          'reservation': 'settled'})
+        after = store.attempt(ref['attemptId'])
+        self.assertEqual(after['state'], 'Blocked')
+        self.assertEqual((after['claim'], after['slot'], after['reservation']),
+                         ('held', 'released', 'settled'))
+        again = store.release_blocked_slot(ref['attemptId'],
+                                           reason='reverify_ready', at=1001)
+        self.assertTrue(again['duplicate'])
+
+    def test_active_terminal_keeps_the_block_and_its_occupancy(self):
+        commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        ref = self.blocked_attempt()
+        self.write_verification(taskflow.worktree_head(str(self.repo)))
+        store = self.blocked_store(ref)
+        with self.assertRaises(ops.OpsError) as caught:
+            ops.task_reverify(self.root, ref['taskKey'], at=1000,
+                              terminal={'isRunningAgent': True,
+                                        'status': 'working'})
+        self.assertEqual(caught.exception.code, 'blocked_reverify_not_allowed')
+        after = store.attempt(ref['attemptId'])
+        self.assertEqual((after['slot'], after['reservation']), ('held', 'held'))
 
 
 class GenerationScopeTests(TaskflowCase):

@@ -29,7 +29,10 @@ const NEEDY_TERMINAL: ActiveAgentTerminal = {
 
 function sessionIndex(entries: Record<string, string | null>): DevinSessionIndex {
   return new Map(
-    Object.entries(entries).map(([id, model]) => [id, { workingDirectory: null, model }])
+    Object.entries(entries).map(([id, model]) => [
+      id,
+      { workingDirectory: null, model, createdAtSeconds: null }
+    ])
   )
 }
 
@@ -290,5 +293,92 @@ describe('DevinAgentModelResolver', () => {
     expect(Date.now() - started).toBeLessThan(2_000)
     // The hung probe stays in flight; the index still resolved the model.
     expect(hanging.resolveTerminalModel(NEEDY_TERMINAL)).toBe('swe-2-flash-medium')
+  })
+})
+
+describe('DevinAgentModelResolver launch-window evidence (issue #857)', () => {
+  const WORKSPACE = '/orca/workspaces/swarm-orca/issue-857-launch'
+  const LAUNCH_AT_MS = 1_800_000_000_000
+  const WINDOW = {
+    workingDirectory: WORKSPACE,
+    notBeforeMs: LAUNCH_AT_MS,
+    nowMs: LAUNCH_AT_MS + 120_000
+  }
+
+  function windowIndex(
+    entries: [string, { dir?: string | null; at?: number | null; model?: string | null }][]
+  ): DevinSessionIndex {
+    return new Map(
+      entries.map(([id, row]) => [
+        id,
+        {
+          workingDirectory: row.dir === undefined ? WORKSPACE : row.dir,
+          model: row.model === undefined ? 'swe-2-flash-medium' : row.model,
+          createdAtSeconds: row.at === undefined ? LAUNCH_AT_MS / 1000 : row.at
+        }
+      ])
+    )
+  }
+
+  function resolverFor(index: DevinSessionIndex) {
+    return makeResolver({ index }).resolver
+  }
+
+  it('names the model from the one session this workspace and start time identify', async () => {
+    const resolver = resolverFor(windowIndex([['sess-1', {}]]))
+    await resolver.prepareLaunchWindow()
+    expect(resolver.resolveLaunchSessionModel(WINDOW)).toBe('swe-2-flash-medium')
+  })
+
+  it('accepts a session created in the same second as the launch', async () => {
+    const resolver = resolverFor(
+      windowIndex([['sess-1', { at: Math.floor(LAUNCH_AT_MS / 1000) }]])
+    )
+    await resolver.prepareLaunchWindow()
+    expect(resolver.resolveLaunchSessionModel(WINDOW)).toBe('swe-2-flash-medium')
+  })
+
+  const unresolved: [string, DevinSessionIndex][] = [
+    ['a session older than the launch', windowIndex([['sess-1', { at: LAUNCH_AT_MS / 1000 - 1 }]])],
+    ['two sessions in the same workspace window', windowIndex([['a', {}], ['b', {}]])],
+    ['a session bound to another workspace', windowIndex([['sess-1', { dir: '/other/repo' }]])],
+    ['the only session carrying no model', windowIndex([['sess-1', { model: null }]])],
+    ['a session with no created_at', windowIndex([['sess-1', { at: null }]])],
+    [
+      'a session created after the poll',
+      windowIndex([['sess-1', { at: LAUNCH_AT_MS / 1000 + 600 }]])
+    ]
+  ]
+
+  it.each(unresolved)('stays unresolved for %s', async (_label, index) => {
+    const resolver = resolverFor(index)
+    await resolver.prepareLaunchWindow()
+    expect(resolver.resolveLaunchSessionModel(WINDOW)).toBeNull()
+  })
+
+  it('matches the workspace path after normalization, not by string equality', async () => {
+    const resolver = resolverFor(
+      windowIndex([['sess-1', { dir: `${WORKSPACE}/./nested/..` }]])
+    )
+    await resolver.prepareLaunchWindow()
+    expect(resolver.resolveLaunchSessionModel(WINDOW)).toBe('swe-2-flash-medium')
+    expect(
+      resolver.resolveLaunchSessionModel({
+        ...WINDOW,
+        workingDirectory: `${WORKSPACE}/`
+      })
+    ).toBe('swe-2-flash-medium')
+  })
+
+  it('answers null while the session index was never warmed', () => {
+    const resolver = resolverFor(windowIndex([['sess-1', {}]]))
+    expect(resolver.resolveLaunchSessionModel(WINDOW)).toBeNull()
+  })
+
+  it('reads sessions.db once for a cold window and reuses it afterwards', async () => {
+    const { resolver, readSessionIndex } = makeResolver({ index: windowIndex([['sess-1', {}]]) })
+    await resolver.prepareLaunchWindow()
+    await resolver.prepareLaunchWindow()
+    expect(readSessionIndex).toHaveBeenCalledTimes(1)
   })
 })

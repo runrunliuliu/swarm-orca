@@ -306,6 +306,17 @@ class AttemptTests(SchedulerCase):
         self.assertEqual(self.store().attempt(attempt)['state'], 'Blocked')
         self.assertEqual(self.store().attempt(attempt)['slot'], 'held')
 
+    def test_release_blocked_slot_refuses_a_row_that_is_not_blocked(self):
+        # Issue #857: the release is only ever the reconcile-blocked exit, so a
+        # live row keeps every reservation it holds.
+        attempt = self.tick()['attemptId']
+        with self.assertRaises(scheduler.SchedulerError) as caught:
+            self.store().release_blocked_slot(attempt, reason='reverify_ready',
+                                              at=self.at)
+        self.assertEqual(caught.exception.code, 'release_state_not_allowed')
+        row = self.store().attempt(attempt)
+        self.assertEqual((row['slot'], row['reservation']), ('held', 'held'))
+
     def test_explicit_recovery_needs_original_receipt_and_full_identity(self):
         selection = dict(candidateId='a', agent='codex', profile='fast',
                          modelId='example-fast', poolId='pool')

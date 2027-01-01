@@ -30,6 +30,13 @@ from auto_evolve_scheduler_store import (
     authorization_policy,
 )
 
+
+def _row_occupancy(row):
+    """The three occupancy answers a stored attempts row currently holds."""
+    return {'issueClaim': row['claim'], 'executionSlot': row['slot'],
+            'reservation': row['reservation']}
+
+
 class _AttemptMethods:
     """SchedulerStore methods for the scheduler attempt lifecycle layer."""
 
@@ -887,6 +894,37 @@ class _AttemptMethods:
             rows = connection.execute(
                 'SELECT * FROM attempts ORDER BY rowid').fetchall()
             return [_attempt_row(row) for row in rows]
+
+    def release_blocked_slot(self, attempt_id, *, reason, evidence=None, at=None):
+        """Free a reconcile-blocked attempt's execution slot and reservation.
+
+        The attempt keeps its ``Blocked`` state, its issue claim and its whole
+        audit trail: only the two occupied resources move to the occupancy a
+        verified, review-pending attempt holds, so the pool stops paying for a
+        round that has already finished (issue #857). Idempotent — a second
+        call for an already released row is a duplicate, never a second write.
+        """
+        reason = _text(reason, 'release_reason_required')
+        at = _at(at, self.clock)
+        with self._transaction(write=True) as connection:
+            row = self._attempt_locked(connection, attempt_id)
+            require(row['state'] == 'Blocked', 'release_state_not_allowed',
+                    row['state'])
+            if row['slot'] != 'held' and row['reservation'] != 'held':
+                return {'attemptId': attempt_id, 'state': row['state'],
+                        'occupancy': _row_occupancy(row), 'duplicate': True}
+            occupancy = lifecycle.occupancy_for('ReadyForReview')
+            connection.execute(
+                '''UPDATE attempts SET slot = ?, reservation = ?, last_reason = ?,
+                       updated_at = ? WHERE attempt_id = ?''',
+                (occupancy['executionSlot'], occupancy['reservation'],
+                 reason, at, attempt_id))
+            self._event(connection, 'slot-released', attempt_id=attempt_id, at=at,
+                        reason=reason, evidence=evidence or {})
+            released = self._attempt_locked(connection, attempt_id)
+            return {'attemptId': attempt_id, 'state': released['state'],
+                    'occupancy': _row_occupancy(released),
+                    'duplicate': False}
 
     def attempt(self, attempt_id):
         with self._transaction() as connection:

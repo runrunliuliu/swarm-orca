@@ -12,7 +12,7 @@ import type {
   RoutingDecisionSnapshot
 } from '../../shared/agent-quota-routing-types'
 import type { DevinObservedWindows } from './devin-usage-banner-parser'
-import type { AgentModelResolver } from './agent-model-resolver'
+import type { AgentModelResolver, LaunchWindow } from './agent-model-resolver'
 import type { DefaultLaunchIdentity } from './default-launch-path'
 import { AutoEvolveLaunches, type AgentStatusRowMatch } from './auto-evolve-launches'
 import { readCodebuddySessionModel } from '../codebuddy-usage/codebuddy-session-model'
@@ -159,7 +159,8 @@ export class AgentQuotaRoutingService {
       deps.readDefaultLaunchIdentity,
       deps.findAgentStatusRow,
       (agent, row) => this.resolveLaunchedModel(agent, row),
-      () => this.antigravityCatalogResolver?.getCatalog() ?? null
+      () => this.antigravityCatalogResolver?.getCatalog() ?? null,
+      (agent, window) => this.resolveLaunchedSessionModel(agent, window)
     )
     this.windowCache = new ObservedWindowCache(deps.userDataDir)
     this.aggregator = new PoolStateAggregator({
@@ -200,6 +201,15 @@ export class AgentQuotaRoutingService {
     return null
   }
 
+  /** A launch that produced no hook row is joined through its own workspace and
+   *  start window instead (issue #857); only Devin leaves that evidence. */
+  private resolveLaunchedSessionModel(agent: string, window: LaunchWindow): string | null {
+    if (agent !== 'devin' || !this.modelResolver) {
+      return null
+    }
+    return this.modelResolver.resolveLaunchSessionModel?.(window) ?? null
+  }
+
   /** Bounded async preparation before the synchronous launch-outcome check:
    *  Devin's sessions.db index and variant catalog are warmed only when a
    *  pending auto launch actually needs them; an antigravity pending launch
@@ -217,7 +227,19 @@ export class AgentQuotaRoutingService {
       return
     }
     const row = this.findAgentStatusRow?.(terminalHandle) ?? null
-    if (!row?.providerSessionId || row.model) {
+    if (!row) {
+      // No hook row at all: the workspace + start-window join is the only
+      // evidence left, so warm the session index it reads (issue #857).
+      if (pending.agent === 'devin' && pending.workingDirectory) {
+        await this.modelResolver.prepareLaunchWindow?.({
+          workingDirectory: pending.workingDirectory,
+          notBeforeMs: pending.at,
+          nowMs: Date.now()
+        })
+      }
+      return
+    }
+    if (!row.providerSessionId || row.model) {
       return
     }
     await this.modelResolver.prepare(

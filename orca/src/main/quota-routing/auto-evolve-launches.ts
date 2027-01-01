@@ -15,6 +15,7 @@ import {
 import { piSessionForRow, type PiSession, type QuotaStatusRow } from './pi-session-model'
 import { resolvePoolIdForTerminal } from './pool-terminal-attribution'
 import type { AntigravityModelCatalog } from './antigravity-model-catalog'
+import type { LaunchWindow } from './agent-model-resolver'
 
 /** The quadruple `recommend(mode:'auto')` bound to a clientMutationId; the
  *  matching `worktree.create` must realize THIS selection, not re-rank. */
@@ -67,6 +68,11 @@ export type AgentStatusRowMatch = {
  *  Wired by the host; absent means those agents stay `pending`/`unverified`. */
 export type LaunchedModelResolver = (agent: string, row: AgentStatusRowMatch) => string | null
 
+/** Resolves a launch that reported no hook status row at all by its bound
+ *  workspace and start time (issue #857). Must be unique-or-null: an
+ *  ambiguous or absent match is missing evidence, never a guess. */
+export type LaunchedSessionResolver = (agent: string, window: LaunchWindow) => string | null
+
 export function findAgentStatusRowForHandle(
   snapshot: readonly AgentStatusRowLike[],
   terminalHandle: string,
@@ -106,6 +112,9 @@ type PendingAutoLaunch = {
   candidateId: string
   poolId: string
   at: number
+  /** Workspace this launch was created in; the only identity a hook row would
+   *  otherwise have supplied. */
+  workingDirectory?: string
 }
 
 type VerifiedAutoLaunch = PendingAutoLaunch & {
@@ -146,6 +155,7 @@ export class AutoEvolveLaunches {
     | ((terminalHandle: string) => AgentStatusRowMatch | null)
     | undefined
   private readonly resolveLaunchedModel: LaunchedModelResolver | undefined
+  private readonly resolveLaunchedSession: LaunchedSessionResolver | undefined
   /** Exempt the run from manual activity, never exempt its interactive input. */
   private readonly autoEvolveTerminalHandles = new Map<string, number>()
 
@@ -155,12 +165,14 @@ export class AutoEvolveLaunches {
     readDefault: AutoEvolveLaunches['readDefaultLaunchIdentity'],
     findRow: AutoEvolveLaunches['findAgentStatusRow'],
     resolveModel?: LaunchedModelResolver,
-    getAntigravityCatalog?: AutoEvolveLaunches['getAntigravityCatalog']
+    getAntigravityCatalog?: AutoEvolveLaunches['getAntigravityCatalog'],
+    resolveSession?: LaunchedSessionResolver
   ) {
     this.readDefaultLaunchIdentity = readDefault
     this.findAgentStatusRow = findRow
     this.resolveLaunchedModel = resolveModel
     this.getAntigravityCatalog = getAntigravityCatalog
+    this.resolveLaunchedSession = resolveSession
   }
 
   /** The warmed `agy models` catalog snapshot; null until the host's bounded
@@ -403,6 +415,7 @@ export class AutoEvolveLaunches {
     poolId: string
     profile: string
     modelId: string | null
+    workingDirectory?: string
     now?: number
   }): void {
     const now = record.now ?? Date.now()
@@ -415,7 +428,8 @@ export class AutoEvolveLaunches {
       modelId: record.modelId,
       candidateId: record.candidateId,
       poolId: record.poolId,
-      at: now
+      at: now,
+      ...(record.workingDirectory ? { workingDirectory: record.workingDirectory } : {})
     })
     this.autoEvolveTerminalHandles.set(record.terminalHandle, now)
     while (this.autoEvolveTerminalHandles.size > AUTO_LAUNCH_HANDLE_LIMIT) {
@@ -468,18 +482,42 @@ export class AutoEvolveLaunches {
    *  agent/model must attribute back to the admitted pool AND match the
    *  model the verified quadruple pinned; either mismatch disables that
    *  candidate's path for every later auto request. */
+  /** The model a hook-less launch's own workspace evidence names, or null when
+   *  that evidence is absent, ambiguous or outside the launch's start window. */
+  private launchWindowModel(pending: PendingAutoLaunch, now: number): string | null {
+    if (pending.agent !== 'devin' || !pending.workingDirectory) {
+      return null
+    }
+    return (
+      this.resolveLaunchedSession?.(pending.agent, {
+        workingDirectory: pending.workingDirectory,
+        notBeforeMs: pending.at,
+        nowMs: now
+      }) ?? null
+    )
+  }
+
   recordLaunchOutcome(params: { terminalHandle: string; now?: number }): AutoEvolveLaunchOutcome {
     const pending = this.pendingAutoLaunches.get(params.terminalHandle)
     if (!pending) {
       return { status: 'unknown_launch' }
     }
     const config = this.getConfig()
+    const now = params.now ?? Date.now()
     const row = this.findAgentStatusRow?.(params.terminalHandle) ?? null
     // Hooks may omit the model (Devin, CodeBuddy): fall back to the host's
-    // provider-session evidence join. Still null means evidence has not
-    // landed — pending, not failed.
+    // provider-session evidence join. A devin terminal that never reported a
+    // hook row at all is identified by its own workspace + start time instead
+    // (issue #857) — same join, on evidence the hook never had to carry.
+    // Still null means evidence has not landed — pending, not failed.
     const observedModel =
-      row?.model ?? (row ? (this.resolveLaunchedModel?.(pending.agent, row) ?? null) : null)
+      row?.model ??
+      (row
+        ? (this.resolveLaunchedModel?.(pending.agent, row) ?? null)
+        : this.launchWindowModel(pending, now))
+    // Without a hook row the agent is only known because that fallback named
+    // this launch's session; guessing it would defeat evaluateLaunchIdentity.
+    const observedAgent = row ? (row.agent ?? null) : observedModel ? pending.agent : null
     const unverified = () => {
       if (pending.explicit) {
         this.disableAutoEvolvePath(pending.candidateId, pending.poolId)
@@ -494,7 +532,7 @@ export class AutoEvolveLaunches {
       return unverified()
     }
     const verdict = evaluateLaunchIdentity({
-      observedAgent: row?.agent ?? null,
+      observedAgent,
       observedModel,
       expected: {
         agent: pending.agent,
