@@ -6,7 +6,9 @@ import auto_evolve_lifecycle as ledger
 import auto_evolve_mentor_watch as mentor_watch
 import auto_evolve_ops as ops
 from auto_evolve_plan import TRAE_HOOK_REVIEW
-from auto_evolve_mentor import mentor_recycle_pending, recycle_mentored
+from auto_evolve_mentor import (WORKER_RECYCLE_STATES, mentor_recycle_pending,
+                                recycle_mentored, recycle_worker_terminal,
+                                worker_recycle_pending)
 from auto_evolve_settlement import ACTIVE, observe_completion, settle_completion, is_terminal_gone
 from auto_evolve_tick_rpc import RpcError, complete, rpc
 
@@ -42,6 +44,50 @@ def blocked_recovery(row, attempt):
             and row.get('slot') == 'held'
             and isinstance(attempt, dict)
             and attempt.get('attemptId') == row.get('attemptId'))
+
+
+def _recorded_terminal_handles(worktree):
+    """Every agent handle a worktree receipt still owes, mentor halves included."""
+    handles = set()
+    if not isinstance(worktree, dict):
+        return handles
+    for key in ('agentTerminalHandle', 'terminalHandle'):
+        handle = worktree.get(key)
+        if isinstance(handle, str) and handle:
+            handles.add(handle)
+    mentor = worktree.get('mentor')
+    if isinstance(mentor, dict):
+        for key in ('workerHandle', 'mentorHandle'):
+            handle = mentor.get(key)
+            if isinstance(handle, str) and handle:
+                handles.add(handle)
+    return handles
+
+
+def _live_terminal_handles(state):
+    """Terminal handles still owed by non-terminal attempts (issue #822).
+
+    ``WORKER_RECYCLE_STATES`` is the live/recycle boundary — it keeps
+    ``ManualTakeover`` live like the Mentor half, where the wider lifecycle
+    ``TERMINAL_STATES`` would wrongly free its handle. Only the latest
+    scheduler row per task and unpaired ledger attempts can still be live;
+    every other recorded handle belongs to a settled attempt whose own
+    recycle path owns it.
+    """
+    handles = set()
+    for item in (state or {}).get('tasks') or []:
+        row = item.get('scheduler')
+        if isinstance(row, dict):
+            if row.get('state') in WORKER_RECYCLE_STATES:
+                continue
+            handles |= _recorded_terminal_handles(row.get('worktree'))
+        else:
+            attempt = item.get('ledger')
+            if not isinstance(attempt, dict) \
+                    or attempt.get('state') in WORKER_RECYCLE_STATES:
+                continue
+            handles |= _recorded_terminal_handles(attempt.get('worktree'))
+    return handles
 
 
 def _pair_mentor_terminal(known, worker_handle, terminal):
@@ -184,6 +230,7 @@ def reconcile(ctx):
     ctx.report['occupancy'] = status.get('occupancy')
     ctx.observed_occupants = ops.occupied_task_keys(state)
     ctx.held = bool(state['diagnostics'] or ctx.observed_occupants)
+    live_handles = _live_terminal_handles(state)
     for entry in state['tasks']:
         row, attempt = entry['scheduler'], entry['ledger']
         if entry['state'] not in ACTIVE and not blocked_recovery(row, attempt):
@@ -202,6 +249,21 @@ def reconcile(ctx):
                         task_flow=entry.get('taskFlow'),
                         accepted_ready=(row.get('state') == 'Accepted'),
                         task_key=entry['taskKey'])
+                ctx.report['reconciliation'].append(facts)
+                continue
+            if worker_recycle_pending(row, ctx=ctx, task_key=entry['taskKey'],
+                                      live_handles=live_handles):
+                # A settled attempt whose worktree is archived/gone still
+                # owes its Worker terminal close (issue #822): the Mentor
+                # half above runs first, so by this point the pair is
+                # already unbound or never existed.
+                facts = {'runtimeId': ctx.args.runtime_id,
+                         'attemptId': (row or {}).get('attemptId'),
+                         'workerRecyclePending': True}
+                if ctx.execute and ctx.store is not None and row is not None:
+                    recycle_worker_terminal(ctx, row, facts,
+                                            task_key=entry['taskKey'],
+                                            live_handles=live_handles)
                 ctx.report['reconciliation'].append(facts)
             continue
         ctx.held = True

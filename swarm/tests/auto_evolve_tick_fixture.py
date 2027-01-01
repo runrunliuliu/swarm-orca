@@ -54,6 +54,9 @@ class TickCase(LifecycleCase):
         self.terminal_missing = False
         self.extra_terminals = []
         self.terminals_truncated = False
+        self.terminal_close_ok = True
+        self.terminal_closes = []
+        self.terminal_show_response = None
         self.parallel_terminals = None
         self.pool_constraint_capability = False
         self.prompt_delivery_capability = False
@@ -121,7 +124,14 @@ class TickCase(LifecycleCase):
                       'truncated': self.terminals_truncated,
                       'hostScope': self.fake.worktrees['hostScope']}
         elif method == 'terminal.show':
+            if self.terminal_show_response is not None:
+                return self.terminal_show_response
             result = {'terminal': terminal}
+        elif method == 'terminal.close':
+            self.terminal_closes.append(params)
+            if not self.terminal_close_ok:
+                return {'ok': False, 'error': {'code': 'close_refused'}}
+            result = {'close': {'handle': params['terminal']}}
         elif method == 'terminal.agentStatus':
             result = {'agentStatus': {'handle': terminal['handle'],
                                       'isRunningAgent': self.is_running_agent,
