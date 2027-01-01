@@ -108,7 +108,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `run_preflight` | `native_preflight.py:566-766` | `def run_preflight` / `class run_preflight` |
 | `send_degraded_worker` | `auto_evolve_mentor.py:701-713` | 降级后向 Worker 补发任务 |
 | `session_id` | `pi_transcript.py:31-34` | `def session_id` / `class session_id` |
-| `settle_completion` | `auto_evolve_settlement.py:428-546` | 完成结算条件 |
+| `settle_completion` | `auto_evolve_settlement.py:428-549` | 完成结算条件 |
 | `startup_gate` | `startup_execution.py:172-178` | `def startup_gate` / `class startup_gate` |
 | `state` | `start_grant.py:188-217` | `def state` / `class state` |
 | `strict_plan` | `coordinator_strict.py:195-295` | `def strict_plan` / `class strict_plan` |

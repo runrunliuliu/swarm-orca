@@ -540,7 +540,10 @@ def settle_completion(ctx, row, attempt, facts, *, task_key=None):
         elif lfinal == 'Failed' and current in ('Running', 'Validating'):
             reason = fail_reason or (attempt.get('failure') or {}).get('code') \
                 or 'completion_failed'
+            # A deterministic completion verdict never earns an automatic
+            # retry: record the denial explicitly (issue #823).
             ctx.store.settle(aid, 'Failed', reason=reason,
-                              detail=packed.get('detail'), at=at)
+                              detail=packed.get('detail'),
+                              allow_auto_retry=False, at=at)
     except scheduler.SchedulerError as error:
         packed['settledError'] = error.code

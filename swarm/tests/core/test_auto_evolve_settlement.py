@@ -871,6 +871,100 @@ class SettlementTests(TickCase):
         self.assertEqual(facts['error'], 'terminal_not_unique')
         self.assertEqual(len(self.creates), 1)
 
+    def test_cross_restart_proven_dead_extra_terminal_settles_ready_for_review(self):
+        # Issue #823: after a runtime restart the new runtime can list
+        # terminals that run no agent (shell panes, dead leftovers). A
+        # survivor proven agent-free must not hold the gone-terminal
+        # settlement; only a live or unproven one keeps the slot.
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.unblock_issue2()
+        params = self.launched(starts=2)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.terminal_missing = True
+        self.extra_terminals = [{'worktreeId': 'repo-test::/test',
+                                 'handle': 'term-shell'}]
+        self.agent_status_overrides['term-shell'] = {
+            'isRunningAgent': False, 'status': 'idle'}
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('ReadyForReview', 'ReadyForReview'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'held',
+                                              'executionSlot': 'released',
+                                              'reservation': 'settled'})
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['recovery']['verdict'], 'adopted')
+        self.assertEqual(facts['terminal'], {'handle': 'term', 'gone': True})
+        self.assertEqual(facts['completion']['settled'], 'ReadyForReview')
+        self.assertEqual(facts['completion']['headSha'], head)
+        self.assertEqual(len(self.creates), 1)
+
+    def test_cross_restart_dead_extra_terminal_without_evidence_fails_no_retry(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.assertNotEqual(head, None)
+        self.unblock_issue2()
+        self.terminal_missing = True
+        self.extra_terminals = [{'worktreeId': 'repo-test::/test',
+                                 'handle': 'term-shell'}]
+        self.agent_status_overrides['term-shell'] = {'isRunningAgent': False}
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('Failed', 'Failed'))
+        self.assertEqual(entry['occupancy'], {'issueClaim': 'released',
+                                              'executionSlot': 'released',
+                                              'reservation': 'released'})
+        self.assertIs(entry['scheduler']['allowAutoRetry'], False)
+        self.assertEqual(entry['scheduler']['lastReason'], 'archive_missing')
+        self.assertEqual(report['reconciliation'][0]['completion']['settled'],
+                         'Failed')
+        again = self.run_tick('--execute', runtime='rt2')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_cross_restart_live_extra_terminal_stays_running(self):
+        # A surviving terminal with a live agent process is never settled:
+        # the Running attempt keeps its slot (issue #823 AC).
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        params = self.launched(starts=2)
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.terminal_missing = True
+        self.extra_terminals = [{'worktreeId': 'repo-test::/test',
+                                 'handle': 'term-agent2'}]
+        self.agent_status_overrides['term-agent2'] = {
+            'isRunningAgent': True, 'status': 'working'}
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.check_state('Running')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['error'], 'terminal_not_unique')
+        self.assertNotIn('completion', facts)
+        self.assertEqual(len(self.creates), 1)
+
+    def test_cross_restart_unreadable_extra_terminal_stays_blocked(self):
+        wt, head, params = self.drive_repo_to_blocked()
+        self.write_verification(self.archive_dir(params), wt, head)
+        self.terminal_missing = True
+        self.extra_terminals = [{'worktreeId': 'repo-test::/test',
+                                 'handle': 'term-shell'}]
+        self.agent_status_refusals.add('term-shell')
+        self.rebind()
+        report = self.run_tick('--execute', runtime='rt2')
+        entry = self.check_state('Blocked')
+        self.assertEqual(entry['occupancy']['executionSlot'], 'held')
+        facts = report['reconciliation'][0]
+        self.assertEqual(facts['error'], 'terminal_not_unique')
+        self.assertEqual(len(self.creates), 1)
+
     def test_cross_restart_gone_terminal_without_worktree_stays_blocked(self):
         wt, head, params = self.drive_repo_to_blocked()
         self.write_verification(self.archive_dir(params), wt, head)
