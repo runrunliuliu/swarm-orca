@@ -189,7 +189,10 @@ export function defaultDeepseekOfficialPool(defaultModel: string): QuotaPoolConf
         { startUtc: '10:00', endUtc: '01:00' }
       ],
       weekendsAllDay: true,
-      timeZone: 'Asia/Shanghai'
+      timeZone: 'Asia/Shanghai',
+      // CN statutory holidays are all-day off-peak too (issue #829); the
+      // built-in calendar covers published leave dates through 2027.
+      holidayCalendar: 'CN'
     },
     softBudget: {
       window: 'daily',

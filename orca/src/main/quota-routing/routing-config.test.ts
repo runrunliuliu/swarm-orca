@@ -684,6 +684,74 @@ describe('routing-config', () => {
     }
   })
 
+  it('validates holidayCalendar and offPeakDates as off-peak sources (issue #829)', () => {
+    const pool = (offPeakDiscount: unknown) => ({
+      schemaVersion: 1,
+      pools: [
+        {
+          poolId: 'api_pool',
+          label: 'API Pool',
+          kind: 'credits',
+          costTier: 'credits',
+          maxConcurrency: 2,
+          defaultCooldownSec: 120,
+          offPeakDiscount
+        }
+      ],
+      candidates: []
+    })
+
+    // Listed dates alone are a valid off-peak source — no windows required.
+    const holidayOnly = validateAgentQuotaRoutingConfig(
+      pool({ discountMultiplier: 0.5, holidayCalendar: 'CN', timeZone: 'Asia/Shanghai' })
+    )
+    expect(holidayOnly.ok).toBe(true)
+    if (holidayOnly.ok) {
+      expect(holidayOnly.config.pools[0].offPeakDiscount).toEqual({
+        discountMultiplier: 0.5,
+        holidayCalendar: 'CN',
+        timeZone: 'Asia/Shanghai'
+      })
+      expect(holidayOnly.config.pools[0].offPeakDiscount?.offPeakDates).toBeUndefined()
+    }
+
+    const customDates = validateAgentQuotaRoutingConfig(
+      pool({
+        discountMultiplier: 0.5,
+        offPeakDates: ['2027-01-01', '2026-12-31'],
+        timeZone: 'Asia/Shanghai'
+      })
+    )
+    expect(customDates.ok).toBe(true)
+    if (customDates.ok) {
+      expect(customDates.config.pools[0].offPeakDiscount?.offPeakDates).toEqual([
+        '2027-01-01',
+        '2026-12-31'
+      ])
+    }
+
+    for (const bad of [
+      { discountMultiplier: 0.5, holidayCalendar: 'US' },
+      { discountMultiplier: 0.5, holidayCalendar: 1 },
+      { discountMultiplier: 0.5, offPeakDates: '2027-01-01' },
+      { discountMultiplier: 0.5, offPeakDates: [] },
+      { discountMultiplier: 0.5, offPeakDates: ['2027-02-30'] },
+      { discountMultiplier: 0.5, offPeakDates: ['2027-1-1'] },
+      { discountMultiplier: 0.5, offPeakDates: ['not-a-date'] },
+      { discountMultiplier: 0.5, offPeakDates: [20270101] },
+      // One bad entry fails the whole list even beside a valid window.
+      {
+        startUtc: '16:30',
+        endUtc: '00:30',
+        discountMultiplier: 0.5,
+        offPeakDates: ['2027-01-01', '2027-02-30']
+      }
+    ]) {
+      const result = validateAgentQuotaRoutingConfig(pool(bad))
+      expect(result.ok).toBe(false)
+    }
+  })
+
   it('updatePoolOffPeakOnly writes onlyDuringOffPeak atomically and preserves unrelated fields', () => {
     const dir = mkdtempSync(join(tmpdir(), 'orca-routing-config-'))
     tempDirs.push(dir)

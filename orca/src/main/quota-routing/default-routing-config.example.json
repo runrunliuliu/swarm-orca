@@ -171,7 +171,8 @@
           { "startUtc": "10:00", "endUtc": "01:00" }
         ],
         "weekendsAllDay": true,
-        "timeZone": "Asia/Shanghai"
+        "timeZone": "Asia/Shanghai",
+        "holidayCalendar": "CN"
       },
       "admission": {
         "softBudget": {

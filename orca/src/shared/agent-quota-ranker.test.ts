@@ -5,6 +5,7 @@ import type {
   PoolRuntimeSnapshot,
   QuotaActivityScheduleConfig,
   QuotaPoolConfig,
+  QuotaPoolOffPeakDiscount,
   RoutingDecisionSnapshot,
   RoutingMode
 } from './agent-quota-routing-types'
@@ -1209,7 +1210,11 @@ describe('off-peak only gate (issue #766)', () => {
   const PEAK = Date.UTC(2026, 0, 5, 2, 30) // Mon 02:30 UTC = Beijing 10:30, peak
   const VALLEY = Date.UTC(2026, 0, 5, 5, 0) // Mon 05:00 UTC = Beijing 13:00, valley
 
-  function gatedInput(mode?: 'advisory' | 'auto', onlyDuringOffPeak = true) {
+  function gatedInput(
+    mode?: 'advisory' | 'auto',
+    onlyDuringOffPeak = true,
+    discount: QuotaPoolOffPeakDiscount = offPeakDiscount
+  ) {
     return {
       pools: [
         makePool({
@@ -1217,7 +1222,7 @@ describe('off-peak only gate (issue #766)', () => {
           kind: 'credits',
           costTier: 'credits',
           maxConcurrency: 4,
-          offPeakDiscount: { ...offPeakDiscount, onlyDuringOffPeak }
+          offPeakDiscount: { ...discount, onlyDuringOffPeak }
         })
       ],
       candidates: [makeCandidate({ candidateId: 'pi:api', agent: 'pi', poolId: 'api_pool' })],
@@ -1244,6 +1249,23 @@ describe('off-peak only gate (issue #766)', () => {
       expect(decision.selectedCandidateId).toBeNull()
     }
   )
+
+  it('admits the pool on a weekday CN statutory holiday (issue #829)', () => {
+    // Fri 2027-01-01 (元旦) Beijing 10:30 = UTC 02:30 — the same peak clock as
+    // PEAK, but the whole local day is off-peak under holidayCalendar 'CN'.
+    const HOLIDAY_PEAK = Date.UTC(2027, 0, 1, 2, 30)
+    for (const mode of ['advisory', 'auto'] as const) {
+      const decision = rankCandidates({
+        ...gatedInput(mode, true, { ...offPeakDiscount, holidayCalendar: 'CN' }),
+        now: HOLIDAY_PEAK
+      })
+      const ranked = decision.rankedCandidates[0]
+      expect(ranked.eligible).toBe(true)
+      expect(ranked.skipReasons).toEqual([])
+      expect(ranked.summary).toContain('off-peak')
+      expect(decision.selectedCandidateId).toBe('pi:api')
+    }
+  })
 
   it('restores eligibility once the discount window opens', () => {
     for (const mode of ['advisory', 'auto'] as const) {
