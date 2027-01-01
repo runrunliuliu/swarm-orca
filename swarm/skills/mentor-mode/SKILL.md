@@ -59,6 +59,11 @@ commands with `orca skills get orchestration` and `--help`; do not invent flags.
 | 3 | **Stuck / Scope Drift** | The same error or test has failed twice in a row, the Worker is otherwise blocked, or actual scope diverges from the approved plan (including needing files outside the approved list) | Evidence bundle: minimal repro output, bounded command output, `file:line` refs, what was tried, options |
 | 4 | **Pre-Delivery** | Before any delivery step | Full change summary, tests run + results, clean-tree statement, residual risks |
 
+For Auto Evolve, the Worker must include the read-only `check-archive` result for
+`verification.json` at Pre-Delivery. The Mentor checks the result against the final HEAD
+and archive, or directly validates the records, effective results and log hashes.
+Any settlement blocker requires `revise`. Unverified evidence cannot receive `go`.
+
 Checkpoint cadence (what counts as a milestone, whether commits happen mid-task) is fixed at
 Plan Gate and recorded in the plan; it does not change silently afterwards.
 

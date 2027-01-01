@@ -1,6 +1,7 @@
 """Frozen issue brief and task text for single and mentored launches."""
 
 import os
+import shlex
 import time
 from pathlib import Path
 
@@ -39,6 +40,10 @@ def task_prompt(request, auth, config, name):
     addendum = project_policy.startup_prompt_addendum(config.get('projectPolicy'))
     task_prefix = (config['startupPrompt'] + ('\n' + addendum if addendum else '')
                    + '\n')
+    script = Path(__file__).resolve().with_name('auto_evolve_record.py')
+    check = shlex.join(['python3', '-B', str(script), 'check-archive',
+                        '--base-ref', config['baseBranch'], '--archive-dir', str(archive / name)])
+    check += ' --worktree "$PWD"'
     return (f"{task_prefix}Issue {request['url']}\nBase {config['baseBranch']}\n"
             f"Working directory {work / name}\nArchive directory {archive / name}\n"
             f"Frozen issue brief {work / name / ISSUE_BRIEF_NAME} — read it first for the "
@@ -57,6 +62,16 @@ def task_prompt(request, auth, config, name):
             '{path, sha256} and scope ("targeted", "full", or "unknown"). '
             "Keep every log file inside the archive "
             "directory; sha256 is the lowercase hex digest of the log bytes. "
+            "Include only applicable gates run on final HEAD. Follow AGENTS.md for "
+            "targeted tests, type checks and incremental quality checks. Avoid unrelated "
+            "directory sweeps and raw lint as a substitute for incremental checks. "
+            "Any effective applicable passed=false blocks settlement (Failed). "
+            "Record every real gate failure honestly. Never hide regressions. "
+            "Document probes, dry runs, pre-fix results and confirmed unrelated baseline "
+            "or environment failures in report.md only. Before pre-delivery or your final "
+            f"report run this read-only preflight from the worktree root: `{check}`. "
+            "For custom policy supply --policy-file with the matching project or launch JSON. "
+            "Resolve or report refusals. "
             "The next tick re-reads and re-hashes them read-only; missing, "
             "stale or mismatched evidence fails the attempt instead of "
             "queueing it for review.")
@@ -92,6 +107,9 @@ def mentored_mentor_prompt(request, run_id, worker_handle, mentor_handle, contex
         'state queued before await is allowed; never hand-assemble '
         '`orca orchestration send`/`check`, and never pass the pair Run id '
         'as --run.' % MENTOR_MODE_CHECKPOINT_PATH,
+        'At pre-delivery verify verification.json against check-archive output '
+        'or directly check HEAD, effective passed/exitCode and log hashes. '
+        'Return revise for any settlement blocker. Never give go on unverifiable evidence.',
         'Pairing: Run %s; Worker terminal handle %s; your own terminal '
         'handle %s.' % (run_id, worker_handle, mentor_handle),
     ]

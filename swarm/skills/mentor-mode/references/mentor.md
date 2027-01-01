@@ -48,7 +48,11 @@ If a question can only be settled by executing something that writes, do not run
   `git status --porcelain --ignored` and report it. Check the test evidence itself: each
   archived log is a real file mirrored at run time (`--log`/`tee`) with a SHA256 read-back,
   the blast range covers the final HEAD, and no test was re-run on an unchanged commit only
-  to produce a log. Your `go` clears the review gate only.
+  to produce a log. For Auto Evolve, verify the Worker’s `check-archive` output for the
+  actual base, HEAD, policy and archive or check `verification.json` directly. Check schema,
+  HEAD coverage, latest applicable results by HEAD/cwd/command and every cited log digest.
+  Require `revise` for stale, invalid or failing evidence, respecting the docs-only exception.
+  Your `go` clears the review gate only.
 
 ## 3. Reply format
 

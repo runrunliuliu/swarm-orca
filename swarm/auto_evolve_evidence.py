@@ -116,7 +116,7 @@ def validate_verification(value):
                 'verification_log_changed', path)
         normalized_log = {'path': path, 'sha256': expected}
     scope = value.get('scope', 'unknown')
-    require(scope in VERIFICATION_SCOPES, 'verification_scope_invalid')
+    require(isinstance(scope, str) and scope in VERIFICATION_SCOPES, 'verification_scope_invalid')
     return {'command': value['command'], 'cwd': value['cwd'], 'startedAt': started,
             'finishedAt': finished, 'exitCode': exit_code, 'passed': passed,
             'headSha': value['headSha'], 'log': normalized_log, 'scope': scope}
@@ -229,17 +229,22 @@ def _effective_for_head(runs, head_sha):
     return [matching[position][1] for position in positions]
 
 
-def ready_for_review(change_value, runs, policy=None):
+def review_blockers(change_value, runs, policy=None):
+    """Return the gate code and offending (value, summary) pairs without ledger I/O."""
     if change_value is None:
-        return False, 'change_evidence_required'
+        return 'change_evidence_required', []
     effective = _effective_for_head(runs, change_value['headSha'])
     if not effective:
-        return False, ('verification_stale' if runs else 'verification_missing')
-    satisfied = all(
-        lifecycle.verification_satisfied(
-            docs_only(change_value['changedPaths'], policy), value, policy=policy)
-        for value, _summary in effective)
-    return (True, None) if satisfied else (False, 'verification_failed')
+        return ('verification_stale' if runs else 'verification_missing'), runs
+    docs = docs_only(change_value['changedPaths'], policy)
+    failed = [(value, summary) for value, summary in effective
+              if not lifecycle.verification_satisfied(docs, value, policy=policy)]
+    return ('verification_failed' if failed else None), failed
+
+
+def ready_for_review(change_value, runs, policy=None):
+    code, _ = review_blockers(change_value, runs, policy)
+    return code is None, code
 
 
 def record_change(root, ref, value, *, at=None, policy=None):

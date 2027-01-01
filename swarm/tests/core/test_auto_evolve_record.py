@@ -1,6 +1,7 @@
 """The record CLI: exit codes and the gate it refuses to bypass."""
 
 import contextlib
+import hashlib
 import io
 import json
 import unittest
@@ -34,6 +35,53 @@ class RecordCliTests(LifecycleCase):
         path = self.root / name
         path.write_text(json.dumps(value))
         return str(path)
+
+    def test_check_archive_reports_effective_gate_without_writes(self):
+        from core.test_auto_evolve_taskflow import commit_file, git
+
+        repo = self.root / 'repo'
+        repo.mkdir()
+        git(repo, 'init')
+        git(repo, 'config', 'user.email', 'test@example.com')
+        git(repo, 'config', 'user.name', 'Test')
+        base = commit_file(repo, 'app.py', 'base', 'base')
+        head = commit_file(repo, 'app.py', 'changed', 'change')
+        path = self.root / 'test.log'
+        path.write_bytes(b'ok')
+        log = {'path': str(path), 'sha256': hashlib.sha256(b'ok').hexdigest()}
+        good = verification(head, log=log)
+        failed = verification(head, 1)
+        stale = verification(base)
+        missing = dict(log, path=str(self.root / 'missing'))
+        changed = dict(log, sha256='0' * 64)
+
+        def snapshot():
+            return {p: p.stat().st_mtime_ns for p in self.root.rglob('*')}
+
+        for records, reason in (
+                ([good], None),
+                ([failed, good], None),
+                ([good, failed, good], 'verification_failed'),
+                ([good, dict(failed, command='other')], 'verification_failed'),
+                ([stale], 'verification_stale'),
+                ([good, dict(good, log=missing)], 'verification_log_missing'),
+                ([good, dict(good, log=changed)], 'verification_log_changed'),
+                ([good, dict(good, passed=False)], 'verification_passed_contradicts_exit_code')):
+            with self.subTest(records=records):
+                self.evidence_file('verification.json', records)
+                before = snapshot()
+                code, out, err = self.run_cli('check-archive', '--worktree', str(repo),
+                                              '--base-ref', base, '--archive-dir', str(self.root))
+                self.assertEqual(snapshot(), before)
+                self.assertEqual(code, int(bool(reason)), err)
+                result = json.loads(out)
+                self.assertEqual(result['headSha'], head)
+                self.assertEqual(result['reason'], reason)
+                if reason:
+                    index = 0 if reason == 'verification_stale' else 1
+                    entry, = result['offending']
+                    self.assertEqual(entry['index'], index)
+                    self.assertEqual(entry['command'], records[index]['command'])
 
     def test_happy_path_and_merge_is_separate(self):
         ref = self.running()
