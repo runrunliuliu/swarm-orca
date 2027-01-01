@@ -1,3 +1,4 @@
+import { botIssue } from './bot-dispatch'
 import { z } from 'zod'
 
 export const BOT_CONTEXT_CHANGED_CHANNEL = 'bot-context:changed'
@@ -66,6 +67,15 @@ export const botContextAction = z.discriminatedUnion('kind', [
     taskId: botTaskId,
     patch: z.object({ ...fields, status: z.enum(['active', 'paused']) }).partial()
   }),
+  z.object({
+    kind: z.literal('link'),
+    taskId: botTaskId.nullable(),
+    title: title.optional(),
+    repo: z.string().min(1).max(1024).optional(),
+    issue: botIssue.optional(),
+    worktree: z.string().min(1).max(1024).optional(),
+    remove: z.boolean().optional()
+  }),
   z.object({ kind: z.literal('archive'), taskId: botTaskId }),
   z.object({ kind: z.literal('snapshot') }),
   z.object({ kind: z.literal('review'), taskId: botTaskId, revision: z.string() }),
@@ -80,6 +90,36 @@ export const botContextAction = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('restore-snapshot'), snapshotId })
 ])
 export type BotContextAction = z.infer<typeof botContextAction>
+
+// Resolve inside the store queue so concurrent tabs never replace each other's links.
+export function resolveBotTaskLink(
+  current: BotTask | null,
+  action: Extract<BotContextAction, { kind: 'link' }>
+): Extract<BotContextAction, { kind: 'create' | 'update' }> {
+  if (!action.issue && !action.worktree) {
+    throw new Error('Specify an issue or worktree')
+  }
+  function change(existing: string[] = [], value?: string): string[] {
+    if (!value) {
+      return existing
+    }
+    return action.remove
+      ? existing.filter((item) => item !== value)
+      : [...new Set([...existing, value])]
+  }
+  const patch = {
+    linkedRepos: change(current?.linkedRepos, action.repo),
+    linkedIssues: change(current?.linkedIssues, action.issue),
+    linkedWorktrees: change(current?.linkedWorktrees, action.worktree)
+  }
+  if (current) {
+    return { kind: 'update', taskId: current.taskId, patch }
+  }
+  if (!action.title || action.remove) {
+    throw new Error('Bind a task first')
+  }
+  return { kind: 'create', title: action.title, allowDuplicate: true, ...patch }
+}
 
 export type BotMemoryDoc = {
   docKind: BotDocKind

@@ -7,6 +7,7 @@ import {
   botTask,
   botTaskId,
   normalizeBotTaskTitle,
+  resolveBotTaskLink,
   type BotContext,
   type BotContextAction,
   type BotSession,
@@ -244,8 +245,15 @@ export class BotContextStore {
     const file = join(this.sessions, `${tabId}.json`)
     let session = (await info(file)) ? botSession.parse(JSON.parse(await read(file))) : null
     let current = session ? await this.task(session.taskId) : null
-    if ('taskId' in action && action.kind !== 'bind' && action.taskId !== current?.taskId) {
+    if (
+      'taskId' in action &&
+      action.kind !== 'bind' &&
+      action.taskId !== (current?.taskId ?? null)
+    ) {
       throw new Error('Task binding changed')
+    }
+    if (action.kind === 'link') {
+      action = resolveBotTaskLink(current, action)
     }
     let memory: { session: Session | null; outcome: BotMemoryOutcome } | null = null
     let duplicateCandidates: BotTask[] | undefined

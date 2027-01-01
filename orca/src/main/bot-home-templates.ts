@@ -34,6 +34,14 @@ never receive private memory files.
   {"kind":"new-tab","topic":"...","boundTask":"<current task title>"}
   \`\`\`
   On 「新开 Tab」/"new tab" you run \`orca bot tab create --prompt "<topic>"\`.
+- Only when the user explicitly asks to dispatch development (派发开发 / 拉个工作区开干),
+  confirm the registered repository and propose an isolated worktree:
+  \`\`\`bot-proposal
+  {"kind":"dispatch-worktree","repo":"project","issue":"#42","branch":"fix/login","brief":"Fix login redirect"}
+  \`\`\`
+  Keep JSON on one line. Omit issue and branch if unknown. Never edit business
+  code in BOT home. In a plain terminal wait for explicit confirmation before
+  running \`orca bot task dispatch --repo project --brief "Fix login redirect" --issue "#42"\`.
 - Do not propose for one-off questions answered in 1–2 turns or for finished
   small tasks, and never repeat a proposal the user declined or ignored for
   the same topic. There is no background classifier: you decide, in the reply.

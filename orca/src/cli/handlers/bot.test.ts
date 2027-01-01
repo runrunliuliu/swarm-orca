@@ -7,6 +7,8 @@ const callMock = vi.fn()
 
 vi.mock('../format', () => ({ printResult: vi.fn() }))
 
+import { AgentLaunch } from '../../shared/rpc-contract/agent-launch-params'
+import { dispatch, HANDLER_COMMAND_KEYS } from '../dispatch'
 import { BOT_HANDLERS } from './bot'
 import { RuntimeClientError } from '../runtime-client'
 
@@ -129,5 +131,92 @@ describe('bot CLI handlers', () => {
       RuntimeClientError
     )
     expect(callMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('BOT dispatch', () => {
+  it('unlinks a missing worktree without requiring a successful lookup', async () => {
+    callMock
+      .mockResolvedValueOnce({ result: { current: { taskId: 't' } } })
+      .mockResolvedValueOnce({ result: {} })
+    await dispatch(
+      ['bot', 'task', 'link'],
+      ctx([
+        ['worktree', 'id:r::/deleted'],
+        ['remove', true]
+      ])
+    )
+    expect(callMock).toHaveBeenLastCalledWith('bot.context', {
+      tabId: TAB_ID,
+      action: expect.objectContaining({
+        taskId: 't',
+        kind: 'link',
+        worktree: 'r::/deleted',
+        remove: true
+      })
+    })
+  })
+  const repo = { id: 'r', displayName: 'project', path: '/src/project' }
+  const flags: [string, string][] = [
+    ['repo', 'project'],
+    ['brief', 'Fix login'],
+    ['issue', '#42'],
+    ['model', 'opus'],
+    ['agent', 'claude']
+  ]
+  beforeEach(() => {
+    callMock.mockReset()
+    vi.stubEnv('ORCA_TAB_ID', TAB_ID)
+  })
+  afterEach(() => vi.unstubAllEnvs())
+  it('launches against an exact repo ID with only task title and brief, then links the returned ID', async () => {
+    callMock
+      .mockResolvedValueOnce({ result: { repos: [repo] } })
+      .mockResolvedValueOnce({
+        result: { current: { taskId: 't', title: 'Login', linkedIssues: ['private'] } }
+      })
+      .mockResolvedValueOnce({
+        result: { worktreeId: 'r::/new', prompt: { outcome: 'journaled' } }
+      })
+      .mockResolvedValueOnce({ result: {} })
+    for (const key of Object.keys(BOT_HANDLERS)) {
+      expect(HANDLER_COMMAND_KEYS.has(key)).toBe(true)
+    }
+    await dispatch(['bot', 'task', 'dispatch'], ctx(flags))
+    AgentLaunch.parse(callMock.mock.calls[2][1])
+    expect(callMock.mock.calls[2].slice(0, 2)).toEqual([
+      'agent.launch',
+      expect.objectContaining({
+        agent: 'claude',
+        sessionOptions: { model: 'opus' },
+        target: {
+          kind: 'create-worktree',
+          create: expect.objectContaining({ repo: 'id:r', linkedIssue: 42 })
+        },
+        prompt: { delivery: 'submit', text: 'Task: Login\n\nIssue: #42\n\nFix login' }
+      })
+    ])
+    expect(callMock).toHaveBeenLastCalledWith('bot.context', {
+      tabId: TAB_ID,
+      action: expect.objectContaining({
+        kind: 'link',
+        taskId: 't',
+        repo: 'r',
+        worktree: 'r::/new',
+        issue: '#42'
+      })
+    })
+  })
+  it.each(
+    [
+      [],
+      [repo, { ...repo, id: 'b' }],
+      [{ ...repo, kind: 'folder' }],
+      [{ ...repo, path: '/home/.orca/bot' }]
+    ].map((repos) => ({ repos }))
+  )('refuses unresolved targets before launch: $repos', async ({ repos }) => {
+    callMock.mockResolvedValueOnce({ result: { repos } })
+    await expect(BOT_HANDLERS['bot task dispatch'](ctx(flags))).rejects.toThrow(/repository/)
+    expect(callMock).toHaveBeenCalledTimes(1)
   })
 })

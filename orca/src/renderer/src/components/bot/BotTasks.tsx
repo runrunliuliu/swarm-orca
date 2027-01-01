@@ -8,6 +8,7 @@ import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import { pasteTerminalText } from '../terminal-pane/terminal-bracketed-paste'
 import { botTerminal, terminalExcerpt } from './use-bot-memory'
+import { BotLinkedWorktreesBar } from './BotLinkedWorktreesBar'
 import { BotTaskChoices, type DuplicateChoice } from './BotTaskChoices'
 import { botMemoryDraft } from './bot-memory-draft'
 
@@ -205,6 +206,9 @@ export function BotTasks({
           )}
         </button>
       </PopoverTrigger>
+      {current && (current.linkedWorktrees?.length || current.linkedIssues?.length) ? (
+        <BotLinkedWorktreesBar task={current} onJump={() => setOpen(false)} />
+      ) : null}
       <PopoverContent align="end" className="w-80">
         <fieldset
           disabled={busy}
@@ -218,6 +222,12 @@ export function BotTasks({
           {current ? (
             <>
               <strong className="break-words">{current.title}</strong>
+              <BotLinkedWorktreesBar
+                key={current.taskId}
+                task={current}
+                run={run}
+                onJump={() => setOpen(false)}
+              />
               <code className="select-text break-all text-muted-foreground">
                 ~/.orca/bot/tasks/{current.taskId}/
               </code>

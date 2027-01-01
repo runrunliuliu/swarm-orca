@@ -3,6 +3,35 @@ import { GLOBAL_FLAGS } from '../args'
 
 export const BOT_COMMAND_SPECS: CommandSpec[] = [
   {
+    path: ['bot', 'task', 'dispatch'],
+    summary: 'Create an isolated Git worktree and launch a worker',
+    usage:
+      'orca bot task dispatch --repo <name|path> --brief <text> [--issue <#number|url>] [--branch <name>] [--agent <agent-id>] [--model <id>] [--no-link] [--json]',
+    allowedFlags: [
+      ...GLOBAL_FLAGS,
+      'repo',
+      'brief',
+      'issue',
+      'branch',
+      'agent',
+      'model',
+      'no-link'
+    ],
+    notes: [
+      'Runs inside a BOT tab. Defaults to Codex and links the current task or creates one. --no-link omits task context and linking.',
+      'Existing ~/.orca/bot/AGENTS.md is preserved. To enable cards, add a rule to propose a single-line JSON bot-proposal fence only on explicit dispatch requests: {"kind":"dispatch-worktree","repo":"project","brief":"Fix login"}.'
+    ],
+    examples: ['orca bot task dispatch --repo project --brief "Fix login" --issue "#42"']
+  },
+  {
+    path: ['bot', 'task', 'link'],
+    summary: 'Link or unlink a worktree or issue on the current BOT task',
+    usage:
+      'orca bot task link [--worktree <id:repoId::path>] [--issue <#number|url>] [--remove] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'worktree', 'issue', 'remove'],
+    examples: ['orca bot task link --issue "#42"']
+  },
+  {
     path: ['bot', 'task', 'status'],
     summary: 'Show the BOT task bound to this tab',
     usage: 'orca bot task status [--json]',

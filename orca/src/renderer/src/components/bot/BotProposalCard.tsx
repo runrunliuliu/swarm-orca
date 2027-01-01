@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import type { BotProposal } from '../../../../shared/native-chat-bot-proposal'
+import { BotDispatchCard } from './BotDispatchCard'
 import { createBotTab } from './bot-tab-actions'
 
 type Resolution = 'saved' | 'opened' | 'dismissed' | null
@@ -16,6 +17,21 @@ export function BotProposalCard({
   tabId
 }: {
   proposal: BotProposal
+  tabId: string
+}): React.JSX.Element {
+  if (proposal.kind === 'dispatch-worktree') {
+    return (
+      <BotDispatchCard key={JSON.stringify([tabId, proposal])} proposal={proposal} tabId={tabId} />
+    )
+  }
+  return <TaskProposalCard proposal={proposal} tabId={tabId} />
+}
+
+function TaskProposalCard({
+  proposal,
+  tabId
+}: {
+  proposal: Exclude<BotProposal, { kind: 'dispatch-worktree' }>
   tabId: string
 }): React.JSX.Element {
   const [resolution, setResolution] = useState<Resolution>(null)

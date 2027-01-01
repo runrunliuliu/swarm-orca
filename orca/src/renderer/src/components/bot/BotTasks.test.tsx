@@ -9,6 +9,24 @@ vi.mock('@/runtime/sync-runtime-graph/graph-state', () => ({
   findRegisteredTerminalTab: () => undefined
 }))
 
+const linked = vi.hoisted(() => ({ jump: vi.fn(), status: 'working', checks: 'pending' }))
+vi.mock('@/store', () => ({
+  useAppStore: (select: (state: unknown) => unknown) =>
+    select({
+      worktreesByRepo: { r: [{ id: 'r::/fix', path: '/fix', repoId: 'r', displayName: 'login' }] },
+      repos: []
+    })
+}))
+vi.mock('@/lib/worktree-activation', () => ({ activateAndRevealWorktree: linked.jump }))
+vi.mock('../sidebar/use-worktree-activity-status', () => ({
+  useWorktreeActivityStatus: () => linked.status
+}))
+vi.mock('../sidebar/use-worktree-card-review-details', () => ({
+  useWorktreeCardReviewDetails: () => ({ prDisplay: { number: 8, status: linked.checks } })
+}))
+vi.mock('../sidebar/use-worktree-card-lifecycle-effects', () => ({
+  useWorktreeCardLifecycleEffects: () => {}
+}))
 import { BotTasks } from './BotTasks'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -168,4 +186,19 @@ it('binds a duplicate and scopes quick pause to a folded stale active task', asy
   await click('New task')
   await click('Bind existing task')
   expect(mocks.botContext).toHaveBeenLastCalledWith('t1', { kind: 'bind', taskId: 'recent' })
+})
+
+it('updates linked activity and checks and jumps to the full worktree id', async () => {
+  mocks.context.current = { ...UNBOUND, current: { ...BOUND_TASK, linkedWorktrees: ['r::/fix'] } }
+  render()
+  await flush()
+  expect(container!.textContent).toContain('working')
+  linked.status = 'permission'
+  linked.checks = 'success'
+  render()
+  const chip = container!.querySelector<HTMLButtonElement>('button[title]')!
+  expect(chip.textContent).toContain('waiting')
+  expect(chip.textContent).toContain('PR #8 · success')
+  await act(async () => chip.click())
+  expect(linked.jump).toHaveBeenCalledWith('r::/fix', expect.anything())
 })

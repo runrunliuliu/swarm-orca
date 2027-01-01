@@ -7,9 +7,11 @@
 // The fence is the whole protocol: no background classifier, no extra model
 // call — the agent decides, this module only parses what it wrote.
 
+import { dispatchProposal } from './bot-dispatch'
 import { z } from 'zod'
 
 export const botProposal = z.discriminatedUnion('kind', [
+  dispatchProposal,
   z.object({
     kind: z.literal('save-task'),
     title: z.string().trim().min(1).max(160),
