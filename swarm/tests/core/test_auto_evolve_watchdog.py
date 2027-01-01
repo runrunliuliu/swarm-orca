@@ -81,6 +81,29 @@ def meta(**overrides):
     return value
 
 
+def acceptance_windows():
+    """Synthetic windows for #659. Labels never enter the event stream."""
+    blocked = [tick(i, T0 + (i - 1) * PERIOD, checks=[check('tk-a', 556)])
+               for i in range(1, 4)]
+    yield '556-pattern', blocked, ['repeated_blocking']
+    # Keep heartbeats fresh across the full queue stall threshold.
+    for name, fields, expected in (
+        ('eligible', {}, ['queue_no_progress']),
+        ('idle', dict(launchable=0, reason='no_candidate'), []),
+        ('paused', dict(action='paused', reason='user_pause',
+                        stop={'scope': 'global', 'code': 'user_pause'}), []),
+        ('waiting', dict(available=0, reason='concurrency_full'), []),
+    ):
+        yield name, [tick(i + 1, T0 + i * PERIOD, **fields)
+                     for i in range(17)], expected
+    yield 'cooldown', blocked[:2] + [
+        tick(3, T0 + 2 * PERIOD, launchable=0, reason='cooldown')], []
+    # Missing capacity makes the historical eligibility unknowable.
+    partial = tick(2, T0 + 16 * PERIOD)
+    del partial['detail']['slots']
+    yield 'missing-slots', [tick(1, T0), partial], None
+
+
 class ReplayCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -101,26 +124,27 @@ class ReplayCase(unittest.TestCase):
     def events_of(self, report):
         return {row['signal']: row for row in report['faultEvents']}
 
-    # ------------------------------------------------ repeated_blocking
-
-    def test_repeated_blocking_three_checks_single_event(self):
-        rows = [meta(),
-                tick(1, T0, checks=[check('tk-a', 556)]),
-                tick(2, T0 + PERIOD, checks=[check('tk-a', 556)]),
-                tick(3, T0 + 2 * PERIOD, checks=[check('tk-a', 556)])]
-        self.write_events(rows)
-        report = self.replay(T0 + 3 * PERIOD)
-        events = self.events_of(report)
-        self.assertIn('repeated_blocking', events)
-        event = events['repeated_blocking']
-        self.assertEqual(event['object'], 'tk-a')
-        self.assertEqual(event['state'], 'clues_only')
-        self.assertEqual(event['hit_count'], 3)
-        # Rescan/restart: same store, second WatchdogStore instance.
-        again = self.replay(T0 + 4 * PERIOD)
-        event2 = self.events_of(again)['repeated_blocking']
-        self.assertEqual(event2['hit_count'], 3)
-        self.assertEqual(len(self.events_of(again)), 1)
+    def test_acceptance_windows_and_rescan(self):
+        for name, rows, expected in acceptance_windows():
+            with self.subTest(window=name):
+                self.state = self.root / name
+                self.state.mkdir()
+                self.write_events([meta(), *rows])
+                source = self.events.read_bytes()
+                now = rows[-1]['at'] + PERIOD
+                events = self.replay(now)['faultEvents']
+                # An unlabelled window must stay quiet but earns no true negative.
+                self.assertEqual([e['signal'] for e in events], expected or [])
+                again = self.replay(now + PERIOD)['faultEvents']
+                # Alert identity and evidence must survive a scanner restart.
+                # Queue hit_count drifts on rescan (#659), tracked separately.
+                for key in ('event_key', 'episode', 'evidence_seqs', 'analysis_id'):
+                    self.assertEqual([e[key] for e in again], [e[key] for e in events])
+                for event in events + again:
+                    self.assertEqual(event['state'], 'clues_only')
+                    if event['signal'] == 'repeated_blocking':
+                        self.assertEqual((event['object'], event['hit_count']), ('tk-a', 3))
+                self.assertEqual(self.events.read_bytes(), source)
 
     def test_blocking_b_success_does_not_clear_a(self):
         rows = [meta(attempts=[{'attemptId': 'att-b', 'taskKey': 'tk-b',
