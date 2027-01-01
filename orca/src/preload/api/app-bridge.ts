@@ -4,6 +4,11 @@ import {
   type BotContext,
   type BotContextAction
 } from '../../shared/bot-context'
+import {
+  BOT_BRIEFING_CHANGED_CHANNEL,
+  type BotBriefing,
+  type BotBriefingChangedEvent
+} from '../../shared/bot-briefing-types'
 import type { AppIdentity } from '../../shared/app-identity'
 import type { BotWorkspaceDirectories, FloatingTerminalCwdRequest } from '../../shared/ui-chrome-types'
 import type { MacCapturedDigitRowChord } from '../../shared/macos-symbolic-hotkeys'
@@ -86,6 +91,14 @@ export const appApi = {
   },
   getBotWorkspaceDirectories: (configuredBotCwd?: string | null): Promise<BotWorkspaceDirectories> =>
     ipcRenderer.invoke('app:getBotWorkspaceDirectories', configuredBotCwd),
+  getBotBriefing: (): Promise<BotBriefing | null> => ipcRenderer.invoke('app:botBriefingGet'),
+  refreshBotBriefing: (): Promise<BotBriefing> => ipcRenderer.invoke('app:botBriefingRefresh'),
+  onBotBriefingChanged: (callback: (event: BotBriefingChangedEvent) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: BotBriefingChangedEvent): void =>
+      callback(payload)
+    ipcRenderer.on(BOT_BRIEFING_CHANGED_CHANNEL, listener)
+    return () => ipcRenderer.removeListener(BOT_BRIEFING_CHANGED_CHANNEL, listener)
+  },
   getTaskDraftDirectory: (args: { draftKey: string }): Promise<string> =>
     ipcRenderer.invoke('app:getTaskDraftDirectory', args),
   pickFloatingMarkdownDocument: (): Promise<MarkdownDocument | null> =>

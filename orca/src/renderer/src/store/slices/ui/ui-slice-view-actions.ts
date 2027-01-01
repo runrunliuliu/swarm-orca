@@ -1,4 +1,5 @@
 import type { UISlice, UISliceGet, UISliceSet } from './ui-slice-contract'
+import { createUiBotBriefingActions } from './ui-slice-bot-briefing-actions'
 import { BOT_DRAWER_MAX_WIDTH, BOT_DRAWER_MIN_WIDTH } from '../../../../../shared/constants'
 import { rewindHistoryIndexPastView } from '../worktree-nav-history'
 import {
@@ -240,6 +241,7 @@ export function createUiViewActions(set: UISliceSet, get: UISliceGet): Partial<U
         )
       }),
     setNewWorkspaceDraft: (draft) => set({ newWorkspaceDraft: draft }),
-    clearNewWorkspaceDraft: () => set({ newWorkspaceDraft: null })
+    clearNewWorkspaceDraft: () => set({ newWorkspaceDraft: null }),
+    ...createUiBotBriefingActions(set)
   }
 }

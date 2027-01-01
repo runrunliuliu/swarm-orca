@@ -19,7 +19,8 @@ import {
 } from '../auto-evolve-center/live-config'
 import {
   AUTO_EVOLVE_CENTER_FEED_CHANNEL,
-  type AutoEvolveCenterFeedMessage
+  type AutoEvolveCenterFeedMessage,
+  type AutoEvolveCenterSnapshot
 } from '../../shared/auto-evolve-center-types'
 import {
   AUTO_EVOLVE_ATTENTION_FILENAME,
@@ -80,6 +81,20 @@ async function deliverAutoEvolveSystemNotification(
 
 // Single channel for the whole center: the request union is small, and one
 // entry point keeps the action whitelist in exactly one place.
+let activeSnapshotFeed: AutoEvolveCenterSnapshotFeed | null = null
+
+/** Read-only snapshot for the BOT briefing aggregator: one coalesced feed
+ *  refresh (the same `snapshot` action subscribers poll), then the latest
+ *  state. Never subscribes, so it cannot start the 15 s poll by itself. */
+export async function getAutoEvolveCenterBriefingSnapshot(): Promise<AutoEvolveCenterSnapshot | null> {
+  const feed = activeSnapshotFeed
+  if (!feed) {
+    return null
+  }
+  await feed.refresh()
+  return feed.currentMessage().snapshot
+}
+
 export function registerAutoEvolveCenterHandlers(
   runtime?: AutoEvolveCenterRuntimeContext,
   store?: Store
@@ -127,6 +142,7 @@ export function registerAutoEvolveCenterHandlers(
         ...record
       })
   })
+  activeSnapshotFeed = feed
   const subscriptions = new Map<
     number,
     { refs: number; release: () => void; onDestroyed: () => void }

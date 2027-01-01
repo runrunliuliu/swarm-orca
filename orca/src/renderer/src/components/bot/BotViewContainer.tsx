@@ -20,6 +20,7 @@ import { useBotMemoryPanel } from './use-bot-memory'
 import { BotMemoryDrawer } from './BotMemoryDrawer'
 import { BotHeaderBar } from './BotHeaderBar'
 import { BotTabBar } from './BotTabBar'
+import { BotBriefingCard } from './BotBriefingCard'
 import { useBotSessions, type BotSessionLaunchNotice } from './use-bot-sessions'
 
 export default function BotViewContainer({
@@ -180,6 +181,7 @@ export default function BotViewContainer({
       data-bot-view-container=""
     >
       <BotDrawerChrome presentation={presentation} />
+      <BotBriefingCard isActive={isActive} />
       <BotTabBar
         tabs={tabs}
         activeTabId={activeTabId}

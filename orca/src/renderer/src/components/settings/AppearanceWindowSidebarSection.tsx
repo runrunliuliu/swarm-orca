@@ -336,6 +336,44 @@ export function AppearanceWindowSidebarSection({
 
                   <SearchableSetting
                     title={translate(
+                      'auto.components.settings.AppearancePane.botBriefing',
+                      'BOT Daily Briefing'
+                    )}
+                    description={translate(
+                      'auto.components.settings.AppearancePane.botBriefingDescription',
+                      'Generate a read-only local briefing (Auto Evolve, Worktrees, Quota, BOT Tasks) each day and surface it as an unread badge on the BOT card.'
+                    )}
+                    keywords={['bot', 'briefing', 'daily', 'digest', 'routine']}
+                  >
+                    <div className="flex flex-col gap-2">
+                      <SettingsSwitchRow
+                        label={translate(
+                          'auto.components.settings.AppearancePane.botBriefing',
+                          'BOT Daily Briefing'
+                        )}
+                        checked={settings.botBriefingEnabled !== false}
+                        onChange={() =>
+                          updateSettings({
+                            botBriefingEnabled: !(settings.botBriefingEnabled !== false)
+                          })
+                        }
+                      />
+                      {settings.botBriefingEnabled !== false ? (
+                        <DebouncedSettingsTextInput
+                          value={settings.botBriefingTime ?? ''}
+                          commit={(next) => updateSettings({ botBriefingTime: next.trim() })}
+                          placeholder="09:00"
+                          aria-label={translate(
+                            'auto.components.settings.AppearancePane.botBriefingTime',
+                            'Briefing time (HH:MM, local; empty = first wake of the day)'
+                          )}
+                        />
+                      ) : null}
+                    </div>
+                  </SearchableSetting>
+
+                  <SearchableSetting
+                    title={translate(
                       'auto.components.settings.AppearancePane.botCwd',
                       'BOT Working Directory'
                     )}
