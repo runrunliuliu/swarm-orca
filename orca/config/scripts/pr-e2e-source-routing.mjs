@@ -113,6 +113,7 @@ export const PR_E2E_SOURCE_ROUTES = [
       'tests/e2e/peer-compose-task-launch-ui.spec.ts',
       'tests/e2e/peer-composer-runs-board-ui.spec.ts',
       'tests/e2e/quota-routing-page-redesign.spec.ts',
+      'tests/e2e/runs-mentored-messages.spec.ts',
       'tests/e2e/runs-overview-container-layout.spec.ts',
       'tests/e2e/swarm-launch-terms-form.spec.ts',
       'tests/e2e/task-workbench-retrospective-ipc.spec.ts',

@@ -30,6 +30,10 @@ const rawHistoryMessageSchema = z.object({
   thread_id: z.string().nullable().optional()
 })
 
+export function parseMentoredPairHistoryMessage(raw: unknown): MentoredPairHistoryMessage | null {
+  return parseHistoryMessage(raw)
+}
+
 function parseHistoryMessage(raw: unknown): MentoredPairHistoryMessage | null {
   const parsed = rawHistoryMessageSchema.safeParse(raw)
   if (!parsed.success) {
@@ -79,6 +83,10 @@ export async function fetchMentoredPairHistory(
 }
 
 const RELEASE_NOTICE_SUBJECTS = new Set(['Mentor released', 'Mentor released for delivery'])
+
+export function isMentoredPairReleaseNotice(subject: string): boolean {
+  return RELEASE_NOTICE_SUBJECTS.has(subject)
+}
 
 /**
  * The collaboration bar's turn counter (issue #389, #552). Active pairs poll

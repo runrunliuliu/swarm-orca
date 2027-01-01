@@ -6,12 +6,15 @@ import {
 } from '../../../../shared/peer-trial'
 import { ORCHESTRATION_RUN_PAGE_LIMIT } from '../../../../shared/orchestration-run-pagination'
 import type { RunListWire } from '@/lib/runs-wire-types'
+import type { RuntimeMentoredPairList } from '@/lib/mentor-pair-persistence'
 import type { PeerLaunchReceiptRecord } from '../../../../shared/peer-launch-receipts'
 import { mergePeerTrialEntries } from '@/lib/peer-trial-entries'
 import type { BoardInspectCall, BoardObservation } from './RunBoardPanel'
 import { boardStatusLabel } from './board-status-label'
 import { RunDetailPane, type RunDetailTab } from './RunDetailPane'
 import type { WorkerListCall } from './RunWorkersPanel'
+import { useRunMailbox, type RunInboxCall } from './use-run-mailbox'
+import { useMentoredPairDirectory } from './use-mentored-pair-directory'
 import type { PeerTrialStopCall } from './PeerTrialPanel'
 import { PeerTrialDetail, PeerTrialsList } from './PeerTrialsSection'
 import { RunsCatalogue } from './RunsCatalogue'
@@ -58,6 +61,8 @@ export type RunsPageDeps = {
   callRunList: (args: { limit: number; cursor?: string }) => Promise<RunListWire>
   callWorkerList: WorkerListCall
   callBoardInspect: BoardInspectCall
+  callInbox?: RunInboxCall
+  callMentoredPairList?: () => Promise<RuntimeMentoredPairList>
   callPeerStatus: PeerTrialStatusCall
   callPeerList: (args: { limit: number; cursor?: string }) => Promise<PeerTrialListResult>
   callPeerStop: PeerTrialStopCall
@@ -71,6 +76,8 @@ type RailTab = 'trials' | 'runs'
 
 /** The catalogue is a convenience list, not the trial's authority: 15 s is a hint to re-read. */
 const TRIAL_LIST_REFRESH_MS = 15_000
+const EMPTY_INBOX: RunInboxCall = async () => ({ messages: [] })
+const UNSUPPORTED_PAIRS = async (): Promise<RuntimeMentoredPairList> => ({ kind: 'unsupported' })
 
 export function RunsPageView(deps: RunsPageDeps): React.JSX.Element {
   // A different execution host is a different component instance: every list, selection, saved
@@ -95,7 +102,7 @@ function RunsPageForHost({ deps }: { deps: RunsPageDeps }): React.JSX.Element {
   const [runSelection, setRunSelection] = React.useState<string | null>(null)
   /** Narrow panes are master-detail: false = list, true = selected detail above the fold. */
   const [narrowDetail, setNarrowDetail] = React.useState(false)
-  const [tab, setTab] = React.useState<RunDetailTab>('board')
+  const [manualTabs, setManualTabs] = React.useState<Partial<Record<string, RunDetailTab>>>({})
   const [runFilter, setRunFilter] = React.useState('')
   const [observation, setObservation] = React.useState<BoardObservation | null>(null)
 
@@ -173,6 +180,10 @@ function RunsPageForHost({ deps }: { deps: RunsPageDeps }): React.JSX.Element {
     return () => window.clearInterval(timer)
   }, [loadTrials])
 
+  const callInbox = deps.callInbox ?? EMPTY_INBOX
+  const callMentoredPairList = deps.callMentoredPairList ?? UNSUPPORTED_PAIRS
+  const pairDirectory = useMentoredPairDirectory(callMentoredPairList)
+
   const entries = React.useMemo(
     () => mergePeerTrialEntries(deps.receipts, hostTrials),
     [deps.receipts, hostTrials]
@@ -206,11 +217,15 @@ function RunsPageForHost({ deps }: { deps: RunsPageDeps }): React.JSX.Element {
 
   const selectedEntry =
     railTab === 'trials'
-      ? entries.find((entry) => entry.launchId === trialSelection) ?? entries[0] ?? null
+      ? (entries.find((entry) => entry.launchId === trialSelection) ?? entries[0] ?? null)
       : null
   const selectedRun =
-    railTab === 'runs' ? runs.find((run) => run.id === runSelection) ?? runs[0] ?? null : null
+    railTab === 'runs' ? (runs.find((run) => run.id === runSelection) ?? runs[0] ?? null) : null
   const trial = usePeerTrialStatus(selectedEntry?.launchId ?? '', deps.callPeerStatus)
+  const { mailbox, refresh: refreshMailbox } = useRunMailbox(callInbox, selectedRun?.id ?? null)
+
+  const mentoredRunIds = pairDirectory.mentoredRunIds
+  const selectedPair = selectedRun ? (pairDirectory.pairByRunId.get(selectedRun.id) ?? null) : null
 
   const visibleRuns = React.useMemo(() => {
     const query = runFilter.trim().toLowerCase()
@@ -227,9 +242,17 @@ function RunsPageForHost({ deps }: { deps: RunsPageDeps }): React.JSX.Element {
   }, [])
 
   const selectedRunObservation =
-    observation && selectedRun !== null && observation.runId === selectedRun.id
-      ? observation
-      : null
+    observation && selectedRun !== null && observation.runId === selectedRun.id ? observation : null
+
+  const boardDisabled = selectedRunObservation?.presentation === 'disabled'
+  const autoTab: RunDetailTab =
+    boardDisabled && (selectedPair !== null || mailbox.messages.length > 0) ? 'messages' : 'board'
+  const activeTab = selectedRun ? (manualTabs[selectedRun.id] ?? autoTab) : 'board'
+  const selectDetailTab = (next: RunDetailTab): void => {
+    if (selectedRun) {
+      setManualTabs((current) => ({ ...current, [selectedRun.id]: next }))
+    }
+  }
 
   const selectRailTab = (next: RailTab): void => {
     saveListScroll()
@@ -358,10 +381,10 @@ function RunsPageForHost({ deps }: { deps: RunsPageDeps }): React.JSX.Element {
                 selectedRunChip={
                   selectedRunObservation ? boardStatusLabel(selectedRunObservation) : null
                 }
+                mentoredRunIds={mentoredRunIds}
                 onSelect={(runId) => {
                   setRunSelection(runId)
                   setRailTab('runs')
-                  setTab('board')
                   openDetail()
                 }}
                 loading={loadingRuns}
@@ -409,9 +432,13 @@ function RunsPageForHost({ deps }: { deps: RunsPageDeps }): React.JSX.Element {
               key={`${deps.hostLabel}:${selectedRun.id}`}
               run={selectedRun}
               hostLabel={deps.hostLabel}
-              tab={tab}
-              onSelectTab={setTab}
+              tab={activeTab}
+              onSelectTab={selectDetailTab}
               observation={selectedRunObservation}
+              mailbox={mailbox}
+              pair={selectedPair}
+              pairListKind={pairDirectory.kind}
+              onRefreshMailbox={refreshMailbox}
               callBoardInspect={deps.callBoardInspect}
               callWorkerList={deps.callWorkerList}
               subscribeBoardRevision={deps.subscribeBoardRevision}
