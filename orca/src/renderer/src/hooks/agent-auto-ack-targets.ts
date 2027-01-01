@@ -11,6 +11,7 @@ export type AutoAckTabTarget = {
 
 type AutoAckTargetState = {
   activeView: string
+  botDrawerOpen?: boolean
   activeTabId: string | null
   activeWorktreeId: string | null
   activeTabIdByWorktree: Record<string, string | null>
@@ -62,8 +63,10 @@ export function resolveAutoAckTabTargets(
       targets.push(floating)
     }
   }
+  // Why: the docked drawer keeps the BOT session on screen beside the project view,
+  // so its active tab counts as viewed exactly like the fullscreen bot view (#777).
   if (
-    state.activeView === 'bot' &&
+    (state.activeView === 'bot' || state.botDrawerOpen) &&
     options.botTabId &&
     !targets.some((t) => t.tabId === options.botTabId)
   ) {

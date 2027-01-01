@@ -1,4 +1,5 @@
 import {
+  BOT_DRAWER_DEFAULT_WIDTH,
   DEFAULT_HIDE_SLEEPING_WORKSPACES,
   DEFAULT_SHOW_SLEEPING_WORKSPACES,
   DEFAULT_STATUS_BAR_ITEMS,
@@ -42,6 +43,9 @@ export function getStartupErrorFallbackUI(uiHydrated: boolean): PersistedUIState
     rightSidebarWidth: 350,
     markdownTocPanelWidth: 240,
     combinedDiffFileTreeWidth: 256,
+    botViewMode: 'fullscreen',
+    botDrawerOpen: false,
+    botDrawerWidth: BOT_DRAWER_DEFAULT_WIDTH,
     groupBy: 'repo',
     sortBy: 'name',
     projectOrderBy: 'manual',

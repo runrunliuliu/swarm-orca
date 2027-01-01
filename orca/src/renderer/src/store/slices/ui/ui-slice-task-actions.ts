@@ -1,3 +1,4 @@
+import { BOT_DRAWER_DEFAULT_WIDTH } from '../../../../../shared/constants'
 import type { UISlice, UISliceGet, UISliceSet } from './ui-slice-contract'
 import { findPrevLiveNonTaskStackHistoryIndex } from '../worktree-nav-history'
 import { hasFeatureInteraction } from '../../../../../shared/feature-interactions'
@@ -29,6 +30,9 @@ export function createUiTaskActions(set: UISliceSet, get: UISliceGet): Partial<U
     previousViewBeforeStats: 'terminal',
     previousViewBeforeQuotaRouting: 'terminal',
     previousViewBeforeBot: 'terminal',
+    botViewMode: 'fullscreen',
+    botDrawerOpen: false,
+    botDrawerWidth: BOT_DRAWER_DEFAULT_WIDTH,
     setActiveView: (view) => set({ activeView: view }),
     taskPageData: {},
     taskResumeState: undefined,

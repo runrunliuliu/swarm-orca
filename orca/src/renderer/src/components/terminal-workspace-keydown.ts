@@ -20,6 +20,7 @@ import {
 import { FLOATING_TERMINAL_WORKTREE_ID } from '../../../shared/constants'
 import { translate } from '@/i18n/i18n'
 import { getKeybindingContext } from './terminal-workspace-model'
+import { isBotSurfaceEventTarget } from './bot/bot-view-focus'
 import { resolveTerminalAgentTabShortcut } from './terminal-agent-tab-shortcut'
 import { handleTerminalWorkspaceEditorShortcut } from './terminal-workspace-editor-shortcuts'
 import type { TerminalActivationController } from './use-terminal-activation-actions'
@@ -45,7 +46,13 @@ export function handleTerminalWorkspaceKeyDown(
     return
   }
   // Why: when BOT is active its container owns terminal shortcuts; never touch the hidden project worktree.
-  if (useAppStore.getState().activeView === 'bot') {
+  const uiState = useAppStore.getState()
+  if (uiState.activeView === 'bot') {
+    return
+  }
+  // Why: with the companion drawer docked, chords fired inside it belong to the BOT
+  // session; focus back in the project column returns them to this worktree (#777).
+  if (uiState.botDrawerOpen && isBotSurfaceEventTarget(event.target)) {
     return
   }
   const context = getKeybindingContext(event.target)

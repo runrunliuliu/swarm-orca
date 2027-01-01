@@ -315,6 +315,64 @@ describe('tab.close uses the unified active tab', () => {
   })
 })
 
+describe('BOT drawer chord ownership', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.floatingFocused = false
+    mocks.targetInsideFloatingPanel = false
+    mocks.state = {
+      activeView: 'terminal',
+      botDrawerOpen: true,
+      activeWorktreeId: controller.activeWorktreeId
+    }
+  })
+
+  function pressCmdT(target: EventTarget): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', {
+      key: 't',
+      metaKey: true,
+      cancelable: true
+    })
+    Object.defineProperty(event, 'target', { value: target })
+    handleTerminalWorkspaceKeyDown(event, controller, 'darwin')
+    return event
+  }
+
+  it('yields chords fired inside the docked BOT surface', () => {
+    const botSurface = document.createElement('div')
+    botSurface.setAttribute('data-bot-view-container', '')
+    const inner = document.createElement('textarea')
+    botSurface.appendChild(inner)
+    document.body.appendChild(botSurface)
+    try {
+      const event = pressCmdT(inner)
+      expect(event.defaultPrevented).toBe(false)
+      expect(controller.handleNewTab).not.toHaveBeenCalled()
+    } finally {
+      botSurface.remove()
+    }
+  })
+
+  it('keeps chords on the project worktree when focus is outside BOT', () => {
+    const projectTarget = document.createElement('textarea')
+    document.body.appendChild(projectTarget)
+    try {
+      const event = pressCmdT(projectTarget)
+      expect(event.defaultPrevented).toBe(true)
+      expect(controller.handleNewTab).toHaveBeenCalledTimes(1)
+    } finally {
+      projectTarget.remove()
+    }
+  })
+
+  it('still yields everything while fullscreen BOT owns the view', () => {
+    mocks.state.activeView = 'bot'
+    const event = pressCmdT(document.createElement('div'))
+    expect(event.defaultPrevented).toBe(false)
+    expect(controller.handleNewTab).not.toHaveBeenCalled()
+  })
+})
+
 describe('shared tab navigation routing', () => {
   beforeEach(() => {
     vi.clearAllMocks()

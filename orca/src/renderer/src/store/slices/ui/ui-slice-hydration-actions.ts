@@ -15,6 +15,7 @@ import { normalizeFeatureInteractions } from '../../../../../shared/feature-inte
 import { normalizeContextualTourIds } from '../../../../../shared/contextual-tours'
 import { normalizeFeatureTipIds } from '../../../../../shared/feature-tips'
 import {
+  BOT_DRAWER_MAX_WIDTH,
   DEFAULT_HIDE_SLEEPING_WORKSPACES,
   normalizeWorktreeCardProperties,
   normalizeAgentActivityDisplayMode
@@ -43,6 +44,7 @@ import {
 import { isBundledPetId, DEFAULT_PET_ID } from '../../../components/pet/pet-models'
 import { getRepoHostIdentity } from '../repo-host-identity'
 import type { PersistedUIWriteBaseline } from '../persisted-ui-write-baseline'
+import type { BotViewMode } from '../../../../../shared/ui-chrome-types'
 import {
   capturePersistedUIWriteBaseline,
   diffPersistedUIWriteFields
@@ -65,6 +67,7 @@ import { hydrateStatusBarItems } from './ui-slice-hydration-status-bar-items'
 
 const MAX_LEFT_SIDEBAR_WIDTH = 500
 const MAX_RIGHT_SIDEBAR_WIDTH = 4000
+const MAX_BOT_DRAWER_WIDTH = BOT_DRAWER_MAX_WIDTH
 /** Builds hydration actions that reconcile authoritative UI state without discarding pending local edits. */
 export function createUiHydrationActions(set: UISliceSet, _get: UISliceGet): Partial<UISlice> {
   return {
@@ -87,6 +90,7 @@ export function createUiHydrationActions(set: UISliceSet, _get: UISliceGet): Par
         // Migration: one-shot old-'recent'→'smart' runs in main (_sortBySmartMigrated), not here, so a deliberate 'recent' choice survives restart.
         const sortBy = ui.sortBy
         const statusBarItemsWithGrok = hydrateStatusBarItems(ui)
+        const botViewMode: BotViewMode = ui.botViewMode === 'drawer' ? 'drawer' : 'fullscreen'
         const rightSidebarRoute = normalizeRightSidebarRoute(
           ui.rightSidebarTab,
           ui.rightSidebarExplorerView
@@ -112,6 +116,16 @@ export function createUiHydrationActions(set: UISliceSet, _get: UISliceGet): Par
             ui.combinedDiffFileTreeWidth,
             undefined,
             s.combinedDiffFileTreeWidth
+          ),
+          botViewMode,
+          // Why: the drawer only exists beside a project view; a persisted fullscreen BOT
+          // view must not resurrect a docked drawer on the return trip.
+          botDrawerOpen:
+            ui.botViewMode === 'drawer' && ui.botDrawerOpen === true && ui.activeView !== 'bot',
+          botDrawerWidth: sanitizePersistedSidebarWidth(
+            ui.botDrawerWidth,
+            s.botDrawerWidth,
+            MAX_BOT_DRAWER_WIDTH
           ),
           rightSidebarOpen: typeof ui.rightSidebarOpen === 'boolean' ? ui.rightSidebarOpen : true,
           rightSidebarTab: rightSidebarRoute.rightSidebarTab,

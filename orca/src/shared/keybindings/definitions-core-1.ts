@@ -179,6 +179,17 @@ export const KEYBINDING_DEFINITION_CORE_1: readonly KeybindingDefinition[] = [
     defaultBindings: platformBindings([])
   },
   {
+    id: 'view.toggleBot',
+    title: 'Toggle BOT view',
+    group: 'Global',
+    scope: 'global',
+    searchKeywords: ['shortcut', 'bot', 'assistant', 'companion', 'drawer', 'toggle'],
+    // Why: the primary invocation is from a focused terminal, so the chord must survive
+    // terminal-first shortcut policy; Mod+Shift+B yields from tab.newBrowser (#777).
+    defaultBindings: platformBindings(['Mod+Shift+B']),
+    allowInTerminal: true
+  },
+  {
     id: 'sidebar.left.toggle',
     title: 'Toggle Sidebar',
     group: 'Global',

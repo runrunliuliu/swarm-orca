@@ -78,6 +78,14 @@ export function registerWorkspaceShortcutIpcBridge(unsubs: (() => void)[]): void
     })
   )
 
+  if (window.api.ui.onToggleBotView) {
+    unsubs.push(
+      window.api.ui.onToggleBotView(() => {
+        useAppStore.getState().toggleBotView()
+      })
+    )
+  }
+
   unsubs.push(
     window.api.ui.onJumpToWorktreeIndex((index) => {
       const store = useAppStore.getState()
