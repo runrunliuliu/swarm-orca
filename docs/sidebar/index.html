@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orca · 工作区侧边栏</title>
+<style>
+* { box-sizing:border-box }
+body {
+  --sidebar:#171717; --sidebar-foreground:#fafafa; --sidebar-accent:#262626;
+  --sidebar-border:rgb(255 255 255 / 7%); --sidebar-primary:#1447e6; --muted-foreground:#a1a1a1;
+  margin:0; background:#101010; color:var(--sidebar-foreground);
+  font:13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; letter-spacing:.01em
+}
+nav { margin:auto; max-width:360px; min-height:100vh; background:var(--sidebar); padding:16px 10px }
+header,summary,button,.line,.agents,.badge { display:flex; align-items:center; gap:8px }
+header { height:32px; padding:0 8px; color:var(--muted-foreground); font-size:11px; font-weight:600; letter-spacing:.05em }
+svg,img { display:block; flex:none; width:16px; height:16px }
+svg { fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round }
+b { font-size:14px; font-weight:600 }
+small,.agents { font-size:12px; color:var(--muted-foreground) }
+.end { margin-left:auto }
+.badge { justify-content:center; width:20px; height:20px; border-radius:5px; background:var(--sidebar-accent) }
+.bot { padding:4px 8px 16px; border-bottom:1px solid var(--sidebar-border); margin-bottom:10px; gap:12px }
+.bot .badge { width:32px; height:32px; border-radius:9px }
+.bot svg { width:20px; height:20px }
+.tag { font-size:11px; padding:1px 6px; border-radius:5px; background:#ffffff10; color:#bdbdbd }
+summary,button { cursor:pointer; padding:0 8px; border-radius:7px }
+summary { height:36px }
+summary::-webkit-details-marker { display:none }
+summary>svg { width:14px; color:var(--muted-foreground) }
+details[open] summary>svg { transform:rotate(90deg) }
+details+details { margin-top:8px }
+section { margin:2px 0 0 15px; padding-left:9px; border-left:1px solid var(--sidebar-border) }
+button { font:inherit; letter-spacing:inherit; text-align:left; display:block; color:#dedede; background:none; border:0; width:100%; padding:5px 10px; margin:2px 0 }
+summary:hover,button:hover { background:var(--sidebar-accent) }
+:focus-visible { outline:2px solid #9bbaff; outline-offset:1px }
+button[aria-current] { color:white; background:color-mix(in srgb,var(--sidebar-primary) 17%,var(--sidebar-accent)); box-shadow:inset 3px 0 #91b2ff }
+.line,.agents { height:24px }
+.line>svg { color:var(--muted-foreground) }
+.name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0 }
+.agents { padding-left:24px; gap:7px }
+.agents img { width:15px; height:15px; object-fit:contain }
+.agents svg { width:14px; height:14px }
+.ok { color:#50d6a2 }
+.busy { color:#f2bb55 }
+.wait { color:#ffac77 }
+[aria-current] .agents { color:#c2cce1 }
+</style>
+<nav aria-label="工作区">
+<header>BOT</header>
+<div class="line bot" style="height:auto">
+  <span class="badge" data-icon="bot"></span>
+  <div><b>Deep Agent BOT</b><br><small>Antigravity</small></div>
+  <span class="end tag">3</span>
+</div>
+<header>项目<span class="end" data-icon="bell"></span><span data-icon="settings"></span><span data-icon="folder"></span><span data-icon="plus"></span></header>
+</nav>
+<script>
+const paths = {
+  bot:'M12 8V4H9 M5 8H19Q21 8 21 10V18Q21 20 19 20H5Q3 20 3 18V10Q3 8 5 8 M1 14H3 M21 14H23 M9 13V15 M15 13V15',
+  arrow:'M9 6L15 12L9 18', plus:'M5 12H19M12 5V19',
+  bell:'M5 10a7 7 0 0 1 14 0Q19 15 21 17H3Q5 15 5 10M10 21H14',
+  settings:'M3 7H8M12 7H21M3 17H13M17 17H21M8 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
+  folder:'M2 5H9L11 8H22V20H2ZM9 14H15M12 11V17',
+  branch:'M6 3V15M6 15a3 3 0 1 0 .01 0M18 3a3 3 0 1 0 .01 0M18 9Q18 13 12 13Q8 13 7 16',
+  plug:'M9 3V8M15 3V8M6 8H18V12A6 6 0 0 1 6 12ZM12 18V22',
+  ok:'M12 2a10 10 0 1 0 .01 0M8 12l3 3 5-6',
+  busy:'M12 3A9 9 0 1 1 3 12', wait:'M12 2a10 10 0 1 0 .01 0M12 7V13M12 17v.2',
+  terminal:'M2 4H22V20H2ZM6 9L9 12L6 15M12 15H17',
+  layers:'M2 7L12 2L22 7L12 12ZM2 12L12 17L22 12M2 17L12 22L22 17',
+  search:'M10 3a7 7 0 1 0 .01 0M15 15L21 21'
+}
+function icon(key) {
+  return `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[key]}"/></svg>`
+}
+document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML=icon(el.dataset.icon))
+const projects = [
+  ['swarm-orca','<img alt="" src="../../icon.png">',true,[
+    ['main','ok',['cursor','antigravity','gemini'],'+2','plug'],
+    ['issue-773-sidebar-layout','busy',['trae','cursor'],'','',true],
+    ['issue-822-review-panel','wait',['antigravity'],'等待确认','plug']
+  ]],
+  ['Atlas',icon('layers'),false,[['main']]],
+  ['discovery-agent',icon('search'),true,[
+    ['main','ok',['antigravity'],'检查搜索结果','plug'],
+    ['add-icon']
+  ]]
+]
+const states={ok:'已完成',busy:'运行中',wait:'等待确认'}
+function row([name,state,agents,label,action='terminal',active]) {
+  const meta=state ? `<span class="agents">
+    <span class="${state}" title="${states[state]}" aria-label="${states[state]}">${icon(state)}</span>
+    ${agents.map(a=>`<img src="../../orca/src/shared/agent-icons/${a}.png" alt="${a}">`).join('')}
+    <span class="name ${state==='wait'?'wait':''}">${label}</span>
+    <span class="end">${label==='检查搜索结果'?'15h':icon('arrow')}</span>
+  </span>` : ''
+  return `<button ${active?'aria-current="true"':''}><span class="line">
+    ${icon('branch')}<span class="name" title="${name}">${name}</span>
+    ${name==='main'?'<span class="tag">主要</span>':''}
+    <span class="end">${action?icon(action):''}</span>
+  </span>${meta}</button>`
+}
+const nav=document.querySelector('nav')
+for(const [title,logo,open,rows] of projects) {
+  nav.insertAdjacentHTML('beforeend',`<details ${open?'open':''}>
+    <summary>${icon('arrow')}<span class="badge">${logo}</span><b class="name">${title}</b></summary>
+    <section>${rows.map(row).join('')}</section></details>`)
+}
+nav.onclick=e=>{
+  const button=e.target.closest('button')
+  if (!button) return
+  nav.querySelector('[aria-current]')?.removeAttribute('aria-current')
+  button.setAttribute('aria-current','true')
+}
+</script>
+</html>
