@@ -7,9 +7,15 @@ import type { BotProposal } from '../../../../shared/native-chat-bot-proposal'
 
 const mocks = vi.hoisted(() => ({
   botContext: vi.fn(),
-  createBotTab: vi.fn()
+  createBotTab: vi.fn(),
+  launch: vi.fn()
 }))
 
+vi.mock('@/store', () => ({
+  useAppStore: (select: (state: unknown) => unknown) =>
+    select({ repos: [{ id: 'r', displayName: 'project', path: '/project' }] })
+}))
+vi.mock('@/runtime/runtime-rpc-client', () => ({ callRuntimeRpc: mocks.launch }))
 vi.mock('@/components/bot/bot-tab-actions', () => ({
   createBotTab: mocks.createBotTab
 }))
@@ -115,4 +121,21 @@ describe('BotProposalCard', () => {
     expect(container!.textContent).toContain('No agent could launch')
     expect(container!.querySelector('[data-bot-proposal-card]')).not.toBeNull()
   })
+})
+
+it('blocks unknown repositories and keeps a created worktree visible if linking fails', async () => {
+  const proposal = { kind: 'dispatch-worktree', repo: 'unknown', brief: 'Fix login' } as const
+  render(proposal)
+  expect(container!.querySelector('[role=alert]')).toBeTruthy()
+  await clickButton('Create worktree')
+  expect(mocks.launch).not.toHaveBeenCalled()
+  render({ ...proposal, repo: 'project' })
+  mocks.launch.mockResolvedValueOnce({ worktreeId: 'r::/new', prompt: { outcome: 'journaled' } })
+  mocks.botContext
+    .mockResolvedValueOnce({ current: null })
+    .mockRejectedValueOnce(new Error('Task binding changed'))
+  await clickButton('Create worktree')
+  expect(container!.textContent).toContain('r::/new')
+  expect(container!.textContent).toContain('Task binding changed')
+  expect(container!.querySelector('button')).toBeNull()
 })

@@ -161,6 +161,8 @@ export const ROOT_HELP_TEXT_PRIMARY = [
   '  bot task status          Show the BOT task bound to this tab',
   '  bot task create          Create and bind a BOT task (--title, --goal, --context-file)',
   '  bot task bind            Bind this BOT tab to an existing task (--task)',
+  '  bot task dispatch        Launch a worker in a new Git worktree (--repo, --brief)',
+  '  bot task link            Link or unlink an issue or worktree (--issue, --worktree, --remove)',
   '  bot tab create           Open a new clean BOT tab (--prompt)',
   '',
   'Browser Automation:',

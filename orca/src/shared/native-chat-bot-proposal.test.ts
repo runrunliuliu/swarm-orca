@@ -66,3 +66,26 @@ describe('deriveNativeChatRowContent bot proposals', () => {
     expect(content.botProposal?.kind).toBe('save-task')
   })
 })
+
+it('only strips well-formed dispatch proposals and refuses injected launch fields', () => {
+  const valid = {
+    kind: 'dispatch-worktree',
+    repo: 'project',
+    brief: 'Fix login',
+    branch: 'fix/login',
+    issue: 'https://github.com/org/project/issues/42'
+  }
+  const parse = (patch: object) =>
+    extractBotProposal(`\`\`\`bot-proposal\n${JSON.stringify({ ...valid, ...patch })}\n\`\`\``)
+  expect(parse({}).proposal).toEqual(valid)
+  for (const patch of [
+    { repo: ' ' },
+    { issue: '#0' },
+    { issue: 'javascript:alert(1)' },
+    { brief: '' },
+    { branch: '../escape' },
+    { cwd: '/tmp' }
+  ]) {
+    expect(parse(patch).proposal).toBeNull()
+  }
+})

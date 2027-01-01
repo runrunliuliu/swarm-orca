@@ -277,3 +277,28 @@ it('rejects path escapes and linked memory directories', async () => {
   await symlink(home, join(home, 'tasks'), 'junction')
   await expect(store.run('a', { kind: 'create', title: 'unsafe' })).rejects.toThrow('directory')
 })
+
+it('creates a linked task and serializes concurrent link changes against its binding', async () => {
+  const { current } = await store.run('bot', {
+    kind: 'link',
+    taskId: null,
+    title: 'Login',
+    repo: 'r',
+    worktree: 'r::/fix',
+    issue: '#42'
+  })
+  const taskId = current!.taskId
+  const action = { kind: 'link', taskId } as const
+  await Promise.all(['#43', '#44', '#43'].map((issue) => store.run('bot', { ...action, issue })))
+  await store.run('bot', { ...action, issue: '#42', remove: true })
+  expect(
+    JSON.parse(await readFile(join(home, 'tasks', taskId, 'task.json'), 'utf8'))
+  ).toMatchObject({
+    linkedRepos: ['r'],
+    linkedWorktrees: ['r::/fix'],
+    linkedIssues: ['#43', '#44']
+  })
+  await expect(store.run('bot', { ...action, taskId: null, issue: '#45' })).rejects.toThrow(
+    'binding changed'
+  )
+})

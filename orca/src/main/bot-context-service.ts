@@ -16,6 +16,7 @@ const BOT_CONTEXT_MUTATING_KINDS = new Set([
   'create',
   'bind',
   'update',
+  'link',
   'archive',
   'snapshot',
   'review',

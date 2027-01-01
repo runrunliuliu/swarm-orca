@@ -1,3 +1,13 @@
+import {
+  dispatchBotWorktree,
+  resolveBotRepo,
+  dispatchProposal,
+  dispatchOptions,
+  botIssue
+} from '../../shared/bot-dispatch'
+import type { AgentLaunchResult } from '../../shared/agent-launch-intent'
+import type { RuntimeRepoList } from '../../shared/runtime-types'
+import type { Worktree } from '../../shared/worktree/types'
 import { readFile } from 'node:fs/promises'
 import { botDocKind, type BotContext, type BotDocKind } from '../../shared/bot-context'
 import type { CommandHandler } from '../dispatch'
@@ -67,6 +77,71 @@ function formatBotMemoryDoc(result: BotContext): string {
 }
 
 export const BOT_HANDLERS: Record<string, CommandHandler> = {
+  'bot task dispatch': async ({ flags, client, json }) => {
+    const tabId = requireBotTabId()
+    const input = dispatchProposal.parse({
+      kind: 'dispatch-worktree',
+      repo: getRequiredStringFlag(flags, 'repo'),
+      brief: getRequiredStringFlag(flags, 'brief'),
+      issue: getOptionalStringFlag(flags, 'issue'),
+      branch: getOptionalStringFlag(flags, 'branch')
+    })
+    const options = dispatchOptions.parse({
+      agent: getOptionalStringFlag(flags, 'agent'),
+      model: getOptionalStringFlag(flags, 'model'),
+      link: !flags.has('no-link')
+    })
+    const list = await client.call<RuntimeRepoList>('repo.list')
+    const repo = resolveBotRepo(list.result.repos, input.repo)
+    if (!repo) {
+      throw new RuntimeClientError(
+        'invalid_argument',
+        'Unknown, ambiguous or unavailable Git repository. Use an exact registered path.'
+      )
+    }
+    const result = await dispatchBotWorktree(input, options, {
+      repo,
+      context: async (action) =>
+        (await client.call<BotContext>('bot.context', { tabId, action })).result,
+      launch: async (params) =>
+        (await client.call<AgentLaunchResult>('agent.launch', params, { timeoutMs: 600000 })).result
+    })
+    printResult({ ...list, result }, json, (value) =>
+      [value.worktreeId, value.warning].filter(Boolean).join('\n')
+    )
+  },
+  'bot task link': async ({ flags, client, json }) => {
+    const tabId = requireBotTabId()
+    const issue = botIssue.optional().parse(getOptionalStringFlag(flags, 'issue'))
+    const selector = getOptionalStringFlag(flags, 'worktree')
+    const remove = flags.get('remove') === true
+    if (!issue && !selector) {
+      throw new RuntimeClientError('invalid_argument', 'Specify --issue or --worktree')
+    }
+    const { current } = (
+      await client.call<BotContext>('bot.context', { tabId, action: { kind: 'status' } })
+    ).result
+    if (!current) {
+      throw new RuntimeClientError('invalid_argument', 'Bind a BOT task first')
+    }
+    const tree =
+      selector && !remove
+        ? (await client.call<{ worktree: Worktree }>('worktree.show', { worktree: selector }))
+            .result.worktree
+        : undefined
+    const response = await client.call<BotContext>('bot.context', {
+      tabId,
+      action: {
+        kind: 'link',
+        taskId: current.taskId,
+        issue,
+        worktree: tree?.id ?? selector?.replace(/^id:/, ''),
+        repo: tree?.repoId,
+        remove
+      }
+    })
+    printResult(response, json, formatBotContext)
+  },
   'bot task status': async ({ client, json }) => {
     const response = await client.call<BotContext>('bot.context', {
       tabId: requireBotTabId(),
