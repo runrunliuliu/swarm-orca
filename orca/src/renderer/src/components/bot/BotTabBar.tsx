@@ -1,10 +1,16 @@
 import React from 'react'
-import { Plus, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { AgentStateDot, type AgentDotState } from '@/components/AgentStateDot'
+import { Input } from '@/components/ui/input'
+import { isImeCompositionKeyDown } from '@/lib/ime-composition-keyboard-event'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
+import type { TuiAgent } from '../../../../shared/tui-agent'
 import type { BotTabLifecycle } from './bot-tab-lifecycle'
+import type { BotTabTitleInfo } from './bot-tab-title'
+import { useSortableTabRename } from '../tab-bar/use-sortable-tab-rename'
+import { BotNewTabMenu } from './BotNewTabMenu'
 
 function dotStateForLifecycle(lifecycle: BotTabLifecycle | undefined): AgentDotState {
   if (!lifecycle) {
@@ -19,29 +25,148 @@ function dotStateForLifecycle(lifecycle: BotTabLifecycle | undefined): AgentDotS
   return lifecycle.pty === 'exited' ? 'done' : 'idle'
 }
 
+function fallbackTitleInfo(tab: TerminalTab): BotTabTitleInfo {
+  const label = tab.customTitle ?? tab.title
+  return { label, tooltip: label, seed: tab.customTitle ?? tab.title }
+}
+
+function BotTab({
+  tab,
+  active,
+  lifecycle,
+  titleInfo,
+  onActivate,
+  onRequestClose,
+  onSetCustomTitle
+}: {
+  tab: TerminalTab
+  active: boolean
+  lifecycle: BotTabLifecycle | undefined
+  titleInfo: BotTabTitleInfo
+  onActivate: (tabId: string) => void
+  onRequestClose: (tabId: string) => void
+  onSetCustomTitle: (tabId: string, title: string | null) => void
+}): React.JSX.Element {
+  const {
+    isEditing,
+    renameValue,
+    setRenameValue,
+    handleRenameOpen,
+    commitRename,
+    cancelRename,
+    setRenameInputElement
+  } = useSortableTabRename({
+    tabId: tab.id,
+    title: titleInfo.seed,
+    customTitle: tab.customTitle,
+    onSetCustomTitle
+  })
+  const label = titleInfo.label
+  return (
+    <div
+      className={cn(
+        'group flex min-w-0 max-w-56 shrink-0 items-center rounded-md border text-xs',
+        active
+          ? 'border-border bg-accent text-accent-foreground'
+          : 'border-transparent text-muted-foreground hover:bg-accent/50'
+      )}
+    >
+      {isEditing ? (
+        <Input
+          ref={setRenameInputElement}
+          data-tab-rename-input="true"
+          value={renameValue}
+          aria-label={translate(
+            'auto.components.bot.BotTabBar.renameTab',
+            'Rename BOT tab {{value0}}',
+            { value0: label }
+          )}
+          onChange={(event) => setRenameValue(event.target.value)}
+          onBlur={commitRename}
+          onKeyDown={(event) => {
+            // Why: an Enter confirming a CJK IME candidate must not commit the rename; wait for a non-composition Enter.
+            if (isImeCompositionKeyDown(event)) {
+              return
+            }
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              commitRename()
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              cancelRename()
+            }
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+          onAuxClick={(event) => event.stopPropagation()}
+          className="mx-1 h-6 w-28 min-w-0"
+        />
+      ) : (
+        <button
+          type="button"
+          onClick={() => onActivate(tab.id)}
+          onDoubleClick={handleRenameOpen}
+          aria-current={active ? 'page' : undefined}
+          className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left"
+          title={titleInfo.tooltip}
+          data-bot-tab-id={tab.id}
+        >
+          <AgentStateDot state={dotStateForLifecycle(lifecycle)} size="sm" title={null} />
+          <span className="min-w-0 truncate">{label}</span>
+        </button>
+      )}
+      {!isEditing ? (
+        <button
+          type="button"
+          aria-label={translate('auto.components.bot.BotTabBar.closeTab', 'Close {{title}}', {
+            title: label
+          })}
+          className="mr-1 rounded-sm p-0.5 text-muted-foreground opacity-70 hover:bg-destructive/15 hover:text-destructive hover:opacity-100"
+          onClick={(event) => {
+            event.stopPropagation()
+            onRequestClose(tab.id)
+          }}
+        >
+          <X className="size-3" />
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
 export function BotTabBar({
   tabs,
   activeTabId,
   lifecycleByTabId,
   pendingCloseTabId,
+  titleInfoByTabId,
   onActivate,
   onNewTab,
   onRequestClose,
   onConfirmClose,
-  onCancelClose
+  onCancelClose,
+  onSetCustomTitle
 }: {
   tabs: readonly TerminalTab[]
   activeTabId: string | null
   lifecycleByTabId: Record<string, BotTabLifecycle>
   pendingCloseTabId: string | null
+  /** Resolved label/tooltip/seed per tab; missing entries fall back to the raw title. */
+  titleInfoByTabId?: Record<string, BotTabTitleInfo>
   onActivate: (tabId: string) => void
-  onNewTab: () => void
+  onNewTab: (agent: TuiAgent) => void
   onRequestClose: (tabId: string) => void
   onConfirmClose: (tabId: string) => void
   onCancelClose: () => void
+  onSetCustomTitle: (tabId: string, title: string | null) => void
 }): React.JSX.Element {
   const pendingTab = pendingCloseTabId
     ? (tabs.find((tab) => tab.id === pendingCloseTabId) ?? null)
+    : null
+  const pendingTitle = pendingTab
+    ? (titleInfoByTabId?.[pendingTab.id]?.label ?? pendingTab.customTitle ?? pendingTab.title)
     : null
   return (
     <div
@@ -50,63 +175,20 @@ export function BotTabBar({
     >
       <div className="flex h-9 min-w-0 items-center gap-1 px-2">
         <div className="flex min-w-0 flex-[0_1_auto] items-center gap-1 overflow-x-auto">
-          {tabs.map((tab) => {
-            const active = tab.id === activeTabId
-            const label = tab.customTitle ?? tab.title
-            return (
-              <div
-                key={tab.id}
-                className={cn(
-                  'group flex min-w-0 max-w-56 shrink-0 items-center rounded-md border text-xs',
-                  active
-                    ? 'border-border bg-accent text-accent-foreground'
-                    : 'border-transparent text-muted-foreground hover:bg-accent/50'
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => onActivate(tab.id)}
-                  aria-current={active ? 'page' : undefined}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 px-2 py-1.5 text-left"
-                  data-bot-tab-id={tab.id}
-                >
-                  <AgentStateDot
-                    state={dotStateForLifecycle(lifecycleByTabId[tab.id])}
-                    size="sm"
-                    title={null}
-                  />
-                  <span className="min-w-0 truncate">{label}</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label={translate(
-                    'auto.components.bot.BotTabBar.closeTab',
-                    'Close {{title}}',
-                    { title: label }
-                  )}
-                  className="mr-1 rounded-sm p-0.5 text-muted-foreground opacity-70 hover:bg-destructive/15 hover:text-destructive hover:opacity-100"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onRequestClose(tab.id)
-                  }}
-                >
-                  <X className="size-3" />
-                </button>
-              </div>
-            )
-          })}
+          {tabs.map((tab) => (
+            <BotTab
+              key={tab.id}
+              tab={tab}
+              active={tab.id === activeTabId}
+              lifecycle={lifecycleByTabId[tab.id]}
+              titleInfo={titleInfoByTabId?.[tab.id] ?? fallbackTitleInfo(tab)}
+              onActivate={onActivate}
+              onRequestClose={onRequestClose}
+              onSetCustomTitle={onSetCustomTitle}
+            />
+          ))}
         </div>
-        <button
-          type="button"
-          aria-label={translate(
-            'auto.components.bot.BotTabBar.newTab',
-            'New BOT session'
-          )}
-          onClick={onNewTab}
-          className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <Plus className="size-4" />
-        </button>
+        <BotNewTabMenu onLaunchAgent={onNewTab} />
       </div>
       {pendingTab ? (
         <div
@@ -121,7 +203,7 @@ export function BotTabBar({
             {translate(
               'auto.components.bot.BotTabBar.closeConfirmDescription',
               '“{{title}}” is still running. Close it anyway?',
-              { title: pendingTab.customTitle ?? pendingTab.title }
+              { title: pendingTitle ?? '' }
             )}
           </span>
           <span className="flex shrink-0 items-center gap-1.5">

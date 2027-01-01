@@ -13,7 +13,12 @@ import {
 } from './bot-tab-actions'
 import type { BotSessionRestartResult } from './bot-session-restart'
 import type { BotUnavailableTarget } from './bot-launch-target'
+import type { BotTabTitleInfo } from './bot-tab-title'
+import { resolveBotTabTitle } from './bot-tab-title'
+import { useBotTabTaskTitles } from './use-bot-tab-task-titles'
 import { describeBotTabLifecycle, type BotTabLifecycle } from './bot-tab-lifecycle'
+import { getTerminalActivitySummariesByTabId } from '@/lib/terminal-activity-summary'
+import type { TuiAgent } from '../../../../shared/tui-agent'
 
 /** A fresh object is stored per episode so UIs can key dismissal on identity. */
 export type BotSessionLaunchNotice = BotUnavailableTarget | { kind: 'restart-failed' }
@@ -38,6 +43,14 @@ export function useBotSessions(isActive: boolean) {
   const createTab = useCallback(async () => {
     setLaunchNotice(null)
     const result = await createBotTab()
+    if (result.status === 'unavailable') {
+      setLaunchNotice(result.target)
+    }
+  }, [])
+
+  const createTabWithAgent = useCallback(async (agent: TuiAgent) => {
+    setLaunchNotice(null)
+    const result = await createBotTab({ agent })
     if (result.status === 'unavailable') {
       setLaunchNotice(result.target)
     }
@@ -161,15 +174,38 @@ export function useBotSessions(isActive: boolean) {
     unreadAgentCompletionPanes
   ])
 
+  const generatedTitlesEnabled = useAppStore(
+    (state) => state.settings?.tabAutoGenerateTitle === true
+  )
+  const taskTitlesByTabId = useBotTabTaskTitles(tabs)
+  const activitySummariesByTabId = useMemo(
+    () => getTerminalActivitySummariesByTabId({ agentStatusByPaneKey, agentStatusEpoch }),
+    [agentStatusByPaneKey, agentStatusEpoch]
+  )
+  const titleInfoByTabId = useMemo(() => {
+    const result: Record<string, BotTabTitleInfo> = {}
+    for (const tab of tabs) {
+      result[tab.id] = resolveBotTabTitle({
+        tab,
+        taskTitle: taskTitlesByTabId[tab.id],
+        generatedTitlesEnabled,
+        activitySummary: activitySummariesByTabId.get(tab.id) ?? ''
+      })
+    }
+    return result
+  }, [activitySummariesByTabId, generatedTitlesEnabled, tabs, taskTitlesByTabId])
+
   return {
     tabs,
     activeTabId,
     lifecycleByTabId,
+    titleInfoByTabId,
     pendingCloseTabId,
     pendingRestartTabId,
     restartingTabId,
     launchNotice,
     createTab,
+    createTabWithAgent,
     activateTab,
     switchTab: switchBotTab,
     requestClose,

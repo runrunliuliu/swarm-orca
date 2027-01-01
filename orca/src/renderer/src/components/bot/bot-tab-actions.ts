@@ -13,6 +13,7 @@ import { collectTabPtyIds } from '../terminal/running-terminal-close-guard'
 import { closeTerminalTab } from '../terminal/terminal-tab-actions'
 import {
   releaseBotLaunchReservation,
+  resolveBotAgentLaunchTarget,
   resolveBotLaunchTarget,
   type BotLaunchTarget,
   type BotUnavailableTarget
@@ -203,13 +204,21 @@ export async function resolveNextBotLaunchTarget(): Promise<BotLaunchTarget> {
 
 export async function createBotTab(options?: {
   prompt?: string
+  /** Explicit pick from the new-tab agent menu; undefined keeps the routed default. */
+  agent?: TuiAgent
 }): Promise<CreateBotTabResult> {
   const context = await resolveBotDirectoriesAndContext()
-  const target = await resolveBotLaunchTarget({
-    defaultTuiAgent: context.defaultTuiAgent,
-    detectedAgents: context.detectedAgents,
-    disabledTuiAgents: context.disabledTuiAgents
-  })
+  const target = options?.agent
+    ? await resolveBotAgentLaunchTarget({
+        agent: options.agent,
+        detectedAgents: context.detectedAgents,
+        disabledTuiAgents: context.disabledTuiAgents
+      })
+    : await resolveBotLaunchTarget({
+        defaultTuiAgent: context.defaultTuiAgent,
+        detectedAgents: context.detectedAgents,
+        disabledTuiAgents: context.disabledTuiAgents
+      })
   if (target.kind === 'unavailable') {
     return { status: 'unavailable', target }
   }

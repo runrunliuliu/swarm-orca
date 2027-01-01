@@ -4,7 +4,23 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
+import type { TuiAgent } from '../../../../shared/tui-agent'
 import { BotTabBar } from './BotTabBar'
+
+vi.mock('./BotNewTabMenu', () => ({
+  BotNewTabMenu: ({
+    onLaunchAgent
+  }: {
+    onLaunchAgent: (agent: TuiAgent) => void
+  }): React.JSX.Element => (
+    <button
+      type="button"
+      aria-label="New BOT session"
+      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+      onClick={() => onLaunchAgent('claude')}
+    />
+  )
+}))
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -47,7 +63,8 @@ describe('BotTabBar', () => {
       onNewTab,
       onRequestClose,
       onConfirmClose,
-      onCancelClose
+      onCancelClose,
+      onSetCustomTitle: vi.fn()
     }
     render({ ...baseProps, pendingCloseTabId: null })
 
@@ -57,7 +74,7 @@ describe('BotTabBar', () => {
       container!.querySelector<HTMLButtonElement>('[aria-label="Close Claude"]')!.click()
     })
     expect(onActivate).toHaveBeenCalledWith('t2')
-    expect(onNewTab).toHaveBeenCalledTimes(1)
+    expect(onNewTab).toHaveBeenCalledWith('claude')
     expect(onRequestClose).toHaveBeenCalledWith('t1')
 
     render({ ...baseProps, pendingCloseTabId: 't1' })
@@ -69,7 +86,9 @@ describe('BotTabBar', () => {
 
     render({ ...baseProps, pendingCloseTabId: 't1' })
     act(() => {
-      container!.querySelector<HTMLButtonElement>('[role="alertdialog"] button:first-child')!.click()
+      container!
+        .querySelector<HTMLButtonElement>('[role="alertdialog"] button:first-child')!
+        .click()
     })
     expect(onCancelClose).toHaveBeenCalled()
   })
@@ -85,7 +104,8 @@ describe('BotTabBar', () => {
       onNewTab: noop,
       onRequestClose: noop,
       onConfirmClose: noop,
-      onCancelClose: noop
+      onCancelClose: noop,
+      onSetCustomTitle: noop
     })
 
     const newTabButton = container!.querySelector<HTMLButtonElement>(
@@ -97,5 +117,44 @@ describe('BotTabBar', () => {
     expect(tabList.classList.contains('min-w-0')).toBe(true)
     expect(tabList.classList.contains('overflow-x-auto')).toBe(true)
     expect(newTabButton.classList.contains('shrink-0')).toBe(true)
+  })
+
+  it('renders the resolved title info and renames on double-click + Enter', () => {
+    const onSetCustomTitle = vi.fn()
+    const onActivate = vi.fn()
+    render({
+      tabs: [tab('t1', 'raw title')],
+      activeTabId: 't1',
+      lifecycleByTabId: {},
+      pendingCloseTabId: null,
+      titleInfoByTabId: {
+        t1: { label: 'Bound task', tooltip: 'Bound task · Edit x', seed: 'Bound task' }
+      },
+      onActivate,
+      onNewTab: vi.fn(),
+      onRequestClose: vi.fn(),
+      onConfirmClose: vi.fn(),
+      onCancelClose: vi.fn(),
+      onSetCustomTitle
+    })
+
+    const tabButton = container!.querySelector<HTMLButtonElement>('[data-bot-tab-id="t1"]')!
+    expect(tabButton.textContent).toContain('Bound task')
+    expect(tabButton.getAttribute('title')).toBe('Bound task · Edit x')
+
+    act(() => {
+      tabButton.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    const input = container!.querySelector<HTMLInputElement>('[data-tab-rename-input="true"]')!
+    expect(input.value).toBe('Bound task')
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, 'My rename')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(onSetCustomTitle).toHaveBeenCalledWith('t1', 'My rename')
   })
 })
