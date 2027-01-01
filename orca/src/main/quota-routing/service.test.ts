@@ -2349,6 +2349,7 @@ describe('AgentQuotaRoutingService auto soft-budget midnight refresh (issue #377
     terminals[0] = row('external')
     const external = (await service.recommend(constrained, now)).poolSnapshots[poolId]
     expect(external?.autoEvolveInFlight).toBeUndefined()
+    expect(external?.autoEvolveInFlightFailure).toMatchObject({ reason: 'launch_pty_missing' })
     terminals[0] = row(first.terminalHandle)
     inputAt = now
     expect(

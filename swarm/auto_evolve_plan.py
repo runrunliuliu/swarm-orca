@@ -636,7 +636,7 @@ def _normalize_quota(value):
         normalized = lifecycle.normalize_snapshot(snapshot)
         require(isinstance(normalized, dict), 'quota_pool_snapshot_invalid', pool_id)
         normalized['poolId'] = normalized.get('poolId') or pool_id
-        for key in ('autoEvolveInFlight', 'maxConcurrency'):
+        for key in ('autoEvolveInFlight', 'autoEvolveInFlightFailure', 'maxConcurrency'):
             if key in snapshot:
                 normalized[key] = snapshot[key]
         # The original snapshot distinguishes an omitted attribution flag from null.
@@ -1235,7 +1235,11 @@ def build_plan(value, goals=None, goals_error=None, *, exclude_issues=None,
         if (not occupancy.in_flight_verified(pool, constraint)
                 or (selected_agent is not None and selected_agent['poolId'] != pool_id)):
             capacity_reason = 'in_flight_unattributed'
-            waiting.append(_reason(capacity_reason, pool_id))
+            reason = _reason(capacity_reason, pool_id)
+            failure = occupancy.in_flight_failure(pool)
+            if failure is not None:
+                reason['autoEvolveInFlightFailure'] = failure
+            waiting.append(reason)
     if selected_agent is None and not blocking:
         waiting.append(_reason('no_admitted_agent'))
 

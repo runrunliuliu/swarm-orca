@@ -124,6 +124,15 @@ export function buildSkippedSummary(
         return 'quota exhausted'
       case 'unknown_disallowed_in_auto':
         return 'quota unknown (blocked in auto)'
+      case 'auto_evolve_in_flight_unverified': {
+        const failure = snapshot?.autoEvolveInFlightFailure
+        if (!failure) {
+          return 'auto evolve in flight unverified'
+        }
+        return `auto evolve in flight unverified (${failure.reason}${
+          failure.detail ? `: ${failure.detail}` : ''
+        })`
+      }
       case 'pool_admission_held':
         return snapshot?.admission?.status === 'held'
           ? snapshot.admission.detail

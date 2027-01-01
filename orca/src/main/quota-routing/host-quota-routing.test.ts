@@ -243,9 +243,12 @@ it('resolves missing HTTP-hook terminalHandle from paneKey for same-pool auto-ev
     const unverified = await service.recommend(constrained, NOW)
     expect(unverified.selectedCandidateId).toBeNull()
     expect(unverified.poolSnapshots.codex_pool?.autoEvolveInFlight).toBeUndefined()
-    expect(
-      unverified.rankedCandidates.find((c) => c.candidateId === 'codex:default')?.skipReasons
-    ).toContain('auto_evolve_in_flight_unverified')
+    expect(unverified.poolSnapshots.codex_pool?.autoEvolveInFlightFailure).toMatchObject({
+      reason: 'evidence_unavailable'
+    })
+    const gated = unverified.rankedCandidates.find((c) => c.candidateId === 'codex:default')
+    expect(gated?.skipReasons).toContain('auto_evolve_in_flight_unverified')
+    expect(gated?.summary).toContain('evidence_unavailable')
 
     // Dead pane also stays fail-closed without resolving a handle.
     resolvedHandle = first.terminalHandle

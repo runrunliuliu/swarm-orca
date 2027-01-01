@@ -25,6 +25,28 @@ def capacity(scope, held, limits=None, *, blocked=False, pool_id=None):
     return {'poolId': pool, 'currentActive': count, 'maxActive': limit, 'reason': reason}
 
 
+def in_flight_failure(pool):
+    """Host-reported subreason for a failed in-flight verification (issue #820).
+
+    Newer hosts set `autoEvolveInFlightFailure` on the pool snapshot when
+    `verifyAutoEvolveInFlight` fails closed; older hosts omit it and anything
+    malformed reads as absent rather than failing the plan.
+    """
+    if not isinstance(pool, dict):
+        return None
+    failure = pool.get('autoEvolveInFlightFailure')
+    if not isinstance(failure, dict):
+        return None
+    reason = failure.get('reason')
+    if not isinstance(reason, str) or not reason:
+        return None
+    result = {'reason': reason}
+    detail = failure.get('detail')
+    if isinstance(detail, str) and detail:
+        result['detail'] = detail
+    return result
+
+
 def in_flight_verified(pool, constraint=None, *, mentor_count=0):
     """Workers require host membership proof. Unconstrained Mentor reads expose counts only."""
     active = pool.get('activeInFlight')
