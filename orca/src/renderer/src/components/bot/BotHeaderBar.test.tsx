@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => {
     quota,
     launchInfo,
     state: {
+      repos: [],
+      worktreesByRepo: {},
       openQuotaRoutingPage: vi.fn(),
       openSettingsPage: vi.fn()
     }

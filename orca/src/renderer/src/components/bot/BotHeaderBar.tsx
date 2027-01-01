@@ -13,6 +13,7 @@ import {
   resolveBotExecutionDirectory
 } from '@/lib/bot-workspace-directories'
 import { Button } from '@/components/ui/button'
+import { BotContextPicker } from './BotContextPicker'
 import { BotTasks } from './BotTasks'
 import { useBotTabLaunchInfo } from './bot-tab-launch-info'
 
@@ -180,6 +181,7 @@ export function BotHeaderBar({
       <div className="flex h-9 min-w-0 items-center gap-2 px-2">
         <AgentModelPoolBadge tab={activeTab} launchInfo={launchInfo} />
         <BotCwdLabel tab={activeTab} />
+        <BotContextPicker />
         {isActive && !restartingTabId && (
           <BotTasks
             createRef={tasksRef}

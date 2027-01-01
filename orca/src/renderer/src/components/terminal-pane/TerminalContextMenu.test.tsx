@@ -69,6 +69,8 @@ function renderMenu(overrides: Record<string, unknown> = {}): string {
     canExpandPane: true,
     menuPaneIsExpanded: false,
     onCopy: vi.fn(),
+    canSendSelectionToBot: false,
+    onSendSelectionToBot: vi.fn(),
     onSelectAll: vi.fn(),
     onPaste: vi.fn(),
     onSplitRight: vi.fn(),
@@ -143,6 +145,21 @@ describe('TerminalContextMenu', () => {
     expect(onCopyAgentSessionContext).toHaveBeenCalledTimes(1)
     // Why: copying context must not go through the fork dialog path.
     expect(onForkAgentSession).not.toHaveBeenCalled()
+  })
+
+  it('shows Send to BOT only when the pane has a selection', () => {
+    const onSendSelectionToBot = vi.fn()
+    renderMenu({ canSendSelectionToBot: true, onSendSelectionToBot })
+    const item = items.list.find((entry) => childrenText(entry.children) === 'Send to BOT')
+    expect(item).toBeDefined()
+    item?.onSelect?.()
+    expect(onSendSelectionToBot).toHaveBeenCalledTimes(1)
+
+    items.list = []
+    renderMenu({ canSendSelectionToBot: false, onSendSelectionToBot })
+    expect(
+      items.list.find((entry) => childrenText(entry.children) === 'Send to BOT')
+    ).toBeUndefined()
   })
 
   it('shows new-session continuation only for eligible agent panes', () => {

@@ -19694,6 +19694,20 @@
       "review": "接受磁盘版本",
       "conflict": "磁盘上的记忆已变更。写入前请检查其他标签页的编辑。"
     },
+    "sendToBot": {
+      "label": "发送给 BOT",
+      "success": "已作为草稿发送给 BOT。",
+      "failed": "无法发送给 BOT。"
+    },
+    "context": {
+      "label": "选择 BOT 上下文",
+      "short": "@ 上下文",
+      "search": "搜索仓库和 Worktree",
+      "empty": "没有匹配的上下文",
+      "prompt": "将 {{path}} 作为 BOT 上下文。",
+      "newTab": "在 {{path}} 新建 BOT 标签页",
+      "failed": "无法向 BOT 交付上下文。"
+    },
     "proposal": {
       "saveLabel": "任务建议",
       "newTabLabel": "避免串味",

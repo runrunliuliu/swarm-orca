@@ -51,6 +51,8 @@ const mocks = vi.hoisted(() => {
     activeView: string
     keybindings: Record<string, unknown>
     settings: { terminalShortcutPolicy: string; botCwd?: string }
+    repos: unknown[]
+    worktreesByRepo: Record<string, unknown[]>
     tabsByWorktree: Record<string, TerminalTab[]>
     pendingStartupByTabId: Record<string, unknown>
     terminalLayoutsByTabId: Record<string, unknown>
@@ -63,6 +65,8 @@ const mocks = vi.hoisted(() => {
     activeView: 'bot',
     keybindings: {},
     settings: { terminalShortcutPolicy: 'orca-first' },
+    repos: [],
+    worktreesByRepo: {},
     tabsByWorktree: {},
     pendingStartupByTabId: {},
     terminalLayoutsByTabId: {},

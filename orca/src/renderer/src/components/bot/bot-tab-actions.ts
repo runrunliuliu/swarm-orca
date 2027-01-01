@@ -206,6 +206,8 @@ export async function createBotTab(options?: {
   prompt?: string
   /** Explicit pick from the new-tab agent menu; undefined keeps the routed default. */
   agent?: TuiAgent
+  /** Optional execution directory override for this tab (for example an @Context pick). */
+  cwd?: string
 }): Promise<CreateBotTabResult> {
   const context = await resolveBotDirectoriesAndContext()
   const target = options?.agent
@@ -222,8 +224,9 @@ export async function createBotTab(options?: {
   if (target.kind === 'unavailable') {
     return { status: 'unavailable', target }
   }
+  const executionCwd = options?.cwd?.trim() || context.cwd
   const tab = await launchResolvedBotTarget(target, {
-    cwd: context.cwd,
+    cwd: executionCwd,
     ...(options?.prompt ? { prompt: options.prompt } : {})
   })
   if (tab) {
@@ -237,7 +240,7 @@ export async function createBotTab(options?: {
     BOT_WORKTREE_ID,
     groupId,
     undefined,
-    context.cwd ? { startupCwd: context.cwd } : undefined
+    executionCwd ? { startupCwd: executionCwd } : undefined
   )
   activateBotTab(shellTab.id)
   return { status: 'created', tab: shellTab }

@@ -235,6 +235,8 @@ export function TerminalPaneSurface({
           contextMenu.menuPaneId !== null && contextMenu.menuPaneId === expandedPaneId
         }
         onCopy={() => void contextMenu.onCopy()}
+        canSendSelectionToBot={contextMenu.menuHasSelection}
+        onSendSelectionToBot={() => void contextMenu.onSendSelectionToBot()}
         onSelectAll={contextMenu.onSelectAll}
         onPaste={() => void contextMenu.onPaste()}
         onSplitRight={contextMenu.onSplitRight}

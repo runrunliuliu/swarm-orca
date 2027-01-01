@@ -1,5 +1,9 @@
+import { useCallback } from 'react'
+import { Bot } from 'lucide-react'
+import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { sendToBotPayload } from '@/lib/send-to-bot'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import type { AutoEvolveDecisionScope } from '../../../../shared/auto-evolve-center-types'
@@ -81,6 +85,19 @@ export function DecisionGroupCard({
   const recommended = decision.recommended
   const crossProject = group.repos.length > 1
   const renderProjectBadges = showProjectBadges || crossProject
+  const sendToBot = useCallback(() => {
+    void sendToBotPayload({
+      kind: 'auto-evolve-decision',
+      key: group.key,
+      question: decision.question,
+      ...(decision.consequence ? { consequence: decision.consequence } : {}),
+      ...(decision.type ? { type: decision.type } : {})
+    }).then((result) => {
+      if (result.status === 'failed') {
+        toast.error(translate('bot.sendToBot.failed', 'Could not send to BOT.'))
+      }
+    })
+  }, [decision.consequence, decision.question, decision.type, group.key])
   return (
     <article
       data-testid="decision-group-card"
@@ -241,6 +258,10 @@ export function DecisionGroupCard({
         ) : null}
       </div>
       <div className="flex items-center gap-2 border-t border-border/60 pt-2">
+        <Button size="sm" variant="ghost" onClick={sendToBot}>
+          <Bot className="size-3.5" />
+          {translate('bot.sendToBot.label', 'Send to BOT')}
+        </Button>
         <Button
           size="sm"
           disabled={pending || !actionable || stale}
