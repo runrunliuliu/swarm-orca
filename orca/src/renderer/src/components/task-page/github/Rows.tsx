@@ -9,6 +9,7 @@ import {
 import {
   GitPullRequestDraft,
   GitPullRequest,
+  Bot,
   CircleDot,
   Files,
   FolderKanban,
@@ -19,6 +20,8 @@ import {
   EllipsisVertical
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { toast } from 'sonner'
+import { sendToBotPayload } from '@/lib/send-to-bot'
 import {
   GITHUB_TASK_STICKY_ID_CELL_CLASS,
   GITHUB_TASK_STICKY_TITLE_CELL_CLASS,
@@ -82,6 +85,20 @@ export function TaskPageGitHubRows({
           // Why a map lookup, not a hook: one page-wide projection (see
           // `use-task-page-github-row-activity.ts`) instead of N task views.
           const rowActivity = rowActivityByKey.get(taskPageGitHubItemKey(item.repoId, item.id))
+          const sendWorkItemToBot = (): void => {
+            void sendToBotPayload({
+              kind: 'issue-or-pr',
+              provider: 'github',
+              number: item.number,
+              title: item.title,
+              url: item.url,
+              repoId: item.repoId
+            }).then((result) => {
+              if (result.status === 'failed') {
+                toast.error(translate('bot.sendToBot.failed', 'Could not send to BOT.'))
+              }
+            })
+          }
           const githubTaskIdPill = (
             <span
               // Why: no fill — a muted wash on the pill stacks on the
@@ -324,6 +341,10 @@ export function TaskPageGitHubRows({
                           {translate('auto.components.TaskPage.b6329379ca', 'Start new workspace')}
                         </DropdownMenuItem>
                       ) : null}
+                      <DropdownMenuItem onSelect={sendWorkItemToBot}>
+                        <Bot className="size-4" />
+                        {translate('bot.sendToBot.label', 'Send to BOT')}
+                      </DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => window.api.shell.openUrl(item.url)}>
                         <ExternalLink className="size-4" />
                         {translate('auto.components.TaskPage.c1d1600362', 'Open in browser')}
@@ -385,6 +406,10 @@ export function TaskPageGitHubRows({
                           {translate('auto.components.TaskPage.b6329379ca', 'Start new workspace')}
                         </DropdownMenuItem>
                       ) : null}
+                      <DropdownMenuItem onSelect={sendWorkItemToBot}>
+                        <Bot className="size-4" />
+                        {translate('bot.sendToBot.label', 'Send to BOT')}
+                      </DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => window.api.shell.openUrl(item.url)}>
                         <ExternalLink className="size-4" />
                         {translate('auto.components.TaskPage.c1d1600362', 'Open in browser')}

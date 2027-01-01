@@ -20505,6 +20505,20 @@
       "review": "Accept disk version",
       "conflict": "Memory changed on disk. Check for edits from another tab before writing."
     },
+    "sendToBot": {
+      "label": "Send to BOT",
+      "success": "Sent to BOT as a draft.",
+      "failed": "Could not send to BOT."
+    },
+    "context": {
+      "label": "Choose BOT context",
+      "short": "Context",
+      "search": "Search repos and worktrees",
+      "empty": "No matching context",
+      "prompt": "Use {{path}} as BOT context.",
+      "newTab": "New BOT tab at {{path}}",
+      "failed": "Could not deliver context to BOT."
+    },
     "proposal": {
       "saveLabel": "Task suggestion",
       "newTabLabel": "Avoid cross-talk",

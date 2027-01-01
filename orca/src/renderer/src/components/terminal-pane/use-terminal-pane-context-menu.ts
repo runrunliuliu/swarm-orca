@@ -10,6 +10,10 @@ import { runQuickCommandInNewTab } from '@/lib/run-quick-command-in-new-tab'
 import type { PreparedAgentSessionFork } from './terminal-agent-session-fork'
 import type { AgentSessionContinuationRequest } from '@/lib/agent-session-continuation'
 import { pasteTerminalPaneMenuClipboard } from './terminal-pane-menu-paste'
+import { readTerminalClipboardSelection } from './terminal-clipboard-selection-text'
+import { sendToBotPayload } from '@/lib/send-to-bot'
+import { toast } from 'sonner'
+import { translate } from '@/i18n/i18n'
 import {
   copyTerminalPaneMenuAgentSessionId,
   copyTerminalPaneMenuPaneId,
@@ -24,6 +28,7 @@ import {
 import { useTerminalPaneSplitActions } from './use-terminal-pane-split-actions'
 import { useTerminalContextMenuTrigger } from './use-terminal-context-menu-trigger'
 import { useAppStore } from '@/store'
+import { BOT_WORKTREE_ID } from '../../../../shared/constants'
 import { makePaneKey } from '../../../../shared/stable-pane-id'
 import { resolvePaneAgentSessionId } from './pane-agent-session-id'
 import { resetTerminalInputModes } from './terminal-input-mode-reset'
@@ -56,9 +61,11 @@ type TerminalMenuState = {
   menuOpenedAtRef: React.RefObject<number>
   paneCount: number
   menuPaneId: number | null
+  menuHasSelection: boolean
   onContextMenuCapture: (event: React.MouseEvent<HTMLDivElement>) => void
   onPaneTitleContextMenu: (event: React.MouseEvent<HTMLElement>, paneId: number) => void
   onCopy: () => Promise<void>
+  onSendSelectionToBot: () => Promise<void>
   onSelectAll: () => void
   onCopyTerminalId: () => Promise<void>
   onCopyPaneId: () => Promise<void>
@@ -162,6 +169,29 @@ export function useTerminalPaneContextMenu({
   }
 
   const onCopy = async (): Promise<void> => copyTerminalPaneMenuSelection(resolveMenuPane())
+
+  const onSendSelectionToBot = async (): Promise<void> => {
+    const pane = resolveMenuPane()
+    if (!pane) {
+      return
+    }
+    const text = readTerminalClipboardSelection(pane.terminal)
+    if (!text.trim()) {
+      return
+    }
+    const result = await sendToBotPayload({
+      kind: 'terminal-selection',
+      tabId,
+      paneId: pane.id,
+      worktreeId,
+      text
+    })
+    if (result.status === 'failed') {
+      toast.error(translate('bot.sendToBot.failed', 'Could not send selection to BOT.'))
+    } else {
+      toast.success(translate('bot.sendToBot.success', 'Selection sent to BOT as a draft.'))
+    }
+  }
 
   const onSelectAll = (): void => {
     const pane = resolveMenuPane()
@@ -283,6 +313,9 @@ export function useTerminalPaneContextMenu({
   // render across hundreds of mounted terminal tabs.
   const paneCount = open ? (managerRef.current?.getPanes().length ?? 1) : 1
   const menuPaneId = open ? (resolveMenuPane()?.id ?? null) : null
+  const menuPane = open ? resolveMenuPane() : null
+  const menuHasSelection =
+    worktreeId !== BOT_WORKTREE_ID && Boolean(menuPane?.terminal.getSelection().trim())
 
   return {
     open,
@@ -291,9 +324,11 @@ export function useTerminalPaneContextMenu({
     menuOpenedAtRef,
     paneCount,
     menuPaneId,
+    menuHasSelection,
     onContextMenuCapture,
     onPaneTitleContextMenu,
     onCopy,
+    onSendSelectionToBot,
     onSelectAll,
     onCopyTerminalId,
     onCopyPaneId,

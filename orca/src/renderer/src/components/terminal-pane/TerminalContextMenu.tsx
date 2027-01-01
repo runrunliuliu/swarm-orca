@@ -15,6 +15,7 @@ import {
   RotateCcw,
   SquareTerminal,
   TextSelect,
+  Bot,
   X
 } from 'lucide-react'
 import {
@@ -45,6 +46,8 @@ type TerminalContextMenuProps = {
   canExpandPane: boolean
   menuPaneIsExpanded: boolean
   onCopy: () => void
+  canSendSelectionToBot: boolean
+  onSendSelectionToBot: () => void
   onSelectAll: () => void
   onPaste: () => void
   onSplitRight: () => void
@@ -137,6 +140,8 @@ function TerminalContextMenuItems({
   canExpandPane,
   menuPaneIsExpanded,
   onCopy,
+  canSendSelectionToBot,
+  onSendSelectionToBot,
   onSelectAll,
   onPaste,
   onSplitRight,
@@ -196,6 +201,12 @@ function TerminalContextMenuItems({
         {translate('auto.components.terminal.pane.TerminalContextMenu.f3eeb1de13', 'Copy')}
         <DropdownMenuShortcut>{shortcuts.copy}</DropdownMenuShortcut>
       </DropdownMenuItem>
+      {canSendSelectionToBot ? (
+        <DropdownMenuItem onSelect={onSendSelectionToBot}>
+          <Bot />
+          {translate('bot.sendToBot.label', 'Send to BOT')}
+        </DropdownMenuItem>
+      ) : null}
       <DropdownMenuItem onSelect={onSelectAll}>
         <TextSelect />
         {translate('auto.components.terminal.pane.TerminalContextMenu.selectAll', 'Select All')}

@@ -5,6 +5,8 @@ import { detectLanguage } from '@/lib/language-detect'
 import { useAppStore } from '@/store'
 import { computeDiffEditorFontSize, resolveEditorFontFamily } from '@/lib/editor-font-zoom'
 import { selectWorktreeDiffComments } from '@/store/worktree-diff-comments-selector'
+import { getIndexedWorktreeById } from '@/store/worktree-repo-index'
+import { joinPath } from '@/lib/path'
 import { useDiffCommentDecorator } from '../diff-comments/useDiffCommentDecorator'
 import { applyDiffEditorLineNumberOptions } from './diff-editor-line-number-options'
 import { DiffSectionHeader } from './DiffSectionHeader'
@@ -18,6 +20,8 @@ import { useDiffSectionFallbackCleanup } from './useDiffSectionFallbackCleanup'
 import { submitDiffSectionComment } from './diff-section-comment-submit'
 import type { DiffSectionItemProps } from './diff-section-item-props'
 import { useDiffSectionModelLifecycle } from './use-diff-section-model-lifecycle'
+
+const ABSOLUTE_PATH_RE = /^([a-zA-Z]:[\\/]|\\\\|\/)/
 
 export function DiffSectionItem({
   section,
@@ -63,6 +67,15 @@ export function DiffSectionItem({
     () => (allDiffComments ?? []).filter((c) => c.filePath === section.path && isDiffComment(c)),
     [allDiffComments, section.path]
   )
+  const diffWorktreePath = useAppStore((s) =>
+    worktreeId ? getIndexedWorktreeById(s.worktreesByRepo, worktreeId)?.path : undefined
+  )
+  const sendToBotPath = useMemo(() => {
+    if (!diffWorktreePath || ABSOLUTE_PATH_RE.test(section.path)) {
+      return section.path
+    }
+    return joinPath(diffWorktreePath, section.path)
+  }, [diffWorktreePath, section.path])
   const language = detectLanguage(section.path)
   const isEditable = section.area === 'unstaged'
   const modelPathBase = useMemo(
@@ -292,6 +305,8 @@ export function DiffSectionItem({
     <div ref={setSectionRootNode} className="border-b border-border">
       <DiffSectionHeader
         path={section.path}
+        sendToBotPath={sendToBotPath}
+        worktreeId={worktreeId}
         dirty={section.dirty}
         collapsed={section.collapsed}
         added={lineStats?.added ?? section.added ?? 0}

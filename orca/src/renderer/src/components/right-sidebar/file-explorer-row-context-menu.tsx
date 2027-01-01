@@ -1,5 +1,6 @@
 import React, { useCallback } from 'react'
 import {
+  Bot,
   Copy,
   Download,
   ExternalLink,
@@ -26,6 +27,7 @@ import { useAppStore } from '@/store'
 import { useShortcutLabel } from '@/hooks/useShortcutLabel'
 import { detectLanguage } from '@/lib/language-detect'
 import { openFileInBrowserTab } from '@/lib/file-preview'
+import { sendToBotPayload } from '@/lib/send-to-bot'
 import { isLocalPathOpenBlocked, showLocalPathOpenBlockedToast } from '@/lib/local-path-open-guard'
 import { translate } from '@/i18n/i18n'
 import type { FileExplorerRowProps } from './FileExplorerRow'
@@ -148,6 +150,26 @@ export function FileExplorerRowContextMenu({
   const handleCopyFile = useCallback(() => {
     void copyFileToOsClipboard(node, connectionId)
   }, [connectionId, node])
+  const handleSendToBot = useCallback(() => {
+    const state = useAppStore.getState()
+    const worktree = activeWorktreeId
+      ? Object.values(state.worktreesByRepo)
+          .flat()
+          .find((entry) => entry.id === activeWorktreeId)
+      : null
+    const repo = worktree ? state.repos.find((entry) => entry.id === worktree.repoId) : null
+    void sendToBotPayload({
+      kind: 'file-or-diff',
+      path: node.path,
+      displayPath: node.relativePath,
+      ...(activeWorktreeId ? { worktreeId: activeWorktreeId } : {}),
+      ...(repo ? { repoId: repo.id } : {})
+    }).then((result) => {
+      if (result.status === 'failed') {
+        toast.error(translate('bot.sendToBot.failed', 'Could not send to BOT.'))
+      }
+    })
+  }, [activeWorktreeId, node])
 
   return (
     <ContextMenuContent
@@ -194,6 +216,12 @@ export function FileExplorerRowContextMenu({
           <ContextMenuShortcut>{copyRelativePathShortcutLabel}</ContextMenuShortcut>
         ) : null}
       </ContextMenuItem>
+      {activeWorktreeId ? (
+        <ContextMenuItem onSelect={handleSendToBot}>
+          <Bot />
+          {translate('bot.sendToBot.label', 'Send to BOT')}
+        </ContextMenuItem>
+      ) : null}
       {!node.isDirectory && (
         <ContextMenuItem onSelect={() => onDuplicate(node)}>
           <Files />
