@@ -45,10 +45,15 @@ function orderAgents(
   return [defaultAgent, ...inCatalogOrder.filter((id) => id !== defaultAgent)]
 }
 
-function BotAgentMenuItems({
-  onLaunchAgent
+export function BotAgentMenuItems({
+  onLaunchAgent,
+  actionTitle,
+  showSettings = true
 }: {
   onLaunchAgent: (agent: TuiAgent) => void
+  /** Tooltip/aria text per agent row; defaults to the new-session launch copy. */
+  actionTitle?: (agent: TuiAgent, label: string) => string
+  showSettings?: boolean
 }): React.JSX.Element {
   // BOT owns local host authority: detection and quota routing both target the
   // same 'host' preflight bucket bot-tab-actions uses for launches.
@@ -117,11 +122,13 @@ function BotAgentMenuItems({
         )
         const quotaHint = quotaRecommendations?.byAgent.get(agent) ?? null
         const rowTooltip = agentRowQuotaTooltip(recommendation, quotaHint)
-        const launchTitle = translate(
-          'auto.components.bot.BotNewTabMenu.launchAgent',
-          'Launch {{value0}} in a new BOT session',
-          { value0: label }
-        )
+        const launchTitle =
+          actionTitle?.(agent, label) ??
+          translate(
+            'auto.components.bot.BotNewTabMenu.launchAgent',
+            'Launch {{value0}} in a new BOT session',
+            { value0: label }
+          )
         const item = (
           <DropdownMenuItem
             onSelect={() => onLaunchAgent(agent)}
@@ -172,11 +179,15 @@ function BotAgentMenuItems({
           </Tooltip>
         )
       })}
-      <DropdownMenuSeparator />
-      <DropdownMenuItem onSelect={openAgentSettings}>
-        <SettingsIcon className="size-4" />
-        {translate('auto.components.bot.BotNewTabMenu.agentSettings', 'Agent settings…')}
-      </DropdownMenuItem>
+      {showSettings ? (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={openAgentSettings}>
+            <SettingsIcon className="size-4" />
+            {translate('auto.components.bot.BotNewTabMenu.agentSettings', 'Agent settings…')}
+          </DropdownMenuItem>
+        </>
+      ) : null}
     </>
   )
 }

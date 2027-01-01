@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { BookOpen, Gauge, RotateCcw, Settings, Sparkles } from 'lucide-react'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
+import type { TuiAgent } from '../../../../shared/tui-agent'
 import { translate } from '@/i18n/i18n'
 import { cn } from '@/lib/utils'
 import { useAppStore } from '@/store'
@@ -15,7 +16,9 @@ import {
 import { Button } from '@/components/ui/button'
 import { BotContextPicker } from './BotContextPicker'
 import { BotTasks } from './BotTasks'
+import { BotRelayMenu } from './BotRelayMenu'
 import { useBotTabLaunchInfo } from './bot-tab-launch-info'
+import { botRelayPhaseLabel, type BotRelayState } from './bot-session-relay'
 
 function AgentModelPoolBadge({
   tab,
@@ -105,7 +108,11 @@ export function BotHeaderBar({
   onNewTab,
   onRequestRestart,
   onConfirmRestart,
-  onCancelRestart
+  onCancelRestart,
+  relay,
+  onRelay,
+  onRelaySkipFlush,
+  onRelayCancel
 }: {
   memoryOpen?: boolean
   onToggleMemory?: () => void
@@ -119,8 +126,14 @@ export function BotHeaderBar({
   onRequestRestart: (tabId: string) => void
   onConfirmRestart: (tabId: string) => void
   onCancelRestart: () => void
+  /** Live Flush & Relay state for the tab it was started on, if any. */
+  relay?: { tabId: string; state: BotRelayState } | null
+  onRelay?: (tabId: string, options?: { agent?: TuiAgent; closeSource?: boolean }) => void
+  onRelaySkipFlush?: () => void
+  onRelayCancel?: () => void
 }): React.JSX.Element | null {
   const [conflictTab, setConflictTab] = useState<string | null>(null)
+  const [relayCloseSource, setRelayCloseSource] = useState(false)
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const launchInfo = useBotTabLaunchInfo(activeTab?.id ?? null)
   const quota = useQuotaRoutingRecommendation({ enabled: isActive, taskTier: 'heavy' })
@@ -172,6 +185,8 @@ export function BotHeaderBar({
     ? (tabs.find((tab) => tab.id === pendingRestartTabId) ?? null)
     : null
   const restarting = restartingTabId === activeTab.id
+  const relayActive = relay !== null && relay !== undefined && relay.tabId === activeTab.id
+  const relayBusy = relay != null || restarting
 
   return (
     <div
@@ -226,6 +241,16 @@ export function BotHeaderBar({
             >
               {translate('auto.components.bot.BotHeaderBar.restartForUpdate', 'restart')}
             </button>
+            {onRelay ? (
+              <button
+                type="button"
+                disabled={relayBusy}
+                className="shrink-0 rounded-sm px-1 text-[10px] underline-offset-2 hover:underline disabled:opacity-50"
+                onClick={() => onRelay(activeTab.id, { closeSource: relayCloseSource })}
+              >
+                {translate('auto.components.bot.BotHeaderBar.relayForUpdate', 'relay')}
+              </button>
+            ) : null}
           </span>
         ) : null}
         {onToggleMemory && (
@@ -246,13 +271,23 @@ export function BotHeaderBar({
             )}
           </Button>
         )}
+        {onRelay ? (
+          <BotRelayMenu
+            tabId={activeTab.id}
+            disabled={relayBusy}
+            active={relayActive}
+            closeSource={relayCloseSource}
+            onCloseSourceChange={setRelayCloseSource}
+            onRelay={onRelay}
+          />
+        ) : null}
         <button
           type="button"
           aria-label={translate(
             'auto.components.bot.BotHeaderBar.restartSession',
             'Restart session'
           )}
-          disabled={restarting}
+          disabled={restarting || relay != null}
           className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
           onClick={() => onRequestRestart(activeTab.id)}
         >
@@ -283,6 +318,35 @@ export function BotHeaderBar({
           <Settings className="size-3.5" />
         </button>
       </div>
+      {relayActive && relay ? (
+        <div
+          className="flex items-center justify-between gap-3 border-t border-border px-3 py-1.5 text-xs"
+          data-bot-relay-status=""
+        >
+          <span className="min-w-0 truncate">{botRelayPhaseLabel(relay.state)}</span>
+          <span className="flex shrink-0 items-center gap-1.5">
+            {relay.state.stage === 'flush' && relay.state.flush === 'waiting' ? (
+              <button
+                type="button"
+                className="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent"
+                onClick={onRelaySkipFlush}
+              >
+                {translate(
+                  'auto.components.bot.BotHeaderBar.relaySkipWait',
+                  'Skip wait — use snapshot'
+                )}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent"
+              onClick={onRelayCancel}
+            >
+              {translate('auto.components.bot.BotHeaderBar.cancel', 'Cancel')}
+            </button>
+          </span>
+        </div>
+      ) : null}
       {pendingRestartTab ? (
         <div
           role="alertdialog"

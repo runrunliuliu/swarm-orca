@@ -269,3 +269,7 @@ export async function restartBotTab(tabId: string): Promise<BotSessionRestartRes
     }
   })
 }
+
+// The Flush & Relay wiring (bot-tab-relay.ts) reuses these internals; exporting
+// them keeps the relay deps on the same launch/snapshot paths as restart.
+export { resolveBotDirectoriesAndContext, launchResolvedBotTarget, stopBotTab }

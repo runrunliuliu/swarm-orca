@@ -55,6 +55,15 @@ vi.mock('@/hooks/useQuotaRoutingRecommendation', () => ({
   useQuotaRoutingRecommendation: () => mocks.quota.current,
   formatPoolHintTooltip: () => 'pool tooltip'
 }))
+vi.mock('@/hooks/useDetectedAgents', () => ({
+  useDetectedAgents: () => ({
+    detectedIds: ['claude', 'codex'],
+    isLoading: false,
+    detectionFailed: false,
+    isRefreshing: false,
+    refresh: vi.fn(async () => ['claude', 'codex'])
+  })
+}))
 vi.mock('./bot-tab-launch-info', () => ({
   useBotTabLaunchInfo: () => mocks.launchInfo.current
 }))
@@ -255,6 +264,168 @@ describe('BotHeaderBar', () => {
       button.textContent?.includes('restart')
     )!
     expect(restartButton.disabled).toBe(true)
+  })
+
+  it('offers Flush & relay in the update pill and starts it with the routed default', () => {
+    mocks.launchInfo.current = {
+      agent: 'claude',
+      model: null,
+      tier: 'default',
+      poolId: null,
+      candidateId: null,
+      candidate: null,
+      pool: null,
+      degradedReason: null
+    }
+    mocks.quota.current = quotaWith('codex:deep', 'codex')
+    const onRelay = vi.fn()
+    render({ onRelay })
+
+    const bar = container!.querySelector('[data-bot-header-bar]')!
+    const relayButton = Array.from(bar.querySelectorAll('button')).find(
+      (button) => button.textContent === 'relay'
+    )!
+    act(() => {
+      relayButton.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(onRelay).toHaveBeenCalledWith('t1', { closeSource: false })
+  })
+
+  it('lists the recommendation and detected agents in the relay menu', () => {
+    const onRelay = vi.fn()
+    render({ onRelay })
+
+    const trigger = container!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Flush & relay session"]'
+    )!
+    expect(trigger).not.toBeNull()
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+    })
+
+    const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    const labels = items.map((item) => item.textContent ?? '')
+    expect(labels.some((label) => label.includes('latest recommendation'))).toBe(true)
+    expect(labels.some((label) => label.includes('Claude'))).toBe(true)
+    expect(labels.some((label) => label.includes('Codex'))).toBe(true)
+
+    const recommended = items.find((item) =>
+      (item.textContent ?? '').includes('latest recommendation')
+    )!
+    act(() => {
+      recommended.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      recommended.click()
+    })
+    expect(onRelay).toHaveBeenCalledWith('t1', { closeSource: false })
+  })
+
+  it('passes an explicit agent pick and the close-source choice to onRelay', () => {
+    const onRelay = vi.fn()
+    render({ onRelay })
+
+    const trigger = container!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Flush & relay session"]'
+    )!
+    const openMenu = () => {
+      // Checkbox selection may or may not dismiss the menu; only reopen when closed.
+      if (!document.querySelector('[role="menu"]')) {
+        act(() => {
+          trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+        })
+      }
+    }
+    openMenu()
+    const closeSource = document.querySelector<HTMLElement>(
+      '[role="menuitemcheckbox"]'
+    )!
+    expect(closeSource.textContent).toContain('Close source tab after relay')
+    act(() => {
+      closeSource.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 })
+      )
+      closeSource.click()
+    })
+
+    openMenu()
+    const codex = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]')
+    ).find((item) => (item.textContent ?? '').includes('Codex'))!
+    act(() => {
+      codex.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      codex.click()
+    })
+    expect(onRelay).toHaveBeenCalledWith('t1', { agent: 'codex', closeSource: true })
+  })
+
+  it('shows the live relay phase with skip and cancel controls while flushing', () => {
+    const onRelaySkipFlush = vi.fn()
+    const onRelayCancel = vi.fn()
+    render({
+      onRelay: vi.fn(),
+      onRelaySkipFlush,
+      onRelayCancel,
+      relay: {
+        tabId: 't1',
+        state: {
+          stage: 'flush',
+          taskId: '20270101-x-ab12cd34',
+          target: null,
+          flush: 'waiting',
+          error: null
+        }
+      }
+    })
+
+    const strip = container!.querySelector('[data-bot-relay-status]')!
+    expect(strip.textContent).toContain('Flushing memory…')
+    const skip = Array.from(strip.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Skip wait')
+    )!
+    const cancel = Array.from(strip.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Cancel'
+    )!
+    act(() => {
+      skip.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      cancel.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(onRelaySkipFlush).toHaveBeenCalledTimes(1)
+    expect(onRelayCancel).toHaveBeenCalledTimes(1)
+
+    // A relay on another tab does not paint this tab's strip.
+    render({
+      onRelay: vi.fn(),
+      relay: {
+        tabId: 't2',
+        state: {
+          stage: 'launch',
+          taskId: '20270101-x-ab12cd34',
+          target: null,
+          flush: 'updated',
+          error: null
+        }
+      }
+    })
+    expect(container!.querySelector('[data-bot-relay-status]')).toBeNull()
+  })
+
+  it('disables the relay trigger while a relay is in flight', () => {
+    render({
+      onRelay: vi.fn(),
+      relay: {
+        tabId: 't1',
+        state: {
+          stage: 'launch',
+          taskId: null,
+          target: null,
+          flush: 'snapshot',
+          error: null
+        }
+      }
+    })
+    const trigger = container!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Flush & relay session"]'
+    )!
+    expect(trigger.disabled).toBe(true)
   })
 
   it('keeps the Quota Routing entry visible when routing is configured but no candidate is live', async () => {

@@ -12,6 +12,8 @@ import {
   switchBotTab
 } from './bot-tab-actions'
 import type { BotSessionRestartResult } from './bot-session-restart'
+import { relayBotTab } from './bot-tab-relay'
+import type { BotRelayState, BotSessionRelay } from './bot-session-relay'
 import type { BotUnavailableTarget } from './bot-launch-target'
 import type { BotTabTitleInfo } from './bot-tab-title'
 import { resolveBotTabTitle } from './bot-tab-title'
@@ -21,7 +23,11 @@ import { getTerminalActivitySummariesByTabId } from '@/lib/terminal-activity-sum
 import type { TuiAgent } from '../../../../shared/tui-agent'
 
 /** A fresh object is stored per episode so UIs can key dismissal on identity. */
-export type BotSessionLaunchNotice = BotUnavailableTarget | { kind: 'restart-failed' }
+export type BotSessionLaunchNotice =
+  | BotUnavailableTarget
+  | { kind: 'restart-failed' }
+  | { kind: 'relay-task-conflict' }
+  | { kind: 'relay-failed' }
 
 export function useBotSessions(isActive: boolean) {
   const tabs = useAppStore((state) => state.tabsByWorktree[BOT_WORKTREE_ID] ?? EMPTY_BOT_TABS)
@@ -39,6 +45,28 @@ export function useBotSessions(isActive: boolean) {
   const [launchNotice, setLaunchNotice] = useState<BotSessionLaunchNotice | null>(null)
   const autoCreatedRef = useRef(false)
   const restartInFlightRef = useRef(false)
+  const relayRef = useRef<BotSessionRelay | null>(null)
+  const [relayController, setRelayController] = useState<{
+    tabId: string
+    controller: BotSessionRelay
+  } | null>(null)
+  const [relay, setRelay] = useState<{ tabId: string; state: BotRelayState } | null>(null)
+
+  // Subscribing in an effect keeps the controller's stage publishes tied to
+  // the view lifetime; unmount also aborts an in-flight relay before launch.
+  useEffect(() => {
+    if (!relayController) {
+      return
+    }
+    const { tabId, controller } = relayController
+    const publish = () => setRelay({ tabId, state: controller.getState() })
+    publish()
+    const unsubscribe = controller.subscribe(publish)
+    return () => {
+      unsubscribe()
+      controller.cancel()
+    }
+  }, [relayController])
 
   const createTab = useCallback(async () => {
     setLaunchNotice(null)
@@ -103,7 +131,7 @@ export function useBotSessions(isActive: boolean) {
   }, [])
 
   const runRestart = useCallback(async (tabId: string) => {
-    if (restartInFlightRef.current) {
+    if (restartInFlightRef.current || relayRef.current) {
       return
     }
     restartInFlightRef.current = true
@@ -145,6 +173,46 @@ export function useBotSessions(isActive: boolean) {
 
   const cancelRestart = useCallback(() => {
     setPendingRestartTabId(null)
+  }, [])
+
+  const requestRelay = useCallback(
+    (tabId: string, options?: { agent?: TuiAgent; closeSource?: boolean }) => {
+      if (relayRef.current || restartInFlightRef.current) {
+        return
+      }
+      setLaunchNotice(null)
+      const controller = relayBotTab(tabId, options)
+      relayRef.current = controller
+      setRelayController({ tabId, controller })
+      void controller
+        .start()
+        .then((result) => {
+          if (result.status === 'unavailable') {
+            setLaunchNotice(result.target)
+          } else if (result.status === 'task-conflict') {
+            setLaunchNotice({ kind: 'relay-task-conflict' })
+          } else if (result.status === 'failed' && result.reason === 'launch-failed') {
+            setLaunchNotice({ kind: 'relay-failed' })
+          }
+        })
+        .catch(() => {
+          setLaunchNotice({ kind: 'relay-failed' })
+        })
+        .finally(() => {
+          relayRef.current = null
+          setRelayController(null)
+          setRelay(null)
+        })
+    },
+    []
+  )
+
+  const skipRelayFlush = useCallback(() => {
+    relayRef.current?.skipFlush()
+  }, [])
+
+  const cancelRelay = useCallback(() => {
+    relayRef.current?.cancel()
   }, [])
 
   const lifecycleByTabId = useMemo(() => {
@@ -213,6 +281,10 @@ export function useBotSessions(isActive: boolean) {
     cancelClose,
     requestRestart,
     confirmRestart,
-    cancelRestart
+    cancelRestart,
+    relay,
+    requestRelay,
+    skipRelayFlush,
+    cancelRelay
   }
 }

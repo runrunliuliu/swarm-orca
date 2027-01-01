@@ -47,7 +47,11 @@ export default function BotViewContainer({
     cancelClose,
     requestRestart,
     confirmRestart,
-    cancelRestart
+    cancelRestart,
+    relay,
+    requestRelay,
+    skipRelayFlush,
+    cancelRelay
   } = useBotSessions(isActive)
   const memory = useBotMemoryPanel(isActive)
   const configuredBotCwd = useAppStore((state) => state.settings?.botCwd)
@@ -201,6 +205,10 @@ export default function BotViewContainer({
           onRequestRestart={requestRestart}
           onConfirmRestart={confirmRestart}
           onCancelRestart={cancelRestart}
+          relay={relay}
+          onRelay={requestRelay}
+          onRelaySkipFlush={skipRelayFlush}
+          onRelayCancel={cancelRelay}
         />
       ) : null}
       {showLaunchNotice && launchNotice ? (
@@ -240,12 +248,24 @@ export default function BotViewContainer({
                 )}
               </button>
             </>
-          ) : (
+          ) : launchNotice.kind === 'relay-task-conflict' ? (
             <span className="min-w-0 flex-1 truncate">
               {translate(
-                'auto.components.bot.BotViewContainer.restartFailed',
-                'The BOT session could not be restarted.'
+                'auto.components.bot.BotViewContainer.relayTaskConflict',
+                'A task with this name already exists — bind it from the Tasks menu, then retry the relay.'
               )}
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1 truncate">
+              {launchNotice.kind === 'relay-failed'
+                ? translate(
+                    'auto.components.bot.BotViewContainer.relayFailed',
+                    'The BOT session could not be relayed.'
+                  )
+                : translate(
+                    'auto.components.bot.BotViewContainer.restartFailed',
+                    'The BOT session could not be restarted.'
+                  )}
             </span>
           )}
           <button
