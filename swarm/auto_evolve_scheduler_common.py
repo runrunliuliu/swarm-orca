@@ -580,11 +580,14 @@ def _pool_windows(pool):
     return (normalized or {}).get('windows') or []
 
 
-def _pool_snapshot(snapshot, pool_id):
+def _pool_snapshot(snapshot, pool_id, *, mentor=False):
     # Issue #561: a mentored heavy Worker is ranked under the stepped-down
     # workerQuotaDecision, so its pool snapshot can live there instead of (or
     # fresher than) the issue-tier quotaDecision.
-    for key in ('quotaDecision', 'workerQuotaDecision'):
+    keys = ('quotaDecision', 'workerQuotaDecision')
+    if mentor:
+        keys = ('mentorQuotaDecision', 'quotaDecision')
+    for key in keys:
         quota = snapshot.get(key) or {}
         pools = quota.get('poolSnapshots') or {}
         if not isinstance(pools, dict):
@@ -718,7 +721,8 @@ def _local_budget_reasons(pool, scope, *, pool_id=None, constraint=None):
     return reasons
 
 
-def _window_reasons(pool, scope, at, max_age, *, pool_id=None, constraint=None):
+def _window_reasons(pool, scope, at, max_age, *, pool_id=None, constraint=None,
+                    mentor_count=0):
     """Per-pool necessary-window check, independent of the plan's admission."""
     require(isinstance(pool, dict), 'pool_snapshot_invalid')
     scope = scope or _normalize_scope(None)
@@ -756,7 +760,7 @@ def _window_reasons(pool, scope, at, max_age, *, pool_id=None, constraint=None):
     # is refused. Non-live sources are never accepted as attributed against
     # in-flight activity; admission failures are already reported above.
     if (pool.get('source') != 'live_quota'
-            or not occupancy.in_flight_verified(pool, constraint)):
+            or not occupancy.in_flight_verified(pool, constraint, mentor_count=mentor_count)):
         reasons.append({'code': 'in_flight_unattributed', 'activeInFlight': in_flight})
     windows = _pool_windows(pool)
     by_minutes = {}
@@ -786,7 +790,7 @@ def _window_reasons(pool, scope, at, max_age, *, pool_id=None, constraint=None):
             reasons.append({'code': 'window_unknown', 'windowMinutes': minutes})
             continue
         remaining = 100 - used
-        required = reserve + buffer
+        required = reserve + (1 + mentor_count) * buffer
         if constraint:
             required += len(constraint['launches']) * buffer
         if remaining < required:

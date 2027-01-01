@@ -25,14 +25,14 @@ def capacity(scope, held, limits=None, *, blocked=False, pool_id=None):
     return {'poolId': pool, 'currentActive': count, 'maxActive': limit, 'reason': reason}
 
 
-def in_flight_verified(pool, constraint=None):
-    """The host proves membership, and counts one observation per launch."""
+def in_flight_verified(pool, constraint=None, *, mentor_count=0):
+    """Workers require host membership proof. Unconstrained Mentor reads expose counts only."""
     active = pool.get('activeInFlight')
     if (type(active) not in (int, float)
             or pool.get('observationIsAttributed', True) is not True):
         return False
     if constraint is None:
-        return active == 0
+        return active == mentor_count
     return (pool.get('poolId') == constraint['poolId']
             and pool.get('autoEvolveInFlight') == constraint['launches']
             and active == len(constraint['launches']))

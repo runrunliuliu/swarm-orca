@@ -204,17 +204,31 @@ class _RoundMethods:
                         continue
                     evidence = {'decidedAt': decided}
                 else:
-                    pool_snapshot = _pool_snapshot(fresh, row['target'])
+                    target = row['target']
+                    mentor_quota = fresh.get('mentorQuotaDecision')
+                    mentor = (auth.get('launchMode') == 'mentored' and held
+                              and target != held[0]['poolId'])
+                    pool_snapshot = _pool_snapshot(fresh, target, mentor=mentor)
                     if pool_snapshot is None:
                         continue
-                    capacity = occupancy.capacity(
-                        auth.get('scope'), held, planner.concurrency_limits(fresh['authorization']),
-                        pool_id=row['target'], blocked=fresh.get('schedulerOccupancyBlocked') is True)
-                    constraint = self._parallel_constraint(connection, held, row['target'])
-                    if (capacity['reason'] or (held and constraint is None)) or _window_reasons(
-                            pool_snapshot, auth.get('scope'), at, max_age,
-                            pool_id=row['target'], constraint=constraint):
-                        continue
+                    if mentor:
+                        healthy = global_healthy
+                        if mentor_quota is not None:
+                            decided_at = mentor_quota.get('decidedAt')
+                            healthy = _number(decided_at) and 0 <= at - decided_at <= max_age
+                        if not healthy or self._mentor_window_reasons(
+                                connection, held, pool_snapshot, auth['scope'], at,
+                                max_age, target):
+                            continue
+                    else:
+                        capacity = occupancy.capacity(
+                            auth.get('scope'), held, planner.concurrency_limits(fresh['authorization']),
+                            pool_id=target, blocked=fresh.get('schedulerOccupancyBlocked') is True)
+                        constraint = self._parallel_constraint(connection, held, target)
+                        if (capacity['reason'] or (held and constraint is None)) or _window_reasons(
+                                pool_snapshot, auth.get('scope'), at, max_age,
+                                pool_id=target, constraint=constraint):
+                            continue
                     evidence = {'poolId': row['target'],
                                 'observedAt': pool_snapshot.get('observedAt'),
                                 'admission': pool_snapshot.get('admission')}
@@ -791,6 +805,8 @@ class _RoundMethods:
                 return 'continue'
             if category == 'pool':
                 pool_target = pool_id
+                if isinstance(detail, dict) and detail.get('mentorPool') == mentor_pool_id:
+                    pool_target = mentor_pool_id or pool_id
                 if isinstance(stop, dict) and stop.get('scope') == 'pool':
                     pool_target = stop.get('target') or pool_id
                 if (not isinstance(stop, dict) and code in STOP_CODES
@@ -905,7 +921,7 @@ class _RoundMethods:
                     and recommended.get('launchMode') == 'mentored'
                     and isinstance(recommended.get('mentor'), dict)):
                 mentor_pool_id = recommended['mentor'].get('poolId')
-                mentor_pool_snapshot = _pool_snapshot(fresh, mentor_pool_id)
+                mentor_pool_snapshot = _pool_snapshot(fresh, mentor_pool_id, mentor=True)
                 if mentor_pool_snapshot is None:
                     self.pause(scope='pool', target=mentor_pool_id,
                                code='pool_snapshot_missing',
@@ -915,8 +931,10 @@ class _RoundMethods:
                                 pool_to_exclude=mentor_pool_id)
                     current = None
                     continue
-                mentor_reasons = _window_reasons(mentor_pool_snapshot, auth['scope'],
-                                                 at, max_age, pool_id=mentor_pool_id)
+                with self._transaction() as connection:
+                    mentor_reasons = self._mentor_window_reasons(
+                        connection, self._held_locked(connection), mentor_pool_snapshot,
+                        auth['scope'], at, max_age, mentor_pool_id)
                 if mentor_reasons:
                     code = mentor_reasons[0]['code']
                     stop = self.pause(scope='pool', target=mentor_pool_id, code=code,
@@ -967,6 +985,8 @@ class _RoundMethods:
                                              pool_snapshot=pool_snapshot,
                                              max_age=max_age)
                     prepared_pool = prepare(request, auth, recommended)
+                    if isinstance(prepared_pool, tuple):
+                        prepared_pool, mentor_pool_snapshot = prepared_pool
                     if prepared_pool is not None:
                         pool_snapshot = prepared_pool
                     at = self.clock()

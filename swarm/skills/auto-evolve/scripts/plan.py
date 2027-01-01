@@ -1182,48 +1182,51 @@ def _with_dispatch_tier(args, transport, clock, snapshot, authorization=None,
     # Issue #528: the resolved tier and its source travel inside the frozen
     # snapshot so the plan output, replay and ledger all show the same answer.
     annotated = {**snapshot, 'dispatchTier': decision}
-    if decision['tier'] == task_tier.DEFAULT_TIER:
+    policy = authorization or snapshot['authorization']
+    params = quota_params(policy, snapshot['capabilities'])
+    tier = decision['tier']
+    if tier != task_tier.DEFAULT_TIER:
+        quota = _read(transport, args, 'agent.quota.recommend', dict(params, taskTier=tier))
+        annotated.update(quotaDecision=quota, at=int(clock() * 1000))
+    parallel = 'autoEvolvePoolConstraint' in params
+    if tier != 'heavy' and not parallel:
         return annotated
-    recommend_params = quota_params(authorization or snapshot['authorization'],
-                                    snapshot['capabilities'])
-    recommend_params['taskTier'] = decision['tier']
-    quota = _read(transport, args, 'agent.quota.recommend', recommend_params)
-    tiered = {**annotated, 'quotaDecision': quota, 'at': int(clock() * 1000)}
-    worker_tier = _mentored_worker_quota_tier(
-        authorization or snapshot['authorization'], target, decision['tier'])
-    if worker_tier is None:
-        return tiered
-    worker_params = quota_params(authorization or snapshot['authorization'],
-                                 snapshot['capabilities'])
-    worker_params['taskTier'] = worker_tier
-    worker_quota = _read(transport, args, 'agent.quota.recommend', worker_params)
-    return {**tiered, 'workerQuotaDecision': worker_quota}
+    target_mentored = _dispatch_mentored(policy, target)
+    if tier == 'heavy' and target_mentored:
+        worker_params = dict(params, taskTier=planner.mentored_worker_tier(tier))
+        annotated['workerQuotaDecision'] = _read(
+            transport, args, 'agent.quota.recommend', worker_params)
+    if parallel:
+        # A local refusal can advance the scheduler to another eligible issue
+        # without collecting a second snapshot.
+        eligible = {item['issue'] for item in plan['items'] if item['state'] == 'eligible'}
+        if not target_mentored and not any(
+                issue['number'] in eligible and _dispatch_mentored(policy, issue)
+                for issue in snapshot['issues']):
+            return annotated
+        mentor_tier = tier if target_mentored else task_tier.DEFAULT_TIER
+        # Only the Mentor can leave the occupied pool. Keep the issue-tier
+        # decision constrained too, since it also supplies a single fallback.
+        annotated['mentorQuotaDecision'] = _read(
+            transport, args, 'agent.quota.recommend', {'mode': 'auto', 'taskTier': mentor_tier})
+        annotated['at'] = int(clock() * 1000)
+    return annotated
 
 
-def _mentored_worker_quota_tier(authorization, target, tier):
-    """The stepped-down Worker tier for a mentored heavy dispatch, or None.
-
-    The issue-tier decision above still ranks the Mentor and every single
-    fallback; this second read only supplies the Worker half of a mentored
-    pair (issue #561).
-    """
-    if tier != 'heavy':
-        return None
+def _dispatch_mentored(authorization, target):
     mentored = authorization.get('mentored')
     if not isinstance(mentored, dict) or mentored.get('enabled') is False:
-        return None
+        return False
     if isinstance(authorization.get('mentoredFallback'), dict) \
             and authorization['mentoredFallback'].get('active') is True:
-        return None
+        return False
     if planner.explicit_candidate(authorization.get('explicitCandidate')) is not None:
-        return None
+        return False
     policy = planner._normalize_mentored(mentored)
     if policy is None:
-        return None
+        return False
     mode, _basis = planner._mentored_intent(target, policy)
-    if mode != 'mentored':
-        return None
-    return planner.mentored_worker_tier(tier)
+    return mode == 'mentored'
 
 
 def _goals_document(path):

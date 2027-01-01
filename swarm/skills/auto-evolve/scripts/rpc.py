@@ -556,7 +556,7 @@ def _pool_snapshot_of(decision, pool_id):
 
 
 def refill_candidate(args, params, transport, candidate=None, task_tier_decision=None,
-                     pool_constraint=None, recorded_task_tier_decision=None):
+                     pool_constraint=None, recorded_task_tier_decision=None, *, bind=True):
     """Bind this mutation to the host's verified selection, never change the agent.
 
     ``task_tier_decision`` (issue #260) is the resolved dispatch tier from
@@ -577,8 +577,11 @@ def refill_candidate(args, params, transport, candidate=None, task_tier_decision
     refill (``--auto-refill``) and a one-shot manual launch that named a
     candidate. Neither may fall back to a bare ``startupAgent`` create.
     """
-    recommend_params = {'mode': 'auto',
-                        'clientMutationId': params['clientMutationId']}
+    # Only worktree.create consumes a binding. A Mentor terminal needs
+    # the same explicit admission checks without a pending worktree mutation.
+    recommend_params = {'mode': 'auto'}
+    if bind:
+        recommend_params['clientMutationId'] = params['clientMutationId']
     tier = None
     if task_tier_decision is not None:
         tier = task_tier_decision.get('tier')

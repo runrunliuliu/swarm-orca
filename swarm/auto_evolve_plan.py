@@ -695,6 +695,10 @@ def normalize_snapshot(value):
     if value.get('workerQuotaDecision') is not None:
         snapshot['workerQuotaDecision'] = _normalize_quota(
             value['workerQuotaDecision'])
+    if (snapshot['authorization'].get('parallelConstraint')
+            and snapshot['authorization'].get('mentored')
+            and value.get('mentorQuotaDecision') is not None):
+        snapshot['mentorQuotaDecision'] = _normalize_quota(value['mentorQuotaDecision'])
     # AE-G2: optional rank annotations; absent on pre-judge snapshots, which
     # keep their previous normalized shape and inputDigest.
     if value.get('goalRanking') is not None:
@@ -1156,8 +1160,22 @@ def build_plan(value, goals=None, goals_error=None, *, exclude_issues=None,
                 else _mentored_intent(issues_by_number[item['issue']], mentored))
         if not explicit_conflict and any(
                 mode == 'mentored' for mode, _basis in mentored_modes.values()):
+            constraint = authorization.get('parallelConstraint')
+            mentor_agents = agents
+            if constraint:
+                worker_agents = [row for row in worker_agents
+                                 if row['poolId'] == constraint['poolId']]
+                mentor_quota = snapshot.get('mentorQuotaDecision')
+                if mentor_quota is not None:
+                    mentor_agents = []
+                    if 0 <= at - mentor_quota['decidedAt'] <= authorization['maxSnapshotAgeMs']:
+                        cooling = {key for key, pool in mentor_quota['poolSnapshots'].items()
+                                   if (pool.get('cooldownUntil') or 0) > at}
+                        mentor_agents, _ = _select_agent(
+                            mentor_quota, at, authorization['maxSnapshotAgeMs'],
+                            exclude_pools=cooling.union(exclude_pools or ()))
             mentored_pair, mentored_missing = _mentored_pair(
-                worker_agents, agents, mentored)
+                worker_agents, mentor_agents, mentored)
         fallback = authorization.get('mentoredFallback')
         fallback_active = isinstance(fallback, dict) and fallback.get('active') is True
         for item in items:

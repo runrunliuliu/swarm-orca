@@ -693,6 +693,12 @@ class Round:
                 recorded_task_tier_decision=(tier if admission_tier is not tier else None))
             rpc.require(admission and admission['candidate'] == {
                 k: recommended[k] for k in rpc.CANDIDATE_FIELDS}, 'recommendation_changed')
+            mentor_admission = None
+            if constraint and request.get('launchMode') == 'mentored':
+                mentor = request['mentor']
+                mentor_admission = rpc.refill_candidate(
+                    self.args, {'startupAgent': mentor['agent']}, self.transport,
+                    mentor, task_tier_decision=tier, bind=False)
         except RpcError as error:
             code = getattr(error, 'code', None)
             if code:
@@ -718,6 +724,10 @@ class Round:
         self.candidate = launching.LaunchCandidate(
             params=params, admission=admission, baseline=baseline, auth=auth,
             repo=repo, task_text=task_text)
+        if mentor_admission is not None:
+            decided = mentor_admission['decidedAt']
+            scheduler.require(type(decided) is int and 0 <= at - decided <= age, 'snapshot_expired')
+            return admission['snapshot'], mentor_admission['snapshot']
         return admission['snapshot']
 
     def commit_prepare(self, request, *, auth, recommended, attempt_id,
