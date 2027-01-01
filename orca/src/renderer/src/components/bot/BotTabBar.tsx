@@ -13,16 +13,7 @@ import { useSortableTabRename } from '../tab-bar/use-sortable-tab-rename'
 import { BotNewTabMenu } from './BotNewTabMenu'
 
 function dotStateForLifecycle(lifecycle: BotTabLifecycle | undefined): AgentDotState {
-  if (!lifecycle) {
-    return 'idle'
-  }
-  if (lifecycle.work === 'working') {
-    return 'working'
-  }
-  if (lifecycle.work === 'waiting') {
-    return 'waiting'
-  }
-  return lifecycle.pty === 'exited' ? 'done' : 'idle'
+  return lifecycle?.work ?? 'idle'
 }
 
 function fallbackTitleInfo(tab: TerminalTab): BotTabTitleInfo {
@@ -113,7 +104,16 @@ function BotTab({
           title={titleInfo.tooltip}
           data-bot-tab-id={tab.id}
         >
-          <AgentStateDot state={dotStateForLifecycle(lifecycle)} size="sm" title={null} />
+          <span className="relative inline-flex shrink-0 items-center">
+            <AgentStateDot state={dotStateForLifecycle(lifecycle)} size="sm" title={null} />
+            {lifecycle?.unread ? (
+              <span
+                data-bot-tab-unread-alert=""
+                className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-unread-badge ring-1 ring-card"
+                aria-hidden="true"
+              />
+            ) : null}
+          </span>
           <span className="min-w-0 truncate">{label}</span>
         </button>
       )}

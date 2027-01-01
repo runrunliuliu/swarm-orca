@@ -179,9 +179,132 @@ describe('SidebarBotSection', () => {
     mocks.state.activeView = 'bot'
     renderSection()
     expect(entryCard().querySelector('[aria-label="Done"]')).not.toBeNull()
+    // A read completion keeps its check while the fresh status row lasts (#839).
     mocks.state.unreadAgentCompletionPanes = {}
     renderSection()
+    expect(entryCard().querySelector('[aria-label="Done"]')).not.toBeNull()
+    mocks.state.agentStatusByPaneKey = {}
+    renderSection()
     expect(entryCard().querySelector('[aria-label="Idle"]')).not.toBeNull()
+  })
+
+  it('badges unread completions with an amber alert beside the done check, clearing on read', () => {
+    const paneKey = 't1:11111111-1111-4111-8111-111111111111'
+    mocks.state.unreadAgentCompletionPanes = { [paneKey]: 'agent-completion' }
+    renderSection()
+    let slot = entryCard().querySelector<HTMLElement>('[data-bot-status-slot]')!
+    expect(slot.querySelector('[data-bot-unread-alert]')).not.toBeNull()
+    expect(slot.querySelector('[aria-label="Done"]')).not.toBeNull()
+
+    mocks.state.unreadAgentCompletionPanes = {}
+    mocks.state.agentStatusByPaneKey = {
+      [paneKey]: {
+        paneKey,
+        state: 'done',
+        updatedAt: Date.now(),
+        stateStartedAt: Date.now(),
+        stateHistory: [],
+        prompt: '',
+        agentType: 'claude'
+      }
+    }
+    renderSection()
+    slot = entryCard().querySelector<HTMLElement>('[data-bot-status-slot]')!
+    expect(slot.querySelector('[data-bot-unread-alert]')).toBeNull()
+    expect(slot.querySelector('[aria-label="Done"]')).not.toBeNull()
+  })
+
+  it('shows only the unread badge when the briefing is unread and no session runs', () => {
+    setState({
+      tabsByWorktree: { __orca_bot__: [] },
+      ptyIdsByTabId: {},
+      botBriefingUnread: true
+    })
+    renderSection()
+    const slot = entryCard().querySelector<HTMLElement>('[data-bot-status-slot]')!
+    expect(slot.querySelector('[data-bot-unread-alert]')).not.toBeNull()
+    expect(slot.querySelector('[aria-label]')).toBeNull()
+  })
+
+  it('yields the unread badge to working and waiting states', () => {
+    const paneKey = 't1:11111111-1111-4111-8111-111111111111'
+    mocks.state.unreadAgentCompletionPanes = { [paneKey]: 'agent-completion' }
+    mocks.state.agentStatusByPaneKey = {
+      [paneKey]: {
+        paneKey,
+        state: 'working',
+        updatedAt: Date.now(),
+        stateStartedAt: Date.now(),
+        stateHistory: [],
+        prompt: '',
+        agentType: 'claude'
+      }
+    }
+    renderSection()
+    expect(entryCard().querySelector('[aria-label="Working"]')).not.toBeNull()
+    expect(entryCard().querySelector('[data-bot-unread-alert]')).toBeNull()
+  })
+
+  it('does not let an exited session inflate the live status dot', () => {
+    const donePaneKey = 't1:11111111-1111-4111-8111-111111111111'
+    setState({
+      tabsByWorktree: {
+        __orca_bot__: [
+          { ...BOT_TAB, id: 't1' },
+          { ...BOT_TAB, id: 't2' }
+        ]
+      },
+      ptyIdsByTabId: { t2: ['pty-2'] },
+      agentStatusByPaneKey: {
+        [donePaneKey]: {
+          paneKey: donePaneKey,
+          state: 'done',
+          updatedAt: Date.now(),
+          stateStartedAt: Date.now(),
+          stateHistory: [],
+          prompt: '',
+          agentType: 'claude'
+        }
+      }
+    })
+    renderSection()
+    const card = entryCard()
+    expect(card.querySelector('[aria-label="Idle"]')).not.toBeNull()
+    expect(card.querySelector('[aria-label="Done"]')).toBeNull()
+  })
+
+  it('ranks a failed session above working ones across tabs', () => {
+    const failedPaneKey = 't1:11111111-1111-4111-8111-111111111111'
+    const workingPaneKey = 't2:22222222-2222-4222-8222-222222222222'
+    const entry = (paneKey: string, extra: Record<string, unknown>) => ({
+      paneKey,
+      state: 'done',
+      updatedAt: Date.now(),
+      stateStartedAt: Date.now(),
+      stateHistory: [],
+      prompt: '',
+      agentType: 'claude',
+      ...extra
+    })
+    setState({
+      tabsByWorktree: {
+        __orca_bot__: [
+          { ...BOT_TAB, id: 't1' },
+          { ...BOT_TAB, id: 't2' }
+        ]
+      },
+      ptyIdsByTabId: { t1: ['pty-1'], t2: ['pty-2'] },
+      agentStatusByPaneKey: {
+        [failedPaneKey]: entry(failedPaneKey, {
+          mainAgent: { state: 'done', outcome: 'failure' }
+        }),
+        [workingPaneKey]: entry(workingPaneKey, { state: 'working' })
+      }
+    })
+    renderSection()
+    const card = entryCard()
+    expect(card.querySelector('[aria-label="Failed"]')).not.toBeNull()
+    expect(card.querySelector('[aria-label="Working"]')).toBeNull()
   })
 
   it('shows no status dot when every BOT PTY has exited', () => {

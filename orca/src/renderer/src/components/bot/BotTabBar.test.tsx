@@ -119,6 +119,32 @@ describe('BotTabBar', () => {
     expect(newTabButton.classList.contains('shrink-0')).toBe(true)
   })
 
+  it('maps the lifecycle work state onto the tab dot and badges unread tabs', () => {
+    const noop = vi.fn()
+    render({
+      tabs: [tab('t1', 'Claude'), tab('t2', 'Codex')],
+      activeTabId: 't1',
+      lifecycleByTabId: {
+        t1: { view: 'hidden', pty: 'alive', agent: 'ready', work: 'done', unread: true },
+        t2: { view: 'hidden', pty: 'alive', agent: 'ready', work: 'idle', unread: false }
+      },
+      pendingCloseTabId: null,
+      onActivate: noop,
+      onNewTab: noop,
+      onRequestClose: noop,
+      onConfirmClose: noop,
+      onCancelClose: noop,
+      onSetCustomTitle: noop
+    })
+
+    const doneTab = container!.querySelector<HTMLElement>('[data-bot-tab-id="t1"]')!
+    expect(doneTab.querySelector('[aria-label="Done"]')).not.toBeNull()
+    expect(doneTab.querySelector('[data-bot-tab-unread-alert]')).not.toBeNull()
+    const idleTab = container!.querySelector<HTMLElement>('[data-bot-tab-id="t2"]')!
+    expect(idleTab.querySelector('[aria-label="Idle"]')).not.toBeNull()
+    expect(idleTab.querySelector('[data-bot-tab-unread-alert]')).toBeNull()
+  })
+
   it('renders the resolved title info and renames on double-click + Enter', () => {
     const onSetCustomTitle = vi.fn()
     const onActivate = vi.fn()

@@ -9,7 +9,8 @@ export type BotTabLifecycle = {
   view: 'mounted' | 'hidden'
   pty: 'spawning' | 'alive' | 'exited'
   agent: 'starting' | 'ready' | 'exited'
-  work: 'idle' | 'working' | 'waiting' | 'done'
+  work: 'idle' | 'working' | 'waiting' | 'done' | 'failed' | 'interrupted'
+  unread: boolean
 }
 
 type BotLifecycleState = Pick<
@@ -55,23 +56,29 @@ export function describeBotTabLifecycle(args: {
     ptyIdsByTabId: state.ptyIdsByTabId,
     terminalLayout: state.terminalLayoutsByTabId[tab.id]
   })
+  const unread = hasUnreadAgentCompletionForTerminalTab(
+    state.unreadAgentCompletionPanes,
+    tab.id
+  )
   let work: BotTabLifecycle['work'] = 'idle'
   if (status === 'permission') {
     work = 'waiting'
   } else if (status === 'working' || status === 'monitoring') {
     work = 'working'
-  } else if (
-    status !== 'failed' &&
-    status !== 'interrupted' &&
-    hasUnreadAgentCompletionForTerminalTab(state.unreadAgentCompletionPanes, tab.id)
-  ) {
-    // The live 'done' row can disappear before acknowledgement or persist after it.
+  } else if (status === 'failed') {
+    work = 'failed'
+  } else if (status === 'interrupted') {
+    work = 'interrupted'
+  } else if (status === 'done' || unread) {
+    // A fresh 'done' row and an unacked completion marker both mean the last
+    // turn finished; either keeps the check up until the state goes stale.
     work = 'done'
   }
   return {
     view: viewMounted ? 'mounted' : 'hidden',
     pty,
     agent,
-    work
+    work,
+    unread
   }
 }
