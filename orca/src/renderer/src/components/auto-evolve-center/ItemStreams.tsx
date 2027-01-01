@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { translate } from '@/i18n/i18n'
 import type { AutoEvolveItem } from '../../../../shared/auto-evolve-center-types'
 import {
+  mentorFixStatusLabel,
   retryGateReasonLabel,
   itemStatusLabel,
   taskFlowReasonLabel
@@ -354,9 +355,11 @@ export function TaskFlowActions({
   const reverifyPending = model.pending.has(`task-reverify:${item.id}`)
   const reviewPending = model.pending.has(`task-review:${item.id}`)
   const syncPending = model.pending.has(`task-sync-delivery:${item.id}`)
+  const mentorFixPending = model.pending.has(`task-mentor-fix:${item.id}`)
   // Mirrors auto_evolve_center.py: reverify needs an eligible failed/pending
   // flow; review needs pending_review plus the flow's head and branch; sync
-  // proves a merge against a branch (pending_merge already carries its head).
+  // proves a merge against a branch (pending_merge already carries its head);
+  // mentor-fix needs an eligible failed flow with no active campaign (#830).
   const canReverify =
     flow.reverifyEligible === true &&
     (flow.state === 'failed' || flow.state === 'pending_reverify')
@@ -364,6 +367,7 @@ export function TaskFlowActions({
     flow.state === 'pending_review' && Boolean(flow.headSha) && Boolean(targetBranch)
   const canSync =
     Boolean(targetBranch) && (flow.state === 'pending_merge' || Boolean(flow.headSha))
+  const canMentorFix = flow.state === 'failed' && flow.mentorFixEligible === true
   const missingFacts = (flow.state === 'pending_review' && !canReview) || !canSync
   return (
     <span className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -406,6 +410,31 @@ export function TaskFlowActions({
         >
           {translate('auto.components.auto-evolve-center.taskFlow.sync', 'Sync delivery')}
         </Button>
+      ) : null}
+      {canMentorFix ? (
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={mentorFixPending}
+          onClick={() => void model.taskMentorFix?.(item.id)}
+        >
+          {translate(
+            'auto.components.auto-evolve-center.taskFlow.mentorFix',
+            'Let Mentor continue fixing'
+          )}
+        </Button>
+      ) : null}
+      {flow.mentorFix ? (
+        <span className="text-[11px] text-muted-foreground">
+          {mentorFixStatusLabel(flow.mentorFix.status)}
+          {typeof flow.mentorFix.round === 'number' &&
+          typeof flow.mentorFix.maxRounds === 'number'
+            ? ` · ${flow.mentorFix.round}/${flow.mentorFix.maxRounds}`
+            : ''}
+          {flow.mentorFix.reason
+            ? ` · ${taskFlowReasonLabel(flow.mentorFix.reason)}`
+            : ''}
+        </span>
       ) : null}
       {missingFacts ? (
         <span className="text-[11px] text-muted-foreground">

@@ -72,7 +72,8 @@ EVENT_KINDS = frozenset({
 # beside the attempts they refer to. They never move an attempt state, so a
 # terminal attempt keeps its original verdict while the task's displayed
 # progress is derived from these records.
-TASK_RECORD_TYPES = frozenset({'reverify', 'task-review', 'delivery'})
+TASK_RECORD_TYPES = frozenset(
+    {'reverify', 'task-review', 'delivery', 'mentor-fix'})
 TASK_RECORD_LIMIT = 1024 * 1024
 
 LAUNCH_MODES = frozenset({'single', 'mentored'})

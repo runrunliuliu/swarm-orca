@@ -14,6 +14,7 @@ them. Missing, conflicting or unreachable evidence keeps the prior state and
 reports a reason instead of guessing.
 """
 
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -313,7 +314,7 @@ def _flow(state, *, reason=None, head_sha=None, review='unknown',
             **extra}
 
 
-def derive_task_flow(report, *, live_head=None):
+def _derive_task_flow(report, *, live_head=None):
     """The one task-level delivery judgment, shared by every surface.
 
     ``report`` is a ``lifecycle.status`` document; ``live_head`` is an
@@ -405,7 +406,8 @@ def derive_task_flow(report, *, live_head=None):
                      record_count=count,
                      source_attempt=reverify.get('sourceAttemptId')
                      or latest.get('attemptId'),
-                     targetBranch=reverify.get('targetBranch'))
+                     targetBranch=reverify.get('targetBranch'),
+                     reverifyEligible=True)
 
     if state == 'Failed':
         return _flow('failed',
@@ -964,6 +966,548 @@ def _sync_probe(report, flow, latest):
     if not (isinstance(target, str) and target.strip()):
         return head, None, 'target_branch_unknown'
     return head, target.strip(), None
+
+
+# ------------------------------------------------------------- mentor fix
+
+# Issue #830: after a failed re-verification the operator can hand the same
+# worktree back to a Mentor for a bounded fix-and-reverify campaign instead
+# of opening a second development attempt. Campaign state lives in
+# ``mentor-fix`` task records — one ``requestId`` per authorization,
+# append-only status transitions — while the Failed attempt, its evidence
+# and its original verdict stay untouched. ``dispatch``/``probe`` are
+# injected channels: the live mentor contact (mailbox send, substitute
+# Mentor launch, inbox completion markers) lives in
+# ``auto_evolve_mentor_fix`` and stays outside this module, exactly like
+# ``remote_probe`` for delivery sync.
+
+MENTOR_FIX_MAX_ROUNDS = 3
+MENTOR_FIX_ACTIVE_STATUSES = frozenset(
+    {'requested', 'dispatched', 'fixing', 'reverify'})
+MENTOR_FIX_TERMINAL_STATUSES = frozenset({'passed', 'manual'})
+MENTOR_FIX_CHECK_LIMIT = 20
+MENTOR_FIX_VERIFICATION_BYTES = 1024 * 1024
+MENTOR_FIX_MAX_ROUNDS_BOUND = 10
+# Probe-reported statuses that only observe progress; anything else is a
+# transition or a refusal reason recorded on the campaign.
+_MENTOR_FIX_PROBE_STATUSES = frozenset(
+    {'fixing', 'dispatched', 'verifying', 'done', 'blocked', 'lost', 'manual'})
+
+
+def _fix_records(records):
+    return [record for record in records
+            if record.get('recordType') == 'mentor-fix']
+
+
+def _fix_campaign(records):
+    """(requestId, records) of the newest mentor-fix campaign, or None."""
+    fixes = _fix_records(records)
+    if not fixes:
+        return None
+    request_id = fixes[-1].get('requestId')
+    campaign = [record for record in fixes
+                if record.get('requestId') == request_id]
+    return request_id, campaign
+
+
+def mentor_fix_view(records):
+    """Latest-campaign view for ``derive_task_flow`` and the Center UI.
+
+    Only scalar status fields leave the ledger record — the structured fix
+    request payload (paths, checks) stays host-local like every other
+    taskflow record.
+    """
+    found = _fix_campaign(records)
+    if found is None:
+        return None
+    _request_id, campaign = found
+    latest = campaign[-1]
+    view = {'requestId': latest.get('requestId'),
+            'round': latest.get('round'),
+            'maxRounds': latest.get('maxRounds'),
+            'status': latest.get('status'),
+            'reason': latest.get('reason'),
+            'headSha': latest.get('headSha'),
+            'at': latest.get('at')}
+    for key in ('mentorHandle', 'runId', 'mentorAgent', 'workerHandle'):
+        if isinstance(latest.get(key), str) and latest.get(key):
+            view[key] = latest[key]
+    return {key: value for key, value in view.items() if value is not None}
+
+
+def _fix_checks(assessment):
+    """Bounded pass/fail check summary for the fix request (#830)."""
+    checks = []
+    for value in (assessment.get('verifications') or [])[:MENTOR_FIX_CHECK_LIMIT]:
+        if not isinstance(value, dict):
+            continue
+        checks.append({key: value.get(key) for key in
+                       ('command', 'headSha', 'passed', 'exitCode', 'scope')
+                       if value.get(key) is not None})
+    return checks
+
+
+def _verification_sha256(archive):
+    path = Path(archive) / 'verification.json'
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if len(raw) > MENTOR_FIX_VERIFICATION_BYTES:
+        return None
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _evidence_stamp(worktree, archive):
+    """(head, verification.json digest) proving new fix evidence exists."""
+    return {'headSha': worktree_head(worktree),
+            'verificationSha256': _verification_sha256(archive)}
+
+
+def _fix_request(report, attempt, flow, *, worktree, archive, base, head,
+                 assessment, request_id, round_no, max_rounds, reason,
+                 feedback=None):
+    """The structured fix request recorded on the campaign and sent to the
+    Mentor: issue identity, baseline/current head, failure reason, per-check
+    outcomes, dev progress and the acceptance gate (#830)."""
+    task = report.get('task') or {}
+    records = _scoped_records(_records(report), attempt.get('attemptId'))
+    reverify = _latest_record(records, 'reverify')
+    request = {
+        'kind': 'mentor-fix',
+        'requestId': request_id,
+        'round': round_no,
+        'maxRounds': max_rounds,
+        'issue': task.get('issue'),
+        'issueUrl': task.get('issueUrl'),
+        'title': task.get('title'),
+        'repo': task.get('repo'),
+        'taskKey': task.get('taskKey'),
+        'attemptId': attempt.get('attemptId'),
+        'baseSha': base,
+        'headSha': head,
+        'worktree': worktree,
+        'archiveDir': archive,
+        'targetBranch': (reverify or {}).get('targetBranch')
+        or _target_branch_hint(worktree),
+        'failure': {
+            'reason': (flow or {}).get('reason'),
+            'verification': (flow or {}).get('verification'),
+            'review': (flow or {}).get('review'),
+            'reverifyReason': (reverify or {}).get('reason'),
+            'reverifyDetail': (reverify or {}).get('detail'),
+        },
+        'checks': _fix_checks(assessment),
+        'progress': {
+            'state': attempt.get('state'),
+            'failure': attempt.get('failure'),
+            'endedAt': (attempt.get('timeline') or {}).get('endedAt'),
+        },
+        'acceptance': {
+            'gate': 'reverify bound to the current worktree HEAD',
+            'archiveDir': archive,
+            'evidence': ['report.md', 'verification.json'],
+        },
+        'operatorReason': reason,
+    }
+    if feedback is not None:
+        request['feedback'] = feedback
+    return request
+
+
+def _fix_outcome_fields(outcome):
+    """Scalar fields an injected channel answer may contribute."""
+    fields = {}
+    for key in ('reason', 'detail', 'mentorHandle', 'runId', 'mentorAgent',
+                'workerHandle', 'mentorPoolId'):
+        value = outcome.get(key)
+        if value is not None:
+            fields[key] = value
+    return fields
+
+
+def _dispatch_outcome(dispatch, request):
+    """Normalize an injected dispatch channel's answer; never raises.
+
+    ``dispatched``/``fixing``/``requested`` keep the campaign live and
+    ``manual`` is the honest handoff; anything else — including ``passed``,
+    which only the re-verification gate may declare — fails closed to
+    ``manual`` rather than guessing a send happened.
+    """
+    if not callable(dispatch):
+        return {'status': 'requested'}
+    try:
+        outcome = dispatch(request)
+    except Exception as error:
+        return {'status': 'manual',
+                'reason': 'dispatch_failed:%s' % (
+                    getattr(error, 'code', None) or type(error).__name__)}
+    if not isinstance(outcome, dict):
+        return {'status': 'manual', 'reason': 'dispatch_invalid'}
+    status = outcome.get('status')
+    if status in MENTOR_FIX_ACTIVE_STATUSES:
+        return {**outcome, 'status': status}
+    if status == 'manual':
+        reason = outcome.get('reason')
+        return {'status': 'manual',
+                'reason': reason if isinstance(reason, str) and reason.strip()
+                else 'dispatch_refused',
+                **_fix_outcome_fields(outcome)}
+    return {'status': 'manual', 'reason': 'dispatch_invalid'}
+
+
+def _probe_outcome(probe, view):
+    """Normalize an injected probe answer; ``None`` means no transition."""
+    if not callable(probe):
+        return None
+    try:
+        outcome = probe(view)
+    except Exception:
+        return None
+    if not isinstance(outcome, dict):
+        return None
+    status = outcome.get('status')
+    if status not in _MENTOR_FIX_PROBE_STATUSES:
+        return None
+    return outcome
+
+
+def _fix_view(task_key, attempt, request_id, latest, request):
+    return {'taskKey': task_key, 'attemptId': attempt.get('attemptId'),
+            'requestId': request_id, 'round': latest.get('round'),
+            'maxRounds': latest.get('maxRounds'),
+            'status': latest.get('status'), 'headSha': latest.get('headSha'),
+            'issue': request.get('issue'), 'repo': request.get('repo'),
+            'worktree': request.get('worktree'),
+            'archiveDir': request.get('archiveDir'),
+            'baseSha': request.get('baseSha'),
+            'mentorHandle': latest.get('mentorHandle'),
+            'runId': latest.get('runId'),
+            'request': request}
+
+
+def request_mentor_fix(root, task_key, *, at=None, policy=None,
+                       actor='operator', dispatch=None,
+                       max_rounds=MENTOR_FIX_MAX_ROUNDS, reason=None):
+    """「让 Mentor 继续修复」: open a bounded fix campaign on a Failed task.
+
+    The server re-checks everything reverify checks (bound worktree,
+    archive, baseline, live HEAD, claim/manual-hold) and additionally
+    requires a derived ``failed`` flow with no active campaign — merged,
+    in-review or already-campaigning tasks refuse. The structured request
+    binds the current HEAD and archive; the optional ``dispatch`` channel
+    decides the first recorded status (``requested`` when absent, so the
+    click alone never messages an agent). The Failed attempt, its claim
+    state and its evidence are never touched.
+    """
+    at = lifecycle._at(at)
+    require(isinstance(actor, str) and actor.strip(), 'actor_required')
+    require(reason is None or isinstance(reason, str),
+            'mentor_fix_reason_invalid')
+    require(max_rounds is None
+            or (type(max_rounds) is int
+                and 1 <= max_rounds <= MENTOR_FIX_MAX_ROUNDS_BOUND),
+            'mentor_fix_rounds_invalid')
+    rounds_cap = (MENTOR_FIX_MAX_ROUNDS if max_rounds is None
+                  else max_rounds)
+    report = _report(root, task_key, policy=policy)
+    attempt = _source_attempt(report, REVERIFY_SOURCE_STATES)
+    flow = _derive_task_flow(report)
+    require(isinstance(flow, dict) and flow.get('state') == 'failed',
+            'mentor_fix_not_allowed',
+            flow.get('state') if isinstance(flow, dict) else None)
+    records = _scoped_records(_records(report), attempt.get('attemptId'))
+    found = _fix_campaign(records)
+    if found is not None:
+        require(found[1][-1].get('status') in MENTOR_FIX_TERMINAL_STATUSES,
+                'mentor_fix_in_progress', found[1][-1].get('status'))
+    worktree, archive, base = _assess_context(report, attempt)
+    head = worktree_head(worktree)
+    require(head is not None, 'worktree_head_unavailable', worktree)
+    agent = ((attempt.get('recommendation') or {}).get('agent')
+             or (attempt.get('worktree') or {}).get('createdWithAgent'))
+    assessment = completion.assess(
+        worktree, archive, base, at=at, attempt_id=attempt['attemptId'],
+        agent=agent, policy=policy)
+    used = {record.get('requestId') for record in _fix_records(records)
+            if record.get('requestId')}
+    request_id = 'mf-%s-%d' % (attempt['attemptId'], len(used) + 1)
+    request = _fix_request(
+        report, attempt, flow, worktree=worktree, archive=archive, base=base,
+        head=head, assessment=assessment, request_id=request_id, round_no=1,
+        max_rounds=rounds_cap, reason=reason)
+    outcome = _dispatch_outcome(dispatch, request)
+    record = {
+        'recordType': 'mentor-fix',
+        'sourceAttemptId': attempt['attemptId'],
+        'requestId': request_id, 'round': 1, 'maxRounds': rounds_cap,
+        'status': outcome.get('status') or 'requested',
+        'headSha': head,
+        'evidence': _evidence_stamp(worktree, archive),
+        'request': request,
+        'actor': actor,
+    }
+    record.update(_fix_outcome_fields(outcome))
+    appended = lifecycle.record_task_record(root, task_key, record, at=at)
+    return {'taskKey': task_key, 'attemptId': attempt['attemptId'],
+            'requestId': request_id,
+            'duplicate': appended.get('duplicate') is True
+            or bool((appended.get('event') or {}).get('duplicate')),
+            'record': {key: value for key, value in record.items()
+                       if key != 'recordType'}}
+
+
+def _run_fix_gate(root, task_key, attempt, at, policy, actor):
+    """Auto re-verification bound to the current HEAD (#830).
+
+    Reuses ``reverify_task`` so the campaign's gate is literally the same
+    read-only assessment the manual 「重新验收」 runs — a ``ready`` verdict
+    lands the task in ``pending_review`` through the reverify record, and
+    nothing here merges, pushes or closes anything.
+    """
+    try:
+        return reverify_task(root, task_key, at=at, policy=policy,
+                             actor=actor), None
+    except TaskflowError as error:
+        return None, error
+
+
+def sync_mentor_fix(root, task_key, *, probe=None, dispatch=None, at=None,
+                    policy=None, actor='system:mentor-fix', max_rounds=None):
+    """Advance one active mentor-fix campaign by one observed step.
+
+    ``requested`` campaigns go through ``dispatch``; ``dispatched`` /
+    ``fixing`` / ``reverify`` campaigns go through ``probe``. A ``done``
+    probe only runs the gate when the evidence stamp (HEAD or
+    verification.json digest) actually moved — a completion claim on
+    unchanged evidence stays ``fixing``. A failed gate consumes one round:
+    within ``maxRounds`` the campaign re-dispatches with the failure
+    feedback, at the bound it lands ``manual``. Probe ``lost`` re-dispatches
+    once (substitute Mentor is the channel's job); an unavailable channel
+    records ``manual`` with the reason instead of guessing.
+    """
+    at = lifecycle._at(at)
+    actor = actor if isinstance(actor, str) and actor.strip() \
+        else 'system:mentor-fix'
+    report = _report(root, task_key, policy=policy)
+    attempt = _latest_attempt(report)
+    require(attempt is not None, 'attempt_not_found')
+    records = _scoped_records(_records(report), attempt.get('attemptId'))
+    found = _fix_campaign(records)
+    require(found is not None, 'mentor_fix_absent')
+    request_id, campaign = found
+    latest = campaign[-1]
+    status = latest.get('status')
+    require(status in MENTOR_FIX_ACTIVE_STATUSES, 'mentor_fix_not_active',
+            status)
+    first = campaign[0]
+    request = first.get('request') if isinstance(first.get('request'), dict) \
+        else {}
+    rounds_cap = (max_rounds if type(max_rounds) is int
+                  else (latest.get('maxRounds') or MENTOR_FIX_MAX_ROUNDS))
+
+    def record(fields):
+        entry = {'recordType': 'mentor-fix',
+                 'sourceAttemptId': attempt['attemptId'],
+                 'requestId': request_id,
+                 'round': latest.get('round'),
+                 'maxRounds': rounds_cap,
+                 'headSha': latest.get('headSha'),
+                 'evidence': latest.get('evidence'),
+                 'request': request,
+                 'actor': actor}
+        entry.update(fields)
+        appended = lifecycle.record_task_record(root, task_key, entry, at=at)
+        return {'taskKey': task_key, 'attemptId': attempt['attemptId'],
+                'requestId': request_id,
+                'duplicate': appended.get('duplicate') is True
+                or bool((appended.get('event') or {}).get('duplicate')),
+                'status': entry.get('status')}
+
+    view = _fix_view(task_key, attempt, request_id, latest, request)
+
+    if status == 'requested':
+        outcome = _dispatch_outcome(dispatch, request)
+        new_status = outcome.get('status') or 'requested'
+        if new_status == 'requested' and not outcome.get('reason'):
+            # No channel or a still-pending send: stay put without growing
+            # the record list on every sweep.
+            return {'taskKey': task_key, 'attemptId': attempt['attemptId'],
+                    'requestId': request_id, 'status': status,
+                    'duplicate': True}
+        fields = {'status': new_status}
+        fields.update(_fix_outcome_fields(outcome))
+        return record(fields)
+
+    outcome = _probe_outcome(probe, view)
+    if outcome is None:
+        return {'taskKey': task_key, 'attemptId': attempt['attemptId'],
+                'requestId': request_id, 'status': status,
+                'duplicate': True}
+    observed = outcome.get('status')
+    if observed == 'lost':
+        # The recorded Mentor is gone: the same authorization may recover a
+        # session or launch a substitute — the channel decides; no channel
+        # means an honest manual handoff, never a silent second writer.
+        redispatch = _dispatch_outcome(dispatch, request)
+        if redispatch.get('status') == 'manual':
+            fields = {'status': 'manual',
+                      'reason': redispatch.get('reason')
+                      or outcome.get('reason') or 'mentor_lost'}
+            fields.update(_fix_outcome_fields(redispatch))
+            return record(fields)
+        fields = {'status': redispatch.get('status') or 'dispatched'}
+        fields.update(_fix_outcome_fields(redispatch))
+        if outcome.get('reason'):
+            fields.setdefault('reason', outcome['reason'])
+        return record(fields)
+    if observed in ('blocked', 'manual'):
+        return record({'status': 'manual',
+                       'reason': outcome.get('reason')
+                       or ('mentor_blocked' if observed == 'blocked'
+                           else 'mentor_manual')})
+    if observed == 'done':
+        worktree = request.get('worktree')
+        archive = request.get('archiveDir')
+        stamp = _evidence_stamp(worktree, archive) \
+            if isinstance(worktree, str) and isinstance(archive, str) \
+            else {'headSha': None, 'verificationSha256': None}
+        baseline = latest.get('evidence') or {}
+        if (stamp.get('headSha') == baseline.get('headSha')
+                and stamp.get('verificationSha256')
+                == baseline.get('verificationSha256')):
+            return {'taskKey': task_key, 'attemptId': attempt['attemptId'],
+                    'requestId': request_id, 'status': status,
+                    'reason': 'no_new_evidence', 'duplicate': True}
+        result, error = _run_fix_gate(root, task_key, attempt, at, policy,
+                                      actor)
+        if error is not None:
+            return record({'status': 'manual',
+                           'reason': error.code,
+                           'detail': error.detail,
+                           'evidence': stamp})
+        verdict = (result.get('assessment') or {}).get('verdict')
+        gate_reason = (result.get('assessment') or {}).get('reason') \
+            or (result.get('record') or {}).get('reason')
+        if verdict == 'ready':
+            return record({'status': 'passed', 'reason': None,
+                           'headSha': (result.get('record') or {})
+                           .get('headSha') or latest.get('headSha'),
+                           'evidence': stamp})
+        if verdict != 'failed':
+            # unavailable/unknown are environment verdicts, not a fix
+            # regression — hand off rather than burning a round.
+            return record({'status': 'manual',
+                           'reason': gate_reason or 'gate_%s' % verdict,
+                           'evidence': stamp})
+        round_no = latest.get('round')
+        round_no = round_no if type(round_no) is int else 1
+        if round_no >= rounds_cap:
+            return record({'status': 'manual',
+                           'reason': 'mentor_fix_rounds_exhausted',
+                           'detail': gate_reason, 'evidence': stamp})
+        # Failed gate with rounds left: feedback round — the request gains
+        # the failing checks and the channel re-dispatches to the Mentor.
+        next_round = round_no + 1
+        feedback = {'round': round_no, 'reason': gate_reason,
+                    'verdict': verdict}
+        request_next = dict(request)
+        request_next['round'] = next_round
+        request_next['feedback'] = feedback
+        redispatch = _dispatch_outcome(dispatch, request_next)
+        if redispatch.get('status') == 'manual':
+            return record({'status': 'manual',
+                           'reason': redispatch.get('reason')
+                           or 'mentor_redispatch_failed',
+                           'detail': gate_reason, 'evidence': stamp})
+        fields = {'status': redispatch.get('status') or 'dispatched',
+                  'round': next_round, 'request': request_next,
+                  'reason': gate_reason, 'evidence': stamp}
+        fields.update(_fix_outcome_fields(redispatch))
+        return record(fields)
+    if observed == 'verifying':
+        return record({'status': 'reverify'})
+    # 'fixing'/'dispatched': progress only; a dispatched campaign records
+    # the Mentor takeover once, repeats dedupe to the same record.
+    return record({'status': 'fixing',
+                   **({'reason': outcome['reason']}
+                      if outcome.get('reason') else {})})
+
+
+def sync_mentor_fixes(root, *, probe=None, dispatch=None, at=None,
+                      policy=None, actor='system:mentor-fix', limit=16):
+    """Bounded background sweep over active mentor-fix campaigns (#830).
+
+    Shares the task directories ``sync_pending`` scans; a campaign whose
+    latest attempt is no longer ``Failed`` is generation-isolated out by
+    ``_scoped_records`` and simply has no visible records. Sweep failures
+    are per-task reasons, never a tick failure.
+    """
+    at = lifecycle._at(at)
+    tasks_root = Path(root) / 'ledger' / 'tasks'
+    if not tasks_root.is_dir():
+        return {'checked': 0, 'advanced': [], 'pending': {}}
+    checked, advanced, pending = 0, [], {}
+    for path in sorted(tasks_root.iterdir()):
+        if checked >= limit:
+            break
+        if not (path.is_dir() and lifecycle.TASK_KEY.fullmatch(path.name)):
+            continue
+        key = path.name
+        try:
+            report = lifecycle.status(root, key, policy=policy)
+            attempts = report.get('attempts') or []
+            if not attempts:
+                continue
+            records = _scoped_records(
+                _records(report), attempts[-1].get('attemptId'))
+            found = _fix_campaign(records)
+            if found is None \
+                    or found[1][-1].get('status') \
+                    not in MENTOR_FIX_ACTIVE_STATUSES:
+                continue
+        except (lifecycle.LifecycleError, OSError, ValueError):
+            continue
+        checked += 1
+        try:
+            result = sync_mentor_fix(
+                root, key, probe=probe, dispatch=dispatch, at=at,
+                policy=policy, actor=actor)
+        except TaskflowError as error:
+            pending[key] = error.code
+            continue
+        except (lifecycle.LifecycleError, OSError, ValueError) as error:
+            pending[key] = getattr(error, 'code', None) \
+                or type(error).__name__
+            continue
+        advanced.append({'taskKey': key, 'requestId': result.get('requestId'),
+                         'status': result.get('status'),
+                         'duplicate': result.get('duplicate') is True})
+    return {'checked': checked, 'advanced': advanced, 'pending': pending}
+
+
+def derive_task_flow(report, *, live_head=None):
+    """``_derive_task_flow`` plus the mentor-fix campaign projection (#830).
+
+    Every derived state gains ``mentorFixEligible`` — true only on a
+    ``failed`` flow with no active campaign — and active/finished campaigns
+    surface as ``fix`` with the requestId-scoped latest status.
+    """
+    flow = _derive_task_flow(report, live_head=live_head)
+    if flow is None or not isinstance(report, dict):
+        return flow
+    attempts = report.get('attempts') or []
+    if not attempts:
+        return flow
+    records = _scoped_records(_records(report), attempts[-1].get('attemptId'))
+    fix = mentor_fix_view(records)
+    active = (fix or {}).get('status') in MENTOR_FIX_ACTIVE_STATUSES
+    decorated = dict(flow)
+    decorated['mentorFixEligible'] = flow.get('state') == 'failed' \
+        and not active
+    if fix is not None:
+        decorated['fix'] = fix
+    return decorated
 
 
 def sync_pending(root, *, at=None, policy=None, actor='system:reconcile',

@@ -220,6 +220,39 @@ export function taskFlowReasonLabel(reason: string): string {
   return TASK_FLOW_REASON_LABELS[reason] ?? reason.replace(/_/g, ' ')
 }
 
+/** Issue #830: human label for a mentor-fix campaign status. Active statuses
+ *  name the step still owed; terminal ones name the outcome. */
+export function mentorFixStatusLabel(status: string | null | undefined): string {
+  switch (status) {
+    case 'requested':
+      return translate(
+        'auto.components.auto-evolve-center.mentorFix.requested',
+        'Fix requested'
+      )
+    case 'dispatched':
+      return translate(
+        'auto.components.auto-evolve-center.mentorFix.dispatched',
+        'Fix dispatched to Mentor'
+      )
+    case 'fixing':
+      return translate('auto.components.auto-evolve-center.mentorFix.fixing', 'Mentor fixing')
+    case 'reverify':
+      return translate(
+        'auto.components.auto-evolve-center.mentorFix.reverify',
+        'Re-verifying fix'
+      )
+    case 'passed':
+      return translate('auto.components.auto-evolve-center.mentorFix.passed', 'Fix passed')
+    case 'manual':
+      return translate(
+        'auto.components.auto-evolve-center.mentorFix.manual',
+        'Fix needs manual handoff'
+      )
+    default:
+      return status ?? ''
+  }
+}
+
 /** AD6 (issue #701): display bucket for the delivery-queue projection. */
 export function deliveryQueueBucketLabel(bucket: string | null | undefined): string {
   switch (bucket) {
