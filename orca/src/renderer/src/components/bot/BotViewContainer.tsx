@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Gauge, Plus, Settings, TriangleAlert, X } from 'lucide-react'
 import { SYNC_FIT_PANES_EVENT } from '@/constants/terminal'
-import {
-  BOT_REQUEST_CLOSE_TAB_EVENT,
-  type BotRequestCloseTabDetail
-} from '@/lib/bot-events'
+import { BOT_REQUEST_CLOSE_TAB_EVENT, type BotRequestCloseTabDetail } from '@/lib/bot-events'
 import {
   invalidateBotWorkspaceDirectoriesCache,
   loadBotWorkspaceDirectories
@@ -19,15 +16,13 @@ import { keybindingMatchesAction } from '../../../../shared/keybindings'
 import { isProvenProcessExit } from '../../../../shared/terminal-exit-cause'
 import TerminalPane from '../terminal-pane/TerminalPane'
 import { resolveBotActiveTabId } from './bot-tab-actions'
+import { useBotMemoryPanel } from './use-bot-memory'
+import { BotMemoryDrawer } from './BotMemoryDrawer'
 import { BotHeaderBar } from './BotHeaderBar'
 import { BotTabBar } from './BotTabBar'
 import { useBotSessions, type BotSessionLaunchNotice } from './use-bot-sessions'
 
-export default function BotViewContainer({
-  isActive
-}: {
-  isActive: boolean
-}): React.JSX.Element {
+export default function BotViewContainer({ isActive }: { isActive: boolean }): React.JSX.Element {
   const {
     tabs,
     activeTabId,
@@ -48,6 +43,7 @@ export default function BotViewContainer({
     confirmRestart,
     cancelRestart
   } = useBotSessions(isActive)
+  const memory = useBotMemoryPanel(isActive)
   const configuredBotCwd = useAppStore((state) => state.settings?.botCwd)
   const setTabCustomTitle = useAppStore((state) => state.setTabCustomTitle)
   const updateSettings = useAppStore((state) => state.updateSettings)
@@ -133,13 +129,14 @@ export default function BotViewContainer({
         }
         return
       }
-      const direction = matches('tab.nextSameType') || matches('tab.nextAllTypes') || matches('tab.nextTerminal')
-        ? 1
-        : matches('tab.previousSameType') ||
-            matches('tab.previousAllTypes') ||
-            matches('tab.previousTerminal')
-          ? -1
-          : null
+      const direction =
+        matches('tab.nextSameType') || matches('tab.nextAllTypes') || matches('tab.nextTerminal')
+          ? 1
+          : matches('tab.previousSameType') ||
+              matches('tab.previousAllTypes') ||
+              matches('tab.previousTerminal')
+            ? -1
+            : null
       if (direction !== null && switchTab(direction)) {
         consume()
       }
@@ -222,6 +219,7 @@ export default function BotViewContainer({
       />
       {tabs.length > 0 ? (
         <BotHeaderBar
+          {...memory.header}
           isActive={isActive}
           tabs={tabs}
           activeTabId={activeTabId}
@@ -323,16 +321,23 @@ export default function BotViewContainer({
                 aria-hidden={!visible}
                 data-bot-pane-tab-id={tab.id}
               >
-                <TerminalPane
-                  key={`${tab.id}-${tab.generation ?? 0}`}
+                <div className="relative min-w-0 flex-1">
+                  <TerminalPane
+                    key={`${tab.id}-${tab.generation ?? 0}`}
+                    tabId={tab.id}
+                    worktreeId={BOT_WORKTREE_ID}
+                    cwd={tab.startupCwd}
+                    isActive={visible}
+                    isVisible={visible}
+                    isWorktreeActive={visible}
+                    onPtyExit={(ptyId, exitCode) => handlePtyExit(tab.id, ptyId, exitCode)}
+                    onCloseTab={() => requestClose(tab.id)}
+                  />
+                </div>
+                <BotMemoryDrawer
                   tabId={tab.id}
-                  worktreeId={BOT_WORKTREE_ID}
-                  cwd={tab.startupCwd}
-                  isActive={visible}
-                  isVisible={visible}
-                  isWorktreeActive={visible}
-                  onPtyExit={(ptyId, exitCode) => handlePtyExit(tab.id, ptyId, exitCode)}
-                  onCloseTab={() => requestClose(tab.id)}
+                  open={visible && memory.header.memoryOpen}
+                  onCreate={memory.create}
                 />
               </div>
             )
@@ -355,9 +360,7 @@ export default function BotViewContainer({
                     )}
               </p>
               {launchNotice.detail ? (
-                <p className="max-w-md text-xs text-muted-foreground/80">
-                  {launchNotice.detail}
-                </p>
+                <p className="max-w-md text-xs text-muted-foreground/80">{launchNotice.detail}</p>
               ) : null}
               <div className="flex items-center gap-2">
                 <button
