@@ -10,6 +10,7 @@ import type {
   SoftBudgetUsageProvider
 } from '../../shared/agent-quota-routing-types'
 import { parseActivityScheduleHHMM } from '../../shared/agent-quota-activity-schedule'
+import { parseOffPeakLocalDate } from '../../shared/agent-quota-off-peak-discount'
 const VALID_RATE_LIMIT_PROVIDERS: ReadonlySet<string> = new Set<QuotaRateLimitProvider>([
   'codex',
   'antigravity',
@@ -460,9 +461,43 @@ export function validateOffPeakDiscount(
     }
   }
 
-  if (!legacyValid && !windowsValid) {
+  let holidayCalendar: QuotaPoolOffPeakDiscount['holidayCalendar']
+  if (raw.holidayCalendar !== undefined) {
+    if (raw.holidayCalendar !== 'CN') {
+      errors.push(`${prefix}.offPeakDiscount.holidayCalendar must be "CN"`)
+    } else {
+      holidayCalendar = 'CN'
+    }
+  }
+
+  let offPeakDates: string[] | undefined
+  let offPeakDatesValid = false
+  if (raw.offPeakDates !== undefined) {
+    if (!Array.isArray(raw.offPeakDates) || raw.offPeakDates.length === 0) {
+      errors.push(
+        `${prefix}.offPeakDiscount.offPeakDates must be a non-empty array when present`
+      )
+    } else {
+      offPeakDates = []
+      offPeakDatesValid = true
+      for (let i = 0; i < raw.offPeakDates.length; i += 1) {
+        const entry = raw.offPeakDates[i]
+        if (typeof entry !== 'string' || parseOffPeakLocalDate(entry) === null) {
+          errors.push(
+            `${prefix}.offPeakDiscount.offPeakDates[${i}] must be a real calendar date "YYYY-MM-DD"`
+          )
+          offPeakDatesValid = false
+          continue
+        }
+        offPeakDates.push(entry)
+      }
+    }
+  }
+
+  const hasListedDateSource = holidayCalendar !== undefined || offPeakDatesValid
+  if (!legacyValid && !windowsValid && !hasListedDateSource) {
     errors.push(
-      `${prefix}.offPeakDiscount must specify startUtc/endUtc and/or a non-empty offPeakWindowsUtc`
+      `${prefix}.offPeakDiscount must specify startUtc/endUtc, a non-empty offPeakWindowsUtc, holidayCalendar and/or offPeakDates`
     )
   }
 
@@ -500,7 +535,7 @@ export function validateOffPeakDiscount(
     }
   }
 
-  if (discountMultiplier === undefined || (!legacyValid && !windowsValid)) {
+  if (discountMultiplier === undefined || (!legacyValid && !windowsValid && !hasListedDateSource)) {
     return undefined
   }
   return {
@@ -511,6 +546,10 @@ export function validateOffPeakDiscount(
     ...(windowsValid && windows && windows.length > 0 ? { offPeakWindowsUtc: windows } : {}),
     ...(weekendsAllDay !== undefined ? { weekendsAllDay } : {}),
     ...(timeZone !== undefined ? { timeZone } : {}),
+    ...(holidayCalendar !== undefined ? { holidayCalendar } : {}),
+    ...(offPeakDatesValid && offPeakDates && offPeakDates.length > 0
+      ? { offPeakDates }
+      : {}),
     ...(onlyDuringOffPeak !== undefined ? { onlyDuringOffPeak } : {})
   }
 }

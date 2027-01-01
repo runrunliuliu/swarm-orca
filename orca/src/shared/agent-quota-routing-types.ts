@@ -67,8 +67,18 @@ export type QuotaPoolOffPeakDiscount = {
   offPeakWindowsUtc?: QuotaPoolOffPeakWindowUtc[]
   /** When true, every Saturday/Sunday in `timeZone` counts as off-peak. */
   weekendsAllDay?: boolean
-  /** IANA zone used only for weekend classification; defaults to "UTC". */
+  /** IANA zone used for weekend classification and local-date matching
+   *  (holidays/off-peak dates); defaults to "UTC". */
   timeZone?: string
+  /** Built-in statutory-holiday calendar matched on `timeZone` local dates.
+   *  'CN' covers the published China public-holiday leave dates; makeup
+   *  workdays on weekends stay off-peak via `weekendsAllDay`, matching
+   *  providers that keep Sat/Sun discounted regardless. */
+  holidayCalendar?: 'CN'
+  /** Explicit 'YYYY-MM-DD' local dates treated as all-day off-peak, for
+   *  schedules not yet in the built-in calendar or pool-specific discount
+   *  days. */
+  offPeakDates?: string[]
   /** Hard gate (issue #766): outside off-peak windows this pool's candidates are
    *  skipped (`outside_off_peak_window`) instead of falling back to peak
    *  pricing. Absent/false keeps the soft score-boost-only behaviour. */

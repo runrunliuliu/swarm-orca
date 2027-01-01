@@ -104,6 +104,48 @@ describe('isOffPeakDiscountActive', () => {
     expect(isOffPeakDiscountActive(gated, utc(2026, 1, 5, 2, 0))).toBe(false)
     expect(isOffPeakDiscountActive(gated, utc(2026, 1, 5, 5, 0))).toBe(true)
   })
+
+  it('activates all day on a weekday CN statutory holiday (issue #829)', () => {
+    const withHolidays: QuotaPoolOffPeakDiscount = { ...DEEPSEEK, holidayCalendar: 'CN' }
+    // Fri 2027-01-01 (元旦, holiday Jan 1-3): Beijing 10:00 = UTC 02:00 sits in
+    // the weekday peak clock but the whole local day is off-peak.
+    expect(isOffPeakDiscountActive(withHolidays, utc(2027, 1, 1, 2, 0))).toBe(true)
+    // Local-date boundary: Beijing 2027-01-01 00:30 = UTC 2026-12-31 16:30.
+    expect(isOffPeakDiscountActive(withHolidays, utc(2026, 12, 31, 16, 30))).toBe(true)
+    // Without the calendar the same instants stay peak.
+    expect(isOffPeakDiscountActive(DEEPSEEK, utc(2027, 1, 1, 2, 0))).toBe(false)
+    // Mon 2027-01-04 is a regular workday: Beijing 09:30 = UTC 01:30 peak.
+    expect(isOffPeakDiscountActive(withHolidays, utc(2027, 1, 4, 1, 30))).toBe(false)
+    // Sat 2026-02-14 is a 春节调休上班 day — weekendsAllDay keeps it off-peak.
+    expect(isOffPeakDiscountActive(withHolidays, utc(2026, 2, 14, 2, 0))).toBe(true)
+    // Wed 2026-05-06 follows the Labor Day holiday (May 1-5): peak again.
+    expect(isOffPeakDiscountActive(withHolidays, utc(2026, 5, 6, 2, 30))).toBe(false)
+  })
+
+  it('honours explicit offPeakDates on the configured zone local day', () => {
+    const custom: QuotaPoolOffPeakDiscount = {
+      discountMultiplier: 0.5,
+      offPeakDates: ['2026-03-10'],
+      timeZone: 'Asia/Shanghai'
+    }
+    // Tue 2026-03-10 Beijing 10:00 = UTC 02:00 — off-peak despite no windows.
+    expect(isOffPeakDiscountActive(custom, utc(2026, 3, 10, 2, 0))).toBe(true)
+    // Wed 2026-03-11 Beijing 10:00 = UTC 2026-03-11 02:00 — ordinary day, false.
+    expect(isOffPeakDiscountActive(custom, utc(2026, 3, 11, 2, 0))).toBe(false)
+    // Without a timeZone the same key is read as a UTC local date.
+    const utcCustom: QuotaPoolOffPeakDiscount = {
+      discountMultiplier: 0.5,
+      offPeakDates: ['2026-03-10']
+    }
+    expect(isOffPeakDiscountActive(utcCustom, utc(2026, 3, 10, 12, 0))).toBe(true)
+    expect(isOffPeakDiscountActive(utcCustom, utc(2026, 3, 11, 0, 30))).toBe(false)
+    // Unvalidated garbage never matches and never throws.
+    const bad: QuotaPoolOffPeakDiscount = {
+      discountMultiplier: 0.5,
+      offPeakDates: ['bogus', '2027-02-30']
+    }
+    expect(isOffPeakDiscountActive(bad, utc(2027, 2, 28, 12, 0))).toBe(false)
+  })
 })
 
 describe('nextOffPeakActivationMs', () => {
@@ -130,6 +172,44 @@ describe('nextOffPeakActivationMs', () => {
     // (UTC+8, no DST) is Friday 2026-01-09 16:00 UTC.
     const now = utc(2026, 1, 7, 12, 0)
     expect(nextOffPeakActivationMs(weekendOnly, now)).toBe(utc(2026, 1, 9, 16, 0))
+  })
+
+  it('returns the holiday local 00:00 ahead of the next window (issue #829)', () => {
+    const withHolidays: QuotaPoolOffPeakDiscount = { ...DEEPSEEK, holidayCalendar: 'CN' }
+    // Thu 2026-12-31 18:00 Beijing = UTC 10:00, inside the valley window. The
+    // next activation is Fri 2027-01-01 00:00 Asia/Shanghai = UTC 16:00,
+    // earlier than the next UTC window start (Jan 1 04:00 UTC).
+    const now = utc(2026, 12, 31, 10, 0)
+    expect(nextOffPeakActivationMs(withHolidays, now)).toBe(utc(2026, 12, 31, 16, 0))
+  })
+
+  it('activates a holiday-only config at the next holiday 00:00 local', () => {
+    const holidayOnly: QuotaPoolOffPeakDiscount = {
+      discountMultiplier: 0.5,
+      holidayCalendar: 'CN',
+      timeZone: 'Asia/Shanghai'
+    }
+    // Wed 2026-12-30 20:00 Beijing = UTC 12:00; with no UTC windows the next
+    // listed date is 2027-01-01, whose local 00:00 is UTC 2026-12-31 16:00.
+    const now = utc(2026, 12, 30, 12, 0)
+    expect(nextOffPeakActivationMs(holidayOnly, now)).toBe(utc(2026, 12, 31, 16, 0))
+  })
+
+  it('activates an offPeakDates-only config at the listed local 00:00', () => {
+    const custom: QuotaPoolOffPeakDiscount = {
+      discountMultiplier: 0.5,
+      offPeakDates: ['2027-06-09'],
+      timeZone: 'Asia/Shanghai'
+    }
+    // Wed 2027-06-09 00:00 Asia/Shanghai = UTC 2027-06-08 16:00.
+    const now = utc(2027, 6, 1, 0, 0)
+    expect(nextOffPeakActivationMs(custom, now)).toBe(utc(2027, 6, 8, 16, 0))
+    // Only unparseable dates configured: the config can never activate.
+    const bad: QuotaPoolOffPeakDiscount = {
+      discountMultiplier: 0.5,
+      offPeakDates: ['bogus', '2027-02-30']
+    }
+    expect(nextOffPeakActivationMs(bad, utc(2027, 1, 1, 0, 0))).toBeNull()
   })
 
   it('returns null when the discount can never activate', () => {

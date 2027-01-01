@@ -2,9 +2,34 @@ import type {
   QuotaPoolOffPeakDiscount,
   QuotaPoolOffPeakWindowUtc
 } from './agent-quota-routing-types'
+import { CN_PUBLIC_HOLIDAY_DATES } from './agent-quota-cn-holidays'
 
 const DAY_MS = 86_400_000
 const MINUTE_MS = 60_000
+const LOCAL_DATE_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+
+/** Parse a 'YYYY-MM-DD' local-date key, rejecting malformed strings and
+ *  impossible calendar dates (e.g. '2027-02-30'). */
+export function parseOffPeakLocalDate(
+  value: string
+): { year: number; month: number; day: number } | null {
+  const match = LOCAL_DATE_KEY_RE.exec(value)
+  if (!match) {
+    return null
+  }
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const probe = new Date(Date.UTC(year, month - 1, day))
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return { year, month, day }
+}
 
 function parseUtcMinutes(hhmm: string): number {
   const [hours, minutes] = hhmm.split(':').map(Number)
@@ -171,6 +196,47 @@ function nextWeekendStartMs(now: number, timeZone: string): number | null {
   return zonedWallToUtcMs(formatter, wallMs)
 }
 
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+/** 'YYYY-MM-DD' of the instant in the formatter's zone; null on bad parts. */
+function zonedDateKeyAt(formatter: Intl.DateTimeFormat, ms: number): string {
+  const parts = zonedPartsAt(formatter, ms)
+  return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`
+}
+
+/** Whether `now`'s local date in `timeZone` is a configured all-day off-peak
+ *  date (built-in holiday calendar or explicit `offPeakDates`). */
+function isListedOffPeakDate(now: number, discount: QuotaPoolOffPeakDiscount): boolean {
+  const dates = collectOffPeakDates(discount)
+  if (dates === null) {
+    return false
+  }
+  let formatter: Intl.DateTimeFormat
+  try {
+    formatter = getZonedFormatter(discount.timeZone ?? 'UTC')
+  } catch {
+    return false
+  }
+  return dates.has(zonedDateKeyAt(formatter, now))
+}
+
+function collectOffPeakDates(discount: QuotaPoolOffPeakDiscount): ReadonlySet<string> | null {
+  const dates = new Set<string>()
+  if (discount.holidayCalendar === 'CN') {
+    for (const date of CN_PUBLIC_HOLIDAY_DATES) {
+      dates.add(date)
+    }
+  }
+  for (const date of discount.offPeakDates ?? []) {
+    if (parseOffPeakLocalDate(date) !== null) {
+      dates.add(date)
+    }
+  }
+  return dates.size > 0 ? dates : null
+}
+
 export function isOffPeakDiscountActive(
   discount: QuotaPoolOffPeakDiscount | undefined,
   now: number
@@ -185,15 +251,20 @@ export function isOffPeakDiscountActive(
       return true
     }
   }
-  if (discount.weekendsAllDay === true) {
-    return isWeekendInZone(now, discount.timeZone ?? 'UTC') === true
+  if (
+    discount.weekendsAllDay === true &&
+    isWeekendInZone(now, discount.timeZone ?? 'UTC') === true
+  ) {
+    return true
   }
-  return false
+  return isListedOffPeakDate(now, discount)
 }
 
 /** Next instant at or after which the discount turns on, or null when the
- *  config can never activate (no windows and no weekend rule, or only an
- *  invalid time zone for the weekend rule). */
+ *  config can never activate (no windows, weekend rule or listed off-peak
+ *  dates, or only an invalid time zone). Listed holiday/off-peak dates are
+ *  scanned over their full range — a holiday-only config can activate well
+ *  beyond the 8-day window horizon. */
 export function nextOffPeakActivationMs(
   discount: QuotaPoolOffPeakDiscount,
   now: number
@@ -219,6 +290,28 @@ export function nextOffPeakActivationMs(
   }
   if (discount.weekendsAllDay === true) {
     consider(nextWeekendStartMs(now, discount.timeZone ?? 'UTC'))
+  }
+  const listedDates = collectOffPeakDates(discount)
+  if (listedDates !== null) {
+    let formatter: Intl.DateTimeFormat | null = null
+    try {
+      formatter = getZonedFormatter(discount.timeZone ?? 'UTC')
+    } catch {
+      formatter = null
+    }
+    if (formatter !== null) {
+      for (const dateKey of listedDates) {
+        const parsed = parseOffPeakLocalDate(dateKey)
+        if (parsed !== null) {
+          consider(
+            zonedWallToUtcMs(
+              formatter,
+              Date.UTC(parsed.year, parsed.month - 1, parsed.day, 0, 0)
+            )
+          )
+        }
+      }
+    }
   }
   return best
 }
