@@ -323,6 +323,17 @@ const AutoEvolveCenterRequestSchema = z.discriminatedUnion('action', [
       targetBranch: z.string().min(1).max(MAX_TEXT_CHARS).optional()
     })
     .strict(),
+  // Issue #830: mentor-fix authorization. `confirmed` is the repair grant;
+  // worktree/head/agent coordinates are never accepted from the renderer —
+  // the backend re-derives them from its own task flow.
+  z
+    .object({
+      action: z.literal('task-mentor-fix'),
+      id: z.string().min(1).max(MAX_TEXT_CHARS),
+      confirmed: z.literal(true),
+      reason: z.string().max(MAX_TEXT_CHARS).optional()
+    })
+    .strict(),
   // AD4 (issue #699): manual delivery shares the queue claim. The holder is
   // minted server-side per request; the renderer only names the item and
   // writes back the settlement under the returned coordinates.

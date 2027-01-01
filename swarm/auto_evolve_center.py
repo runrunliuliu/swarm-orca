@@ -2010,6 +2010,41 @@ def _apply(roots, request, history, now, *, runtime_id=None,
                                    **kwargs)
         return None
 
+    if action == 'task-mentor-fix':
+        # 「让 Mentor 继续修复」(issue #830): explicit confirmation is the
+        # repair authorization — the click records a bounded fix campaign
+        # on the original worktree; the background sweep performs the
+        # actual mentor contact. Eligibility is re-derived server-side
+        # from the flow, never trusted from the request.
+        require(request.get('confirmed') is True, 'confirmation_required')
+        require(
+            not any(
+                key in request
+                for key in (
+                    'runtimeId', 'runtime_id', 'stateDir', 'state_dir',
+                    'authorizationFile', 'authorization_file',
+                )
+            ),
+            'untrusted_mentor_fix_input',
+        )
+        item = items.get(request['id'])
+        require(item is not None, 'stale_item')
+        flow = item.get('taskFlow')
+        require(isinstance(flow, dict) and flow.get('state') == 'failed'
+                and flow.get('mentorFixEligible') is True,
+                'task_mentor_fix_not_allowed',
+                (flow or {}).get('state'))
+        root, _, _ = targets[item['id']]
+        policy = _policy_for_root(
+            root, launch_file_path=launch_file_path,
+            host_config_path=host_config_path, single_root=single_root)
+        reason = request.get('reason')
+        require(reason is None or isinstance(reason, str),
+                'mentor_fix_reason_invalid')
+        ops.task_mentor_fix(root, item['taskKey'], at=at, policy=policy,
+                            actor='operator', reason=reason)
+        return None
+
     if action == 'delivery-claim':
         # AD4 (issue #699): the manual delivery entry shares the queue's
         # claim mutex with the background launcher. The claim materializes

@@ -325,15 +325,15 @@ python3 -B auto_evolve_center.py --state-dir "$STATE_A" --state-dir "$STATE_B" \
 ## 11. 任务级恢复与交付记录（issue #623）
 
 终态 Attempt（`Failed`/`Accepted` 等）不再被当作任务主状态的终点。任务级恢复与交付事实以
-`task-record` 事件追加到账本任务目录（`recordType` ∈ `reverify` / `task-review` / `delivery`，
-经 `auto_evolve_lifecycle.record_task_record`，同内容去重、异内容冲突），由
+`task-record` 事件追加到账本任务目录（`recordType` ∈ `reverify` / `task-review` / `delivery` /
+`mentor-fix`，经 `auto_evolve_lifecycle.record_task_record`，同内容去重、异内容冲突），由
 `auto_evolve_taskflow.derive_task_flow` 统一派生任务主状态：`failed` → `pending_reverify` →
 `pending_review` → `pending_merge` → `merged`。记录携带 `sourceAttemptId` 做代际隔离：
 更新的 Attempt 不继承旧代的恢复状态；无记录的旧任务保持原显示。Attempt 本身永不回退、
 不占新开发配额，首次失败原因与原始证据永久保留。
 
-三个人工操作的适用条件（Center 动作 `task-reverify` / `task-review` /
-`task-sync-delivery` 与 `auto_evolve_ops.task_*` 包装同入口）：
+四个人工操作的适用条件（Center 动作 `task-reverify` / `task-review` /
+`task-sync-delivery` / `task-mentor-fix` 与 `auto_evolve_ops.task_*` 包装同入口）：
 
 - **重新验收（`task-reverify`）**：适用于 `Failed`（含 HEAD 漂移的 `pending_reverify`）任务。
   只读复用 `completion.assess` + `evidence.ready_for_review` 复核原工作区绑定、基线、
@@ -352,6 +352,27 @@ python3 -B auto_evolve_center.py --state-dir "$STATE_A" --state-dir "$STATE_B" \
   证明）、与候选 head/目标分支匹配的已合并 PR（squash/rebase 的唯一关联）、或调用方注入
   的远端探测。仓库/分支不符、证据冲突、远端不可用、仅关闭 Issue 均保留原状态并给原因。
   候选 head 等于基线提交直接拒绝（`candidate_is_baseline`）。
+
+- **让 Mentor 继续修复（`task-mentor-fix`，issue #830）**：仅 `failed` 且无进行中修复
+  战役的任务（`taskFlow.mentorFixEligible`）。Center 动作要求 `confirmed: true`，
+  服务端按 flow 重新判定资格，点击本身即修复授权。`request_mentor_fix` 复用
+  reverify 的全部前置检查（工作区/归档/基线/HEAD/占用），并追加一条 `mentor-fix`
+  记录：按 `requestId`（`mf-<attempt>-<n>`）标识一个有界战役（默认 3 轮），内嵌
+  结构化修复请求（issue 身份、基线/当前 head、失败原因、逐项检查、dev 进度、
+  验收门槛）。战役状态机 `requested → dispatched → fixing → reverify`，终态
+  `passed` / `manual`；`derive_task_flow` 把最新战役投影为 `taskFlow.fix`，
+  活动战役期间 `mentorFixEligible` 为假。
+  - **推进（`sync_mentor_fix` / `sync_mentor_fixes`）**：`--execute` tick 在每轮后
+    运行有界 sweep（与 `sync_pending` 同形的 post-round 隔离）。`requested` 经注入的
+    `dispatch` 通道送达；`dispatched`/`fixing`/`reverify` 经 `probe` 通道观察。probe
+    报 `done` 只在证据戳（HEAD 或 `verification.json` 摘要）实际变化时才跑自动
+    reverify 门禁——与手动「重新验收」同一 `reverify_task` 只读评估；`ready` 记
+    `passed` 并使任务进入 `pending_review`，`failed` 消耗一轮并把失败反馈带进下一轮
+    请求，达到轮数上限记 `manual`（`mentor_fix_rounds_exhausted`）。probe 报 `lost`
+    时由 `dispatch` 决定恢复会话或启用替补 Mentor；通道缺失或拒绝一律记 `manual`
+    并给原因，绝不猜测发送或修复已发生。`dispatch`/`probe` 的实况实现（Mentor 邮箱
+    发送、替补启动、收件箱完成标记）在 `auto_evolve_mentor_fix`，与 taskflow 分离。
+  - Attempt、其 claim 与原始失败证据全程不动；战役只追加 `mentor-fix` 记录。
 
 后台对账：`--execute` tick 在每轮后运行有界 `sync_pending`（仅本地引用，无远端探测），
 除 `pending_merge` 外也检查 `pending_review`/`pending_reverify`/`failed`/未合并

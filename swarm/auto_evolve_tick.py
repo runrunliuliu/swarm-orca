@@ -912,6 +912,30 @@ class Round:
         if result.get('merged') or result.get('pending'):
             self.report['taskDeliverySync'] = result
 
+    def _sync_mentor_fixes(self):
+        """Issue #830: bounded mentor-fix sweep, execute mode only.
+
+        Advances authorized fix campaigns — dispatch to the pair Mentor
+        (or a substitute when the Worker still lives), progress probes and
+        the auto re-verification gate. Post-round and failure-isolated like
+        ``_sync_task_deliveries``; a sweep failure never fails the tick.
+        """
+        if not self.execute:
+            return
+        try:
+            import auto_evolve_mentor_fix as mentor_fix
+            channel = mentor_fix.make_channel(self)
+        except Exception:
+            channel = (None, None)
+        try:
+            result = taskflow.sync_mentor_fixes(
+                self.root, at=self.clock(), policy=self.policy,
+                actor='system:tick', dispatch=channel[0], probe=channel[1])
+        except Exception:
+            return
+        if result.get('advanced') or result.get('pending'):
+            self.report['mentorFixSync'] = result
+
     def _delivery_archive_root(self, request):
         """The executing host's evidence archive root, or None when unproven."""
         try:
@@ -1221,6 +1245,9 @@ class Round:
             # Issue #623: same post-round, failure-isolated shape — the sweep
             # only records proven merge facts and never blocks the tick.
             self._sync_task_deliveries()
+            # Issue #830: mentor-fix campaigns — dispatch/probe/gate, same
+            # post-round isolation.
+            self._sync_mentor_fixes()
             # Issue #698 AD3: delivery queue sync + mutex claims, gated on a
             # clean execute round.
             self._sync_delivery_queue()

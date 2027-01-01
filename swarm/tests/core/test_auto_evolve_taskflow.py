@@ -671,6 +671,256 @@ class CenterFlowTests(TaskflowCase):
             self.act('task-sync-delivery', item)
         self.assertEqual(caught.exception.code, 'task_sync_not_allowed')
 
+    def test_center_mentor_fix_action(self):
+        # Issue #830: 「让 Mentor 继续修复」needs confirmation, an eligible
+        # failed flow, and refuses a second campaign while one is active.
+        head = taskflow.worktree_head(str(self.repo))
+        ref = self.failed_attempt(head=head, verification_head=head)
+        item = self.item_for(ref)
+        self.assertEqual(item['taskFlow']['state'], 'failed')
+        self.assertTrue(item['taskFlow']['mentorFixEligible'])
+
+        with self.assertRaises(ops.OpsError) as caught:
+            self.act('task-mentor-fix', item)
+        self.assertEqual(caught.exception.code, 'confirmation_required')
+
+        self.act('task-mentor-fix', item, confirmed=True)
+        item = self.item_for(ref)
+        self.assertEqual(item['taskFlow']['fix']['status'], 'requested')
+        self.assertFalse(item['taskFlow']['mentorFixEligible'])
+
+        with self.assertRaises(ops.OpsError) as caught:
+            self.act('task-mentor-fix', item, confirmed=True)
+        self.assertEqual(caught.exception.code, 'task_mentor_fix_not_allowed')
+
+
+class MentorFixTests(TaskflowCase):
+    """Issue #830: bounded mentor-fix campaigns on a Failed task."""
+
+    def failed_ref(self, **kwargs):
+        """A Failed attempt whose recorded change head equals the live
+        worktree HEAD, so the derived flow is ``failed`` (not drifted)."""
+        head = taskflow.worktree_head(str(self.repo))
+        return self.failed_attempt(head=head,
+                                   verification_head=kwargs.pop(
+                                       'verification_head', head), **kwargs)
+
+    def live(self, ref):
+        return taskflow.worktree_head(str(self.repo))
+
+    def records(self, ref):
+        return [record for record in self.status(ref)['records']
+                if record.get('recordType') == 'mentor-fix']
+
+    def test_request_records_campaign_and_blocks_second(self):
+        ref = self.failed_ref()
+        flow = self.flow(ref, live=self.live(ref))
+        self.assertEqual(flow['state'], 'failed')
+        self.assertTrue(flow['mentorFixEligible'])
+        self.assertNotIn('fix', flow)
+
+        result = taskflow.request_mentor_fix(
+            self.root, ref['taskKey'], at=1000, reason='operator note')
+        self.assertEqual(result['requestId'], 'mf-attempt-1-1')
+        self.assertEqual(result['record']['status'], 'requested')
+        self.assertEqual(result['record']['round'], 1)
+        self.assertEqual(result['record']['maxRounds'], 3)
+        request = result['record']['request']
+        self.assertEqual(request['issue'], self._issue)
+        self.assertEqual(request['baseSha'], self.base_sha)
+        self.assertEqual(request['worktree'], str(self.repo))
+        self.assertEqual(request['operatorReason'], 'operator note')
+        self.assertEqual(request['acceptance']['gate'],
+                         'reverify bound to the current worktree HEAD')
+
+        flow = self.flow(ref, live=self.live(ref))
+        self.assertFalse(flow['mentorFixEligible'])
+        self.assertEqual(flow['fix']['status'], 'requested')
+        self.assertEqual(flow['fix']['round'], 1)
+
+        # An active campaign refuses a second authorization.
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.request_mentor_fix(self.root, ref['taskKey'], at=1001)
+        self.assertEqual(caught.exception.code, 'mentor_fix_in_progress')
+
+        # A non-Failed latest attempt refuses at the same source-state gate
+        # reverify uses, before any campaign state is consulted.
+        live_ref = self.live_attempt(attempt='attempt-live')
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.request_mentor_fix(self.root, live_ref['taskKey'], at=1)
+        self.assertEqual(caught.exception.code, 'source_state_not_allowed')
+
+    def test_campaign_dispatches_probes_and_passes_gate(self):
+        ref = self.failed_ref()
+        sent = []
+
+        def dispatch(request):
+            sent.append(request)
+            return {'status': 'dispatched', 'mentorHandle': 'mh-1',
+                    'runId': 'run-1'}
+
+        result = taskflow.request_mentor_fix(
+            self.root, ref['taskKey'], at=1000, dispatch=dispatch)
+        self.assertEqual(result['record']['status'], 'dispatched')
+        self.assertEqual(result['record']['mentorHandle'], 'mh-1')
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['requestId'], 'mf-attempt-1-1')
+
+        # A completion claim on unchanged evidence is not a fix: the gate
+        # never runs and the campaign stays put without new records.
+        before = len(self.records(ref))
+        out = taskflow.sync_mentor_fix(
+            self.root, ref['taskKey'], at=1001,
+            probe=lambda view: {'status': 'done'})
+        self.assertEqual(out['status'], 'dispatched')
+        self.assertTrue(out['duplicate'])
+        self.assertEqual(len(self.records(ref)), before)
+
+        # New head + fresh passing verification -> the auto reverify gate
+        # passes and the campaign closes; the task lands pending_review.
+        head = commit_file(self.repo, 'app.py', 'fixed\n', 'fix')
+        self.write_verification(head)
+        out = taskflow.sync_mentor_fix(
+            self.root, ref['taskKey'], at=1002,
+            probe=lambda view: {'status': 'done'})
+        self.assertEqual(out['status'], 'passed')
+        flow = self.flow(ref, live=head)
+        self.assertEqual(flow['state'], 'pending_review')
+        # Terminal campaign: the flow is eligible again only after the task
+        # leaves `failed`; while pending_review it is not.
+        self.assertFalse(flow['mentorFixEligible'])
+        self.assertEqual(flow['fix']['status'], 'passed')
+
+    def test_probe_blocked_is_manual_and_terminal(self):
+        ref = self.failed_ref()
+        taskflow.request_mentor_fix(
+            self.root, ref['taskKey'], at=1000,
+            dispatch=lambda request: {'status': 'dispatched'})
+        out = taskflow.sync_mentor_fix(
+            self.root, ref['taskKey'], at=1001,
+            probe=lambda view: {'status': 'blocked',
+                                'reason': 'cannot_reproduce'})
+        self.assertEqual(out['status'], 'manual')
+        self.assertEqual(self.records(ref)[-1]['reason'], 'cannot_reproduce')
+        # Terminal: further sweeps refuse instead of reviving the campaign.
+        with self.assertRaises(taskflow.TaskflowError) as caught:
+            taskflow.sync_mentor_fix(self.root, ref['taskKey'], at=1002,
+                                     probe=lambda view: {'status': 'fixing'})
+        self.assertEqual(caught.exception.code, 'mentor_fix_not_active')
+        # A finished campaign frees the task for a fresh authorization.
+        again = taskflow.request_mentor_fix(self.root, ref['taskKey'], at=1003)
+        self.assertEqual(again['requestId'], 'mf-attempt-1-2')
+
+    def test_failed_gate_consumes_rounds_with_feedback(self):
+        ref = self.failed_ref()
+        redispatched = []
+
+        def dispatch(request):
+            redispatched.append(request)
+            return {'status': 'dispatched', 'mentorHandle': 'mh-1',
+                    'runId': 'run-1'}
+
+        taskflow.request_mentor_fix(
+            self.root, ref['taskKey'], at=1000, dispatch=dispatch,
+            max_rounds=2)
+        # Round 1: new evidence but the gate still fails -> feedback round.
+        head1 = commit_file(self.repo, 'app.py', 'try1\n', 'try1')
+        self.write_verification(head1)
+        record = json.loads(
+            (self.archive / 'verification.json').read_text())[0]
+        record['exitCode'] = 1
+        record['passed'] = False
+        (self.archive / 'verification.json').write_text(json.dumps([record]))
+        out = taskflow.sync_mentor_fix(
+            self.root, ref['taskKey'], at=1001,
+            probe=lambda view: {'status': 'done'}, dispatch=dispatch)
+        self.assertEqual(out['status'], 'dispatched')
+        latest = self.records(ref)[-1]
+        self.assertEqual(latest['round'], 2)
+        self.assertEqual(latest['request']['feedback']['round'], 1)
+        self.assertEqual(len(redispatched), 2)
+        # Round 2: still failing at the bound -> honest manual handoff.
+        head2 = commit_file(self.repo, 'app.py', 'try2\n', 'try2')
+        self.write_verification(head2)
+        record = json.loads(
+            (self.archive / 'verification.json').read_text())[0]
+        record['exitCode'] = 1
+        record['passed'] = False
+        (self.archive / 'verification.json').write_text(json.dumps([record]))
+        out = taskflow.sync_mentor_fix(
+            self.root, ref['taskKey'], at=1002,
+            probe=lambda view: {'status': 'done'}, dispatch=dispatch)
+        self.assertEqual(out['status'], 'manual')
+        self.assertEqual(self.records(ref)[-1]['reason'],
+                         'mentor_fix_rounds_exhausted')
+
+    def test_requested_without_channel_waits_quietly(self):
+        ref = self.failed_ref()
+        result = taskflow.request_mentor_fix(self.root, ref['taskKey'], at=1000)
+        self.assertEqual(result['record']['status'], 'requested')
+        before = len(self.records(ref))
+        out = taskflow.sync_mentor_fix(self.root, ref['taskKey'], at=1001)
+        self.assertEqual(out['status'], 'requested')
+        self.assertTrue(out['duplicate'])
+        # No channel, no record growth: the sweep stays a no-op.
+        self.assertEqual(len(self.records(ref)), before)
+
+    def test_lost_probe_redispatches_or_goes_manual(self):
+        ref = self.failed_ref()
+        taskflow.request_mentor_fix(
+            self.root, ref['taskKey'], at=1000,
+            dispatch=lambda request: {'status': 'dispatched',
+                                      'mentorHandle': 'mh-1', 'runId': 'r1'})
+        out = taskflow.sync_mentor_fix(
+            self.root, ref['taskKey'], at=1001,
+            probe=lambda view: {'status': 'lost',
+                                'reason': 'mentor_terminal_gone'},
+            dispatch=lambda request: {'status': 'dispatched',
+                                      'mentorHandle': 'mh-2', 'runId': 'r2'})
+        self.assertEqual(out['status'], 'dispatched')
+        latest = self.records(ref)[-1]
+        self.assertEqual(latest['mentorHandle'], 'mh-2')
+        self.assertEqual(latest['reason'], 'mentor_terminal_gone')
+
+        # A second task whose channel cannot recover goes manual.
+        ref2 = self.failed_ref(attempt='attempt-2')
+        taskflow.request_mentor_fix(
+            self.root, ref2['taskKey'], at=1002,
+            dispatch=lambda request: {'status': 'dispatched'})
+        out = taskflow.sync_mentor_fix(
+            self.root, ref2['taskKey'], at=1003,
+            probe=lambda view: {'status': 'lost'}, dispatch=None)
+        # No dispatch channel at all: the lost probe cannot recover, so the
+        # campaign stays live-but-pending rather than guessing a substitute.
+        self.assertEqual(out['status'], 'requested')
+
+    def test_dispatch_channel_cannot_declare_passed(self):
+        ref = self.failed_ref()
+        result = taskflow.request_mentor_fix(
+            self.root, ref['taskKey'], at=1000,
+            dispatch=lambda request: {'status': 'passed'})
+        # Only the reverify gate may close a campaign as passed.
+        self.assertEqual(result['record']['status'], 'manual')
+        self.assertEqual(result['record']['reason'], 'dispatch_invalid')
+
+    def test_sync_mentor_fixes_sweep_advances_campaigns(self):
+        ref = self.failed_ref()
+        taskflow.request_mentor_fix(self.root, ref['taskKey'], at=1000)
+        result = taskflow.sync_mentor_fixes(
+            self.root, at=1001,
+            dispatch=lambda request: {'status': 'dispatched',
+                                      'mentorHandle': 'mh', 'runId': 'r'})
+        self.assertEqual(result['pending'], {})
+        self.assertEqual(len(result['advanced']), 1)
+        self.assertEqual(result['advanced'][0]['taskKey'], ref['taskKey'])
+        self.assertEqual(result['advanced'][0]['status'], 'dispatched')
+        # A terminal campaign is not swept again.
+        taskflow.sync_mentor_fix(
+            self.root, ref['taskKey'], at=1002,
+            probe=lambda view: {'status': 'blocked', 'reason': 'stop'})
+        result = taskflow.sync_mentor_fixes(self.root, at=1003)
+        self.assertEqual(result['checked'], 0)
+
 
 class WorktreeHeadTests(TaskflowCase):
     """worktree_head resolves HEAD without spawning git (#690)."""

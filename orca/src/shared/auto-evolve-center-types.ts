@@ -107,6 +107,25 @@ export type AutoEvolveTaskFlow = {
   repo?: string | null
   basis?: Record<string, unknown> | null
   mergedAt?: number | null
+  /** Issue #830: true when `task-mentor-fix` would be accepted — a `failed`
+   *  flow with no active mentor-fix campaign. */
+  mentorFixEligible?: boolean | null
+  /** Latest mentor-fix campaign projection; absent when none was recorded.
+   *  Statuses: requested/dispatched/fixing/reverify active, passed/manual
+   *  terminal. */
+  mentorFix?: {
+    requestId?: string | null
+    round?: number | null
+    maxRounds?: number | null
+    status?: string | null
+    reason?: string | null
+    headSha?: string | null
+    at?: number | null
+    mentorHandle?: string | null
+    runId?: string | null
+    mentorAgent?: string | null
+    workerHandle?: string | null
+  } | null
 }
 
 type AutoEvolveDeliveryFields = {
@@ -1278,6 +1297,15 @@ export type AutoEvolveCenterRequest =
       /** Server-derived branch from the item's task flow. The backend backfills
        *  the head from the flow, so neither head nor merge SHA is accepted here. */
       targetBranch?: string
+    }
+  | {
+      /** Issue #830: 「让 Mentor 继续修复」— the confirmed click is the repair
+       *  authorization; the backend re-derives eligibility from its own flow
+       *  and accepts no worktree/head/agent fields from the renderer. */
+      action: 'task-mentor-fix'
+      id: string
+      confirmed: true
+      reason?: string
     }
   | {
       /** AD4 (issue #699): the manual delivery entry takes the same queue

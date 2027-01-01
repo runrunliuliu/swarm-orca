@@ -119,6 +119,11 @@ export type AutoEvolveCenterModel = {
   ) => Promise<boolean>
   /** Confirm (or refuse) the task's delivery fact from verified evidence. */
   taskSyncDelivery: (id: string, targetBranch?: string) => Promise<boolean>
+  /** Issue #830: 「让 Mentor 继续修复」— open a bounded fix campaign on a
+   *  Failed task's worktree; the backend re-derives eligibility from its
+   *  flow and the confirmation is the repair authorization. Optional so
+   *  existing model fixtures stay valid; the hook always provides it. */
+  taskMentorFix?: (id: string) => Promise<boolean>
   /** AD6 (issue #701): explicit per-item resend `backlog` -> `pending`,
    *  fenced to the requestKey the snapshot displayed. */
   deliveryPromote: (id: string, requestKey: string) => Promise<boolean>
@@ -633,6 +638,27 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
     [runAction]
   )
 
+  const taskMentorFix = useCallback(
+    async (id: string) => {
+      const ok =
+        (await runAction(`task-mentor-fix:${id}`, {
+          action: 'task-mentor-fix',
+          id,
+          confirmed: true
+        })) !== null
+      if (ok) {
+        toast.success(
+          translate(
+            'auto.components.auto-evolve-center.taskFlow.mentorFixRequested',
+            'Mentor fix campaign opened; the sweep dispatches and re-verifies it.'
+          )
+        )
+      }
+      return ok
+    },
+    [runAction]
+  )
+
   const deliveryPromote = useCallback(
     async (id: string, requestKey: string) => {
       const ok =
@@ -761,6 +787,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       taskReverify,
       taskReview,
       taskSyncDelivery,
+      taskMentorFix,
       deliveryPromote,
       deliveryRetry,
       mergeTrain,
@@ -794,6 +821,7 @@ export function useAutoEvolveCenter(): AutoEvolveCenterModel {
       taskReverify,
       taskReview,
       taskSyncDelivery,
+      taskMentorFix,
       deliveryPromote,
       deliveryRetry,
       mergeTrain,

@@ -317,6 +317,34 @@ describe('parseAutoEvolveCenterRequest', () => {
         parseAutoEvolveCenterRequest({ action: 'task-sync-delivery', id: 'item-1', ...forged })
       ).toThrow('invalid request')
     }
+    // Issue #830: mentor-fix requires the explicit confirmation and accepts
+    // no execution coordinates from the renderer.
+    expect(
+      parseAutoEvolveCenterRequest({
+        action: 'task-mentor-fix',
+        id: 'item-1',
+        confirmed: true,
+        reason: 'fix it'
+      })
+    ).toEqual({ action: 'task-mentor-fix', id: 'item-1', confirmed: true, reason: 'fix it' })
+    expect(() =>
+      parseAutoEvolveCenterRequest({ action: 'task-mentor-fix', id: 'item-1' })
+    ).toThrow('invalid request')
+    for (const forged of [
+      { worktree: '/tmp/x' },
+      { headSha: 'abc123' },
+      { agent: 'codex' },
+      { confirmed: false }
+    ]) {
+      expect(() =>
+        parseAutoEvolveCenterRequest({
+          action: 'task-mentor-fix',
+          id: 'item-1',
+          confirmed: true,
+          ...forged
+        })
+      ).toThrow('invalid request')
+    }
   })
 
   it('validates delivery-save and rejects server-owned or forged policy fields', () => {

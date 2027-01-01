@@ -663,6 +663,24 @@ def task_sync_delivery(state_dir, task_key, *, at=None, policy=None,
         merge_commit=merge_commit, pr=pr, remote_probe=remote_probe)
 
 
+def task_mentor_fix(state_dir, task_key, *, at=None, policy=None,
+                    actor='operator', dispatch=None, max_rounds=None,
+                    reason=None):
+    """「让 Mentor 继续修复」: open a bounded mentor fix campaign (#830).
+
+    The click is the repair authorization; without an injected ``dispatch``
+    channel the campaign records ``requested`` and the background sweep
+    performs the actual mentor contact.
+    """
+    kwargs = {'at': at, 'policy': policy, 'actor': actor, 'reason': reason}
+    if dispatch is not None:
+        kwargs['dispatch'] = dispatch
+    if max_rounds is not None:
+        kwargs['max_rounds'] = max_rounds
+    return _taskflow_call(taskflow.request_mentor_fix,
+                          state_root(state_dir), task_key, **kwargs)
+
+
 def task_sync_pending(state_dir, *, at=None, policy=None,
                       actor='system:reconcile', limit=16):
     """Bounded background sweep; dry-run callers must not invoke this."""
