@@ -1601,3 +1601,100 @@ class TickTests(TickCase):
         self.assertEqual(
             delivery_queue.delivery_state(root, ref_pending['taskKey'])['stage'],
             'pending')
+
+
+class CollectShortCircuitTests(TickCase):
+    """Issue #821: deterministic no-launch rounds skip collect_snapshot."""
+
+    def assert_short_circuit(self, report, reason):
+        result = report['result']
+        self.assertEqual((result['action'], result['reason']), ('no_launch', reason))
+        self.assertIn('reconciliation', report)
+        methods = [method for method, _params in self.fake.calls]
+        self.assertNotIn('github.listWorkItems', methods)
+        self.assertNotIn('agent.quota.recommend', methods)
+
+    def test_start_limit_reached_skips_remote_snapshot(self):
+        self.authorize(starts=1)
+        launched = self.run_tick('--execute')
+        self.assertEqual(launched['result']['action'], 'launched')
+        self.fake.calls.clear()
+        with patch.object(tick.plan, 'collect_snapshot',
+                          wraps=tick.plan.collect_snapshot) as collect:
+            report = self.run_tick('--execute')
+        collect.assert_not_called()
+        self.assert_short_circuit(report, 'start_limit_reached')
+
+    def test_concurrency_full_skips_remote_snapshot(self):
+        self.authorize(starts=2)
+        launched = self.run_tick('--execute')
+        self.assertEqual(launched['result']['action'], 'launched')
+        self.fake.calls.clear()
+        with patch.object(tick.plan, 'collect_snapshot',
+                          wraps=tick.plan.collect_snapshot) as collect:
+            report = self.run_tick('--execute')
+        collect.assert_not_called()
+        self.assert_short_circuit(report, 'concurrency_full')
+        concurrency = report['result']['plan']['concurrency']
+        self.assertEqual((concurrency['maxActive'], concurrency['currentActive'],
+                          concurrency['available']), (1, 1, 0))
+
+    def test_reconcile_release_skips_remote_snapshot(self):
+        wt, base = self.make_repo()
+        self.config['baseBranch'] = base
+        self.wt_path = wt
+        self.authorize_wide(starts=2)
+        self.identity = {'status': 'pending'}
+        self.run_tick('--execute')
+        params = self.creates[0][0]
+        head = self.write_change(wt)
+        self.write_verification(self.archive_dir(params), wt, head, exit_code=1)
+        self.run_tick('--execute')
+        self.at += 16 * 60 * 1000
+        self.refresh_quota()
+        self.run_tick('--execute')
+        self.check_state('Blocked')
+        self.status = 'idle'
+        self.identity = {'status': 'verified', 'poolId': 'pool'}
+        self.unblock_issue2()
+        self.fake.calls.clear()
+        with patch.object(tick.plan, 'collect_snapshot',
+                          wraps=tick.plan.collect_snapshot) as collect:
+            report = self.run_tick('--execute')
+        collect.assert_not_called()
+        self.assert_short_circuit(report, 'active_claim_held')
+        entry = self.entry()
+        self.assertEqual((entry['schedulerState'], entry['ledgerState']),
+                         ('Failed', 'Failed'))
+        again = self.run_tick('--execute')
+        self.assertEqual(again['result']['action'], 'launched')
+        self.assertEqual(self.creates[1][0]['linkedIssue'], 2)
+
+    def test_short_circuit_respects_active_stop(self):
+        self.authorize(starts=2)
+        launched = self.run_tick('--execute')
+        self.assertEqual(launched['result']['action'], 'launched')
+        self.store.pause(scope='global', code='user_pause', reason='operator')
+        self.fake.calls.clear()
+        with patch.object(tick.plan, 'collect_snapshot',
+                          wraps=tick.plan.collect_snapshot) as collect:
+            report = self.run_tick('--execute')
+        collect.assert_not_called()
+        result = report['result']
+        self.assertEqual((result['action'], result['reason']),
+                         ('paused', 'user_pause'))
+        self.assertNotIn('github.listWorkItems',
+                         [method for method, _params in self.fake.calls])
+
+    def test_dry_run_never_short_circuits(self):
+        self.authorize(starts=1)
+        launched = self.run_tick('--execute')
+        self.assertEqual(launched['result']['action'], 'launched')
+        self.fake.calls.clear()
+        with patch.object(tick.plan, 'collect_snapshot',
+                          wraps=tick.plan.collect_snapshot) as collect:
+            report = self.run_tick()
+        self.assertEqual(collect.call_count, 1)
+        self.assertIn('snapshotPath', report)
+        self.assertIn('github.listWorkItems',
+                      [method for method, _params in self.fake.calls])

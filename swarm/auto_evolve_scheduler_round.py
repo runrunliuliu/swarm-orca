@@ -11,6 +11,7 @@ from auto_evolve_scheduler_common import (
     CANDIDATE_CHECK_MAX,
     CANDIDATE_ROUND_BUDGET_MS,
     CLOCK_SKEW_MS,
+    COLLECT_SHORT_CIRCUIT_REASONS,
     CONSECUTIVE_FAILURE_LIMIT,
     DEFAULT_TICK_PERIOD_MS,
     FAILURE_STATES,
@@ -669,6 +670,28 @@ class _RoundMethods:
         if auth['startsUsed'] >= auth['maxStarts']:
             return {'action': 'no_launch', 'reason': 'start_limit_reached',
                     'settled': settled, 'at': at}
+
+        # Issue #821: collect proved from local scheduler state alone that
+        # this round cannot launch, so it skipped the remote snapshot. The
+        # marker reproduces the result the full collect would have reached:
+        # an active stop still pauses first, otherwise no_launch.
+        short_circuit = fresh.get('schedulerShortCircuit')
+        if isinstance(short_circuit, str) \
+                and short_circuit in COLLECT_SHORT_CIRCUIT_REASONS:
+            capacity = fresh.get('schedulerCapacity')
+            capacity = capacity if isinstance(capacity, dict) else {}
+            plan_summary = {
+                'status': 'waiting', 'launchable': 0, 'recommended': None,
+                'reasons': [{'code': short_circuit}],
+                'concurrency': {**capacity, 'available': 0},
+            }
+            stop = self._blocking_stop_for(
+                fresh.get('schedulerShortCircuitPool'), repo=auth['repo'])
+            if stop is not None:
+                return {'action': 'paused', 'reason': stop['code'], 'stop': stop,
+                        'plan': plan_summary, 'settled': settled, 'at': at}
+            return {'action': 'no_launch', 'reason': short_circuit,
+                    'plan': plan_summary, 'settled': settled, 'at': at}
 
         # Keep claimed issues in the dependency graph, but never let one
         # permanently hide the next eligible item in the queue.

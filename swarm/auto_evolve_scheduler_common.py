@@ -92,6 +92,13 @@ TRANSIENT_POOL_STOP_CODES = POOL_STOP_CODES | frozenset({
 TRANSIENT_GLOBAL_STOP_CODES = frozenset({'snapshot_expired', 'snapshot_from_future'})
 
 
+# Issue #821: capacity reasons that prove — from local scheduler state alone —
+# that this round cannot launch anything, so collect may skip the remote
+# snapshot (issue listing, quota recommend, goals judge) entirely.
+COLLECT_SHORT_CIRCUIT_REASONS = frozenset({
+    'start_limit_reached', 'concurrency_full', 'active_claim_held'})
+
+
 DEFAULT_REQUIRED_WINDOWS = ((300, 15), (10080, 5))
 
 
