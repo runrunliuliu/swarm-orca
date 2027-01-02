@@ -57,12 +57,19 @@ describe('BOT workspace directories', () => {
     expect(getBotWorkspaceDirectories).toHaveBeenCalledTimes(2)
   })
 
-  it('hides BOT directories from paired web clients', async () => {
+  it('resolves directories through the preload api on paired web clients', async () => {
+    // The web preload implements getBotWorkspaceDirectories via the paired
+    // runtime's bot.workspace RPC, so the loader no longer special-cases web.
     Reflect.set(globalThis, '__ORCA_WEB_CLIENT__', true)
-    const getBotWorkspaceDirectories = vi.fn()
+    const getBotWorkspaceDirectories = vi
+      .fn()
+      .mockResolvedValue({ botHome: '/host/.orca/bot', botCwd: '/host/project' })
     vi.stubGlobal('window', { api: { app: { getBotWorkspaceDirectories } } })
 
-    await expect(loadBotWorkspaceDirectories()).resolves.toEqual({ botHome: '', botCwd: '' })
-    expect(getBotWorkspaceDirectories).not.toHaveBeenCalled()
+    await expect(loadBotWorkspaceDirectories()).resolves.toEqual({
+      botHome: '/host/.orca/bot',
+      botCwd: '/host/project'
+    })
+    expect(getBotWorkspaceDirectories).toHaveBeenCalled()
   })
 })

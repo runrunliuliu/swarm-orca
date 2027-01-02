@@ -23,6 +23,8 @@ import {
 import { releaseTerminalCreateLock } from './terminal-create-lock'
 import { placeCreatedSessionTab } from '../../../src/shared/session-tab-placement'
 import { SESSION_TABS_SPLIT_GROUP_PLACEMENT_RUNTIME_CAPABILITY } from '../../../src/shared/protocol-version'
+import { botTabCreate } from '../bot/bot-operations'
+import { isBotWorkspaceWorktreeId } from './bot-workspace'
 
 export function useMobileSessionTerminalCreateActions(scope: MobileSessionAttachmentsModel) {
   const {
@@ -85,6 +87,21 @@ export function useMobileSessionTerminalCreateActions(scope: MobileSessionAttach
     }
 
     try {
+      // Why: BOT tabs are host-owned agent sessions — quota routing, the bot
+      // home cwd and the cold prompt all live behind bot.tab.create, none of
+      // which a raw session.tabs.createTerminal applies. Quick-command launches
+      // (startupCommand) fall through to the plain terminal path instead.
+      if (isBotWorkspaceWorktreeId(worktreeId) && !options?.startupCommand) {
+        const response = await botTabCreate.request(client, {
+          ...(agent ? { agent } : {}),
+          ...(options?.agentPrompt ? { prompt: options.agentPrompt } : {})
+        })
+        const created = botTabCreate.interpret(response)
+        pendingSelectionRef.current = { kind: 'tab', tabId: created.tabId }
+        void fetchSessionTabs()
+        options?.onPromptSent?.()
+        return
+      }
       if (
         agent &&
         launchesThroughHost(options) &&

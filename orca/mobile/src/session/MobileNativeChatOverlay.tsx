@@ -4,6 +4,7 @@ import { MobileNativeChatView, type MobileNativeChatInputLockReason } from './Mo
 import { foldMobileNativeChatMessages } from './mobile-native-chat-render-data'
 import type { MobileNativeChatImageAttachments } from './use-mobile-native-chat-image-attachments'
 import type { MobileNativeChatController } from './use-mobile-native-chat-controller'
+import type { BotProposal } from '../../../src/shared/native-chat-bot-proposal'
 import { useMobileNativeChatStreamingBubble } from './use-mobile-native-chat-streaming-bubble'
 import { useMobileNativeChatQueuedSlot } from './use-mobile-native-chat-queued-slot'
 
@@ -30,6 +31,8 @@ type Props = {
   /** Reads the retained route's focus generation for accepted-send fencing. */
   getSendCompletionGeneration: () => number
   keyboardInset: number
+  /** BOT worktree sessions only: confirms a `bot-proposal` fence on the host. */
+  onConfirmBotProposal?: (proposal: BotProposal) => Promise<void>
 }
 
 /** Keeps the terminal mounted underneath chat so its PTY subscription survives
@@ -50,7 +53,8 @@ export function MobileNativeChatOverlay({
   onClearSendError,
   sendSurfaceId,
   getSendCompletionGeneration,
-  keyboardInset
+  keyboardInset,
+  onConfirmBotProposal
 }: Props): React.JSX.Element | null {
   const session = controller.nativeChatSession
   const folded = useMemo(() => foldMobileNativeChatMessages(session.messages), [session.messages])
@@ -129,6 +133,7 @@ export function MobileNativeChatOverlay({
         onNeedFiles={controller.loadNativeChatFiles}
         sessionOptions={controller.nativeChatSessionOptions}
         keyboardInset={keyboardInset}
+        onConfirmBotProposal={onConfirmBotProposal}
       />
     </View>
   )

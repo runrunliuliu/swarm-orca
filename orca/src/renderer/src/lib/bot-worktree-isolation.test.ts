@@ -99,6 +99,45 @@ describe('BOT_WORKTREE_ID isolation', () => {
     expect(getLocalAgentPreflightContext(state, 'win32', {}, BOT_WORKTREE_ID)).toBeUndefined()
   })
 
+  it('binds BOT ownership to the paired environment on a web client', () => {
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the test installs the two globals the web-client gate reads and restores them after.
+    const globalScope = globalThis as { __ORCA_WEB_CLIENT__?: boolean; window?: unknown }
+    const previousWebClient = globalScope.__ORCA_WEB_CLIENT__
+    const previousWindow = globalScope.window
+    globalScope.__ORCA_WEB_CLIENT__ = true
+    globalScope.window = {
+      localStorage: {
+        getItem: () =>
+          JSON.stringify({
+            id: 'paired-env',
+            name: 'Host',
+            endpoints: [{ id: 'e1', kind: 'websocket', label: '', endpoint: 'wss://h', deviceToken: 'd', publicKeyB64: 'k' }]
+          })
+      }
+    }
+    try {
+      const state = focusedRuntimeState()
+      expect(getRuntimeEnvironmentIdForWorktree(state, BOT_WORKTREE_ID)).toBe('paired-env')
+      expect(getExplicitRuntimeEnvironmentIdForWorktree(state, BOT_WORKTREE_ID)).toBe('paired-env')
+      expect(getKnownExecutionHostIdForWorktree(state, BOT_WORKTREE_ID)).toBe(
+        `runtime:${encodeURIComponent('paired-env')}`
+      )
+      expect(getExecutionHostIdForWorktree(state, BOT_WORKTREE_ID)).toBe(
+        `runtime:${encodeURIComponent('paired-env')}`
+      )
+      expect(getSettingsForWorktreeRuntimeOwner(state, BOT_WORKTREE_ID)).toMatchObject({
+        activeRuntimeEnvironmentId: 'paired-env'
+      })
+    } finally {
+      globalScope.__ORCA_WEB_CLIENT__ = previousWebClient
+      if (previousWindow === undefined) {
+        delete globalScope.window
+      } else {
+        globalScope.window = previousWindow
+      }
+    }
+  })
+
   it('uses its own launch kind and local startup directory, never WSL/SSH or structured chat', () => {
     expect(workspaceKindForWorktreeId(BOT_WORKTREE_ID)).toBe('bot')
     expect(

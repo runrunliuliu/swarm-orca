@@ -6,7 +6,11 @@ import type { RpcClient } from '../transport/rpc-client'
 import type { ConnectionState } from '../transport/types'
 import { sessionWorktreeRecordRead } from './mobile-session-read-operations'
 import { getLiveWorktreeDisplayName } from './worktree-display-name'
-import { FLOATING_WORKSPACE_TITLE, isFloatingWorkspaceWorktreeId } from './floating-workspace'
+import {
+  FLOATING_WORKSPACE_TITLE,
+  isFloatingWorkspaceWorktreeId
+} from './floating-workspace'
+import { BOT_WORKSPACE_TITLE, isBotWorkspaceWorktreeId } from './bot-workspace'
 import {
   classifyWorktreeShowResponse,
   type WorktreeShowResolution
@@ -37,6 +41,8 @@ export function useLiveWorktreeName({
   // Why: the floating sentinel has no worktree record, so worktree.show would
   // fail forever and keep the 3s fallback poll alive; its title is fixed.
   const isFloatingWorkspace = isFloatingWorkspaceWorktreeId(worktreeId)
+  // Why: the BOT sentinel has no worktree record either; its title is fixed.
+  const isBotWorkspace = isBotWorkspaceWorktreeId(worktreeId)
   const routeNameHint = routeName?.trim() ?? ''
   const [worktreeName, setWorktreeName] = useState(() => ({
     worktreeId,
@@ -68,7 +74,7 @@ export function useLiveWorktreeName({
 
   useFocusEffect(
     useCallback(() => {
-      if (isFloatingWorkspace || !client || connState !== 'connected') {
+      if ((isFloatingWorkspace || isBotWorkspace) || !client || connState !== 'connected') {
         return
       }
       let stale = false
@@ -196,9 +202,12 @@ export function useLiveWorktreeName({
         stopFallbackPoll()
         unsubscribe()
       }
-    }, [client, connState, worktreeId, isFloatingWorkspace])
+    }, [client, connState, worktreeId, isFloatingWorkspace, isBotWorkspace])
   )
 
+  if (isBotWorkspace) {
+    return { name: BOT_WORKSPACE_TITLE, resolution: 'unknown' }
+  }
   if (isFloatingWorkspace) {
     // The sentinel has no worktree record to resolve, so nothing is ever proven about it.
     return { name: FLOATING_WORKSPACE_TITLE, resolution: 'unknown' }

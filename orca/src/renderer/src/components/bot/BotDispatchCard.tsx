@@ -25,6 +25,7 @@ import {
   type DispatchProposal
 } from '../../../../shared/bot-dispatch'
 import type { AgentLaunchResult } from '../../../../shared/agent-launch-intent'
+import { callHostBotProposalConfirm, isRemoteBotSession } from './bot-remote-client'
 
 export function BotDispatchCard({
   proposal,
@@ -57,13 +58,29 @@ export function BotDispatchCard({
     if (!repo || busy || !enabled) {
       return
     }
-    if (!request) {
-      setError(translate('bot.dispatch.unavailable', 'BOT storage unavailable.'))
-      return
-    }
     setBusy(true)
     setError('')
     try {
+      if (isRemoteBotSession()) {
+        // The host resolves the repo, binds the task and launches through its
+        // own agent.launch; this client only supplies the proposal payload.
+        const outcome = await callHostBotProposalConfirm(tabId, proposal, {
+          agent,
+          repoId: repo.id,
+          ...(model.trim() ? { model: model.trim() } : {}),
+          link
+        })
+        if (outcome.kind === 'dispatch-worktree') {
+          setResult(outcome.result)
+        } else {
+          setError(translate('bot.dispatch.failed', 'The host could not dispatch the worktree.'))
+        }
+        return
+      }
+      if (!request) {
+        setError(translate('bot.dispatch.unavailable', 'BOT storage unavailable.'))
+        return
+      }
       const outcome = await dispatchBotWorktree(
         proposal,
         { agent, model: model.trim() || undefined, link },

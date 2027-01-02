@@ -13,6 +13,8 @@ import {
   resolveIndexedWorktreeOwner
 } from './worktree-runtime-owner-index'
 import { getSingleFocusedRuntimeEnvironmentId } from './single-runtime-legacy-owner'
+import { isPairedWebClientWindow } from './desktop-window-chrome'
+import { getActiveWebRuntimeEnvironmentId } from '../web/web-active-runtime-environment'
 import {
   findFolderWorkspaceOwner,
   getExecutionHostIdForFolderWorkspace,
@@ -56,6 +58,22 @@ function getActiveWorkspaceExecutionHostId(
     : null
 }
 
+/**
+ * The BOT workspace is virtual: on the host desktop it is local, but a paired
+ * web client must resolve it to the paired runtime environment so mirrored BOT
+ * tabs route their terminal streams to the host instead of a local PTY.
+ */
+function getPairedWebBotRuntimeEnvironmentId(
+  state: WorktreeRuntimeOwnerState
+): string | null {
+  if (!isPairedWebClientWindow()) {
+    return null
+  }
+  // The web client's settings.activeRuntimeEnvironmentId is only populated by
+  // an explicit preference pick; the paired environment itself is the owner.
+  return getActiveWebRuntimeEnvironmentId() ?? state.settings?.activeRuntimeEnvironmentId?.trim() ?? null
+}
+
 export function getRuntimeEnvironmentIdForWorktree(
   state: WorktreeRuntimeOwnerState,
   worktreeId: string | null | undefined
@@ -63,8 +81,11 @@ export function getRuntimeEnvironmentIdForWorktree(
   if (!worktreeId) {
     return null
   }
-  if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID || worktreeId === BOT_WORKTREE_ID) {
+  if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID) {
     return null
+  }
+  if (worktreeId === BOT_WORKTREE_ID) {
+    return getPairedWebBotRuntimeEnvironmentId(state)
   }
   const activeRoute = resolveActiveWorkspaceRoute(state, worktreeId)
   if (activeRoute) {
@@ -116,7 +137,7 @@ export function getExplicitRuntimeEnvironmentIdForWorktree(
     return null
   }
   if (worktreeId === BOT_WORKTREE_ID) {
-    return null
+    return getPairedWebBotRuntimeEnvironmentId(state)
   }
   const activeRoute = resolveActiveWorkspaceRoute(state, worktreeId)
   if (activeRoute) {
@@ -184,8 +205,12 @@ export function getKnownExecutionHostIdForWorktree(
   if (!worktreeId) {
     return 'local'
   }
-  if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID || worktreeId === BOT_WORKTREE_ID) {
+  if (worktreeId === FLOATING_TERMINAL_WORKTREE_ID) {
     return 'local'
+  }
+  if (worktreeId === BOT_WORKTREE_ID) {
+    const environmentId = getPairedWebBotRuntimeEnvironmentId(state)
+    return environmentId ? `runtime:${encodeURIComponent(environmentId)}` : 'local'
   }
   const activeHostId = getActiveWorkspaceExecutionHostId(state, worktreeId)
   if (activeHostId) {

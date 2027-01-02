@@ -1,3 +1,5 @@
+import { botAgentsRead, botStatusRead } from '../bot/bot-operations'
+import type { MobileHomeBotData } from '../bot/MobileHomeBotCard'
 import { settingsRead } from '../transport/settings-read-operations'
 import { decodeAccountsSnapshot, type AccountsSnapshot } from '../components/AccountUsage'
 import type { HomeStatsRow } from '../stats/home-stats-total'
@@ -57,6 +59,39 @@ export function fetchMobileHomeAccounts(
         const snapshot = decodeAccountsSnapshot(accounts.value)
         setSnapshots((previous) => ({ ...previous, [hostId]: snapshot }))
       }
+    })
+    .catch(() => {})
+}
+
+export type HomeBotSetter = (
+  updater: (previous: Record<string, MobileHomeBotData>) => Record<string, MobileHomeBotData>
+) => void
+
+/** The Home BOT card's two reads. Both are decorative: a refused reply leaves
+ *  the host without a card rather than painting an error on the home screen. */
+export function fetchMobileHomeBot(
+  client: RpcClient,
+  hostId: string,
+  setBot: HomeBotSetter,
+  disposed: () => boolean
+): void {
+  Promise.all([
+    botStatusRead.requestSingleFlight(client, hostId),
+    botAgentsRead.requestSingleFlight(client, hostId)
+  ])
+    .then(([statusResponse, agentsResponse]) => {
+      if (disposed()) {
+        return
+      }
+      const status = botStatusRead.interpret(statusResponse)
+      const agents = botAgentsRead.interpret(agentsResponse)
+      setBot((previous) => ({
+        ...previous,
+        [hostId]: {
+          status: status.accepted ? status.value : null,
+          agents: agents.accepted ? agents.value : null
+        }
+      }))
     })
     .catch(() => {})
 }

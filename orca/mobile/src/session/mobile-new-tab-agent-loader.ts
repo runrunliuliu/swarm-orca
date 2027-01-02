@@ -8,6 +8,7 @@ import {
 import type { RpcClient } from '../transport/rpc-client'
 import type { RpcResponse } from '../transport/types'
 import { isFloatingWorkspaceWorktreeId } from './floating-workspace'
+import { isBotWorkspaceWorktreeId } from './bot-workspace'
 import { getRepoIdFromMobileWorktreeId } from './mobile-session-route-helpers'
 import {
   buildMobileNewTabAgentOptions,
@@ -65,8 +66,8 @@ async function loadDetectedAgents(
   client: RpcClient,
   worktreeId: string
 ): Promise<DetectedAgentsReply> {
-  // Why: the floating workspace runs on the paired host, so it has no repo connection to resolve.
-  if (isFloatingWorkspaceWorktreeId(worktreeId)) {
+  // Why: synthetic workspaces run on the paired host, so they have no repo connection to resolve.
+  if (isFloatingWorkspaceWorktreeId(worktreeId) || isBotWorkspaceWorktreeId(worktreeId)) {
     return {
       reply: await preflightDetectAgentsRead.request(client),
       interpret: preflightDetectAgentsRead.interpret,

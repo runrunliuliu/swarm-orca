@@ -2,7 +2,7 @@
 import { OrcaRuntimeWithRefreshPtyWorktreeRecordsFromController } from './orca-runtime-refresh-pty-worktree-records-from-controller'
 import type { ResolvedWorktree } from './runtime-worktree-path-identity'
 import type { PtyControllerInventory } from './runtime-pty-controller-contract'
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../shared/constants'
+import { isSyntheticTerminalWorktreeId } from '../../shared/constants'
 import {
   LOCAL_EXECUTION_HOST_ID,
   parseExecutionHostId,
@@ -40,7 +40,7 @@ export class OrcaRuntimeWithRefreshPtyWorktreeRecordsWithControllerInventory ext
     retryStale = false,
     inventoryOptions?: { includeForegroundProcessEvidence?: boolean }
   ): Promise<PtyControllerInventory | null> {
-    if (targetWorktreeId === FLOATING_TERMINAL_WORKTREE_ID) {
+    if (isSyntheticTerminalWorktreeId(targetWorktreeId)) {
       const targetedLiveness = this.refreshFloatingWorkspacePtyLiveness()
       if (targetedLiveness !== null) {
         return {

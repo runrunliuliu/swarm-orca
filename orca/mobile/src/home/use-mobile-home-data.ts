@@ -24,8 +24,10 @@ import {
   readLastVisitedWorktreeRecord
 } from '../worktree/last-visited-worktree-repo'
 import { selectHomeResumeCard } from '../worktree/home-resume-card'
+import type { MobileHomeBotData } from '../bot/MobileHomeBotCard'
 import {
   fetchMobileHomeAccounts,
+  fetchMobileHomeBot,
   fetchMobileHomeStats,
   fetchMobileHomeTaskProviders
 } from './mobile-home-host-requests'
@@ -39,6 +41,7 @@ export function useMobileHomeData() {
   const [worktreeInfo, setWorktreeInfo] = useState<Record<string, HostWorktreeInfo>>({})
   const [accountsByHost, setAccountsByHost] = useState<Record<string, AccountsSnapshot>>({})
   const [taskProvidersByHost, setTaskProvidersByHost] = useState<Record<string, TaskProvider[]>>({})
+  const [botByHost, setBotByHost] = useState<Record<string, MobileHomeBotData>>({})
   const [lastVisited, setLastVisited] = useState<{ hostId: string; worktreeId: string } | null>(
     null
   )
@@ -123,6 +126,7 @@ export function useMobileHomeData() {
             setTaskProvidersByHost,
             () => stale
           )
+          fetchMobileHomeBot(entry.client, entry.hostId, setBotByHost, () => stale)
         }
       }
       return () => {
@@ -176,6 +180,7 @@ export function useMobileHomeData() {
   return {
     ...connections,
     accountsHosts,
+    botByHost,
     connectedHosts,
     hostCatalog,
     hostConnections,

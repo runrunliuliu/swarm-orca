@@ -1,6 +1,8 @@
 type SessionTabLike = {
   id: string
   isActive: boolean
+  /** Terminal leaves carry their parent tab id; a pending pick may name either. */
+  parentTabId?: string
 }
 
 export type ActiveSessionTabSelectionSource =
@@ -35,8 +37,10 @@ export function resolveActiveSessionTab<T extends SessionTabLike>(
       retainSelectedSessionTabId: false
     }
   }
+  const pendingTabIdMatches = (tab: SessionTabLike): boolean =>
+    tab.id === pendingActiveSessionTabId || tab.parentTabId === pendingActiveSessionTabId
   if (pendingActiveSessionTabId) {
-    if (snapshotActive?.id === pendingActiveSessionTabId) {
+    if (snapshotActive && pendingTabIdMatches(snapshotActive)) {
       return {
         activeTab: snapshotActive,
         selectionSource: 'snapshot',
@@ -44,7 +48,7 @@ export function resolveActiveSessionTab<T extends SessionTabLike>(
         retainSelectedSessionTabId: false
       }
     }
-    const pendingTab = tabs.find((tab) => tab.id === pendingActiveSessionTabId) ?? null
+    const pendingTab = tabs.find(pendingTabIdMatches) ?? null
     if (pendingTab) {
       return {
         activeTab: pendingTab,

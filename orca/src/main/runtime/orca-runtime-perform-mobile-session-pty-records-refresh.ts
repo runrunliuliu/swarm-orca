@@ -1,7 +1,7 @@
 // @ts-nocheck -- mechanically split from OrcaRuntimeService; behavior is covered by AST equivalence and characterization tests.
 import { OrcaRuntimeWithBuildHeadlessMobileSessionBrowserTabs } from './orca-runtime-build-headless-mobile-session-browser-tabs'
 import type { PtyControllerInventory } from './runtime-pty-controller-contract'
-import { FLOATING_TERMINAL_WORKTREE_ID } from '../../shared/constants'
+import { isSyntheticTerminalWorktreeId } from '../../shared/constants'
 import type { RuntimeNavigationTarget } from '../../shared/runtime-navigation'
 import type { TabActivationIntent } from '../../shared/tab-activation-intent'
 import type {
@@ -23,8 +23,8 @@ export class OrcaRuntimeWithPerformMobileSessionPtyRecordsRefresh extends OrcaRu
     if (!this.ptyController?.listProcesses && !this.ptyController?.hasPty) {
       return null
     }
-    // Why: floating PTY identity is explicit, so polling must not resolve every Git/SSH worktree.
-    const isFloatingWorkspace = targetWorktreeId === FLOATING_TERMINAL_WORKTREE_ID
+    // Why: synthetic PTY identity is explicit, so polling must not resolve every Git/SSH worktree.
+    const isFloatingWorkspace = isSyntheticTerminalWorktreeId(targetWorktreeId)
     const resolvedWorktrees = isFloatingWorkspace
       ? []
       : targetWorktreeId

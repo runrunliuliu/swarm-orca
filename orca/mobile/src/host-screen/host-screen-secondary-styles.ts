@@ -9,6 +9,10 @@ export const hostScreenSecondaryStyles = StyleSheet.create({
   list: {
     paddingBottom: spacing.lg
   },
+  botCardWrap: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.sm
+  },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -55,7 +55,14 @@ import {
   AutomationRuns,
   AutomationUpdate
 } from './automation-params'
-import { BotContextParams, BotTabCreateParams } from './bot-params'
+import {
+  BotContextParams,
+  BotProposalConfirmParams,
+  BotTabCreateParams,
+  BotTabIdParams,
+  BotTabRelayParams,
+  BotWorkspaceParams
+} from './bot-params'
 import { CertificateProceed } from './browser-core-params'
 import { MouseClick } from './browser-extras-params'
 import { BrowserIdentitySet, ProfileCreate } from './browser-identity-params'
@@ -690,8 +697,18 @@ export const RPC_PARAMS_BY_METHOD = {
   'automation.runs': AutomationRuns,
   'automation.show': AutomationId,
   'automation.update': AutomationUpdate,
+  'bot.agents': null,
+  'bot.briefing.get': null,
+  'bot.briefing.refresh': null,
   'bot.context': BotContextParams,
+  'bot.events.subscribe': null,
+  'bot.proposal.confirm': BotProposalConfirmParams,
+  'bot.status': null,
+  'bot.tab.close': BotTabIdParams,
   'bot.tab.create': BotTabCreateParams,
+  'bot.tab.relay': BotTabRelayParams,
+  'bot.tab.restart': BotTabIdParams,
+  'bot.workspace': BotWorkspaceParams,
   'browser.back': BrowserTarget,
   'browser.capture.start': BrowserTarget,
   'browser.capture.stop': BrowserTarget,

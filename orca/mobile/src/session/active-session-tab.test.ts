@@ -158,4 +158,34 @@ describe('resolveActiveSessionTab', () => {
         .activeTab
     ).toBeNull()
   })
+
+  it('resolves a pending parent tab id to its terminal leaf', () => {
+    // Why: bot.tab.create answers with the canonical parent id while mobile tabs key
+    // terminal leaves as `parent::leaf`; the pending pick must still land.
+    const result = resolveActiveSessionTab(
+      [
+        { id: 'other::l1', type: 'terminal', isActive: true, parentTabId: 'other' },
+        { id: 'bot-parent::l1', type: 'terminal', isActive: false, parentTabId: 'bot-parent' }
+      ],
+      { pendingActiveSessionTabId: 'bot-parent', selectedSessionTabId: null }
+    )
+
+    expect(result.activeTab?.id).toBe('bot-parent::l1')
+    expect(result.selectionSource).toBe('pending-tab')
+    expect(result.clearPendingActiveSessionTabId).toBe(false)
+  })
+
+  it('clears a parent-id pending marker once the host activates one of its leaves', () => {
+    const result = resolveActiveSessionTab(
+      [
+        { id: 'other::l1', type: 'terminal', isActive: false, parentTabId: 'other' },
+        { id: 'bot-parent::l1', type: 'terminal', isActive: true, parentTabId: 'bot-parent' }
+      ],
+      { pendingActiveSessionTabId: 'bot-parent', selectedSessionTabId: null }
+    )
+
+    expect(result.activeTab?.id).toBe('bot-parent::l1')
+    expect(result.selectionSource).toBe('snapshot')
+    expect(result.clearPendingActiveSessionTabId).toBe(true)
+  })
 })

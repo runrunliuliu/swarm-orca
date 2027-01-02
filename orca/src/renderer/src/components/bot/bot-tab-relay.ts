@@ -17,6 +17,7 @@ import {
 } from './bot-launch-target'
 import { botRelayFlushInstruction, createBotSessionRelay, type BotSessionRelay } from './bot-session-relay'
 import { botTerminal, terminalExcerpt as botTerminalExcerpt } from './use-bot-memory'
+import { createRemoteBotSessionRelay, isRemoteBotSession } from './bot-remote-client'
 
 /** Polls the bound task's memory revision (plus change broadcasts for prompt
  *  re-checks) until it moves past baseline, the deadline hits, or the signal
@@ -92,6 +93,11 @@ export function relayBotTab(
   tabId: string,
   options?: { agent?: TuiAgent; closeSource?: boolean }
 ): BotSessionRelay {
+  if (isRemoteBotSession()) {
+    // The host renderer owns the flush/relay state machine; the web client
+    // only relays the RPC and mirrors the resulting tab.
+    return createRemoteBotSessionRelay(tabId, options ?? {})
+  }
   const tab = selectBotTabs(useAppStore.getState()).find((entry) => entry.id === tabId)
   const title = (tab?.customTitle ?? tab?.title ?? 'BOT').trim().slice(0, 160) || 'BOT'
   return createBotSessionRelay({

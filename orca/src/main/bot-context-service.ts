@@ -42,11 +42,23 @@ export async function getBotContextStore(): Promise<BotContextStore> {
   return botContextStore
 }
 
+const botContextChangedListeners = new Set<(tabId: string) => void>()
+
+/** Remote clients (paired web, mobile) cannot receive the Electron channel;
+ *  runtime RPC streams subscribe here instead. */
+export function onBotContextChanged(listener: (tabId: string) => void): () => void {
+  botContextChangedListeners.add(listener)
+  return () => botContextChangedListeners.delete(listener)
+}
+
 export function broadcastBotContextChanged(tabId: string): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
       win.webContents.send(BOT_CONTEXT_CHANGED_CHANNEL, { tabId })
     }
+  }
+  for (const listener of botContextChangedListeners) {
+    listener(tabId)
   }
 }
 

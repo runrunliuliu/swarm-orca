@@ -5,6 +5,11 @@ import { splitNativeChatBlocks } from '../../../src/shared/native-chat-tool-fold
 import { selectActiveToolCall } from '../../../src/shared/native-chat-tool-activity'
 import { isImageRefBlock, isTextBlock } from '../../../src/shared/native-chat-types'
 import type { NativeChatBlock, NativeChatMessage } from '../../../src/shared/native-chat-types'
+import {
+  extractBotProposal,
+  type BotProposal
+} from '../../../src/shared/native-chat-bot-proposal'
+import { MobileBotProposalCard } from '../bot/MobileBotProposalCard'
 import { MobileMarkdown } from '../components/MobileMarkdown'
 import { MobileNativeChatTurnStatus } from './MobileNativeChatTurnStatus'
 import { ToolRun } from './MobileNativeChatToolRun'
@@ -76,7 +81,8 @@ function MobileNativeChatMessageImpl({
   turnKey,
   onToggleTurn,
   activeTurnIsWorking,
-  structuredActivityUi = false
+  structuredActivityUi = false,
+  onConfirmBotProposal
 }: {
   message: NativeChatMessage
   toolsExpanded?: boolean
@@ -97,13 +103,32 @@ function MobileNativeChatMessageImpl({
   activeTurnIsWorking?: boolean
   /** Structured lane only: live tool progress plus the turn-status disclosure. */
   structuredActivityUi?: boolean
+  /** BOT sessions only: confirms a `bot-proposal` fence through the host. The
+   *  fence is stripped from prose either way (desktop parity); without this the
+   *  card has nowhere to send its confirm. */
+  onConfirmBotProposal?: (proposal: BotProposal) => Promise<void>
 }): React.JSX.Element {
   const isUser = message.role === 'user'
   const isReasoning = message.role === 'reasoning'
   // Separate the agent's words from its tool activity: prose renders first, the
   // tool calls fold into a collapsible run beneath. The user's own messages get
   // an inverted (filled accent) bubble so they stand apart from agent prose.
-  const { prose, tools } = splitNativeChatBlocks(message.blocks)
+  const { prose: rawProse, tools } = splitNativeChatBlocks(message.blocks)
+  // A `bot-proposal` fence is UI chrome, not prose: strip it before render and
+  // collect the payloads for inline cards (mirrors deriveNativeChatRowContent).
+  const botProposals: BotProposal[] = []
+  const prose = isUser
+    ? rawProse
+    : rawProse.map((block) => {
+        if (!isTextBlock(block)) {
+          return block
+        }
+        const extracted = extractBotProposal(block.text)
+        if (extracted.proposal) {
+          botProposals.push(extracted.proposal)
+        }
+        return extracted.text === block.text ? block : { ...block, text: extracted.text }
+      })
   const activeCall = structuredActivityUi
     ? selectActiveToolCall(tools, { activeTurnIsWorking })
     : null
@@ -144,6 +169,15 @@ function MobileNativeChatMessageImpl({
               onOpenFile={onOpenFile}
             />
           ))}
+          {onConfirmBotProposal
+            ? botProposals.map((proposal, index) => (
+                <MobileBotProposalCard
+                  key={index}
+                  proposal={proposal}
+                  onConfirm={onConfirmBotProposal}
+                />
+              ))
+            : null}
           {showToolRun ? (
             <ToolRun
               // Why: a global toggle intentionally resets all per-run/per-line

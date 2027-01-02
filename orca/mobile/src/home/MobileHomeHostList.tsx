@@ -15,6 +15,8 @@ type MobileHomeHostListProps = {
   autoConnectHostIds: string[]
   bottomInset: number
   contentMaxWidth: number
+  /** BOT cards pinned above the host list, one per connected host. */
+  botSection?: ReactElement
   footer: ReactElement
   hostAttempts: Record<string, number>
   hostLastConnected: Record<string, number | null>
@@ -71,7 +73,12 @@ export function MobileHomeHostList(props: MobileHomeHostListProps) {
           alignSelf: 'center'
         }
       ]}
-      ListHeaderComponent={<MobileHomeListHeader stats={props.stats} />}
+      ListHeaderComponent={
+        <>
+          <MobileHomeListHeader stats={props.stats} />
+          {props.botSection}
+        </>
+      }
       ItemSeparatorComponent={CardGap}
       renderItem={renderHost}
       ListFooterComponent={props.footer}

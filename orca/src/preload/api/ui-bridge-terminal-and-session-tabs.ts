@@ -218,16 +218,86 @@ export const uiTerminalAndSessionTabsApi = {
     return () => ipcRenderer.removeListener('ui:openFileFromMobile', listener)
   },
   onRequestBotTabCreate: (
-    callback: (data: { requestId: string; prompt?: string }) => void
+    callback: (data: {
+      requestId: string
+      prompt?: string
+      agent?: TuiAgent
+      cwd?: string
+    }) => void
   ): (() => void) => {
     const listener = (
       _event: Electron.IpcRendererEvent,
-      data: { requestId: string; prompt?: string }
+      data: { requestId: string; prompt?: string; agent?: TuiAgent; cwd?: string }
     ) => callback(data)
     ipcRenderer.on('bot:requestTabCreate', listener)
     return () => ipcRenderer.removeListener('bot:requestTabCreate', listener)
   },
   replyBotTabCreate: (reply: { requestId: string; tabId?: string; error?: string }): void => {
     ipcRenderer.send('bot:tabCreateReply', reply)
+  },
+  onRequestBotTabRestart: (
+    callback: (data: { requestId: string; tabId: string }) => void
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      data: { requestId: string; tabId: string }
+    ) => callback(data)
+    ipcRenderer.on('bot:requestTabRestart', listener)
+    return () => ipcRenderer.removeListener('bot:requestTabRestart', listener)
+  },
+  replyBotTabRestart: (reply: {
+    requestId: string
+    status?: string
+    tabId?: string
+    detail?: string
+    reason?: string
+    error?: string
+  }): void => {
+    ipcRenderer.send('bot:tabRestartReply', reply)
+  },
+  onRequestBotTabRelay: (
+    callback: (data: {
+      requestId: string
+      tabId: string
+      agent?: TuiAgent
+      closeSource?: boolean
+    }) => void
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      data: { requestId: string; tabId: string; agent?: TuiAgent; closeSource?: boolean }
+    ) => callback(data)
+    ipcRenderer.on('bot:requestTabRelay', listener)
+    return () => ipcRenderer.removeListener('bot:requestTabRelay', listener)
+  },
+  replyBotTabRelay: (reply: {
+    requestId: string
+    status?: string
+    tabId?: string
+    detail?: string
+    reason?: string
+    error?: string
+  }): void => {
+    ipcRenderer.send('bot:tabRelayReply', reply)
+  },
+  onRequestBotTabClose: (
+    callback: (data: { requestId: string; tabId: string }) => void
+  ): (() => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      data: { requestId: string; tabId: string }
+    ) => callback(data)
+    ipcRenderer.on('bot:requestTabClose', listener)
+    return () => ipcRenderer.removeListener('bot:requestTabClose', listener)
+  },
+  replyBotTabClose: (reply: {
+    requestId: string
+    status?: string
+    tabId?: string
+    detail?: string
+    reason?: string
+    error?: string
+  }): void => {
+    ipcRenderer.send('bot:tabCloseReply', reply)
   }
 } satisfies Partial<PreloadApi['ui']>

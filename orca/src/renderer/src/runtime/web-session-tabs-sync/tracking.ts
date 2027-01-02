@@ -157,6 +157,12 @@ export function recordReceivedWebSessionTabsInventory(environmentId: string): nu
   return receivedFrame
 }
 
+/** True once this environment's session.tabs inventory has been received at
+ *  least once — i.e. the host's tab list (including BOT tabs) has hydrated. */
+export function hasReceivedWebSessionTabsInventory(environmentId: string): boolean {
+  return latestReceivedSessionTabsInventoryFrameByEnvironment.has(environmentId)
+}
+
 export function recordReceivedWebSessionTabsRemoval(
   environmentId: string,
   worktreeId: string,
