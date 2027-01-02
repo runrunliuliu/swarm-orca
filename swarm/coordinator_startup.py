@@ -141,8 +141,8 @@ def validate(contract):
             and type(run["generation"]) is int and run["generation"] > 0), "invalid_run")
     if "domain_binding" in contract:
         require(tui, "software_requires_strict_tui")
-        from software_development import validate_binding
-        validate_binding(contract["domain_binding"], contract)
+        from coordinator_domain import validate_startup_binding
+        validate_startup_binding(contract["domain_binding"], contract)
 
 
 def check_actor_context(contract, actor):

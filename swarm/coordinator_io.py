@@ -426,3 +426,9 @@ def scoped_refs(refs, roots, excluded):
                 "progress_artifact_outside_scope")
         pinned(ref)  # Scope first: never read out-of-scope contents to validate a hash.
     return refs
+
+
+def scoped_json(ref, roots, excluded=()):
+    """Parse one pinned record only after its location is proven in scope."""
+    scoped_refs([ref], [Path(r) for r in roots], [Path(p) for p in excluded])
+    return parse(pinned(ref))
