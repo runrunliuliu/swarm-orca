@@ -638,10 +638,33 @@ def _taskflow_call(fn, *args, **kwargs):
         raise OpsError(error.code, error.detail) from error
 
 
-def task_reverify(state_dir, task_key, *, at=None, policy=None, actor='operator'):
-    """「重新验收」: read-only re-assessment of a Failed task's bound worktree."""
-    return _taskflow_call(taskflow.reverify_task, state_root(state_dir), task_key,
-                          at=at, policy=policy, actor=actor)
+def task_reverify(state_dir, task_key, *, at=None, policy=None, actor='operator',
+                  terminal=None):
+    """「重新验收」: read-only re-assessment of a Failed task's bound worktree.
+
+    A ``Blocked`` attempt is admitted only through the controlled exit of
+    issue #857: ``terminal`` must be the host's own observation of that
+    attempt's agent terminal, every blocker must be clear, and an assessment
+    that is not ``ready`` is refused instead of recorded. A ready re-verify of
+    a blocked attempt also frees its execution slot and reservation.
+    """
+    root = state_root(state_dir)
+    at = _resolve_at(at)
+    store = _store(root, at=at)
+    row = None
+    if store is not None:
+        rows = [item for item in store.attempts() if item.get('taskKey') == task_key]
+        row = rows[-1] if rows else None
+    blocked = isinstance(row, dict) and row.get('state') == 'Blocked'
+    result = _taskflow_call(taskflow.reverify_task, root, task_key, at=at,
+                            policy=policy, actor=actor,
+                            allow_blocked_source=blocked,
+                            terminal=terminal, scheduler_row=row)
+    if blocked:
+        result['release'] = store.release_blocked_slot(
+            result['attemptId'], reason='reverify_ready',
+            evidence={'verdict': 'ready'}, at=at)
+    return result
 
 
 def task_review(state_dir, task_key, review, *, at=None, policy=None,
@@ -1215,14 +1238,19 @@ def _task_flow(report, attempt):
     """Derived task-level flow for one status entry (issue #623).
 
     The live worktree HEAD is read only for terminal attempts — the states
-    ``derive_task_flow`` can act on — so a busy status view never pays a git
-    call per live task. A flow failure degrades to ``None`` rather than
+    ``derive_task_flow`` can act on — plus a non-terminal attempt that already
+    carries task records, which is how a re-verified reconcile-blocked attempt
+    keeps head drift honest (issue #857). So a busy status view never pays a
+    git call per live task. A flow failure degrades to ``None`` rather than
     breaking the whole status read.
     """
     if not isinstance(report, dict) or attempt is None:
         return None
     live = None
-    if attempt.get('state') in lifecycle.TERMINAL_STATES:
+    attempt_id = attempt.get('attemptId')
+    recorded = any(record.get('sourceAttemptId') in (None, attempt_id)
+                   for record in report.get('records') or [])
+    if attempt.get('state') in lifecycle.TERMINAL_STATES or recorded:
         path = (attempt.get('worktree') or {}).get('path')
         if isinstance(path, str) and path:
             live = taskflow.worktree_head(path)

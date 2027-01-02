@@ -264,6 +264,22 @@ def _source_attempt(report, states):
     return attempt
 
 
+def _review_source(report):
+    """The generation a task-level review may act on.
+
+    A terminal ``Failed`` attempt as before, or a reconcile-blocked attempt
+    whose ``ready`` reverify record is exactly what opened its review
+    (issue #857) — never a Blocked attempt without that record.
+    """
+    latest = _latest_attempt(report)
+    if isinstance(latest, dict) and latest.get('state') == 'Blocked':
+        records = _scoped_records(_records(report), latest.get('attemptId'))
+        reverify = _latest_record(records, 'reverify')
+        if isinstance(reverify, dict) and reverify.get('verdict') == 'ready':
+            return _source_attempt(report, frozenset({'Blocked'}))
+    return _source_attempt(report, REVERIFY_SOURCE_STATES)
+
+
 def _change_summary(attempt):
     change = ((attempt or {}).get('evidence') or {}).get('change') or {}
     return change.get('summary') or {}
@@ -329,12 +345,14 @@ def _derive_task_flow(report, *, live_head=None):
         return None
     latest = attempts[-1]
     state = latest.get('state')
-    # A live (non-terminal) latest attempt owns the display; task records
-    # only derive state for terminal generations.
-    if state not in lifecycle.TERMINAL_STATES:
-        return None
     records = _scoped_records(_records(report), latest.get('attemptId'))
     count = len(records)
+    # A live (non-terminal) latest attempt owns the display; only a generation
+    # that already carries task records has derived progress to show. That is
+    # how a re-verified reconcile-blocked attempt reaches the review stream
+    # without the attempt itself ever leaving ``Blocked`` (issue #857).
+    if state not in lifecycle.TERMINAL_STATES and count == 0:
+        return None
 
     delivery = _latest_record(records, 'delivery')
     if isinstance(delivery, dict) and delivery.get('merged') is True:
@@ -462,7 +480,77 @@ def _gate_verdict(assessment, policy):
     return 'failed', code or 'verification_not_passed'
 
 
-def reverify_task(root, task_key, *, at=None, policy=None, actor='operator'):
+# Terminal liveness vocabulary for the reconcile-blocked exit (issue #857): a
+# round that is still painting a turn is not a finished one.
+INACTIVE_AGENT_STATES = frozenset({'idle', 'done'})
+
+
+def _terminal_liveness(status):
+    """``inactive`` | ``active`` | ``status_unknown`` from one host read.
+
+    ``gone`` means the recorded handle no longer exists, which is proof of
+    absence rather than an unknown. Anything else without a boolean
+    ``isRunningAgent`` is unknown, and unknown never unlocks the exit.
+    """
+    if not isinstance(status, dict):
+        return 'status_unknown'
+    if status.get('gone') is True or status.get('exited') is True:
+        return 'inactive'
+    running = status.get('isRunningAgent')
+    if running is False:
+        return 'inactive'
+    if running is True:
+        return 'inactive' if status.get('status') in INACTIVE_AGENT_STATES else 'active'
+    return 'status_unknown'
+
+
+def blocked_reverify_blockers(attempt, row, *, terminal=None):
+    """Why a reconcile-blocked attempt may NOT be re-verified; empty means it may.
+
+    The controlled exit is narrower than the Failed-task one (issue #857): the
+    attempt must still be the scheduler's held ``reconcile_blocked`` row, its
+    agent terminal must be proven inactive, its worktree must carry commits the
+    baseline does not, and its archive must be present for ``completion.assess``
+    to read. Every uncertain answer is a blocker, never a pass.
+
+    ``attempt`` and ``row`` are the ledger attempt and scheduler row the caller
+    already holds, so this is the one predicate both the status projection and
+    the operator action read; the advisory claim guards stay in
+    ``_source_attempt`` inside ``reverify_task``.
+    """
+    if not isinstance(attempt, dict) or attempt.get('state') != 'Blocked':
+        return ['source_state_not_allowed']
+    blockers = []
+    if not (isinstance(row, dict) and row.get('state') == 'Blocked'
+            and row.get('lastReason') == 'reconcile_blocked'
+            and row.get('attemptId') == attempt.get('attemptId')):
+        blockers.append('not_reconcile_blocked')
+    if not (isinstance(row, dict) and row.get('slot') == 'held'):
+        blockers.append('slot_not_held')
+    liveness = _terminal_liveness(terminal)
+    if liveness != 'inactive':
+        blockers.append('terminal_' + liveness)
+    worktree = (attempt.get('worktree') or {}).get('path')
+    if not (isinstance(worktree, str) and worktree
+            and Path(worktree).is_absolute() and Path(worktree).is_dir()):
+        return blockers + ['worktree_unavailable']
+    base = (attempt.get('baseline') or {}).get('sha')
+    if not (isinstance(base, str) and SHA.fullmatch(base)):
+        return blockers + ['baseline_unavailable']
+    archive = attempt.get('archiveDir')
+    if not (isinstance(archive, str) and archive
+            and Path(archive).is_absolute() and Path(archive).is_dir()):
+        blockers.append('archive_unavailable')
+    head = worktree_head(worktree)
+    if head is None:
+        blockers.append('worktree_head_unavailable')
+    elif head == base:
+        blockers.append('no_new_commits')
+    return blockers
+
+
+def reverify_task(root, task_key, *, at=None, policy=None, actor='operator',
+                  allow_blocked_source=False, terminal=None, scheduler_row=None):
     """Re-run the read-only completion assessment for a Failed task.
 
     The original worktree binding, baseline, archive directory and current
@@ -470,11 +558,25 @@ def reverify_task(root, task_key, *, at=None, policy=None, actor='operator'):
     ``verification.json`` — commands inside that file are never executed,
     only schema- and hash-validated. The outcome is a ``reverify`` task
     record; the attempt itself is untouched.
+
+    ``allow_blocked_source`` admits the narrower reconcile-blocked exit
+    (issue #857) and reads ``terminal``/``scheduler_row`` as its evidence. It
+    never turns a failed assessment into a record: a Blocked attempt that is
+    not ``ready`` is refused so its block is left exactly as it was.
     """
     at = lifecycle._at(at)
     require(isinstance(actor, str) and actor.strip(), 'actor_required')
     report = _report(root, task_key, policy=policy)
-    attempt = _source_attempt(report, REVERIFY_SOURCE_STATES)
+    latest = _latest_attempt(report)
+    blocked = isinstance(latest, dict) and latest.get('state') == 'Blocked'
+    if blocked:
+        require(allow_blocked_source, 'source_state_not_allowed', 'Blocked')
+        blockers = blocked_reverify_blockers(latest, scheduler_row,
+                                            terminal=terminal)
+        require(not blockers, 'blocked_reverify_not_allowed', blockers)
+        attempt = _source_attempt(report, frozenset({'Blocked'}))
+    else:
+        attempt = _source_attempt(report, REVERIFY_SOURCE_STATES)
     worktree, archive, base = _assess_context(report, attempt)
     head = worktree_head(worktree)
     require(head is not None, 'worktree_head_unavailable', worktree)
@@ -484,6 +586,9 @@ def reverify_task(root, task_key, *, at=None, policy=None, actor='operator'):
         worktree, archive, base, at=at, attempt_id=attempt['attemptId'],
         agent=agent, policy=policy)
     verdict, gate_reason = _gate_verdict(assessment, policy)
+    if blocked:
+        require(verdict == 'ready', 'blocked_reverify_not_ready',
+                gate_reason or assessment.get('reason'))
     observed = assessment.get('headSha') or head
     record = {
         'recordType': 'reverify',
@@ -539,7 +644,7 @@ def record_task_review(root, task_key, review, *, at=None, policy=None,
     actor = review.get('actor') or actor
 
     report = _report(root, task_key, policy=policy)
-    attempt = _source_attempt(report, REVERIFY_SOURCE_STATES)
+    attempt = _review_source(report)
     records = _scoped_records(_records(report), attempt.get('attemptId'))
 
     prior = None

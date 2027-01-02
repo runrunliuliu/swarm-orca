@@ -1700,6 +1700,52 @@ class CenterTests(OpsCase):
                               now=lambda: self.at + 80)
         self.assertEqual(view['health']['projects'][0]['reconcileErrors'], [])
 
+    def test_blocked_reconcile_item_offers_reverify_only_from_host_evidence(self):
+        # Issue #857: the controlled exit is offered from the host's own
+        # recorded reconcile observation, never from the operator's claim.
+        ref = self.paired()
+        for to, reason in (('Unconfirmed', 'formal_turn_unconfirmed'),
+                           ('Reconciling', 'reconcile_started'),
+                           ('Blocked', 'reconcile_blocked')):
+            lifecycle.transition(self.root, ref, to, reason=reason)
+            self.store.settle('attempt-1', to, reason=reason)
+        item = next(row for row in self.call()['items'] if row['taskKey'])
+        self.assertEqual(item['state'], 'Blocked')
+        self.assertIn('terminal_status_unknown',
+                      item['blockedReverify']['blockers'])
+        self.assertFalse(item['blockedReverify']['eligible'])
+        with self.assertRaises(ops.OpsError) as caught:
+            self.call('task-reverify', id=item['id'])
+        self.assertEqual(caught.exception.code, 'task_reverify_not_allowed')
+
+        self.store.record_tick_event(
+            {'action': 'reconciled', 'reason': 'reconcile_only',
+             'at': self.at + 10}, mode='reconcile-only',
+            reconciliation=[{'attemptId': 'attempt-1', 'error': None,
+                             'terminal': {'handle': 'term-1', 'gone': True}}])
+        item = next(row for row in self.call()['items'] if row['taskKey'])
+        self.assertNotIn('terminal_status_unknown',
+                         item['blockedReverify']['blockers'])
+        # The remaining blocker is this fixture's absent worktree, and the
+        # refusal reports exactly those blockers instead of a generic code.
+        self.assertIn('worktree_unavailable', item['blockedReverify']['blockers'])
+        with self.assertRaises(ops.OpsError) as caught:
+            self.call('task-reverify', id=item['id'])
+        self.assertEqual(caught.exception.code, 'task_reverify_not_allowed')
+        self.assertEqual(caught.exception.detail,
+                         item['blockedReverify']['blockers'])
+
+        # With every blocker clear the same click routes to the task-level
+        # operation and hands it the host observation the tick recorded.
+        with patch.object(center.taskflow, 'blocked_reverify_blockers',
+                          return_value=[]):
+            item = next(row for row in self.call()['items'] if row['taskKey'])
+            self.assertTrue(item['blockedReverify']['eligible'])
+            with patch.object(ops, 'task_reverify') as reverify:
+                self.call('task-reverify', id=item['id'])
+        reverify.assert_called_once()
+        self.assertEqual(reverify.call_args.kwargs['terminal'], {'gone': True})
+
     def test_item_without_attempts_emits_string_state_and_reason(self):
         # A ledger task recorded without any scheduler row or ledger attempt has
         # entry['state'] == None; the snapshot wire contract requires strings.

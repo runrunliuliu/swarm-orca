@@ -26,6 +26,7 @@ import auto_evolve_ops as ops
 import auto_evolve_plan as planner
 import auto_evolve_project_policy as project_policy
 import auto_evolve_scheduler as scheduler
+import auto_evolve_taskflow as taskflow
 from auto_evolve_ops import require
 
 DEFAULT_TICK_EVENTS_LIMIT = 50
@@ -940,8 +941,40 @@ def _root_delivery_repo(root, auth_repo):
         return ''
 
 
+def _reconcile_terminal_fact(ticks, attempt_id):
+    """The newest host-observed agent/terminal status recorded for one attempt.
+
+    The reconcile loop is what reads the terminal, so its tick journal is the
+    one host-side liveness evidence a status view can quote without a new RPC
+    (issue #857). Attempt ids are unique, so no repo filter is needed; an
+    attempt with no observation stays unknown, which is a blocker, not a pass.
+    """
+    if not isinstance(attempt_id, str) or not attempt_id:
+        return None
+    for event in ticks or []:
+        if event.get('kind') != 'tick':
+            continue
+        rows = (event.get('detail') or {}).get('reconciled')
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict) or row.get('attemptId') != attempt_id:
+                continue
+            terminal = row.get('terminal') if isinstance(row.get('terminal'), dict) else {}
+            status = row.get('agentStatus') if isinstance(row.get('agentStatus'), dict) else {}
+            fact = {}
+            for key in ('gone', 'exited'):
+                if terminal.get(key) is True:
+                    fact[key] = True
+            if status:
+                fact['isRunningAgent'] = status.get('isRunningAgent')
+                fact['status'] = status.get('status')
+            return fact
+    return None
+
+
 def _item(root, entry, status, revision, at, *, policy=None, retry=None, runtime_id=None, history_size=0,
-          delivery_max_retries=None):
+          delivery_max_retries=None, terminal=None):
     attempt = entry['ledger'] or {}
     row = entry['scheduler'] or {}
     auth = status.get('authorization') or {}
@@ -1002,6 +1035,12 @@ def _item(root, entry, status, revision, at, *, policy=None, retry=None, runtime
         # Task-level recovery/delivery state (issue #623) rides on the item so
         # the renderer can offer 重新验收 / 审查 / 同步交付状态 without a second read.
         item['taskFlow'] = flow
+    elif isinstance(row, dict) and row.get('state') == 'Blocked' and attempt:
+        # Issue #857: a reconcile-blocked attempt shows the same 「重新验收」
+        # entry, with its live blockers spelled out so the operator can see
+        # why the controlled exit is or is not open yet.
+        blockers = taskflow.blocked_reverify_blockers(attempt, row, terminal=terminal)
+        item['blockedReverify'] = {'eligible': not blockers, 'blockers': blockers}
     queue = entry.get('deliveryQueue')
     if isinstance(queue, dict):
         # AD6 (issue #701): the sanitized queue projection rides every kind so
@@ -1296,11 +1335,13 @@ def _snapshot(roots, history, at, *, runtime_id=None, launch=None,
                     continue
                 retry_by_task[task_key] = verdict
         for entry in source['tasks']:
+            row = entry['scheduler'] or {}
             item = _item(root, entry, source['scheduler']['status'] or {},
                          revision, at, policy=policies_by_root[root], runtime_id=runtime_id,
                          history_size=len(history), retry=retry_by_task.get(entry.get('taskKey')),
-                         delivery_max_retries=delivery_max_retries.get(root))
-            row = entry['scheduler'] or {}
+                         delivery_max_retries=delivery_max_retries.get(root),
+                         terminal=(_reconcile_terminal_fact(ticks, row.get('attemptId'))
+                                   if row.get('state') == 'Blocked' else None))
             attempt = entry['ledger'] or {}
             targets[item['id']] = (root, row.get('attemptId') or attempt.get('attemptId'),
                                    row.get('authId'))
@@ -1961,19 +2002,31 @@ def _apply(roots, request, history, now, *, runtime_id=None,
         flow = item.get('taskFlow')
         delivery = item.get('delivery') \
             if isinstance(item.get('delivery'), dict) else None
-        require(isinstance(flow, dict) or delivery is not None,
-                'task_flow_unavailable')
+        blocked = item.get('blockedReverify')
+        blocked_eligible = (isinstance(blocked, dict)
+                            and blocked.get('eligible') is True)
+        require(isinstance(flow, dict) or delivery is not None
+                or isinstance(blocked, dict), 'task_flow_unavailable')
         root, _, _ = targets[item['id']]
         policy = _policy_for_root(
             root, launch_file_path=launch_file_path,
             host_config_path=host_config_path, single_root=single_root)
         state = (flow or {}).get('state')
         if action == 'task-reverify':
-            require(isinstance(flow, dict)
-                    and state in ('failed', 'pending_reverify')
-                    and flow.get('reverifyEligible') is True,
-                    'task_reverify_not_allowed', state)
-            ops.task_reverify(root, item['taskKey'], at=at, policy=policy)
+            # Issue #857: a reconcile-blocked attempt converges through the
+            # same 「重新验收」 entry, but only while its own recorded blockers
+            # (terminal still inactive, new commits, archived evidence) hold.
+            require((isinstance(flow, dict)
+                     and state in ('failed', 'pending_reverify')
+                     and flow.get('reverifyEligible') is True) or blocked_eligible,
+                    'task_reverify_not_allowed',
+                    blocked.get('blockers') if isinstance(blocked, dict)
+                    else state or item.get('state'))
+            ops.task_reverify(
+                root, item['taskKey'], at=at, policy=policy,
+                terminal=(_reconcile_terminal_fact(view['ticks'],
+                                                   item.get('attemptId'))
+                          if blocked_eligible else None))
         elif action == 'task-review':
             require(isinstance(flow, dict) and state == 'pending_review',
                     'task_review_not_allowed', state)
