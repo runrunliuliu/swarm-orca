@@ -553,6 +553,29 @@ class DeliverySyncTests(TaskflowCase):
         main_commit = commit_file(self.repo, 'other.py', 'main\n', 'main work')
         return wt, head, main_commit
 
+    def test_pending_merge_uses_only_matching_origin_tracking_ref(self):
+        wt, head, main = self.squash_setup()
+        ref = self.failed_attempt(worktree=str(wt), verification_head=head)
+        key = ref['taskKey']
+        taskflow.reverify_task(self.root, key, at=1000)
+        taskflow.record_task_review(self.root, key, {
+            'verdict': 'accepted', 'reviewer': 'op',
+            'reviewedHeadSha': head, 'targetBranch': 'main'}, at=1001)
+        for host, tip in [('github.com', main), ('other.example', head)]:
+            git(self.repo, 'remote', 'set-url', 'origin',
+                'https://%s/example/project.git' % host)
+            git(self.repo, 'update-ref', 'refs/remotes/origin/main', tip)
+            self.assertEqual(taskflow.sync_pending(self.root, at=1002)['pending'],
+                             {key: 'delivery_not_proven'})
+
+        git(self.repo, 'remote', 'set-url', 'origin', 'git@github.com:example/project.git')
+        self.assertEqual(taskflow.sync_pending(self.root, at=1003)['merged'][0]['commit'], head)
+        self.assertEqual(self.flow(ref, live=head)['state'], 'merged')
+        record = taskflow.sync_task_delivery(self.root, key, at=1004)['record']
+        self.assertEqual(record['targetBranch'], 'main')
+        self.assertEqual(record['basis']['targetBranch'], 'origin/main')
+        self.assertEqual(record['basis']['freshness'], 'local-ref')
+
     def test_squash_merge_via_pr_evidence(self):
         wt, head, main_commit = self.squash_setup()
         ref = self.failed_attempt(head='d' * 40, worktree=str(wt),

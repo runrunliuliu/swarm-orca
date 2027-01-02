@@ -209,11 +209,11 @@ class LaunchCase(LifecycleCase):
                     'terminal': {'handle': handle, 'worktreeId': worktree_id}}}
             if method == 'terminal.show':
                 handle = params.get('terminal')
+                if isinstance(show, Exception):
+                    raise show
                 if handle in created:
                     return {'ok': True, 'result': {'terminal': {
                         'handle': handle, 'worktreeId': created[handle]}}}
-                if isinstance(show, Exception):
-                    raise show
                 return {'ok': False, 'error': {
                     'code': 'terminal_not_found', 'message': 'no such terminal'}}
             if method == 'terminal.list':
@@ -455,6 +455,26 @@ class UncertainOutcomeTests(LaunchCase):
         self.assertEqual(sends[0]['orchestrationRequestId'],
                          claim['opKey'] + ':send')
         self.assertEqual(sends[0]['params']['terminal'], handle)
+
+    def test_create_inventory_only_adopts_expected_handle(self):
+        wt = 'repo::/work'
+        expected = delivery_launch._expected_handle('local', wt, 'op')
+
+        def observe(*rows):
+            transport = self.transport(show=RpcError('unavailable'),
+                                       preexisting=[('worker', wt), ('mentor', wt), *rows])
+            return delivery_launch._observe_create(
+                {'worktree': 'id:' + wt}, 'op', client_identity='local',
+                transport=transport, metadata={}, runtime_id='test')
+
+        self.assertEqual(observe((expected, wt)), expected)
+        with self.assertRaises(delivery_launch.DeliveryLaunchError) as conflict:
+            observe((expected, 'other'))
+        self.assertEqual(conflict.exception.code, 'terminal_create_identity_conflict')
+        for rows, reason in [((), 'absent'), (((None, wt),), 'unattributed')]:
+            with self.assertRaises(delivery_launch.DeliveryLaunchError) as caught:
+                observe(*rows)
+            self.assertTrue(caught.exception.detail[reason])
 
     def test_create_observation_absent_stays_blocked(self):
         ref = self.pending()

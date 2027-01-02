@@ -907,17 +907,20 @@ def _observe_create(request, op_key, *, client_identity, transport,
     terminals = result.get('terminals')
     require(isinstance(terminals, list), 'delivery_create_unobserved',
             'terminal.list shape')
+    reason = 'absent'
     for row in terminals:
         if not isinstance(row, dict):
             continue
-        if row.get('handle') == expected \
-                or row.get('worktreeId') == worktree_id:
-            require(row.get('handle') == expected,
-                    'delivery_create_unobserved',
-                    {'opKey': op_key, 'unattributed': True})
+        handle = row.get('handle')
+        tid = row.get('worktreeId')
+        if handle == expected:
+            require(tid is None or tid == worktree_id,
+                    'terminal_create_identity_conflict', tid)
             return expected
+        if tid == worktree_id and not (isinstance(handle, str) and handle.strip()):
+            reason = 'unattributed'
     raise DeliveryLaunchError('delivery_create_unobserved',
-                              {'opKey': op_key, 'absent': True})
+                              {'opKey': op_key, reason: True})
 
 
 def _agent_status(transport, metadata, runtime_id, handle):
