@@ -794,6 +794,46 @@ class SchedulerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid_settlement"):
             self.tick()
 
+    def test_continue_clear_does_not_reset_fourth_settlement_without_new_met(self):
+        self.settled_cycles(3, "revision")
+        stop = self.tick()
+        self.assertEqual(stop["progress"]["consecutive_without_acceptance_advance"], 3)
+        clear_ref, _ = self.f.scheduler_review_clear_ref(stop)
+        apply_review_clear(self.f.config_ref, clear_ref)
+        self.assertEqual(self.tick()["state"], "continuation_enqueued")
+        self.execute()
+        self.new_turn(action_id="next-revision")
+        again = self.tick()
+        self.assertEqual(again["reason"], "tui_scheduler_no_acceptance_progress")
+        self.assertEqual(again["checkpoint"], self.f.record_ref)
+        self.assertEqual(again["progress"]["consecutive_without_acceptance_advance"], 4)
+        self.assertNotIn("review_clear", read_json(self.f.state / "scheduler.json"))
+        with self.assertRaisesRegex(ValueError, "tui_scheduler_review_clear_invalid"):
+            apply_review_clear(self.f.config_ref, clear_ref)
+
+    def test_dependency_wait_stop_cannot_be_cleared_even_when_dependency_completes(self):
+        for index in range(4):
+            dispatch = f"review-{index}"
+            self.wait_turn("orca-dispatch:" + dispatch)
+            self.new_turn(action_id=f"wait-{index}")
+            self.snapshot["workers"].append(dict(dispatch=dispatch, dispatch_status="completed"))
+            if index < 3:
+                self.assertEqual(self.tick()["state"], "continuation_enqueued")
+                self.execute()
+        stop = self.tick()
+        self.assertEqual(stop["reason"], "tui_scheduler_no_acceptance_progress")
+        self.assertEqual(stop["progress"]["limit"], 3)
+        self.assertEqual(stop["progress"]["consecutive_without_acceptance_advance"], 3)
+        for decision in ("wait", "continue"):
+            clear_ref, _ = self.f.scheduler_review_clear_ref(
+                stop, f"clear-{decision}.json", decision=decision)
+            with self.subTest(decision=decision), self.assertRaisesRegex(
+                    ValueError, "tui_scheduler_review_clear_binding_mismatch"):
+                apply_review_clear(self.f.config_ref, clear_ref)
+        self.new_turn(("actionable", "actionable"))
+        self.assertEqual(self.tick(), stop)
+        self.assertEqual(len(self.m.messages), 3)
+
     def test_scheduler_review_clear_is_exact_and_does_not_clear_new_stop(self):
         self.settled_cycles(3, "same-bound")
         stop = self.tick()
