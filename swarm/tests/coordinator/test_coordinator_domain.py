@@ -15,13 +15,16 @@ from unittest.mock import patch
 
 from coordinator_domain import (checkpoint_projection, selection,
                                 validate_domain, validate_startup_binding)
-from coordinator_io import canonical, digest, now, parse, pinned, read_json, timestamp
+from coordinator_io import canonical, digest, file_ref, now, parse, pinned, read_json, timestamp
 from coordinator_startup import identity, validate as startup_validate
 from coordinator_tui_continue import apply_review_clear, validate_config
 from coordinator_tui_prepare import prepare
 from coordinator_tui_scheduler import schedule
 from coordinator_tui_turn_end import turn_end
+from coordinator_worker_plan import build_plan
+from coordinator_worker_profiles import PROFILES
 import council
+import offline_env
 import operator_monitor as monitor
 import coordinator.test_coordinator_tui_continue as continuation
 import operators.test_operator_monitor as monitoring
@@ -161,6 +164,14 @@ class CouncilDomain:
         doc = (self.decided_doc(prior=self.last_source) if decided else
                self.source_doc(projection=self.projection(action_id, prerequisite),
                                prior=self.last_source))
+        source_ref, _ = self.publish(doc)
+        self.last_source = source_ref
+        return source_ref
+
+    def spec_checkpoint(self, *, prior=None):
+        """Publish the case spec's source template as the next checkpoint."""
+        doc = self.case.source_record()
+        doc["prior_source"] = self.last_source if prior is None else prior
         source_ref, _ = self.publish(doc)
         self.last_source = source_ref
         return source_ref
@@ -308,8 +319,12 @@ class CouncilPrepareTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
 
-class CouncilSchedulerTests(unittest.TestCase):
-    """Monitor→mailbox→Coordinator cycles bound to council-v1 wait checkpoints."""
+class CouncilSchedulerHarness:
+    """Shared Monitor→mailbox→Coordinator fixture; not a TestCase itself so
+    scenario subclasses do not inherit the insufficient-scenario tests."""
+
+    scenario = "insufficient"
+    initial_turn = True
 
     def setUp(self):
         self.f = continuation.ContinuationTests()
@@ -326,7 +341,8 @@ class CouncilSchedulerTests(unittest.TestCase):
         self.m.terminal = copy.deepcopy(self.f.t.term)
         self.m.run = dict(id=c["run"]["id"], coordinator_handle=c["coordinator"]["terminal"],
                           consumer_generation=c["run"]["generation"])
-        self.cf = CouncilDomain(self.f, scheduler=self.m.sender)
+        self.cf = CouncilDomain(self.f, self.scenario, scheduler=self.m.sender)
+        self.base_spec = copy.deepcopy(self.cf.case.spec)
         self.m.data["continuation"] = self.f.config_ref
         self.cli_patch = patch.object(monitor.watch, "CLI", c["cli"]["path"])
         self.cli_patch.start()
@@ -334,7 +350,8 @@ class CouncilSchedulerTests(unittest.TestCase):
         self.m.config = self.m.configure()
         self.snapshot = dict(workers=[], jobs={})
         self.ended = None
-        self.new_turn(prerequisite="council-d0", worker_status="dispatched")
+        if self.initial_turn:
+            self.new_turn(prerequisite="council-d0", worker_status="dispatched")
 
     def new_turn(self, *, decided=False, action_id=None, prerequisite=None,
                  worker_status="completed"):
@@ -385,11 +402,29 @@ class CouncilSchedulerTests(unittest.TestCase):
         with patch.dict(os.environ, ORCA_TERMINAL_HANDLE="term_test"):
             return turn_end(self.f.config_ref, call=query)
 
+    def source(self):
+        return parse(pinned(self.f.record["domain_check"]["source"]))
+
+    def observe(self):
+        """Align the fake completed turn with the latest published head,
+        without publishing another checkpoint (restart observation)."""
+        source = self.source()
+        self.ended = dict(thread_id=self.f.c["coordinator"]["session"],
+            completed_turn=dict(turn_id=f"turn-p3-{self.cf.rounds}",
+                context_at=(timestamp(source["observed_at"])
+                            - timedelta(milliseconds=1)).isoformat(),
+                completed_at=now(), prefix_bytes=self.cf.rounds,
+                prefix_sha256="a" * 64))
+
     def settled_cycles(self, count, prefix):
         for index in range(count):
             self.tick()
             self.execute()
             self.new_turn(action_id=f"{prefix}-{index}")
+
+
+class CouncilSchedulerTests(CouncilSchedulerHarness, unittest.TestCase):
+    """Monitor→mailbox→Coordinator cycles bound to council-v1 wait checkpoints."""
 
     def test_wait_rounds_then_three_step_no_progress_breaker(self):
         self.assertEqual(self.tick()["state"], "waiting_dependencies")
@@ -400,9 +435,9 @@ class CouncilSchedulerTests(unittest.TestCase):
         self.assertEqual(stop["progress"]["consecutive_without_acceptance_advance"], 3)
         self.assertEqual(len(self.m.messages), 3)
 
-        # council-v1 receipts can only project wait/blocked/complete, never
-        # continue, so every clear binding is rejected and nothing is released.
-        # The positive release path is covered by the RSI scheduler regressions.
+        # insufficient-evidence receipts can only project wait/blocked/complete,
+        # never continue, so every clear binding is still rejected and nothing is
+        # released. The positive continue path is covered by CouncilContinueTests.
         outbox_before = (self.f.state / "outbox.json").read_bytes()
         journal_before = read_json(self.f.state / "scheduler.json")
         for decision in ("wait", "continue"):
@@ -424,6 +459,492 @@ class CouncilSchedulerTests(unittest.TestCase):
         stop = self.tick()
         self.assertEqual(stop["state"], "review_required")
         self.assertEqual(stop["route"], "acceptance_review")
+        self.assertEqual(self.tick(), stop)
+        self.assertEqual(self.m.messages, [])
+
+
+class CouncilContinueTests(CouncilSchedulerHarness, unittest.TestCase):
+    """An in-progress council checkpoint projects `continue`; its receipt can
+    clear the no-progress stop once, then the fuse refires on the next settle."""
+
+    scenario = "inprogress"
+
+    def test_continue_clear_releases_once_then_refires(self):
+        self.settled_cycles(3, "council-continue")
+        stop = self.tick()
+        self.assertEqual(stop["reason"], "tui_scheduler_no_acceptance_progress")
+        self.assertEqual(stop["progress"]["consecutive_without_acceptance_advance"], 3)
+        wait_ref, _ = self.f.scheduler_review_clear_ref(
+            stop, "clear-wait.json", decision="wait")
+        with self.assertRaisesRegex(ValueError,
+                                    "tui_scheduler_review_clear_binding_mismatch"):
+            apply_review_clear(self.f.config_ref, wait_ref)
+        clear_ref, _ = self.f.scheduler_review_clear_ref(
+            stop, "clear-continue.json", decision="continue")
+        applied = apply_review_clear(self.f.config_ref, clear_ref)
+        self.assertEqual(applied["state"], "scheduler_review_clear_applied")
+        self.assertEqual(self.tick()["state"], "continuation_enqueued")
+        self.execute()
+        self.new_turn(action_id="council-continue-3")
+        again = self.tick()
+        self.assertEqual(again["reason"], "tui_scheduler_no_acceptance_progress")
+        self.assertEqual(
+            again["progress"]["consecutive_without_acceptance_advance"], 4)
+        self.assertNotIn("review_clear", read_json(self.f.state / "scheduler.json"))
+        with self.assertRaisesRegex(ValueError, "tui_scheduler_review_clear_invalid"):
+            apply_review_clear(self.f.config_ref, clear_ref)
+
+
+class CouncilP3ReplayTests(CouncilSchedulerHarness, unittest.TestCase):
+    """P3 replay: directed delivery modes, exposure downgrade, mailbox-batch
+    recovery and budget/deadline stop, all on real council.check receipts.
+
+    The replay builds its own monotone prior chain from the first stage, so the
+    setUp turn (a full in-progress head) is skipped: prior_source enforces
+    non-decreasing milestones, redivergences and usage.
+    """
+
+    scenario = "inprogress"
+    initial_turn = False
+
+    def setUp(self):
+        super().setUp()
+        # Targeted dispatch is part of the replayed record set: the
+        # aggregation snapshot plans only its two revisers and the dual
+        # review snapshot only its two reviewers. Narrowing lives in the
+        # base spec so every later stage keeps byte-identical snapshot pins.
+        self.base_spec["snaps"]["S2"]["next_action"]["participants"] = ["A", "B"]
+        self.base_spec["snaps"]["S3"]["next_action"]["participants"] = ["C", "D"]
+
+    # -- stage helpers ----------------------------------------------------
+
+    def stage(self, mutate):
+        """Rebuild the record set from the in-progress base, apply `mutate`,
+        materialize and publish as the next checkpoint."""
+        case = self.cf.case
+        case.spec = copy.deepcopy(self.base_spec)
+        mutate(case.spec)
+        case.materialize()
+        return self.cf.spec_checkpoint()
+
+    @staticmethod
+    def projection(met, unmet="actionable"):
+        """met: {requirement_id: evidence "@ref"}; every other row shares `unmet`."""
+        rows, paths, barriers = [], [], []
+        path_ids = []
+        for rid, stage_name, specs in council_tests.STAGE_SPECS:
+            if rid in met:
+                rows.append(council_tests.req_row(rid, stage_name, specs, "met",
+                                                  [met[rid]]))
+            else:
+                rows.append(council_tests.req_row(rid, stage_name, specs, unmet))
+                pid = f"p-{rid}"
+                row = {"id": pid, "requirement_id": rid,
+                       "operation": "record", "status": unmet}
+                if unmet == "waiting":
+                    row["barrier_id"] = f"b-{rid}"
+                    barriers.append({"id": f"b-{rid}", "path_ids": [pid],
+                                     "evidence_refs": [f"note-{rid}"],
+                                     "condition": f"{rid} dependency met"})
+                paths.append(row)
+                path_ids.append(pid)
+        decision = "wait" if unmet == "waiting" else "continue"
+        return {"requirements": rows, "paths": paths, "barriers": barriers,
+                "decision": decision,
+                "next_action": {"id": "next-stage", "owner": "coordinator",
+                                "kind": "wait" if unmet == "waiting" else "collect",
+                                "path_ids": path_ids,
+                                "deliverables": ["stage-output"],
+                                "validation": "verify stage evidence"}}
+
+    @staticmethod
+    def blocked_projection(met):
+        """met rows keep evidence; every unmet row is blocked + review ref,
+        projecting decision `blocked` with no next_action (terminal stops)."""
+        rows = []
+        for rid, stage_name, specs in council_tests.STAGE_SPECS:
+            if rid in met:
+                rows.append(council_tests.req_row(rid, stage_name, specs,
+                                                  "met", [met[rid]]))
+            else:
+                rows.append(council_tests.req_row(
+                    rid, stage_name, specs, "blocked",
+                    review_ref=f"review/{rid}-stop"))
+        return {"requirements": rows, "paths": [], "barriers": [],
+                "decision": "blocked", "next_action": None}
+
+    def milestones(self, *pairs):
+        return {stage: {"met_at_seq": seq, "evidence": ev}
+                for stage, seq, ev in pairs}
+
+    # -- stages -----------------------------------------------------------
+
+    def blind_stage(self, mutate_snap=None):
+        def apply(spec):
+            spec.update(source_snaps=["S1"], source_props=[], source_redics=[],
+                        milestones=self.milestones(
+                            ("blind_drafts", 1, "@S1")),
+                        signoff_validity=[], unreviewed=None,
+                        projection=self.projection({"blind_drafts": "@S1"}))
+            if mutate_snap:
+                mutate_snap(spec["snaps"]["S1"])
+        return self.stage(apply)
+
+    def aggregation_stage(self, mutate_snap=None):
+        def apply(spec):
+            spec.update(source_snaps=["S1", "S2"], source_props=["AB1"],
+                        source_redics=[],
+                        milestones=self.milestones(
+                            ("blind_drafts", 1, "@S1"),
+                            ("aggregation", 2, "@S2")),
+                        signoff_validity=[
+                            {"proposal_id": "AB1", "version": 1,
+                             "reviewers": ["C"], "valid_for_current": False,
+                             "reason": "insufficient-independent-reviews"}],
+                        unreviewed=None,
+                        projection=self.projection(
+                            {"blind_drafts": "@S1", "aggregation": "@S2"}))
+            if mutate_snap:
+                mutate_snap(spec["snaps"]["S2"])
+        return self.stage(apply)
+
+    def review_stage(self, mutate=None):
+        """C reviewed AB2@v2; D's review is still outstanding (AB2 awaiting D)."""
+        def apply(spec):
+            spec["proposals"]["AB2"]["reviews"] = ["@ab2c"]
+            spec.update(source_snaps=["S1", "S2", "S3"],
+                        source_props=["AB1", "AB2"], source_redics=[],
+                        milestones=self.milestones(
+                            ("blind_drafts", 1, "@S1"),
+                            ("aggregation", 2, "@S2"),
+                            ("cross_examination", 2, "@S2")),
+                        signoff_validity=[
+                            {"proposal_id": "AB1", "version": 1,
+                             "reviewers": ["C"], "valid_for_current": False,
+                             "reason": "superseded-by-version"},
+                            {"proposal_id": "AB2", "version": 2,
+                             "reviewers": ["C"], "valid_for_current": False,
+                             "reason": "insufficient-independent-reviews"}],
+                        unreviewed=[{"proposal_id": "AB2", "version": 2,
+                                     "missing": ["D"]}],
+                        projection=self.projection(
+                            {"blind_drafts": "@S1", "aggregation": "@S2",
+                             "cross_examination": "@S2"}))
+            if mutate:
+                mutate(spec)
+        return self.stage(apply)
+
+    # -- tests ------------------------------------------------------------
+
+    def test_blind_stage_delivery_modes_and_exposure(self):
+        # mailbox_only blind round: consistent receipt, no proposal yet.
+        self.blind_stage()
+        self.assertEqual(self.source()["terminal"], None)
+        self.assertEqual(self.source()["proposals"], [])
+
+        # shared_unisolated can never carry blind drafts.
+        with self.assertRaisesRegex(ValueError, "council_blind_delivery_unisolated"):
+            self.blind_stage(lambda s: s.update(delivery_mode="shared_unisolated"))
+
+        # isolated_file requires private draft files; chmod makes it pass,
+        # world-readable drafts are rejected.
+        case = self.cf.case
+        case.spec = copy.deepcopy(self.base_spec)
+
+        def apply(spec):
+            spec.update(source_snaps=["S1"], source_props=[], source_redics=[],
+                        milestones=self.milestones(("blind_drafts", 1, "@S1")),
+                        signoff_validity=[], unreviewed=None,
+                        projection=self.projection({"blind_drafts": "@S1"}),
+                        draft_subdir={"a1": "a", "b1": "b",
+                                      "c1": "c", "d1": "d"})
+            spec["snaps"]["S1"].update(delivery_mode="isolated_file")
+        apply(case.spec)
+        case.materialize()
+        for letter in ("a", "b", "c", "d"):
+            draft_dir = case.evidence / "drafts" / letter
+            draft_dir.chmod(0o700)
+            for path in draft_dir.iterdir():
+                path.chmod(0o600)
+        self.cf.spec_checkpoint()
+        (case.evidence / "drafts" / "a").chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "council_isolated_file_not_private"):
+            self.cf.spec_checkpoint()
+
+        # A visible input or an exposed participant breaks blind independence
+        # before any proposal exists.
+        with self.assertRaisesRegex(ValueError, "council_blind_input_leak"):
+            self.blind_stage(lambda s: s["participants"][0].update(
+                visible_inputs=["@b1"]))
+        with self.assertRaisesRegex(ValueError,
+                                    "council_independent_draft_required"):
+            self.blind_stage(lambda s: s["participants"][1].update(
+                context_exposed=True))
+
+    def test_aggregation_targeted_dispatch_and_worker_plan(self):
+        self.blind_stage()
+        self.aggregation_stage()
+        source = self.source()
+        self.assertEqual(len(source["proposals"]), 1)
+        self.assertEqual(source["proposals"][0]["path"],
+                         self.cf.case.refs["AB1"]["path"])
+
+        # next_action may only name declared experts: an unrelated dispatch
+        # target is rejected before any send.
+        with self.assertRaisesRegex(ValueError, "council_next_action_invalid"):
+            self.aggregation_stage(lambda s: s["next_action"].update(
+                participants=council_tests.EXPERTS + ["Z"]))
+
+        # Fresh dispatch plans carry no --terminal; reusing a live terminal does.
+        base = dict(schema_version=2, cli="/verified/orca-server-cli",
+                    run="run_test", task="task_review",
+                    placement={"kind": "existing",
+                               "worktree": "id:repo::/worker space"})
+        with offline_env.cleared():
+            fresh = build_plan(dict(base, model="deepseek/deepseek-flash",
+                profiles_sha256=file_ref(PROFILES)["sha256"]))
+            reuse = build_plan(dict(base, terminal="term_reused_session"))
+        self.assertNotIn("--terminal", fresh["argv"])
+        self.assertIn("--terminal", reuse["argv"])
+        self.assertIn("term_reused_session", reuse["argv"])
+
+    def test_review_stage_targeted_dispatch_and_exposure(self):
+        self.review_stage()
+        # Dispatch plans are derived from the snapshot's declared
+        # next_action.participants: dual review plans only C and D, so the
+        # revisers A/B are not re-planned.
+        snap2 = parse(pinned(self.source()["snapshots"][1]))
+        snap3 = parse(pinned(self.source()["snapshots"][2]))
+        self.assertEqual(snap2["next_action"]["participants"], ["A", "B"])
+        self.assertEqual(snap3["next_action"]["participants"], ["C", "D"])
+        base = dict(schema_version=2, cli="/verified/orca-server-cli",
+                    run="run_test",
+                    placement={"kind": "existing",
+                               "worktree": "id:repo::/worker space"})
+        plans = {}
+        with offline_env.cleared():
+            for expert in snap3["next_action"]["participants"]:
+                plans[expert] = build_plan(dict(
+                    base, task=f"task_{expert}",
+                    model="deepseek/deepseek-flash",
+                    profiles_sha256=file_ref(PROFILES)["sha256"]))
+        self.assertEqual(sorted(plans), ["C", "D"])
+        for expert in ("A", "B"):
+            self.assertNotIn(expert, plans)
+
+        # Reusing a terminal under a different dispatch must admit context
+        # exposure; admitting it downgrades the reviewer's independence and
+        # breaks the derived signoff set.
+        with self.assertRaisesRegex(ValueError,
+                                    "council_context_exposure_underreported"):
+            self.review_stage(lambda s: s["snaps"]["S3"]["participants"][0]
+                              .update(terminal="tC"))
+        with self.assertRaisesRegex(ValueError,
+                                    "council_signoff_validity_mismatch"):
+            self.review_stage(lambda s: s["snaps"]["S3"]["participants"][0]
+                              .update(terminal="tC", context_exposed=True))
+
+    def test_recovery_replay_and_budget_stop(self):
+        self.review_stage()
+        source = self.source()
+        self.assertEqual(source["unreviewed_versions"],
+                         [{"proposal_id": "AB2", "version": 2, "missing": ["D"]}])
+        self.assertEqual(source["signoff_validity"][1]["reason"],
+                         "insufficient-independent-reviews")
+
+        # Host restart: republishing the identical stage is consistent; AB2 is
+        # still awaiting D and nothing is re-dispatched blindly.
+        self.review_stage()
+        self.observe()
+
+        # A real pending-mailbox batch (duplicate C reply + stale AB1-era
+        # opinion) blocks dispatch until the host processes it.
+        for mid in ("msg-dup-c-reply", "msg-stale-ab1-opinion"):
+            self.m.messages.append(dict(
+                id=mid, run_id="run_test", from_handle="term_worker",
+                to_handle="run:run_test", read=0,
+                delivery_contract="current_delivery", type="status",
+                subject=mid, body="replayed delivery"))
+        parked = self.tick()
+        self.assertEqual(parked["state"], "awaiting_native_mail_processing")
+        self.assertEqual(len(self.m.messages), 2)
+        for message in self.m.messages:
+            message["read"] = 1  # host consumed the batch
+        self.assertEqual(self.tick()["state"], "continuation_enqueued")
+        self.execute()
+
+        # Duplicate review delivery is rejected, never double-counted.
+        with self.assertRaisesRegex(ValueError, "council_duplicate_review"):
+            self.review_stage(lambda s: s["proposals"]["AB2"].update(
+                reviews=["@ab2c", "@ab2c"]))
+        # A stale AB1-snapshot opinion on AB2@v2 is intercepted.
+        with self.assertRaisesRegex(ValueError, "council_review_snapshot_mismatch"):
+            def stale(spec):
+                spec["reviews"]["ab2d-old"] = council_tests.review(
+                    "D", "AB2", 2, "@hash:S2", "approved", [],
+                    "2027-01-03T11:00:00+00:00")
+                spec["proposals"]["AB2"]["reviews"] = ["@ab2c", "@ab2d-old"]
+            self.review_stage(stale)
+        # Unknown usage is not silently zero.
+        case = self.cf.case
+        case.spec = copy.deepcopy(self.base_spec)
+        def usage_stage(spec):
+            spec["proposals"]["AB2"]["reviews"] = ["@ab2c"]
+            spec.update(source_snaps=["S1", "S2", "S3"],
+                        source_props=["AB1", "AB2"], source_redics=[],
+                        milestones=self.milestones(
+                            ("blind_drafts", 1, "@S1"),
+                            ("aggregation", 2, "@S2"),
+                            ("cross_examination", 2, "@S2")),
+                        signoff_validity=[
+                            {"proposal_id": "AB1", "version": 1,
+                             "reviewers": ["C"], "valid_for_current": False,
+                             "reason": "superseded-by-version"},
+                            {"proposal_id": "AB2", "version": 2,
+                             "reviewers": ["C"], "valid_for_current": False,
+                             "reason": "insufficient-independent-reviews"}],
+                        unreviewed=[{"proposal_id": "AB2", "version": 2,
+                                     "missing": ["D"]}],
+                        projection=self.projection(
+                            {"blind_drafts": "@S1", "aggregation": "@S2",
+                             "cross_examination": "@S2"}))
+        usage_stage(case.spec)
+        case.materialize()
+        doc = case.source_record()
+        doc["prior_source"] = self.cf.last_source
+        del doc["usage"]["expert_net_tokens"]["D"]
+        with self.assertRaisesRegex(ValueError, "council_usage"):
+            self.cf.publish(doc)
+
+        # A stopped-budget claim needs budget/deadline evidence: a wait
+        # projection mismatches the terminal's expected `blocked` route first,
+        # and a blocked projection without exhausted budget hits the dedicated
+        # rejection (policy budgets/deadline are all unset in this fixture).
+        with self.assertRaisesRegex(ValueError,
+                                    "council_terminal_projection_mismatch"):
+            self.review_stage(lambda s: s.update(
+                terminal="stopped-budget", selected=None, decision=None,
+                projection=self.projection(
+                    {"blind_drafts": "@S1", "aggregation": "@S2",
+                     "cross_examination": "@S2"}, unmet="waiting")))
+        with self.assertRaisesRegex(ValueError,
+                                    "council_budget_stop_unsubstantiated"):
+            self.review_stage(lambda s: s.update(
+                terminal="stopped-budget", selected=None, decision=None,
+                projection=self.blocked_projection(
+                    {"blind_drafts": "@S1", "aggregation": "@S2",
+                     "cross_examination": "@S2"})))
+
+        # A terminal blocked projection parks the scheduler at review with no
+        # new send, and the stop is stable across ticks.
+        def escalate(spec):
+            # Keep AB2's proposal file byte-identical to the settled head: the
+            # scheduler re-validates settled history pins on every tick.
+            spec["proposals"]["AB2"]["reviews"] = ["@ab2c"]
+            spec.update(terminal="escalate-value-choice", selected=None,
+                        source_redics=[], unreviewed=[
+                            {"proposal_id": "AB2", "version": 2,
+                             "missing": ["D"]}],
+                        signoff_validity=[
+                            spec["signoff_validity"][0],
+                            {"proposal_id": "AB2", "version": 2,
+                             "reviewers": ["C"], "valid_for_current": False,
+                             "reason": "superseded-by-version"},
+                            spec["signoff_validity"][2]],
+                        decision={"schema_version": 1,
+                                  "decision_id": council_tests.DECISION,
+                                  "terminal": "@terminal", "selected": "@selected",
+                                  "reasons": ["value choice needs owner"],
+                                  "owner": "operator-1",
+                                  "reopen_conditions": ["ranking flips"],
+                                  "recorded_at": "2027-01-04T10:00:00+00:00"},
+                        source_snaps=["S1", "S2", "S3", "S4", "S5"],
+                        source_props=["AB1", "AB2", "AB3"],
+                        milestones=self.milestones(
+                            ("blind_drafts", 1, "@S1"),
+                            ("aggregation", 2, "@S2"),
+                            ("cross_examination", 2, "@S2"),
+                            ("dual_review", 3, "@S3"),
+                            ("final_ballot", 5, "@S5")))
+            evidence = {"blind_drafts": "@S1", "aggregation": "@S2",
+                        "cross_examination": "@S2", "dual_review": "@S3",
+                        "final_ballot": "@S5"}
+            met_rows = [council_tests.req_row(
+                rid, stage_name, specs, "met",
+                ["@S3", "@S5"] if rid == "dual_review" else [evidence[rid]])
+                for rid, stage_name, specs in council_tests.STAGE_SPECS
+                if rid != "decision_record"]
+            met_rows.append(council_tests.req_row(
+                "decision_record", "decision_record",
+                council_tests.STAGE_SPECS[-1][2], "blocked",
+                review_ref="review/value-choice-owner"))
+            spec["projection"] = {"requirements": met_rows, "paths": [],
+                                  "barriers": [], "decision": "blocked",
+                                  "next_action": None}
+        self.stage(escalate)
+        self.observe()
+        stop = self.tick()
+        self.assertEqual(stop["state"], "review_required")
+        self.assertEqual(stop["route"], "alternatives_review")
+        sends_parked = len(self.m.messages)
+        self.assertEqual(self.tick(), stop)
+        self.assertEqual(len(self.m.messages), sends_parked)
+
+        # Restoring the full in-progress record set (final_ballot milestone kept
+        # so the prior chain stays monotone) re-derives the redivergence
+        # invalidation on AB2's old signoffs.
+        def restore(spec):
+            spec["milestones"]["final_ballot"] = {"met_at_seq": 5,
+                                                  "evidence": "@S5"}
+            evidence = {"blind_drafts": "@S1", "aggregation": "@S2",
+                        "cross_examination": "@S2", "dual_review": "@S3",
+                        "final_ballot": "@S5"}
+            rows = []
+            for rid, stage_name, specs_ in council_tests.STAGE_SPECS:
+                if rid == "decision_record":
+                    rows.append(council_tests.req_row(rid, stage_name, specs_,
+                                                      "actionable"))
+                else:
+                    rows.append(council_tests.req_row(
+                        rid, stage_name, specs_, "met",
+                        ["@S3", "@S5"] if rid == "dual_review"
+                        else [evidence[rid]]))
+            spec["projection"] = {
+                "requirements": rows,
+                "paths": [{"id": "p-record",
+                           "requirement_id": "decision_record",
+                           "operation": "record", "status": "actionable"}],
+                "barriers": [], "decision": "continue",
+                "next_action": {"id": "record-decision",
+                                "owner": "coordinator", "kind": "collect",
+                                "path_ids": ["p-record"],
+                                "deliverables": ["decision-record"],
+                                "validation": "verify fixed shape"}}
+        self.stage(restore)
+        source = self.source()
+        self.assertEqual(source["terminal"], None)
+        reasons = {row["proposal_id"]: row["reason"]
+                   for row in source["signoff_validity"]}
+        self.assertEqual(reasons["AB2"], "redivergence-RD1-invalidated")
+        self.assertEqual(reasons["AB3"], "current-version-same-snapshot")
+
+
+class CouncilStoppedBudgetTests(CouncilSchedulerHarness, unittest.TestCase):
+    """A substantiated stopped-budget terminal (budget exhausted while AB2
+    still awaits D) parks the scheduler at review with no new send."""
+
+    scenario = "stopped"
+    initial_turn = False
+
+    def test_stopped_budget_parks_scheduler_without_send(self):
+        self.cf.spec_checkpoint()
+        source = self.source()
+        self.assertEqual(source["terminal"], "stopped-budget")
+        self.assertTrue(source["unreviewed_versions"])
+        self.observe()
+        stop = self.tick()
+        self.assertEqual(stop["state"], "review_required")
+        self.assertEqual(stop["route"], "alternatives_review")
         self.assertEqual(self.tick(), stop)
         self.assertEqual(self.m.messages, [])
 

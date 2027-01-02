@@ -32,7 +32,8 @@ M5 最小绑定；逻辑任务 ID、跨入口路由、多仓库绑定与写入�
 | 判断条件 | 入口 | 权威文档 | 不能混用 |
 | --- | --- | --- | --- |
 | 一次检查、一次实验或一份权威文档就能定 | 单 Agent 直接做，不召集 | [讨论协议](../skills/swarm-orchestration/references/discussion.md) §1 | 不需要讨论、不需要 Run |
-| 需要独立判断，且逐条升级理由成立（错会被漏、假设要测、更便宜的替代不够） | 只读讨论：panel；仅当已存在互相支持的对立主张才 debate | [讨论协议](../skills/swarm-orchestration/references/discussion.md) | 判定本身不建 Run、不启动 Agent、不需要 worktree 或 `max_workers`；实际召集参与者须另有明确授权，并发/预算按部署策略；结论不授权写/合并/部署 |
+| 需要独立判断，且逐条升级理由成立（错会被漏、假设要测、更便宜的替代不够） | 只读讨论：panel；仅当已存在互相支持的对立主张才 debate | [讨论协议](../skills/swarm-orchestration/references/discussion.md) | 判定本身不建 Run、不启动 Agent、不需要 worktree 或 `max_workers`；实际召集参与者须另有明确授权，并发/预算按部署策略；结论不授权写/合并/部署。**唯一例外**：已在 strict Run 内授权的 council-v1 受监督讨论（见下行），它不是新入口 |
+| 已有授权 strict Run 内需要受监督的只读多专家讨论与可核验收尾记录 | council-v1：同一 Run 挂 `domain_binding.adapter: council-v1`，Coordinator 主持、专家走原生 Task/Dispatch/Mailbox，检查点逐轮落 `terminal: null` 直到四态终局 | [council-schema](design/council-schema.md) + [council host](../skills/swarm-orchestration/references/council.md) | 复用既有 strict 执行路径与两条互斥约束，不新建 Run/调度器；绑定需完整 contract、四份 pinned materials 与一致 checker 回执；讨论结论不授权写/合并/部署/重启，`grants_authority` 恒为 `false`。覆盖边界：离线契约与受控 TUI/邮筒替身集成回放已覆盖；原生跨专家隔离与真实多专家实机试点（P4）NOT_RUN |
 | 由 issue 自主开工，需要先定“单 Agent 还是受监督 swarm” | 入口 skill 的固定判定表：`single` / `swarm` / `blocked` | [auto-evolve](../skills/auto-evolve/SKILL.md) | 判定只决定**执行形态**，不授予任何操作：`swarm` 仍需显式 `allows_swarm`、`max_workers`、预算、写范围与 `merge_deploy=false`；需同时写多个仓库（`cross_repo`）因本入口只建一个 worktree 而判 `blocked`；`blocked` 是“当前授权下无合法形态”，不是可重试的失败 |
 | 需要无 LLM Coordinator 的并行探索（Peer Swarm） | 两种入口，同一桥（`orchestration.peer.v1`）：CLI `orca orchestration peer-launch --request <file>`，或 Orca 桌面端 **新建工作区 → Peer Swarm → 审阅 → 启动**（主机策略与旧试验文档导入在 Settings → Peer Swarm；执行主机策略只读，旧文档仅作显式导入）；启动后由 `swarm/peer_runner.py` 做整队调度，每个 Run 一个非 LLM controller | [Peer Runner](peer-swarm/runner.md)（Runner）/ [Peer UI 操作与证据](design/peer-swarm-board.md)（哪种状态下 UI 入口可用） | **Runner：D 级已实现**（计划、跨 Run 预留/懒波次、controller 生命周期、收尾顺序与 `trial` 归档的离线断言）。**UI：D 级已实现 + 一次 I 级接线验证**（真实 headless 渲染、IPC、runtime、编排库、真实 `peerLaunch`、受监督 **stub** scheduler、真实 `peerStop`），没有 Worker/Run/controller/模型调用，所以 L **NOT_RUN**；Board 侧只观察到 `board_disabled`。两处都**不等于**已部署、真实协作、无人值守 deadline 或实验结论；它不是 Strict Coordinator 路径的替代或迁移 |
 | 要发起 Peer 对照实验（E1：N 人团队 vs best-of-N），先固定预注册 | 暂不建 Run：先填并冻结预注册（计划、评测配置、校准与隔离要求各自 pin 到哈希），再按上一条入口发起 trial | [E1 预注册](peer-swarm/experiment-e1-prereg.md) | 本表与预注册都**不授权**运行：模型/profile、正整数 `max_workers`、预算、期限、隔离层级与归档目录须另行给定；未固定哈希前不得产生对照样本；Tier 1 只能写 cooperative exploratory，小样本不得写成普适结论 |
@@ -60,7 +61,7 @@ Mentor 启动失败时，先看 `launch_mentor_pair` 的异常分支，再看 `s
 ```text
 任务层      独立修改任务的稳定身份与仓库绑定（理念已定，路由/绑定/隔离未实现）
 控制平面    本仓库 swarm/ 的协议与 helper + 选定 runtime 的原生能力
-                 ├─ 讨论（只读，不建 Run）
+                 ├─ 讨论（只读，不建 Run；council-v1 受监督讨论是唯一例外，见 §2 表）
                  └─ 两条互斥执行路径（二选一）
 领域适配层  领域入口 skill + 角色 references + 领域 schema/checker + 固定引用
 目标工作区  被修改或被实验的仓库 worktree（执行对象）

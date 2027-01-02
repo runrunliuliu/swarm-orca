@@ -39,6 +39,7 @@ implementation protocols):
 | Before | Shared reference |
 | --- | --- |
 | Judging whether to convene several agents, or running such a discussion | [Discussion](references/discussion.md) |
+| Hosting a `council-v1` read-only discussion inside an already-authorized Run | [Council host](references/council.md) + [council-schema](../../docs/design/council-schema.md) |
 | Planning, handoff, recovery or ending a business turn | [Coordinator loop](references/coordinator-loop.md) |
 | Selecting or handing off domain roles | [Repository skills](references/repository-skills.md) |
 | Preparing, refreshing or reusing preflight evidence | [Preflight evidence](references/preflight-evidence.md) |
@@ -173,6 +174,12 @@ At checkpoints record each original acceptance criterion, evidence and all remai
 Use the domain's actual schema/checker; generic text does not substitute for it. Do not relabel
 unfinished work as complete because a model turn or Worker ended. Bootstrap, recovery, business
 execution and closeout are separate phases. Long external jobs have separate capacity/accounting.
+
+`council-v1` is the admitted domain adapter for a supervised read-only discussion inside an
+already-authorized strict Run — the single exception to "read-only discussion does not build a
+Run" ([entry-paths](../../docs/entry-paths.md)). Its checkpoints keep `terminal: null` until one
+of the four discussion terminals; binding requires the full contract, four pinned materials and a
+consistent checker receipt, and the conclusion grants no write, merge, deploy or restart authority.
 
 ### Worker brief: the handoff fields, and where each value comes from
 

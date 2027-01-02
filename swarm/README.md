@@ -76,7 +76,7 @@ GitHub issue 草稿；默认 dry-run，不启动 Swarm、启用定时器或自�
 
 | 要查什么 | 文档 |
 | --- | --- |
-| Council | [Council 专家议事会](docs/design/council.md)与[开发计划](docs/design/council-development-plan.md)（设计提案，尚未实现）介绍动态轮次、创意保护期、局部复核与再发散条件。 |
+| Council | [Council 专家议事会](docs/design/council.md)与[开发计划](docs/design/council-development-plan.md)介绍动态轮次、创意保护期、局部复核与再发散条件；线级契约见 [council-schema](docs/design/council-schema.md)，宿主规则见 [council host](skills/swarm-orchestration/references/council.md)。`council-v1` 已作为 strict Run 的 `domain_binding.adapter` 接入受监督入口——只读讨论在 Run 内的唯一例外（见[入口选择](docs/entry-paths.md)）；逐阶段验收状态以开发计划为准。覆盖边界：离线契约与受控 TUI/邮筒替身集成回放已覆盖，原生跨专家隔离与真实多专家实机试点（P4）NOT_RUN。 |
 | 跨 Project 的任务与工作区模型 | [以任务为中心的工作区设计](docs/design/task-workspaces.md)：一个任务按需绑定多个仓库 worktree，跨入口续做复用，逐仓库交付并联合验收；逻辑任务身份、跨入口路由与多仓库绑定仍为设计理念，任务 sparse 契约 M0–M5 最小版已合入（仅本地宿主），写入硬隔离未实现。契约、阶段状态与对账手册见 [sparse 任务工作区目录](docs/design/sparse-task-workspace/README.md) |
 | Auto Evolve 自进化软件 | [产品调研与设计](docs/design/auto-evolve/README.md)与[开发计划](docs/design/auto-evolve/development-plan.md)（提案）涵盖配额准入、影子规划、决策中心、M0–M5 及试点验收。当前单次选题与启动契约见 [auto-evolve 技能](skills/auto-evolve/SKILL.md) |
 | Tasks 工作台（任务 → 工作区 → Agent → 用量） | [调研与设计](docs/design/task-workbench/README.md) + [开发计划](docs/design/task-workbench/development-plan.md) + [评审记录](docs/design/task-workbench/discussion-record.md)：把 Tasks 从 provider 列表镜像改成任务视图；含数据链就绪度、三版线框图、用量三态与 `taskRecords` 关系存储草案。**P1（M1，任务详情 `Orca` tab）已实现，范围是 GitHub issue/PR**；P3/P4 未开始。阶段状态只在开发计划 §9 |
@@ -136,3 +136,17 @@ and [versioned domain schema](docs/design/software-development-schema.md). The d
 reuses the existing continuation chain; it does not launch Agents or authenticate execution.
 See the [implementation plan](docs/design/software-development-domain-adapter.md) for live
 acceptance boundaries. Existing RSI Runs keep their original configuration and pins.
+
+## Council domain
+
+An already-authorized strict TUI Run can host a read-only multi-expert discussion under
+`domain_binding.adapter: council-v1` — the single exception to "read-only discussion does not
+build a Run" ([entry-paths](docs/entry-paths.md)). The Coordinator hosts; experts are ordinary
+Workers on native Task/Dispatch/Mailbox; every settled round lands an immutable checkpoint whose
+`terminal` stays `null` until one of the four discussion terminals. The checker
+([`council.py`](council.py)) recomputes a consistent receipt over pinned records and grants no
+authority; binding requires the full contract and four pinned materials. Contract and host rules:
+[council-schema](docs/design/council-schema.md) and
+[council host](skills/swarm-orchestration/references/council.md). Coverage boundary: offline
+contract tests plus controlled TUI/mailbox-stub replay are covered; native cross-expert
+isolation and the real multi-expert pilot (P4) are NOT_RUN.

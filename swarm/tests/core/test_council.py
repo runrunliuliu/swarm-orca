@@ -266,6 +266,72 @@ class CouncilCase:
                                   "barriers": [], "decision": "blocked",
                                   "next_action": None}
             return
+        if scenario == "inprogress":
+            # Unfinished round: no terminal, no decision record; the control
+            # chain still has actionable work so the projection is `continue`.
+            spec["terminal"] = None
+            spec["selected"] = None
+            spec["decision"] = None
+            del spec["milestones"]["final_ballot"]
+            del spec["milestones"]["decision_record"]
+            rows = []
+            for row in all_met:
+                if row["id"] in ("final_ballot", "decision_record"):
+                    row = req_row(row["id"], row["stage"], row["specs"],
+                                  "actionable")
+                rows.append(row)
+            spec["projection"] = {
+                "requirements": rows, "paths": [
+                    {"id": "p-ballot", "requirement_id": "final_ballot",
+                     "operation": "record", "status": "actionable"},
+                    {"id": "p-record", "requirement_id": "decision_record",
+                     "operation": "record", "status": "actionable"}],
+                "barriers": [], "decision": "continue",
+                "next_action": {"id": "collect-final-ballot",
+                                "owner": "coordinator", "kind": "collect",
+                                "path_ids": ["p-ballot"],
+                                "deliverables": ["final-ballot-snapshot"],
+                                "validation": "compare candidates to baseline"}}
+            return
+        if scenario == "inprogress-wait":
+            # Same unfinished round parked on a real dependency: `wait`.
+            spec["terminal"] = None
+            spec["selected"] = None
+            spec["decision"] = None
+            del spec["milestones"]["final_ballot"]
+            del spec["milestones"]["decision_record"]
+            rows = []
+            for row in all_met:
+                if row["id"] == "final_ballot":
+                    row = req_row("final_ballot", "final_ballot",
+                                  row["specs"], "waiting")
+                elif row["id"] == "decision_record":
+                    row = req_row("decision_record", "decision_record",
+                                  row["specs"], "waiting")
+                rows.append(row)
+            spec["projection"] = {
+                "requirements": rows,
+                "paths": [
+                    {"id": "p-replay", "requirement_id": "final_ballot",
+                     "operation": "record", "status": "waiting",
+                     "barrier_id": "b-replay"},
+                    {"id": "p-record", "requirement_id": "decision_record",
+                     "operation": "record", "status": "waiting",
+                     "barrier_id": "b-record"}],
+                "barriers": [
+                    {"id": "b-replay", "path_ids": ["p-replay"],
+                     "evidence_refs": ["open-replay-evidence"],
+                     "condition": "replay dataset judged"},
+                    {"id": "b-record", "path_ids": ["p-record"],
+                     "evidence_refs": ["open-replay-evidence"],
+                     "condition": "decision owner reachable"}],
+                "decision": "wait",
+                "next_action": {"id": "wait-replay-evidence",
+                                "owner": "coordinator", "kind": "wait",
+                                "path_ids": ["p-replay"],
+                                "deliverables": ["replay-dataset"],
+                                "validation": "compare miss counts"}}
+            return
         if scenario == "stopped":
             spec["terminal"] = "stopped-budget"
             spec["selected"] = None
@@ -425,15 +491,23 @@ class CouncilCase:
                         "workspace": {"path": str(self.workspace)},
                         "operator": "operator-1", "coordinator": "coord-1",
                         "domain_binding": self.binding}
+        self.source_ref = self._put("source.json", self.source_record())
+
+    def source_record(self):
+        """The unresolved source template; _put resolves the @refs."""
+        spec = self.spec
+        snaps = spec.get("source_snaps", spec["snap_order"])
+        props = spec.get("source_props", spec["prop_order"])
+        redics = spec.get("source_redics", list(spec["redics"]))
         source = {
             "schema_version": 1, "adapter": "council-v1",
             "decision_id": DECISION,
             "contract_sha256": self.binding["contract"]["sha256"],
             "observed_at": now(), "terminal": spec["terminal"],
             "deliverable": spec["deliverable"],
-            "snapshots": [f"@{n}" for n in spec["snap_order"]],
-            "proposals": [f"@{n}" for n in spec["prop_order"]],
-            "redivergences": [f"@{n}" for n in spec["redics"]],
+            "snapshots": [f"@{n}" for n in snaps],
+            "proposals": [f"@{n}" for n in props],
+            "redivergences": [f"@{n}" for n in redics],
             "usage": {"expert_net_tokens": {"A": 21400, "B": 20800,
                                             "C": 19100, "D": 17300},
                       "system_total_tokens": {"coordinator": 52300,
@@ -444,13 +518,13 @@ class CouncilCase:
             "milestone_history": spec["milestones"],
             "signoff_validity": spec["signoff_validity"],
             "checkpoint_projection": spec["projection"],
-            "counts": {"round_trips": len(spec["snap_order"]),
+            "counts": {"round_trips": len(snaps),
                        "active_redivergences": sum(
-                           r["consumed"] for r in spec["redics"].values())},
+                           spec["redics"][n]["consumed"] for n in redics)},
             "prior_source": "@prior" if spec["prior"] else None}
         if spec["unreviewed"] is not None:
             source["unreviewed_versions"] = spec["unreviewed"]
-        self.source_ref = self._put("source.json", source)
+        return source
 
     def check(self):
         return council.check(self.binding, self.context, self.source_ref)
@@ -496,6 +570,102 @@ class CouncilTests(unittest.TestCase):
         self.assertEqual(stopped["terminal"], "stopped-budget")
         self.assertEqual(stopped["checkpoint_projection"]["decision"],
                          "blocked")
+
+    # -- in-progress (terminal: null) sources -------------------------------
+
+    def test_inprogress_continue_and_wait_replays(self):
+        for scenario, decision in (("inprogress", "continue"),
+                                   ("inprogress-wait", "wait")):
+            with self.subTest(scenario=scenario):
+                receipt = self.case(scenario).check()
+                self.assertIsNone(receipt["terminal"])
+                self.assertIsNone(receipt["decision_record"])
+                self.assertEqual(receipt["checkpoint_projection"]["decision"],
+                                 decision)
+                self.assertFalse(receipt["grants_authority"])
+
+    def test_inprogress_rejects_decision_record(self):
+        case = self.case("decided")
+        src = council.parse(council.pinned(case.source_ref))
+        src["terminal"] = None
+        case.source_ref = case._put("source.json", src)
+        self.assert_code(case, "council_in_progress_decision_record")
+
+    def test_inprogress_rejects_complete_and_blocked_projections(self):
+        complete = self.case("decided")
+        src = council.parse(council.pinned(complete.source_ref))
+        src["terminal"] = None
+        src["decision_record"] = None
+        complete.source_ref = complete._put("source.json", src)
+        self.assert_code(complete, "council_in_progress_projection")
+
+        blocked = self.case("escalate")
+        src = council.parse(council.pinned(blocked.source_ref))
+        src["terminal"] = None
+        src["decision_record"] = None
+        blocked.source_ref = blocked._put("source.json", src)
+        self.assert_code(blocked, "council_in_progress_projection")
+
+    def test_inprogress_record_deliverable_also_rejects_complete(self):
+        case = self.case("decided")
+        contract = council.parse(council.pinned(case.refs["contract"]))
+        contract["deliverable"] = "record"
+        case.evidence.joinpath("contract.json").write_bytes(
+            canonical(contract) + b"\n")
+        case.refs["contract"] = file_ref(case.evidence / "contract.json")
+        case.binding["contract"] = case.refs["contract"]
+        case.context["domain_binding"] = case.binding
+        src = council.parse(council.pinned(case.source_ref))
+        src["contract_sha256"] = case.refs["contract"]["sha256"]
+        src["deliverable"] = "record"
+        src["terminal"] = None
+        src["decision_record"] = None
+        case.source_ref = case._put("source.json", src)
+        self.assert_code(case, "council_in_progress_projection")
+
+    def test_unknown_terminal_value_rejected(self):
+        case = self.case("inprogress")
+        src = council.parse(council.pinned(case.source_ref))
+        src["terminal"] = "paused"
+        case.source_ref = case._put("source.json", src)
+        self.assert_code(case, "council_source_binding_mismatch")
+
+    def test_empty_proposals_only_allowed_in_progress(self):
+        case = self.case("inprogress")
+        src = council.parse(council.pinned(case.source_ref))
+        src["proposals"] = []
+        src["signoff_validity"] = []
+        src["redivergences"] = []
+        src["counts"]["active_redivergences"] = 0
+        case.source_ref = case._put("source.json", src)
+        self.assertTrue(case.check()["check"]["consistent"])
+
+        terminal = self.case("decided")
+        src = council.parse(council.pinned(terminal.source_ref))
+        src["proposals"] = []
+        terminal.source_ref = terminal._put("source.json", src)
+        self.assert_code(terminal, "council_proposals_required")
+
+    def test_materials_pin_the_four_real_repository_files(self):
+        case = self.case()
+        root = Path(council.__file__).resolve().parents[1]
+        base = root / "swarm/skills/swarm-orchestration"
+        materials = {key: file_ref(base / name)
+                     for key, name in MATERIAL_FILES.items()}
+        for key, ref in materials.items():
+            self.assertEqual(ref["path"],
+                             str(base / MATERIAL_FILES[key]))
+        case.context["workspace"]["path"] = str(root)
+        case.binding["materials"] = materials
+        for role, keys in (("operator", ("skill", "discussion")),
+                           ("coordinator", council.MATERIALS)):
+            case.binding["reads"][role] = case._put(
+                f"reads/{role}-real.json",
+                {"actor": case.context[role],
+                 "materials": [materials[key] for key in keys],
+                 "source_records": [case.refs["raw"]]})
+        case.context["domain_binding"] = case.binding
+        self.assertTrue(case.check()["check"]["consistent"])
 
     def test_main_publishes_receipt(self):
         case = self.case()
