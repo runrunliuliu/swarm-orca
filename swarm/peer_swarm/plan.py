@@ -79,7 +79,7 @@ _INTEGRATION_DISABLED_FIELDS = ("enabled",)
 _INTEGRATION_ENABLED_FIELDS = ("enabled", "remoteUrl", "mainBranch", "branchPrefix",
                                "verifyCommand", "verifyTimeoutMs", "verifyLimits",
                                "mergeStrategy", "maxQueueDepth", "forgejo",
-                               "mode", "mergeTrain")
+                               "github", "mode", "mergeTrain")
 _INTEGRATION_MODES = ("local", "external")
 _MERGE_TRAIN_FIELDS = ("batchSize", "maxSpeculativeBatches", "verifierConcurrency")
 # Plan v2 multi-host extensions (multi-host-scaling §4, issue #662 / C0): every field is
@@ -97,6 +97,7 @@ _GIT_REMOTE_SCHEMES = ("https", "http", "ssh", "git")
 # normalize into a host under JS `new URL`, so the check is on the text, not the parse.
 _URL_HEAD = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s]")
 _INTEGRATION_FORGEJO_FIELDS = ("apiUrl", "repository")
+_INTEGRATION_GITHUB_FIELDS = ("repository",)
 _FORGEJO_API_URL = re.compile(r"^https?://\S+$")
 _FORGEJO_REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _VERIFY_LIMIT_FIELDS = ("cpuSeconds", "memoryBytes")
@@ -472,7 +473,7 @@ def _validate_integration(integration, *, code):
     section = _object(integration, code=code, field="integration",
                       keys=_INTEGRATION_ENABLED_FIELDS,
                       required=[field for field in _INTEGRATION_ENABLED_FIELDS
-                                if field not in ("forgejo", "mode", "mergeTrain")])
+                                if field not in ("forgejo", "github", "mode", "mergeTrain")])
     _string(section["remoteUrl"], code=code, field="integration.remoteUrl", high=4096)
     _string(section["mainBranch"], code=code, field="integration.mainBranch", high=256)
     _string(section["branchPrefix"], code=code, field="integration.branchPrefix", high=256)
@@ -496,6 +497,11 @@ def _validate_integration(integration, *, code):
              low=1, high=1024)
     if "forgejo" in section:
         _validate_integration_forgejo(section["forgejo"], code=code)
+    if "github" in section:
+        _validate_integration_github(section["github"], code=code)
+    if "forgejo" in section and "github" in section:
+        refuse(code, field="integration", reason="ambiguous_pr_provider",
+               supported=["forgejo", "github"])
     mode = section.get("mode", "local")
     if mode not in _INTEGRATION_MODES:
         refuse(code, field="integration.mode", reason="integration_mode_unsupported",
@@ -536,6 +542,21 @@ def _validate_integration_forgejo(forgejo, *, code):
             high=256)
     if not _FORGEJO_REPOSITORY.match(section["repository"]):
         refuse(code, field="integration.forgejo.repository", reason="owner_repo_required")
+
+
+def _validate_integration_github(github, *, code):
+    """`integration.github` (issue #747): the host `gh` CLI is the provider client.
+
+    Carries no credential and no API root: `gh api` reuses the operator's host
+    authentication, so the plan only names the `owner/repo` the train may merge.
+    """
+    section = _object(github, code=code, field="integration.github",
+                      keys=_INTEGRATION_GITHUB_FIELDS,
+                      required=_INTEGRATION_GITHUB_FIELDS)
+    _string(section["repository"], code=code, field="integration.github.repository",
+            high=256)
+    if not _FORGEJO_REPOSITORY.match(section["repository"]):
+        refuse(code, field="integration.github.repository", reason="owner_repo_required")
 
 
 def launch_config(plan):

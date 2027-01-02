@@ -9,6 +9,7 @@ failure blocking. Nothing touches Orca, GitHub or a real remote.
 """
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +20,7 @@ import auto_evolve_delivery_queue as delivery_queue
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_merge_train as merge_train_sync
 from peer_swarm.forgejo import ForgejoClient
+from peer_swarm.github import GitHubPrClient
 
 from core.test_auto_evolve_delivery_queue import delivered_history
 from core.test_auto_evolve_delivery_ad7 import Ad7Case, POLICY, policy_doc
@@ -512,6 +514,78 @@ class WriteBackTests(Ad8Case):
         sets = [c for c in transport.calls if c['method'] == 'worktree.set']
         self.assertEqual(len(sets), 1)
         self.assertIs(sets[0]['params']['isArchived'], True)
+
+
+class GitHubSyncTests(Ad8Case):
+    def test_sync_github_plan_reaches_real_merge_train(self):
+        # #747: plan.integration.github selects the gh-api provider end to end —
+        # enqueue through list_open_pulls, real MergeTrain publish through PUT
+        # .../merge, then journal write-back to merged.
+        plan = json.loads(self.plan_path.read_text(encoding='utf-8'))
+        plan['integration']['github'] = {'repository': 'example/project'}
+        self.plan_path.write_text(json.dumps(plan), encoding='utf-8')
+        self.train_state.chmod(0o700)
+        pull = {'number': 7, 'title': 'feature-x', 'state': 'open',
+                'merged_at': None,
+                'html_url': 'https://github.com/example/project/pull/7',
+                'head': {'ref': 'feature-x', 'sha': self.head,
+                         'repo': {'full_name': 'example/project'}},
+                'base': {'ref': 'main'}}
+
+        seen_messages = []
+
+        def runner(argv, *, env, timeout):
+            self.assertEqual(env.get('GH_PROMPT_DISABLED'), '1')
+            endpoint = argv[2]
+            method = argv[argv.index('--method') + 1]
+            fields = {}
+            for i, arg in enumerate(argv):
+                if arg == '-f' and i + 1 < len(argv):
+                    key, value = argv[i + 1].split('=', 1)
+                    fields[key] = value
+            if method == 'GET' and endpoint.startswith(
+                    '/repos/example/project/pulls?'):
+                return subprocess.CompletedProcess(argv, 0, json.dumps([pull]), '')
+            if method == 'PUT' and endpoint == \
+                    '/repos/example/project/pulls/7/merge':
+                self.assertEqual(fields['merge_method'], 'merge')
+                self.assertEqual(fields['sha'], self.head)
+                message = fields['commit_title'] + '\n\n' + \
+                    fields.get('commit_message', '')
+                seen_messages.append(message)
+                self._run('fetch', '-q', 'origin')
+                self._run('checkout', '-q', '--detach', 'origin/main')
+                self._run('-c', 'user.email=github@example.invalid',
+                          '-c', 'user.name=github',
+                          'merge', '--no-ff', '-q', '-m', message, self.head)
+                self._run('push', '-q', 'origin', 'HEAD:refs/heads/main')
+                pull['state'] = 'closed'
+                pull['merged_at'] = '2024-01-01T00:00:00Z'
+                return subprocess.CompletedProcess(
+                    argv, 0, json.dumps({'merged': True}), '')
+            return subprocess.CompletedProcess(
+                argv, 1, '', 'gh: not found (HTTP 404)')
+
+        client = GitHubPrClient('example/project', runner=runner)
+        ref = self.accepted()
+        transport = self.transport()
+        self.sync(transport)
+        self.assertEqual(self.state(ref)['stage'], 'verifying')
+
+        result = merge_train_sync.sync(
+            self.root, policy=self.normalized, at=self.wall_now,
+            pr_client=client)
+        self.assertEqual(result.get('enqueued'), [ref['taskKey']])
+        self.assertNotIn('error', result.get('train') or {})
+        self.assertEqual((result.get('train') or {}).get('merged'), 1)
+        self.assertEqual(result.get('settled'), [ref['taskKey']])
+        self.assertEqual(self.state(ref)['stage'], 'merged')
+        merges = [json.loads(line) for line in
+                  (self.train_state / 'integrator.jsonl')
+                  .read_text().splitlines() if line.strip()]
+        merge_ok = [r for r in merges if r.get('type') == 'merge_ok']
+        self.assertEqual(merge_ok[-1]['via'], 'github_merge')
+        self.assertIn('Peer-Source-Sha: ' + self.head, seen_messages[-1])
 
 
 if __name__ == '__main__':

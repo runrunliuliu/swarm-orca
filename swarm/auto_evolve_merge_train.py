@@ -7,7 +7,7 @@ facts itself. This module is the deterministic bridge on both sides of that
 boundary:
 
 * **enqueue** — each tick, ``verifying`` requests whose accepted ``reviewedHead``
-  matches an open Forgejo pull request on the policy target branch advance to
+  matches an open pull request on the policy target branch advance to
   ``pending_merge``. The write-back is fenced by the live claim's
   generation/opKey, so a superseded or taken-over request can never enqueue.
   ``pending_merge`` is excluded from ``DELIVERY_QUEUE_ACTIVE``: it holds no
@@ -42,9 +42,11 @@ import auto_evolve_delivery_policy as delivery_policy
 import auto_evolve_delivery_queue as delivery_queue
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_taskflow as taskflow
-from peer_swarm.forgejo import ForgejoClient, ForgejoError, read_token_file
+from peer_swarm.forgejo import ForgejoClient, read_token_file
+from peer_swarm.github import GitHubPrClient
 from peer_swarm.integrator import INTEGRATOR_JOURNAL
 from peer_swarm.merge_train import MergeTrain, load_scope_policy
+from peer_swarm.pr_api import PrApiError
 
 BACKOFF_MS = 10 * 60 * 1000
 MAX_PULL_PAGES = 4
@@ -96,7 +98,7 @@ def _post_id(task_key, state, source_sha):
         source_sha)
 
 
-# ------------------------------------------------------------------ forgejo
+# ------------------------------------------------------------------ pr provider
 
 
 def _load_plan(path):
@@ -129,13 +131,45 @@ def build_forgejo_client(block):
     return ForgejoClient(forgejo['apiUrl'], forgejo['repository'], token), plan
 
 
+def _plan_pr_provider(plan):
+    """The one PR provider a plan names, or None; ambiguous config refuses."""
+    integration = (plan or {}).get('integration') or {}
+    providers = [name for name in ('forgejo', 'github') if name in integration]
+    require(len(providers) <= 1, 'merge_train_provider_ambiguous',
+            ','.join(providers) if providers else None)
+    if providers:
+        section = integration[providers[0]]
+        require(isinstance(section, dict), 'merge_train_plan_invalid',
+                'integration.' + providers[0])
+    return providers[0] if providers else None
+
+
+def build_pr_client(block):
+    """The train's PR API client plus its plan document.
+
+    Selects exactly one provider: `integration.github` builds a `gh api`
+    client with no token file; `integration.forgejo` delegates to
+    `build_forgejo_client` so its bearerFile boundary is unchanged. Returns
+    ``(None, plan)`` when the plan names no usable PR endpoint.
+    """
+    plan = _load_plan(block['plan'])
+    provider = _plan_pr_provider(plan)
+    if provider == 'github':
+        github = (plan.get('integration') or {})['github']
+        return GitHubPrClient(github['repository']), plan
+    if provider == 'forgejo':
+        client, _ = build_forgejo_client(block)
+        return client, plan
+    return None, plan
+
+
 def _open_pull_for(api, *, reviewed_head, target_branch):
     """The open PR whose head SHA and base branch bind this delivery, or None."""
     reviewed = str(reviewed_head or '').lower()
     for page in range(1, MAX_PULL_PAGES + 1):
         try:
             pulls = api.list_open_pulls(page=page, limit=PULL_PAGE_LIMIT)
-        except ForgejoError:
+        except PrApiError:
             return None
         for pull in pulls or []:
             if not isinstance(pull, dict):
@@ -401,7 +435,7 @@ def settle_journal(root, *, policy, at, api=None, backoff_ms=BACKOFF_MS,
                 and isinstance(train.get('prIndex'), int):
             try:
                 pull = api.get_pull(train['prIndex'])
-            except ForgejoError:
+            except PrApiError:
                 pull = None
             if isinstance(pull, dict) and pull.get('state') == 'closed' \
                     and pull.get('merged') is not True:
@@ -432,11 +466,11 @@ def _make_train(block, root, *, api, guard, plan):
         bearer_file=block.get('bearerFile') or None,
         allowed_scopes=scopes, protected_paths=protected,
         pr_source=lambda: pending_candidates(root),
-        publish_guard=guard, forgejo_client=api)
+        publish_guard=guard, pr_client=api)
 
 
 def sync(root, *, policy=None, at=None, launch_file=None, host_config=None,
-         forgejo_client=None, train_factory=None):
+         pr_client=None, forgejo_client=None, train_factory=None):
     """One merge-train sweep for the delivery queue; failure-isolated result.
 
     Order: enqueue newly proven ``verifying`` requests, run one
@@ -455,12 +489,23 @@ def sync(root, *, policy=None, at=None, launch_file=None, host_config=None,
             'merge_train_state_dir_missing')
     require(isinstance(block.get('plan'), str) and block['plan'],
             'merge_train_plan_missing')
-    api = forgejo_client
+    require(pr_client is None or forgejo_client is None,
+            'merge_train_client_ambiguous')
+    api = pr_client if pr_client is not None else forgejo_client
     plan = None
     if api is None:
-        api, plan = build_forgejo_client(block)
+        api, plan = build_pr_client(block)
     else:
         plan = _load_plan(block['plan'])
+        provider = _plan_pr_provider(plan)
+        injected = ('forgejo' if forgejo_client is not None
+                    else 'github' if isinstance(api, GitHubPrClient)
+                    else 'forgejo' if isinstance(api, ForgejoClient)
+                    else None)
+        require(provider is None or injected is None or provider == injected,
+                'merge_train_client_provider_mismatch',
+                '%s!=%s' % (provider, injected)
+                if provider and injected else None)
     result = {'enabled': True, 'enqueued': [], 'settled': [], 'blocked': [],
               'train': None}
     if api is not None:

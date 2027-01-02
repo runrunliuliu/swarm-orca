@@ -17,6 +17,7 @@ import urllib.request
 from pathlib import Path
 
 from .errors import refuse
+from .pr_api import PrApiError
 
 REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
 API_URL = re.compile(r"^https?://[^\s]+$")
@@ -24,13 +25,11 @@ MAX_RESPONSE_BYTES = 8 << 20
 DEFAULT_TIMEOUT = 30.0
 
 
-class ForgejoError(Exception):
+class ForgejoError(PrApiError):
     """One failed API call: HTTP status when the server answered, None on transport errors."""
 
     def __init__(self, status, detail):
-        super().__init__("forgejo api failed: %s" % (detail or status))
-        self.status = status
-        self.detail = detail
+        super().__init__(status, detail, provider="forgejo")
 
 
 def read_token_file(path):

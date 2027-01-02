@@ -53,7 +53,9 @@ from . import plan as plan_module
 from . import runner
 from .board_client import board_client_for
 from .errors import refuse
-from .forgejo import ForgejoClient, ForgejoError, read_token_file
+from .forgejo import ForgejoClient, read_token_file
+from .github import GitHubPrClient
+from .pr_api import PrApiError
 from .integrator import (
     DEFAULT_MAX_PAGES,
     DEFAULT_PAGE_LIMIT,
@@ -569,7 +571,7 @@ class MergeTrain:
                  verify_output_bytes=VERIFY_OUTPUT_BYTES, bearer_file=None,
                  allowed_scopes=None, protected_paths=None, verifier_pool=None,
                  hooks=None, pr_source=None, publish_guard=None,
-                 forgejo_client=None):
+                 pr_client=None, forgejo_client=None):
         integration = (plan or {}).get("integration") or {}
         if integration.get("enabled") is not True:
             refuse("peer_integration_disabled", reason="plan_integration_not_enabled")
@@ -605,12 +607,47 @@ class MergeTrain:
         self._publish_guard = publish_guard if callable(publish_guard) else None
         self._bearer_token = read_token_file(bearer_file) if bearer_file is not None else None
         forgejo_cfg = integration.get("forgejo")
-        self._forgejo_api = forgejo_client
-        if self._forgejo_api is None and isinstance(forgejo_cfg, dict) \
-                and self._bearer_token:
-            self._forgejo_api = ForgejoClient(
-                forgejo_cfg["apiUrl"], forgejo_cfg["repository"], self._bearer_token)
-        if not self.run_ids and self._pr_source is None and self._forgejo_api is None:
+        github_cfg = integration.get("github")
+        configured = [name for name in ("forgejo", "github")
+                      if name in integration]
+        if len(configured) > 1:
+            refuse("peer_integration_invalid", field="integration",
+                   reason="ambiguous_pr_provider", supported=configured)
+        for name in configured:
+            if not isinstance(integration[name], dict):
+                refuse("peer_integration_invalid", field="integration." + name,
+                       reason="object_required")
+        configured_provider = configured[0] if configured else None
+        injected = []
+        if pr_client is not None:
+            injected.append(("pr", pr_client))
+        if forgejo_client is not None:
+            injected.append(("forgejo", forgejo_client))
+        if len(injected) > 1:
+            refuse("peer_integration_invalid", field="pr_client",
+                   reason="ambiguous_pr_client")
+        injected_provider = injected[0][0] if injected else None
+        self._pr_api = injected[0][1] if injected else None
+        if injected_provider == "pr":
+            injected_provider = ("github" if isinstance(self._pr_api, GitHubPrClient)
+                                 else "forgejo" if isinstance(self._pr_api, ForgejoClient)
+                                 else None)
+        if configured_provider and injected_provider \
+                and configured_provider != injected_provider:
+            refuse("peer_integration_invalid", field="integration",
+                   reason="pr_client_provider_mismatch",
+                   provider=configured_provider, client=injected_provider)
+        self._pr_provider = configured_provider or injected_provider or "forgejo"
+        if self._pr_api is None:
+            if self._pr_provider == "forgejo" \
+                    and isinstance(forgejo_cfg, dict) and self._bearer_token:
+                self._pr_api = ForgejoClient(
+                    forgejo_cfg["apiUrl"], forgejo_cfg["repository"],
+                    self._bearer_token)
+            elif self._pr_provider == "github" \
+                    and isinstance(github_cfg, dict):
+                self._pr_api = GitHubPrClient(github_cfg["repository"])
+        if not self.run_ids and self._pr_source is None and self._pr_api is None:
             refuse("peer_integration_invalid", field="run_ids", reason="empty")
 
         self.git = git
@@ -696,6 +733,15 @@ class MergeTrain:
         record = {"type": kind}
         record.update(fields)
         return self.journal.append(record)
+
+    def _pr_name(self, suffix):
+        """Provider-qualified journal/gap name; Forgejo keeps its historical strings."""
+        return "%s_%s" % (self._pr_provider or "pr", suffix)
+
+    def _pr_repository(self):
+        cfg = self.integration.get(self._pr_provider) or {}
+        repo = cfg.get("repository") if isinstance(cfg, dict) else None
+        return repo if isinstance(repo, str) else None
 
     def _journaled_post_ids(self):
         return {r.get("postId") for r in self.journal.read()
@@ -872,7 +918,7 @@ class MergeTrain:
 
     def _discover_pr_sources(self, outcomes):
         self._discover_hook_prs(outcomes)
-        self._discover_forgejo_pulls(outcomes)
+        self._discover_pr_pulls(outcomes)
 
     def _discover_hook_prs(self, outcomes):
         if self._pr_source is None:
@@ -890,8 +936,8 @@ class MergeTrain:
                                        seq=item.get("seq"),
                                        post_id=item.get("postId"))
 
-    def _discover_forgejo_pulls(self, outcomes):
-        if self._forgejo_api is None:
+    def _discover_pr_pulls(self, outcomes):
+        if self._pr_api is None:
             return
         journaled = self._journaled_post_ids()
         pending, _, merged = self._queue()
@@ -900,30 +946,31 @@ class MergeTrain:
         max_depth = int(self.integration.get("maxQueueDepth") or 0)
         for page in range(1, DEFAULT_MAX_PAGES + 1):
             try:
-                pulls = self._forgejo_api.list_open_pulls(
+                pulls = self._pr_api.list_open_pulls(
                     page=page, limit=DEFAULT_PAGE_LIMIT)
-            except ForgejoError as error:
-                outcomes["gaps"].append({"code": "forgejo_poll_failed",
+            except PrApiError as error:
+                outcomes["gaps"].append({"code": self._pr_name("poll_failed"),
                                          "detail": str(error)[:300]})
                 return
             if not pulls:
                 return
             for pull in pulls:
-                queue_depth = self._handle_forgejo_pull(
+                queue_depth = self._handle_pr_pull(
                     pull, journaled=journaled, pending_shas=pending_shas,
                     merged=merged, queue_depth=queue_depth,
                     max_depth=max_depth, outcomes=outcomes)
             if len(pulls) < DEFAULT_PAGE_LIMIT:
                 return
 
-    def _handle_forgejo_pull(self, pull, *, journaled, pending_shas, merged,
-                             queue_depth, max_depth, outcomes):
+    def _handle_pr_pull(self, pull, *, journaled, pending_shas, merged,
+                        queue_depth, max_depth, outcomes):
+        provider = self._pr_provider or "pr"
         index = pull.get("index") if isinstance(pull, dict) else None
         if not isinstance(index, int) or isinstance(index, bool):
             self._append("rejected_invalid_patch_summary", reason="malformed_pull",
-                         runId="forgejo", seq=None, postId=None)
+                         runId=provider, seq=None, postId=None)
             return queue_depth
-        base = {"runId": "forgejo", "seq": index, "via": "forgejo_pr",
+        base = {"runId": provider, "seq": index, "via": self._pr_name("pr"),
                 "prIndex": index, "title": pull.get("title"),
                 "prUrl": pull.get("html_url")}
         head = pull.get("head") or {}
@@ -935,14 +982,15 @@ class MergeTrain:
         if not isinstance(ref, str) or not ref.startswith(prefix):
             return queue_depth
         repo = (head.get("repo") or {}).get("full_name")
-        if repo is not None and self._forgejo_repository() \
-                and repo != self._forgejo_repository():
+        if repo is not None and self._pr_repository() \
+                and repo != self._pr_repository():
             self._append(SKIPPED_TYPE, reason="cross_repository_head",
                          sourceBranch=ref, sourceSha=head.get("sha"),
-                         postId="forgejo:pr:%d" % index, **base)
+                         postId="%s:pr:%d" % (provider, index), **base)
             return queue_depth
         sha = head.get("sha")
-        post_id = "forgejo:pr:%d:%s" % (index, sha if isinstance(sha, str) else "invalid")
+        post_id = "%s:pr:%d:%s" % (provider, index,
+                                   sha if isinstance(sha, str) else "invalid")
         base["postId"] = post_id
         if not isinstance(sha, str) or not _GIT_SHA.match(sha):
             self._append("rejected_invalid_patch_summary", reason="invalid_head_sha",
@@ -969,11 +1017,6 @@ class MergeTrain:
         pending_shas.add(sha)
         outcomes["enqueued"] += 1
         return queue_depth + 1
-
-    def _forgejo_repository(self):
-        cfg = self.integration.get("forgejo") or {}
-        repo = cfg.get("repository")
-        return repo if isinstance(repo, str) else None
 
     def _enqueue_pr_candidate(self, item, outcomes, *, run_id=None, seq=None,
                               post_id=None):
@@ -1066,7 +1109,7 @@ class MergeTrain:
                                          "commitSha": commit_sha})
                 continue
             candidate = pending_by_sha.get(source_sha) or {}
-            if self._forgejo_api is not None and _is_pr_candidate(candidate):
+            if self._pr_api is not None and _is_pr_candidate(candidate):
                 parents = _git_out(root, "rev-list", "--parents", "-n", "1",
                                    commit_sha).split()
                 if len(parents) < 3:
@@ -1085,13 +1128,13 @@ class MergeTrain:
                 **_pr_identity_fields(candidate))
             resolved.add(source_sha)
             outcomes["reconciled"] += 1
-        if self._forgejo_api is not None:
-            return self._reconcile_forgejo_pulls(
+        if self._pr_api is not None:
+            return self._reconcile_pr_pulls(
                 root, outcomes, pending_by_sha, merged, resolved)
         return True
 
-    def _reconcile_forgejo_pulls(self, root, outcomes, pending_by_sha, merged,
-                                 resolved):
+    def _reconcile_pr_pulls(self, root, outcomes, pending_by_sha, merged,
+                            resolved):
         """Write `merge_ok` for pending PR candidates the API reports merged.
 
         Covers the crash window between the hosted merge call and the journal
@@ -1107,9 +1150,9 @@ class MergeTrain:
             if not isinstance(index, int) or isinstance(index, bool):
                 continue
             try:
-                pull = self._forgejo_api.get_pull(index)
-            except ForgejoError as error:
-                outcomes["gaps"].append({"code": "forgejo_pr_read_failed",
+                pull = self._pr_api.get_pull(index)
+            except PrApiError as error:
+                outcomes["gaps"].append({"code": self._pr_name("pr_read_failed"),
                                          "prIndex": index,
                                          "detail": str(error)[:300]})
                 complete = False
@@ -1128,7 +1171,7 @@ class MergeTrain:
                 postId=candidate.get("postId"),
                 runId=candidate.get("runId"), seq=candidate.get("seq"),
                 verifyDurationMs=None, reconciled=True,
-                via="forgejo_pr_state", observedAt=self._clock(),
+                via=self._pr_name("pr_state"), observedAt=self._clock(),
                 cumulativeUsageSnapshot=self._usage(),
                 **_pr_identity_fields(candidate))
             resolved.add(source_sha)
@@ -1573,7 +1616,7 @@ class MergeTrain:
                 new_main = self._main_sha(root)
             self._append("merge_ok", newMainSha=new_main, **common,
                          verifyDurationMs=None, alreadyMerged=True,
-                         via="forgejo_observed",
+                         via=self._pr_name("observed"),
                          cumulativeUsageSnapshot=self._usage())
             outcomes["merged"] += 1
             return
@@ -1631,9 +1674,9 @@ class MergeTrain:
         if verified is None:
             return
         verified_tip, verified_tree, duration = verified
-        if self._forgejo_api is None:
+        if self._pr_api is None:
             self._append("merge_fail", stage="publish",
-                         reason="forgejo_api_unconfigured", **common)
+                         reason=self._pr_name("api_unconfigured"), **common)
             outcomes["failed"] += 1
             return
         # Live guard immediately before the hosted merge: a revoked policy or
@@ -1650,10 +1693,10 @@ class MergeTrain:
         api_merged = False
         api_error = None
         try:
-            self._forgejo_api.merge_pull_request(
+            self._pr_api.merge_pull_request(
                 candidate["prIndex"], head_sha=source_sha, message=message)
             api_merged = True
-        except ForgejoError as error:
+        except PrApiError as error:
             api_error = error
         try:
             self._fetch_main(root)
@@ -1684,7 +1727,8 @@ class MergeTrain:
                 "merge_ok", newMainSha=new_main, **common,
                 verifyDurationMs=duration, batchSize=1,
                 alreadyMerged=not api_merged,
-                via="forgejo_merge" if api_merged else "forgejo_observed",
+                via=self._pr_name("merge") if api_merged
+                else self._pr_name("observed"),
                 cumulativeUsageSnapshot=self._usage())
             outcomes["merged"] += 1
             return
@@ -1696,14 +1740,14 @@ class MergeTrain:
             return
         if api_merged:
             self._append("merge_fail", stage="merge",
-                         reason="forgejo_merge_unverified",
+                         reason=self._pr_name("merge_unverified"),
                          verifyDurationMs=duration, **common)
             outcomes["failed"] += 1
             return
         detail = "%s %s" % (api_error.status, api_error.detail) \
             if api_error is not None else "unknown"
         self._append("merge_fail", stage="merge",
-                     reason="forgejo_merge_rejected", detail=detail[:300],
+                     reason=self._pr_name("merge_rejected"), detail=detail[:300],
                      verifyDurationMs=duration, **common)
         outcomes["failed"] += 1
 
