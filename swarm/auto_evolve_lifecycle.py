@@ -1432,9 +1432,27 @@ DELIVERY_QUEUE_ACTIVE = frozenset(
     {'claimed', 'launching', 'running', 'verifying', 'closing'})
 
 
+def _delivery_queue_post_merge(state):
+    """Post-merge, pre-delivery: merge proven, closeout unfinished (issue #867).
+
+    Single predicate shared by the fold (which counts closeout claims) and the
+    queue read/write paths: ``stage`` in the post-merge set, or a ``blocked``
+    request whose ``resolved.state`` stayed ``merged``.
+    """
+    if not isinstance(state, dict):
+        return False
+    if state.get('stage') == 'delivered':
+        return False
+    if state.get('stage') in DELIVERY_QUEUE_POST_MERGE:
+        return True
+    resolved = state.get('resolved')
+    return isinstance(resolved, dict) and resolved.get('state') == 'merged'
+
+
 def _empty_delivery_queue():
     return {'request': None, 'requestKey': None, 'stage': None, 'origin': None,
-            'acceptedAt': None, 'generation': 0, 'claims': 0, 'lease': None,
+            'acceptedAt': None, 'generation': 0, 'claims': 0,
+            'postMergeClaims': 0, 'lease': None,
             'lastError': None, 'nextCheckAt': None, 'resolved': None, 'ops': 0,
             'detail': None, 'lastStage': None, 'stageAt': None}
 
@@ -1465,14 +1483,22 @@ def _fold_delivery_queue(events):
                     request=event.get('request'), requestKey=key,
                     stage='backlog' if origin == 'backlog' else 'pending',
                     origin=origin, acceptedAt=event.get('acceptedAt'),
-                    generation=0, claims=0, lease=None, lastError=None,
+                    generation=0, claims=0, postMergeClaims=0, lease=None,
+                    lastError=None,
                     nextCheckAt=None, resolved=None, detail=None,
                     lastStage=None, stageAt=event.get('at'))
         elif op == 'claim':
             if key == state['requestKey'] and state['request'] is not None:
                 prior = state['stage']
+                # Issue #867: a claim taken while the merge is already proven
+                # is a closeout attempt and counts against its own bounded
+                # budget, never against the pre-merge delivery retries.
+                post_merge = _delivery_queue_post_merge(state)
                 state.update(generation=event.get('generation'),
-                             claims=state['claims'] + 1, stage='claimed',
+                             claims=state['claims'] + 1,
+                             postMergeClaims=state['postMergeClaims']
+                             + (1 if post_merge else 0),
+                             stage='claimed',
                              lease={'holder': event.get('holder'),
                                     'opKey': event.get('opKey'),
                                     'claimedAt': event.get('at'),

@@ -400,6 +400,77 @@ class ClaimTests(QueueCase):
             self.root, ref['taskKey'], holder='tick:other', at=9000)
         self.assertEqual(reclaimed['generation'], 2)
 
+    def test_post_merge_closeout_has_own_claim_budget(self):
+        # Issue #867: a request that spent every pre-merge claim before the
+        # merge fact landed must still claim its post-merge closeout — on its
+        # own bounded budget, not the exhausted delivery retries.
+        ref = self.pending()
+        # maxRetries=2 allows claims while claims < 3: three claim/blocked
+        # rounds exhaust the pre-merge budget.
+        at = 3000
+        for _ in range(3):
+            claim = delivery_queue.claim_delivery(
+                self.root, ref['taskKey'], holder='tick:rt', lease_ms=1000,
+                at=at)
+            delivery_queue.advance_delivery(
+                self.root, ref['taskKey'], generation=claim['generation'],
+                op_key=claim['opKey'], stage='blocked', error='launch_failed',
+                next_check_at=at + 100, at=at + 50)
+            at += 200
+        state = self.state(ref)
+        self.assertEqual((state['stage'], state['claims'],
+                          state['postMergeClaims']), ('blocked', 3, 0))
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.claim_delivery(self.root, ref['taskKey'],
+                                          holder='tick:rt', at=at)
+        self.assertEqual(ctx.exception.code, 'delivery_retries_exhausted')
+        # The merge fact lands and sync resolves the blocked request.
+        at += 100
+        head = state['request']['reviewedHead']
+        lifecycle.record_task_record(self.root, ref['taskKey'], {
+            'recordType': 'delivery', 'merged': True, 'headSha': head,
+            'commit': 'a' * 40, 'sourceAttemptId': 'attempt-1'})
+        delivery_queue.sync_task(self.root, ref['taskKey'], policy=POLICY,
+                                 at=at)
+        state = self.state(ref)
+        self.assertEqual((state['stage'], state['postMergeClaims']),
+                         ('merged', 0))
+        # Closeout claims now spend postMergeClaims: merged -> claimed ->
+        # closing -> blocked(after merge) -> reclaim, bounded at retries + 1.
+        for expected in (1, 2, 3):
+            claim = delivery_queue.claim_delivery(
+                self.root, ref['taskKey'], holder='tick:rt', lease_ms=1000,
+                at=at)
+            self.assertTrue(claim['claimed'])
+            self.assertTrue(claim['postMerge'])
+            delivery_queue.advance_delivery(
+                self.root, ref['taskKey'], generation=claim['generation'],
+                op_key=claim['opKey'], stage='closing', at=at + 10)
+            delivery_queue.advance_delivery(
+                self.root, ref['taskKey'], generation=claim['generation'],
+                op_key=claim['opKey'], stage='blocked',
+                error='closeout_failed', next_check_at=at + 20, at=at + 15)
+            at += 100
+            state = self.state(ref)
+            self.assertEqual(state['stage'], 'blocked')
+            self.assertEqual(state['resolved']['state'], 'merged')
+            self.assertEqual(state['postMergeClaims'], expected)
+        # The post-merge budget is spent too: further claims refuse, but the
+        # pre-merge claims count is untouched by the closeout attempts beyond
+        # the shared total.
+        with self.assertRaises(delivery_queue.DeliveryQueueError) as ctx:
+            delivery_queue.claim_delivery(self.root, ref['taskKey'],
+                                          holder='tick:rt', at=at)
+        self.assertEqual(ctx.exception.code, 'delivery_retries_exhausted')
+        state = self.state(ref)
+        self.assertEqual((state['claims'], state['postMergeClaims']), (6, 3))
+        # The wire view reads the same post-merge budget: no retry offered
+        # once it is spent, and both counters are exposed.
+        view = delivery_queue.delivery_view(state, at=at,
+                                            max_retries=POLICY['maxRetries'])
+        self.assertEqual(view['operations'], [])
+        self.assertEqual((view['claims'], view['postMergeClaims']), (6, 3))
+
     def test_sweep_reclaims_expired_lease_takeover(self):
         ref = self.pending()
         first = delivery_queue.claim_delivery(

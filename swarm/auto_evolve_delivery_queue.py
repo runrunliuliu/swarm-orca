@@ -363,15 +363,9 @@ def _post_merge(state):
 
     A closeout that blocked after the merge keeps ``stage='blocked'`` while
     ``resolved.state`` stays ``merged``, so routing and reuse checks read both.
+    The fold counts ``postMergeClaims`` with the same predicate (issue #867).
     """
-    if not isinstance(state, dict):
-        return False
-    if state.get('stage') == 'delivered':
-        return False
-    if state.get('stage') in lifecycle.DELIVERY_QUEUE_POST_MERGE:
-        return True
-    resolved = state.get('resolved')
-    return isinstance(resolved, dict) and resolved.get('state') == 'merged'
+    return lifecycle._delivery_queue_post_merge(state)
 
 
 def _resolve_merged_locked(task_dir, events, state, at):
@@ -687,8 +681,12 @@ def claim_delivery(root, task_key, *, holder, lease_ms=DEFAULT_LEASE_MS,
                 'delivery_not_claimable', stage)
         retries = delivery_policy.default_policy()['maxRetries'] \
             if max_retries is None else max_retries
-        require(state['claims'] < retries + 1, 'delivery_retries_exhausted',
-                state['claims'])
+        # Issue #867: post-merge closeout claims spend their own bounded
+        # budget — a request that exhausted pre-merge retries before the merge
+        # fact landed must still be able to finish its closeout.
+        used = state.get('postMergeClaims', 0) if post_merge \
+            else state['claims']
+        require(used < retries + 1, 'delivery_retries_exhausted', used)
         generation = state['generation'] + 1
         op_key = 'dq-' + lifecycle.digest(lifecycle.canonical([
             task_key, state['requestKey'], generation, holder]))[:32]
@@ -803,8 +801,11 @@ def retry_delivery(root, task_key, *, at=None, max_retries=None, expect=None):
                 state['stage'])
         retries = delivery_policy.default_policy()['maxRetries'] \
             if max_retries is None else max_retries
-        require(state['claims'] < retries + 1, 'delivery_retries_exhausted',
-                state['claims'])
+        # Issue #867: a blocked-after-merge retry requeues a closeout claim,
+        # so it is bounded by the post-merge budget, not pre-merge claims.
+        used = state.get('postMergeClaims', 0) if _post_merge(state) \
+            else state['claims']
+        require(used < retries + 1, 'delivery_retries_exhausted', used)
         _append_queue(task_dir, 'retry', {
             'at': at, 'requestKey': state['requestKey']})
         return {'retried': True, 'stage': 'pending',
@@ -1046,10 +1047,14 @@ def delivery_view(state, *, at=None, max_retries=None):
         else None
     retries = delivery_policy.default_policy()['maxRetries'] \
         if max_retries is None else max_retries
+    # Issue #867: the retry operation requeues whatever the next claim would
+    # spend — the post-merge closeout budget for a proven merge, else claims.
+    used = state.get('postMergeClaims', 0) if _post_merge(state) \
+        else state.get('claims', 0)
     operations = []
     if stage == 'backlog':
         operations.append('promote')
-    if stage == 'blocked' and state.get('claims', 0) < retries + 1:
+    if stage == 'blocked' and used < retries + 1:
         operations.append('retry')
     return {
         'requestKey': state.get('requestKey'),
@@ -1066,6 +1071,7 @@ def delivery_view(state, *, at=None, max_retries=None):
         'target': {'remote': target.get('remote'),
                    'branch': target.get('branch')},
         'claims': state.get('claims', 0),
+        'postMergeClaims': state.get('postMergeClaims', 0),
         'lease': ({'holder': lease.get('holder'),
                    'claimedAt': lease.get('claimedAt'),
                    'expiresAt': lease.get('expiresAt'),
