@@ -91,7 +91,13 @@ export function WorktreeCardHeader({
   } = presentation
 
   return (
-    <div className="flex min-w-0 items-center justify-between gap-2">
+    <div
+      className={cn(
+        'flex min-w-0 items-center justify-between gap-2',
+        // Why: compact branch row is a fixed 24px line like the agent summary below it.
+        newCardStyle && 'h-6'
+      )}
+    >
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         {showPinnedRepoIcon && (
           <RepoIdentityChip repo={repo!}>

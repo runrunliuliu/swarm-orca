@@ -98,7 +98,7 @@ describe('Store', () => {
     expect(settings.experimentalActivity).toBe(false)
     expect(settings.experimentalActivityDefaultedOffForAllUsers).toBe(true)
     expect(settings.experimentalTerminalAttention).toBe(false)
-    expect(settings.experimentalNewWorktreeCardStyle).toBe(false)
+    expect(settings.experimentalNewWorktreeCardStyle).toBe(true)
     expect(settings.floatingTerminalEnabled).toBe(true)
     expect(settings.floatingTerminalDefaultedForAllUsers).toBe(true)
     expect(settings.notifications.customSoundPath).toBeNull()
@@ -371,7 +371,7 @@ describe('Store', () => {
     expect(store.getUI().setupGuideSidebarDismissed).toBe(false)
   })
 
-  it('keeps new worktree card style off while onboarding is open', async () => {
+  it('keeps new worktree card style on by default while onboarding is open', async () => {
     writeDataFile({
       settings: {},
       onboarding: {
@@ -386,7 +386,7 @@ describe('Store', () => {
 
     const store = await createStore()
 
-    expect(store.getSettings().experimentalNewWorktreeCardStyle).toBe(false)
+    expect(store.getSettings().experimentalNewWorktreeCardStyle).toBe(true)
   })
 
   it('preserves explicit new worktree card style opt-out while onboarding is open', async () => {
@@ -423,7 +423,7 @@ describe('Store', () => {
     expect(store.getSettings().experimentalNewWorktreeCardStyle).toBe(true)
   })
 
-  it('keeps new worktree card style off for existing users backfilled as completed', async () => {
+  it('keeps new worktree card style on for existing users backfilled as completed', async () => {
     writeDataFile({
       schemaVersion: 1,
       settings: {},
@@ -433,7 +433,7 @@ describe('Store', () => {
     const store = await createStore()
 
     expect(store.getOnboarding().closedAt).not.toBeNull()
-    expect(store.getSettings().experimentalNewWorktreeCardStyle).toBe(false)
+    expect(store.getSettings().experimentalNewWorktreeCardStyle).toBe(true)
   })
 
   it('treats persisted false setup guide sidebar dismissal as stale once onboarding is closed', async () => {

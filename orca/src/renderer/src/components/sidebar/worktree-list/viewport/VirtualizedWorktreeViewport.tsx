@@ -142,7 +142,8 @@ export const VirtualizedWorktreeViewport = React.memo(function VirtualizedWorktr
     firstHeaderIndex,
     scrollRef,
     scrollOffsetRef,
-    suppressMeasurementAdjustmentUntilRef: scrollSuppression.suppressMeasurementAdjustmentUntilRef
+    suppressMeasurementAdjustmentUntilRef: scrollSuppression.suppressMeasurementAdjustmentUntilRef,
+    newCardStyle
   })
 
   usePendingSidebarReveal({
