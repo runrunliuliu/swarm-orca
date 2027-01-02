@@ -104,6 +104,18 @@ export function AppWorkspaceShell(props: {
   const { layout, floatingWorkspace } = props
   const titlebarLeftControls = <TitlebarLeftControls layout={layout} />
   const titlebarMainStrip = <TitlebarMainStrip layout={layout} />
+  // Why: the merged BOT top bar owns the top-right corner in these two cases;
+  // elsewhere the stacked/global titlebar already reserves the window-controls space.
+  const botTopBarRightInset =
+    layout.botPresentation === 'drawer'
+      ? layout.workspaceChromeActive && !layout.rightSidebarOpen
+        ? 'calc(40px + var(--window-controls-width, 0px))'
+        : layout.stackedSidebarOpen && !layout.rightSidebarOpen
+          ? 'max(0.5rem, var(--window-controls-width, 0px))'
+          : undefined
+      : layout.stackedSidebarOpen
+        ? 'max(0.5rem, var(--window-controls-width, 0px))'
+        : undefined
   // Why: keep virtualized scroll memory above the sidebar's workspace/landing remount so the left list doesn't restart at scrollTop 0.
   const scrollOffsetRef = useRef(0)
   const scrollAnchorRef = useRef<VirtualizedScrollAnchor>(null)
@@ -256,6 +268,7 @@ export function AppWorkspaceShell(props: {
                         <BotViewContainer
                           isActive={layout.botViewActive}
                           presentation={layout.botPresentation}
+                          topBarRightInset={botTopBarRightInset}
                         />
                       </RecoverableRenderErrorBoundary>
                     </Suspense>
