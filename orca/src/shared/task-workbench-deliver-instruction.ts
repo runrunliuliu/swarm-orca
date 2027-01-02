@@ -272,6 +272,7 @@ export function buildTaskWorkbenchDeliverInstruction(
     deliveryReceipt?.archiveDir === undefined
       ? ''
       : ` Before integrating or merging, prove the archived verification still covers this HEAD: run \`python3 -B swarm/delivery_closeout.py check --repo . --verification "${deliveryReceipt.archiveDir}/verification.json"\`. If \`data.reusable\` is not true, re-run the commands it names — or every covered command when it cannot enumerate them — append the fresh records with \`record --out "${deliveryReceipt.archiveDir}/verification.json"\`, re-run \`check\`, and stop if it still fails: never integrate on stale or failed verification.`
+  const archiveAuthorized = archiveAfter && !mergeTrainStaged && !noPullRequest
   const lines = [
     "Run the worktree-delivery flow for this workspace. Treat this as the operator's delivery request.",
     '',
@@ -318,17 +319,21 @@ export function buildTaskWorkbenchDeliverInstruction(
       ? `7. Integration is still pending, so do NOT mark this workspace completed and do NOT change its workspace status.${mergeTrainStaged ? ' The merge train owns the merge and the post-merge closeout owns the evidence archive, the workspace archive and the final comment — do not run `delivery_archive.py` or `worktree archive` yourself.' : ''} Update only the comment so the pending outcome is visible: \`orca worktree set --worktree <self> --comment "${deliveredComment}"\` (adjust the comment to what actually happened). This is the only place delivery writes the completion record. ${mergeTrainStaged ? '' : evidenceArchiveGuidance}`
       : `7. Once every authorized step above has finished, mark this workspace completed: \`orca worktree set --worktree <self> --workspace-status completed --comment "${deliveredComment}"\` (adjust the comment to what actually happened). This is the only place delivery writes the completion state. ${evidenceArchiveGuidance}`,
     '',
-    "Stop conditions: if any authorized step fails, stop at that step. Do not continue to a later write. Never use --force, never change branch protection, and never stash, reset, clean or delete the operator's work.",
+    "Stop conditions: if any authorized step fails, stop at that step. Do not continue to a later write (including Step 7 and Step 8 / workspace archiving). Never use --force, never change branch protection, and never stash, reset, clean or delete the operator's work.",
     'Report finished / unfinished / not authorized as three separate sections, naming what already happened.',
     '',
-    archiveAfter && !mergeTrainStaged
-      ? 'Do not remove, stop terminals or delete anything. Archiving the workspace after your report is the only cleanup this delivery performs.'
-      : 'Do not archive, remove, stop terminals or delete anything. A human clicks Archive as the last step, after your report.'
+    archiveAuthorized
+      ? 'Do not remove, stop terminals or delete anything. Archiving the workspace after your report is the only cleanup this delivery performs, and only when every authorized step succeeded without triggering any stop condition.'
+      : archiveAfter && noPullRequest && !mergeTrainStaged
+        ? 'Do not archive, remove, stop terminals or delete anything: integration is still pending (no pull request was created), so keep this workspace visible for human integration even though archiveAfter was requested.'
+        : 'Do not archive, remove, stop terminals or delete anything. A human clicks Archive as the last step, after your report.'
   ]
-  if (archiveAfter && !mergeTrainStaged) {
+  if (archiveAuthorized) {
     lines.push(
       '',
-      '8. The operator asked for the archive, so do this as the very last step, only after the report above: `orca worktree archive --worktree <self> --json`. Archiving only hides the workspace row — the checkout, its Git registration, its metadata, its terminals and its recorded trace stay — and `orca worktree unarchive` restores the row. If the archive fails, say so in the report; do not retry it, and do not treat the delivery as unfinished because of it.'
+      mergePullRequest
+        ? '8. The operator asked for the archive, so do this as the very last step, ONLY after every authorized step above has succeeded (including the authorized merge), Step 7 marked the workspace completed, no stop condition was triggered, and the report above is written: `orca worktree archive --worktree <self> --json`. If any authorized step failed, triggered a stop condition (for example: PR merge conflict / `CONFLICTING`, failing checks, or missing approval), or left an authorized step under Unfinished, you MUST skip `orca worktree archive`, keep the workspace visible so the issue can be resolved, and explain in the report why archiving was skipped. Archiving only hides the workspace row — the checkout, its Git registration, its metadata, its terminals and its recorded trace stay — and `orca worktree unarchive` restores the row. If the archive fails, say so in the report; do not retry it, and do not treat the delivery as unfinished because of it.'
+        : '8. The operator asked for the archive while leaving the merge unauthorized (PR left open for review), so do this as the very last step, ONLY after every authorized step above has succeeded (the PR is created or updated and verified), Step 7 marked the workspace completed, no stop condition was triggered, and the report above is written: `orca worktree archive --worktree <self> --json`. Leaving the PR unmerged because merging was not authorized is expected, not a stop condition; however, if creating/pushing the PR or any other authorized step failed, triggered a stop condition (for example: failing verification or checks, PR conflict / `CONFLICTING`, or missing approval), or left an authorized step under Unfinished, you MUST skip `orca worktree archive`, keep the workspace visible so the issue can be resolved, and explain in the report why archiving was skipped. Archiving only hides the workspace row — the checkout, its Git registration, its metadata, its terminals and its recorded trace stay — and `orca worktree unarchive` restores the row. If the archive fails, say so in the report; do not retry it, and do not treat the delivery as unfinished because of it.'
     )
   }
   if (attention && attention.length > 0) {

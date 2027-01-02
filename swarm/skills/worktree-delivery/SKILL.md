@@ -261,8 +261,16 @@ python3 -B <swarm>/delivery_closeout.py receipt --root <archive root> --issue <n
 A Task Workbench delivery instruction that was launched with `archiveAfter` owns a different order:
 send the delivery report first, then archive once as the last step, and if that archive fails report
 the failure without changing the delivery verdict (`swarm/docs/design/task-workbench/README.md` §7.12.3).
-This exception is scoped to that instruction; every other delivery still archives when cleanup is
-requested, and reports it as retained.
+However, `archiveAfter` runs **only** when every authorized step succeeded, Step 7 marked the
+workspace completed, and no stop condition was triggered. If delivery fails or stops early for any
+reason — such as verification failure, a PR merge conflict (`CONFLICTING`), failing checks, missing
+approval, or an unfinished authorized step — or when integration is still pending (`noPullRequest`
+or `mergeTrain`), you **must skip** `worktree archive`, keep the workspace visible for conflict
+resolution or follow-up, and explain in the delivery report why archiving was skipped. When merging
+was not authorized (`mergePullRequest: false`, PR left open for review), leaving the PR unmerged is
+expected rather than a stop condition, so `archiveAfter` still applies only after PR creation/update
+and all other authorized steps succeed. This exception is scoped to that instruction; every other
+delivery still archives when cleanup is requested, and reports it as retained.
 
 ### Remote compute sessions are reclaimed before the workspace is put away
 
