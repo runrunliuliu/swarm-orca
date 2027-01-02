@@ -16,7 +16,8 @@ import stat
 
 from coordinator_domain import FIELDS
 from coordinator_io import (canonical, digest, file_ref, now, parse, path, pinned,
-                            publish_new, scoped_refs, timestamp, validate_ref)
+                            publish_new, scoped_json, scoped_refs, timestamp,
+                            validate_ref)
 from coordinator_loop import checkpoint_route
 from coordinator_tui_errors import failure, require
 
@@ -117,11 +118,6 @@ def location(value):
 
 def inside(target, roots):
     return any(target.is_relative_to(Path(root)) for root in roots)
-
-
-def scoped_json(ref, roots, excluded=()):
-    scoped_refs([ref], [Path(r) for r in roots], [Path(p) for p in excluded])
-    return parse(pinned(ref))
 
 
 def references(refs, roots, excluded=(), *, nonempty=True):

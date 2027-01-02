@@ -12,14 +12,14 @@ import stat
 import sys
 
 from coordinator_io import (canonical, file_ref, now, parse, path, pinned,
-                            publish_new, timestamp)
+                            publish_new, scoped_json, timestamp)
 from coordinator_tui_checkpoint import FIELDS, validate_record, validate_checkpoint
 from coordinator_tui_continue import fence, freshness, load, validate_config
 from coordinator_tui_errors import failure, require
 from trae_coordinator import native
 from operator_sender import preflight as sender_preflight
 from coordinator_authority_bundle import ADAPTER
-from coordinator_domain import selection
+from coordinator_domain import checkpoint_projection, selection
 
 
 def validate_inputs(data, *, pre_execution=False):
@@ -77,20 +77,22 @@ def prepare(inputs_ref, *, call=native):
         for key in ("source", "receipt"):
             require(any(path(data[key]["path"]).is_relative_to(Path(r))
                         for r in contract["observation"]["roots"]), "tui_domain_evidence_outside_roots")
+        adapter = selection(config, contract)
         if "domain_binding" in config:
-            from software_development import scoped_json
             task = scoped_json(config["domain_binding"]["contract"], contract["observation"]["roots"])
             source = scoped_json(data["source"], task["scope"]["read_roots"], task["scope"]["exclude_paths"])
         else:
             source = parse(pinned(data["source"]))
-        require(isinstance(source, dict) and all(k in source for k in FIELDS),
+        require(isinstance(source, dict), "tui_domain_checkpoint_identity_mismatch")
+        checkpoint = checkpoint_projection(source, adapter)
+        require(isinstance(checkpoint, dict) and all(k in checkpoint for k in FIELDS),
                 "tui_domain_checkpoint_identity_mismatch")
         acceptance = parse(pinned(data["acceptance"]))
         record = dict(binding={"runtime": contract["runtime"], **contract["run"],
                                "terminal": contract["coordinator"]["terminal"]},
                       requirements=acceptance["requirements"],
-                      checkpoint={k: source[k] for k in FIELDS},
-                      domain_check=dict(adapter=selection(config, contract),
+                      checkpoint=checkpoint,
+                      domain_check=dict(adapter=adapter,
                                         source=data["source"], receipt=data["receipt"]))
         if "authority_binding" in config:
             record["domain_check"].update(adapter=ADAPTER, completion=data["completion"])
