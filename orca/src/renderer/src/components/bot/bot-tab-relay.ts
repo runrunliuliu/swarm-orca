@@ -15,7 +15,12 @@ import {
   resolveBotAgentLaunchTarget,
   resolveBotLaunchTarget
 } from './bot-launch-target'
-import { botRelayFlushInstruction, createBotSessionRelay, type BotSessionRelay } from './bot-session-relay'
+import {
+  botRelayFlushInstruction,
+  createBotSessionRelay,
+  type BotSessionRelay
+} from './bot-session-relay'
+import { resolveBotTaskTitle } from './bot-tab-title'
 import { botTerminal, terminalExcerpt as botTerminalExcerpt } from './use-bot-memory'
 import { createRemoteBotSessionRelay, isRemoteBotSession } from './bot-remote-client'
 
@@ -98,8 +103,15 @@ export function relayBotTab(
     // only relays the RPC and mirrors the resulting tab.
     return createRemoteBotSessionRelay(tabId, options ?? {})
   }
-  const tab = selectBotTabs(useAppStore.getState()).find((entry) => entry.id === tabId)
-  const title = (tab?.customTitle ?? tab?.title ?? 'BOT').trim().slice(0, 160) || 'BOT'
+  const state = useAppStore.getState()
+  const tab = selectBotTabs(state).find((entry) => entry.id === tabId)
+  // Never freeze a "Terminal N" placeholder into the new task's title; prefer
+  // the tab's dynamic title, then a title mined from the conversation.
+  const title = resolveBotTaskTitle({
+    tab,
+    generatedTitlesEnabled: state.settings?.tabAutoGenerateTitle === true,
+    conversation: botTerminalExcerpt(tabId) || undefined
+  })
   return createBotSessionRelay({
     tabId,
     tab,
