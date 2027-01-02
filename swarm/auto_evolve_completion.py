@@ -189,7 +189,8 @@ def turn_end_evidence(evidence, *, agent, worktree_id, handle, baseline, at):
 class CompletionError(ValueError):
     """A refused completion observation; ``code`` is the stable refusal name."""
 
-    def __init__(self, code, detail=None):
+    def __init__(self, code, detail=None, *, offending=None):
+        self.offending = offending
         self.code = code
         self.detail = detail
         super().__init__(code if detail is None else '%s: %s' % (code, detail))
@@ -216,8 +217,8 @@ def turn_ended(agent_status):
 
 def _git(worktree, *args):
     try:
-        proc = subprocess.run(['git', '-c', 'core.fsmonitor=', '-C', str(worktree),
-                               *args],
+        proc = subprocess.run(['git', '--no-optional-locks', '-c', 'core.fsmonitor=',
+                               '-C', str(worktree), *args],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=GIT_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as error:
@@ -258,7 +259,8 @@ def observe_change(worktree, base_ref, *, at, attempt_id, agent):
     check = ('verified' if os.path.realpath(top) == os.path.realpath(worktree)
              else 'mismatch')
     head = _git(worktree, 'rev-parse', 'HEAD').decode().strip()
-    base = _git(worktree, 'rev-parse', '--verify', base_ref + '^{commit}').decode().strip()
+    base = _git(worktree, 'rev-parse', '--verify', '--end-of-options',
+                base_ref + '^{commit}').decode().strip()
     tracked = _git(worktree, 'diff', '--name-only', '-z', base).decode().split('\0')
     untracked = _git(worktree, 'ls-files', '--others', '--exclude-standard', '-z') \
         .decode().split('\0')
@@ -298,14 +300,24 @@ def load_verifications(archive_dir):
         records = raw
     else:
         records = None
-    if not isinstance(records, list) or not all(
-            isinstance(record, dict) for record in records):
+    if not isinstance(records, list):
         raise CompletionError('verification_invalid')
     if not records:
         raise CompletionError('verification_missing')
     if len(records) > VERIFICATION_LIMIT:
         raise CompletionError('verification_invalid')
-    return [evidence.validate_verification(record) for record in records]
+    validated = []
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            raise CompletionError('verification_invalid', offending={'index': index})
+        try:
+            validated.append(evidence.validate_verification(record))
+        except lifecycle.LifecycleError as error:
+            entry = {'index': index}
+            if isinstance(record.get('command'), str):
+                entry['command'] = record['command']
+            raise CompletionError(error.code, error.detail, offending=entry) from error
+    return validated
 
 
 def assess(worktree, archive_dir, base_ref, *, at, attempt_id, agent, policy=None):
@@ -341,12 +353,10 @@ def assess(worktree, archive_dir, base_ref, *, at, attempt_id, agent, policy=Non
                 'worktree': change['worktree']}
     try:
         verifications = load_verifications(adir)
-    except lifecycle.LifecycleError as error:
-        return {**result, 'verdict': 'failed', 'reason': error.code,
-                'detail': error.detail}
     except CompletionError as error:
         return {**result, 'verdict': 'failed', 'reason': error.code,
-                'detail': error.detail}
+                'detail': error.detail,
+                'offending': [error.offending] if error.offending else []}
     if not verifications:
         return {**result, 'verdict': 'failed', 'reason': 'verification_missing'}
     return {**result, 'verdict': 'ready', 'change': change,

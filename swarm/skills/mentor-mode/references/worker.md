@@ -93,6 +93,11 @@ Rules per checkpoint:
   log and verifies the copy by SHA256 read-back; a new run is required only when the
   commit actually changed, which makes the earlier result stale rather than missing.
 
+For Auto Evolve, write only final HEAD applicable gates to `verification.json`, including
+real failures. Keep probes, pre-fix runs and confirmed unrelated failures in `report.md`.
+Before Pre-Delivery run the launch prompt's read-only `check-archive` command and include
+its output or a pointer to it. Recheck after any change to HEAD or evidence.
+
 ## 3. Payload discipline
 
 Checkpoint messages are signals, not logs. Limits:

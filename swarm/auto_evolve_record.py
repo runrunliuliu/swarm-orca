@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+import auto_evolve_completion as completion
 import auto_evolve_evidence as evidence
 import auto_evolve_lifecycle as lifecycle
 import auto_evolve_project_policy as project_policy
@@ -56,7 +57,39 @@ def _merge_state_root(args):
     return candidates[0]
 
 
+def _check_archive(args):
+    """Preview the tick's archive and review gates without opening a ledger."""
+    if args.policy_file:
+        lifecycle.require(Path(args.policy_file).is_file(), 'project_policy_unreadable')
+    policy = project_policy.load_file(args.policy_file)
+    result = completion.assess(
+        args.worktree, args.archive_dir, args.base_ref, at=lifecycle.now_ms(),
+        attempt_id='check-archive', agent='check-archive', policy=policy)
+    if result['verdict'] != 'ready':
+        return {**result, 'ok': False}
+
+    change = result['change']
+    # Settlement stores each normalized record only once. Carry its original
+    # array index as the summary so diagnostics identify the exact rerun.
+    runs = []
+    seen = set()
+    for index, value in enumerate(result['verifications']):
+        key = lifecycle.canonical(value)
+        if key not in seen:
+            seen.add(key)
+            runs.append((value, index))
+    code, blockers = evidence.review_blockers(change, runs, policy)
+    return {'ok': code is None, 'verdict': 'failed' if code else 'ready',
+            'reason': code, 'headSha': change['headSha'], 'baseSha': change['baseSha'],
+            'changedPathCount': result['changedPathCount'], 'verificationCount': len(runs),
+            'offending': [{'index': index, 'command': value['command'],
+                           'headSha': value['headSha'], 'passed': value['passed'],
+                           'exitCode': value['exitCode']} for value, index in blockers]}
+
+
 def _run(args):
+    if args.command == 'check-archive':
+        return _check_archive(args)
     if args.command == 'task-key':
         return {'taskKey': lifecycle.task_key(
             args.repo, {'host': args.host, 'owner': args.owner, 'repo': args.repo_name},
@@ -117,6 +150,12 @@ def _run(args):
 def _parser():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
+
+    check = commands.add_parser('check-archive', help='preview completion gates read-only')
+    check.add_argument('--worktree', required=True)
+    check.add_argument('--base-ref', required=True)
+    check.add_argument('--archive-dir', required=True)
+    check.add_argument('--policy-file', help='project policy or launch JSON used by the tick')
 
     key = commands.add_parser('task-key', help='derive the ledger task key')
     key.add_argument('--repo', required=True, help='explicit id:<repoId>')
@@ -227,7 +266,7 @@ def main(argv=None):
             args.duration_seconds = None
         result = _run(args)
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
+        return 1 if args.command == 'check-archive' and not result['ok'] else 0
     except (lifecycle.LifecycleError, OSError, ValueError, TypeError, KeyError) as error:
         code = getattr(error, 'code', None) or type(error).__name__
         message = str(error) if isinstance(

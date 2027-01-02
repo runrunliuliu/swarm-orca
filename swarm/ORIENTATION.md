@@ -79,11 +79,11 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | 符号 | 位置 | 锚点 |
 | --- | --- | --- |
 | `Evidence` | `provider_capability.py:48-54` | `def Evidence` / `class Evidence` |
-| `Round` | `auto_evolve_tick.py:308-1201` | `def Round` / `class Round` |
-| `SchedulerStore` | `auto_evolve_scheduler.py:156-158` | `def SchedulerStore` / `class SchedulerStore` |
+| `Round` | `auto_evolve_tick.py:308-1261` | `def Round` / `class Round` |
+| `SchedulerStore` | `auto_evolve_scheduler.py:157-159` | `def SchedulerStore` / `class SchedulerStore` |
 | `_baseline_check` | `native_preflight.py:436-482` | `def _baseline_check` / `class _baseline_check` |
 | `anomaly_pointers` | `session_retrospective.py:555-659` | `def anomaly_pointers` / `class anomaly_pointers` |
-| `build_plan` | `auto_evolve_plan.py:1026-1433` | `def build_plan` / `class build_plan` |
+| `build_plan` | `auto_evolve_plan.py:1026-1437` | `def build_plan` / `class build_plan` |
 | `build_plan` | `coordinator_launch.py:88-210` | `def build_plan` / `class build_plan` |
 | `build_plan` | `coordinator_worker_plan.py:94-200` | `def build_plan` / `class build_plan` |
 | `build_trae_plan` | `trae_coordinator.py:114-236` | `def build_trae_plan` / `class build_trae_plan` |
@@ -96,7 +96,7 @@ python3 -B <swarm>/coordinator_launch.py start-grant-state --grant <grant_id> --
 | `fsync_dir` | `coordinator_io.py:250-256` | `def fsync_dir` / `class fsync_dir` |
 | `git_coverage` | `session_retrospective.py:1141-1189` | `def git_coverage` / `class git_coverage` |
 | `hand` | `start_grant.py:171-185` | `def hand` / `class hand` |
-| `issue_brief_text` | `auto_evolve_prompts.py:125-175` | 冻结 Issue 简报 |
+| `issue_brief_text` | `auto_evolve_prompts.py:143-193` | 冻结 Issue 简报 |
 | `launch_mentor_pair` | `auto_evolve_mentor.py:303-394` | Mentor 启动失败与降级 |
 | `mint` | `start_grant.py:152-168` | `def mint` / `class mint` |
 | `native_plan` | `coordinator_strict.py:322-388` | `def native_plan` / `class native_plan` |
