@@ -15,7 +15,7 @@
 
 1. **长期稳定的逻辑 BOT + 可随时替换的干净会话**：将“逻辑 BOT 身份 + 持久任务记忆”与“随时可丢弃/重开的原生 Agent 进程”彻底解耦。用户一直使用同一个 BOT，同时可以放心结束任何一个具体 Agent 会话；核心验收标准为：**全新 Agent 读取任务记忆后，能否准确恢复目标、关键决策、已完成事项和下一步，避免重复劳动**（而不是企图靠改写外置文件清空原生 harness 已加载的历史上下文）。
 2. **入口极简、切换零中断、防误触**：发起跨项目重型 Agent 从多步操作压缩为 1 次点击；项目 worktree ↔ BOT 来回切换不污染 `activeWorktreeId`、**0 PTY 重启、0 终端输出丢失**、快捷键不误伤后台项目；运行中重启或关闭 Tab 必须经二次确认；推荐变更仅轻量提示、绝不打断当前对话。
-3. **安全隔离与合法路由**：记忆固定存放在独立 `botHome`（默认 `~/.orca/bot`），与可配置的执行目录 `botCwd` 分离，防止私人记忆污染项目仓库；`BOT_WORKTREE_ID` 显式区分于项目 worktree 和 `FLOATING_TERMINAL_WORKTREE_ID`，不误继承远程 SSH/WSL 环境；Quota Routing 推荐走完整启动校验与 `reserveLaunch` 预占，降级不得绕回已判定不可用/冷却的池。
+3. **安全隔离与合法路由**：记忆固定存放在独立 `botHome`（默认 `~/.orca/bot`），与可配置的执行目录 `botCwd` 分离，防止私人记忆污染项目仓库；`BOT_WORKTREE_ID` 显式区分于项目 worktree 和 `FLOATING_TERMINAL_WORKTREE_ID`，不误继承远程 SSH/WSL 环境；Quota Routing 推荐走完整启动校验与 `reserveLaunch` 预占，自动路径不降级到 `standard`，也不得绕回已判定不可用/冷却的池。
 4. **不伤原生 Harness 与可信记忆**：不修改各 Agent 私有 session 文件、不每轮拼入系统前缀（保住商用 API Prefix Cache）；确定性元数据（任务身份、Tab 绑定、派生 `SCOREBOARD.md`、有限快照）由 Orca 维护，语义整理与上下文裁剪由 Agent 用原生 Bash / Python 完成；普通临时问答默认不建任务，防目录膨胀。
 
 ### 非目标（v1 不做）
@@ -47,10 +47,11 @@ flowchart LR
     Host --> Tabs["BotTabBar (+ 新建 / 切换 / 关闭)"]
     Host --> Header["BotHeaderBar (当前 Tab 的 Agent/Model/Pool/cwd + 防误触重启)"]
     Host --> Route["resolveBotLaunchTarget()"]
-    Route -->|1. heavy| QR["quotaRouting.recommend(heavy)"]
-    Route -->|2. fallback| QRStd["quotaRouting.recommend(standard)"]
-    Route -->|3. fallback| Def["settings.defaultAgent"]
-    Route --> Plan["buildAgentStartupPlan(agent, model)"]
+    Route -->|1. heavy only| QR["quotaRouting.recommend(heavy)"]
+    Route -->|2. routing unavailable| Def["settings.defaultAgent"]
+    Route -->|3. configured but no heavy candidate| Notice["unavailable + cooldown detail"]
+    QR --> Plan["buildAgentStartupPlan(agent, model)"]
+    Def --> Plan
     Plan --> Pty["TerminalPane[] + BOT_WORKTREE_ID (cwd: ~/.orca/bot)"]
 ```
 
@@ -96,7 +97,7 @@ flowchart LR
   - 若自定义 `botCwd` 不存在，启动前提示错误并允许一键回退至默认 `botHome`。
   - **为什么不默认 `~`**：避免部分 Agent CLI 在家目录启动时递归扫描无关文件或把临时产物写入 `~`。
 
-### 4.4 Agent 推荐解析、预占与合法降级链
+### 4.4 Agent 推荐解析、预占与 heavy 锁定
 
 新增纯函数模块 `resolveBotLaunchTarget`（便于单测覆盖），复用完整的 Quota Routing 启动链路（而不仅是静态 `advisory` 预览）：
 
@@ -104,11 +105,11 @@ flowchart LR
    - 校验 `topCandidate.agent` 属于合法 `TuiAgent` 且本机已安装（在 PATH 可用）；
    - 通过 `quotaRoutingCandidateLaunchModel(agent, topCandidate)` 解析模型参数，按 Agent 能力完成参数适配；
    - 启动前执行 `reserveLaunch` 预占（启动失败时释放预占）。
-2. **一级降级（`standard-recommended`）**：当 `heavy` 无可用候选（例如所有 `heavy` 池子处于 `pool_cooldown` / `pool_concurrency_full` 或未配置 `heavy` 候选）时，查询 `taskTier: 'standard'` 的推荐结果，执行同样的有效期复核与预占，并在顶部状态条标注降级原因。
-3. **二级降级（`default-agent`，尊重已知不可用状态）**：
-   - 当 Quota Routing **未配置或配置报错**时，回落到 `settings.defaultAgent`（若未设置则取第一个已检测到的可用 `TuiAgent`）；
-   - **防降级绕回漏洞**：当 Quota Routing 已配置且明确判定所有候选池均处于冷却/满并发/额度耗尽时，若 `settings.defaultAgent` 恰好属于已被判定不可用的池，**禁止静默绕回硬拉**，改为在 BOT 页面明确展示不可用原因与冷却剩余时间，由用户显式选择“等待 / 手动指定其他可用 Agent / 打开 Quota Routing”。
-4. **兜底状态（`unavailable`）**：若本机未检测到任何可用 TUI Agent，不启动空壳错误命令，而在 BOT 页面展示空状态卡片，给出检测说明与前往 Settings / Quota Routing 的按钮。
+2. **不自动降级 `standard`**：当 `heavy` 无可用候选（例如所有 `heavy` 池子处于 `pool_cooldown` / `pool_concurrency_full`、未配置 `heavy` 候选、决策过期或预占失败）时，直接返回 `unavailable` 并附带冷却/跳过原因摘要；不再查询 `taskTier: 'standard'`，也不借 `defaultAgent` 静默绕过路由判定。用户在菜单中显式点选已安装且未禁用的具体 CLI（`resolveBotAgentLaunchTarget`）保持原有候选/默认行为，作为极端情况下的手动逃生舱。
+3. **唯一回退（`default-agent`，仅 routing 不可用/未配置）**：
+   - 当 Quota Routing **未配置、配置报错或 recommend 调用失败**时，回落到 `settings.defaultAgent`（若未设置则取第一个已检测到的可用 `TuiAgent`）；
+   - **防降级绕回漏洞**：当 Quota Routing 已配置且明确判定 `heavy` 候选不可用时，**禁止静默绕回硬拉**，改为在 BOT 页面明确展示不可用原因与冷却剩余时间，由用户显式选择“等待 / 手动指定其他可用 Agent / 打开 Quota Routing”。
+4. **兜底状态（`unavailable`）**：若本机未检测到任何可用 TUI Agent，或 routing 已配置但 `heavy` 无可用候选，不启动空壳错误命令，而在 BOT 页面展示空状态卡片，给出检测说明、不可用原因与前往 Settings / Quota Routing 的按钮。
 
 ### 4.5 多 Tab 生命周期与防误触机制
 
@@ -197,7 +198,7 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 - **v1.0（先把全局 BOT 做到每天愿意用）**：
   - `Projects` 正上方独立 `BOT` 区块 + 多 Tab + 切页保活 + `activeWorktreeId` / 快捷键 / 本地宿主隔离；
   - 明确的 `BOT_WORKTREE_ID` 本地工作区语义；
-  - `heavy` 推荐 + 有效期复核 + `reserveLaunch` 预占 + 不绕回不可用池的合法降级 + 安全顺序重启与防误触确认；
+  - `heavy` 推荐 + 有效期复核 + `reserveLaunch` 预占 + 不自动降级 `standard` 的不可用提示 + 安全顺序重启与防误触确认；
   - 独立 `botHome` 与 `botCwd` 分离 + 基础模板（`AGENTS.md`、`PROFILE.md`）+ 支持手动建立和恢复任务。
 - **v1.1（再把任务延续做到可信）**：
   - 显式 `sessions/<tab-id>.json` 任务绑定与 `tasks/<task-id>/task.json`；
@@ -230,7 +231,7 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
   - `BotViewContainer.tsx`（保活容器 + 多 Tab 渲染 + 焦点恢复）
   - `BotTabBar.tsx`（多 Tab 切换、`+` 新建、运行中关闭防误触确认）
   - `BotHeaderBar.tsx`（当前 Tab 会话信息、推荐变更轻量提示、安全顺序重启、v1.1 轻量 `Tasks` 下拉）
-  - `bot-launch-target.ts`（`resolveBotLaunchTarget` 纯逻辑 + 有效期复核 + 预占 + 合法降级链）
+  - `bot-launch-target.ts`（`resolveBotLaunchTarget` 纯逻辑 + 有效期复核 + 预占 + heavy 锁定与不可用处理）
   - `use-bot-sessions.ts`（多 Tab 生命周期、新建与安全重启流）
 
 ---
@@ -239,9 +240,8 @@ BOT 视图下复用 `tabsByWorktree[BOT_WORKTREE_ID]` 支持**多 Tab 并行会�
 
 1. **纯逻辑与路由预占单测**（`bot-launch-target.test.ts`）：
    - `heavy` 推荐有效时返回 `agent + launchModel + poolId` 并触发 `reserveLaunch`；启动失败时释放预占；
-   - `heavy` 过期或全部不可用时降级到 `standard`；
-   - Quota Routing 未配置时回退 `defaultAgent`；**全部池子明确冷却/满并发时禁止静默绕回已知不可用池**；
-   - 无可用本地 Agent 时返回 `unavailable`。
+   - `heavy` 过期、全部不可用或预占失败时返回 `unavailable`，且不查询 `standard`、不静默回退 `defaultAgent`；
+   - Quota Routing 未配置/配置错误/recommend 失败时回退 `defaultAgent`；手动指定 Agent 仍走 `resolveBotAgentLaunchTarget`；无可用本地 Agent 时返回 `unavailable`。
 2. **导航、快捷键隔离、多 Tab 与保活单测**（`SidebarBotSection` / `ui-page-navigation` / `BotViewContainer`）：
    - 切入 `activeView: 'bot'` 不污染 `activeWorktreeId`，快捷键不误伤后台项目，不继承远程 SSH/WSL 环境；
    - 切走 `bot` 再切回时，恢复上次激活 Tab 且不重建任何已有 PTY；

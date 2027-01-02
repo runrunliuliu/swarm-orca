@@ -33,7 +33,7 @@ export type BotAgentsResult = {
   defaultAgent: TuiAgent | null
   /** Host quota-routing recommendation for a fresh BOT launch, when one exists. */
   recommended: {
-    tier: 'heavy' | 'standard'
+    tier: 'heavy'
     agent: TuiAgent
     model: string | null
   } | null

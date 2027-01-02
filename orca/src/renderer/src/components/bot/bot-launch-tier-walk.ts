@@ -9,8 +9,7 @@ import { quotaRoutingCandidateLaunchModel } from '../../../../shared/quota-routi
 import { createBrowserUuid } from '@/lib/browser-uuid'
 import {
   decisionDeadline,
-  indexQuotaRecommendations,
-  type IndexedQuotaRecommendations
+  indexQuotaRecommendations
 } from '@/hooks/useQuotaRoutingRecommendation'
 import type {
   BotLaunchTarget,
@@ -232,44 +231,6 @@ export function collectRoutingBlocks(
     detail = parts.slice(0, 4).join('; ')
   }
   return { allUnavailable, blockedAgents, detail }
-}
-
-/** True when a decision still has a candidate this host could launch: eligible,
- *  detected and not disabled. Mirrors the walk inside {@link attemptTier}. */
-export function hasLaunchableBotCandidate(
-  indexed: IndexedQuotaRecommendations | null | undefined,
-  args: {
-    detectedAgents?: readonly TuiAgent[] | null
-    disabledTuiAgents?: Iterable<unknown> | null
-  }
-): boolean {
-  return (indexed?.decision.rankedCandidates ?? []).some(
-    (candidate) =>
-      candidate.eligible &&
-      detectedAllows(candidate.agent, args.detectedAgents) &&
-      isTuiAgentEnabled(candidate.agent, args.disabledTuiAgents)
-  )
-}
-
-/** Menu display pick: heavy while it can still launch something here, else the
- *  standard decision, else whichever snapshot exists for cooldown annotations. */
-export function selectBotMenuQuotaRecommendations(args: {
-  heavy: IndexedQuotaRecommendations | null
-  standard: IndexedQuotaRecommendations | null
-  detectedAgents?: readonly TuiAgent[] | null
-  disabledTuiAgents?: Iterable<unknown> | null
-}): IndexedQuotaRecommendations | null {
-  const launchable = {
-    detectedAgents: args.detectedAgents,
-    disabledTuiAgents: args.disabledTuiAgents
-  }
-  if (hasLaunchableBotCandidate(args.heavy, launchable)) {
-    return args.heavy
-  }
-  if (hasLaunchableBotCandidate(args.standard, launchable)) {
-    return args.standard
-  }
-  return args.heavy ?? args.standard
 }
 
 /**

@@ -161,6 +161,7 @@ describe('resolveBotLaunchTarget', () => {
     expect(recommended.poolId).toBe('codex_pool')
     expect(recommended.degradedReason).toBeNull()
     expect(qr.reserveLaunch).toHaveBeenCalledWith('codex_pool', recommended.reservationId)
+    expect(qr.recommend).toHaveBeenCalledTimes(1)
     expect(qr.recommend).toHaveBeenCalledWith({ taskTier: 'heavy', mode: 'advisory' })
   })
 
@@ -187,7 +188,7 @@ describe('resolveBotLaunchTarget', () => {
     expect(target.launchModel).toBe('default')
   })
 
-  it('degrades to standard when the heavy decision is expired', async () => {
+  it('returns unavailable without querying standard when the heavy decision is expired', async () => {
     const expiredHeavy = decision({
       tier: 'heavy',
       decidedAt: NOW - 120_000,
@@ -205,11 +206,13 @@ describe('resolveBotLaunchTarget', () => {
         })
       ]
     })
-    const standardCandidate = candidate({ candidateId: 'gemini:pro', agent: 'gemini' })
     const qr = qrClient({
       decisions: {
         heavy: expiredHeavy,
-        standard: decision({ tier: 'standard', candidates: [standardCandidate] })
+        standard: decision({
+          tier: 'standard',
+          candidates: [candidate({ candidateId: 'gemini:pro', agent: 'gemini' })]
+        })
       },
       status: loadedStatus()
     })
@@ -219,18 +222,18 @@ describe('resolveBotLaunchTarget', () => {
       quotaRouting: qr,
       now: () => NOW
     })
-    if (resolved.kind !== 'recommended') {
-      throw new Error(`expected recommended target, got ${resolved.kind}`)
-    }
-    const target = resolved
 
-    expect(target.tier).toBe('standard')
-    expect(target.agent).toBe('gemini')
-    expect(target.degradedReason).toBe('heavy-decision-expired')
-    expect(qr.reserveLaunch).toHaveBeenCalledTimes(1)
+    expect(resolved.kind).toBe('unavailable')
+    if (resolved.kind !== 'unavailable') {
+      throw new Error(`expected unavailable target, got ${resolved.kind}`)
+    }
+    expect(resolved.reason).toBe('routing-unavailable')
+    expect(resolved.detail).toBe('heavy recommendation expired')
+    expect(qr.recommend).toHaveBeenCalledTimes(1)
+    expect(qr.reserveLaunch).not.toHaveBeenCalled()
   })
 
-  it('stops walking candidates when the decision expires during a reservation', async () => {
+  it('does not fall through to standard when the heavy decision expires during reservation', async () => {
     const rescuePriority = {
       level: 'P0' as const,
       windowMinutes: 5,
@@ -273,18 +276,18 @@ describe('resolveBotLaunchTarget', () => {
       quotaRouting: qr,
       now: () => currentTime
     })
-    if (resolved.kind !== 'recommended') {
-      throw new Error(`expected recommended target, got ${resolved.kind}`)
+
+    expect(resolved.kind).toBe('unavailable')
+    if (resolved.kind !== 'unavailable') {
+      throw new Error(`expected unavailable target, got ${resolved.kind}`)
     }
-    expect(resolved.tier).toBe('standard')
-    expect(resolved.degradedReason).toBe('heavy-decision-expired')
-    expect(qr.reserveLaunch.mock.calls.map(([poolId]) => poolId)).toEqual([
-      'codex_pool',
-      'claude_pool'
-    ])
+    expect(resolved.reason).toBe('routing-unavailable')
+    expect(resolved.detail).toBe('heavy recommendation expired')
+    expect(qr.recommend).toHaveBeenCalledTimes(1)
+    expect(qr.reserveLaunch.mock.calls.map(([poolId]) => poolId)).toEqual(['codex_pool'])
   })
 
-  it('degrades to standard when heavy has no eligible candidate', async () => {
+  it('returns unavailable without querying standard when heavy has no eligible candidate', async () => {
     const qr = qrClient({
       decisions: {
         heavy: decision({
@@ -311,15 +314,18 @@ describe('resolveBotLaunchTarget', () => {
       quotaRouting: qr,
       now: () => NOW
     })
-    if (resolved.kind !== 'recommended') {
-      throw new Error(`expected recommended target, got ${resolved.kind}`)
+
+    expect(resolved.kind).toBe('unavailable')
+    if (resolved.kind !== 'unavailable') {
+      throw new Error(`expected unavailable target, got ${resolved.kind}`)
     }
-    const target = resolved
-    expect(target.tier).toBe('standard')
-    expect(target.degradedReason).toBe('heavy-no-eligible-candidate')
+    expect(resolved.reason).toBe('routing-unavailable')
+    expect(resolved.detail).toBe('claude_pool cooldown')
+    expect(qr.recommend).toHaveBeenCalledTimes(1)
+    expect(qr.reserveLaunch).not.toHaveBeenCalled()
   })
 
-  it('skips a recommended agent that is not locally installed', async () => {
+  it('does not substitute an unrouted agent when the only heavy candidate is not installed', async () => {
     const qr = qrClient({
       decisions: {
         heavy: decision({
@@ -334,10 +340,12 @@ describe('resolveBotLaunchTarget', () => {
       quotaRouting: qr,
       now: () => NOW
     })
-    // qoder is not in the detected set and is not the configured default, so the
-    // launch falls through to the default-agent path rather than launching a
-    // binary that does not exist.
-    expect(target.kind).toBe('agent')
+    expect(target.kind).toBe('unavailable')
+    if (target.kind === 'unavailable') {
+      expect(target.reason).toBe('routing-unavailable')
+      expect(target.detail).toBe('no launchable heavy agent on this host')
+    }
+    expect(qr.recommend).toHaveBeenCalledTimes(1)
     expect(qr.reserveLaunch).not.toHaveBeenCalled()
   })
 
@@ -376,6 +384,18 @@ describe('resolveBotLaunchTarget', () => {
     expect(target).toEqual({ kind: 'agent', agent: 'codex' })
   })
 
+  it('falls back to defaultTuiAgent when recommend throws on a configured router', async () => {
+    const qr = qrClient({ recommendError: true, status: loadedStatus() })
+    const target = await resolveBotLaunchTarget({
+      defaultTuiAgent: 'claude',
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+    expect(target).toEqual({ kind: 'agent', agent: 'claude' })
+    expect(qr.recommend).toHaveBeenCalledTimes(1)
+  })
+
   it('refuses to bypass a pool the router judged cooling down for the default agent', async () => {
     const blocked = candidate({
       candidateId: 'claude:pro',
@@ -406,7 +426,7 @@ describe('resolveBotLaunchTarget', () => {
     }
   })
 
-  it('still allows an unrouted default agent when every routed pool is down', async () => {
+  it('does not fall back to an unrouted default agent when heavy routing is configured', async () => {
     const blocked = candidate({
       candidateId: 'codex:pro',
       agent: 'codex',
@@ -429,7 +449,12 @@ describe('resolveBotLaunchTarget', () => {
       quotaRouting: qr,
       now: () => NOW
     })
-    expect(target).toEqual({ kind: 'agent', agent: 'gemini' })
+    expect(target.kind).toBe('unavailable')
+    if (target.kind === 'unavailable') {
+      expect(target.reason).toBe('routing-unavailable')
+      expect(target.detail).toContain('codex_pool')
+    }
+    expect(qr.recommend).toHaveBeenCalledTimes(1)
   })
 
   it('falls through to the next ranked candidate when the top pick is not installed', async () => {
@@ -498,28 +523,35 @@ describe('resolveBotLaunchTarget', () => {
     expect(target).toEqual({ kind: 'agent', agent: 'claude' })
   })
 
-  it('reports pool cooldown once when heavy and standard repeat the same pool', async () => {
-    const blocked = (id: string): RankedCandidate =>
-      candidate({
-        candidateId: id,
-        agent: 'claude',
-        eligible: false,
-        skipReasons: ['pool_cooldown']
-      })
+  it('reports the heavy pool cooldown without consulting standard', async () => {
+    const blocked = candidate({
+      candidateId: 'claude:heavy',
+      agent: 'claude',
+      eligible: false,
+      skipReasons: ['pool_cooldown']
+    })
     const heavy = decision({
       tier: 'heavy',
-      candidates: [blocked('claude:heavy')],
-      selectedCandidateId: null
-    })
-    const standard = decision({
-      tier: 'standard',
-      candidates: [blocked('claude:std')],
+      candidates: [blocked],
       selectedCandidateId: null
     })
     heavy.poolSnapshots.claude_pool = pool('claude_pool', { cooldownUntil: NOW + 30_000 })
-    standard.poolSnapshots.claude_pool = pool('claude_pool', { cooldownUntil: NOW + 30_000 })
     const qr = qrClient({
-      decisions: { heavy, standard },
+      decisions: {
+        heavy,
+        standard: decision({
+          tier: 'standard',
+          candidates: [
+            candidate({
+              candidateId: 'claude:std',
+              agent: 'claude',
+              eligible: false,
+              skipReasons: ['pool_cooldown']
+            })
+          ],
+          selectedCandidateId: null
+        })
+      },
       status: loadedStatus()
     })
     const target = await resolveBotLaunchTarget({
@@ -529,8 +561,10 @@ describe('resolveBotLaunchTarget', () => {
     })
     expect(target.kind).toBe('unavailable')
     if (target.kind === 'unavailable') {
+      expect(target.reason).toBe('routing-unavailable')
       expect(target.detail).toBe('claude_pool cooldown 30s')
     }
+    expect(qr.recommend).toHaveBeenCalledTimes(1)
   })
 
   it('reports unavailable when no local TUI agent exists at all', async () => {
@@ -614,6 +648,37 @@ describe('resolveBotAgentLaunchTarget', () => {
     expect(target.agent).toBe('gemini')
     expect(target.model).toBe('gemini-3-pro')
     expect(qr.reserveLaunch).toHaveBeenCalledWith('gemini_pool', expect.any(String))
+  })
+
+  it('still uses a standard candidate for an explicit agent pick when heavy has none', async () => {
+    const picked = candidate({
+      candidateId: 'gemini:pro',
+      agent: 'gemini',
+      modelId: 'gemini-3-pro'
+    })
+    const qr = qrClient({
+      decisions: {
+        heavy: emptyDecision('heavy'),
+        standard: decision({ tier: 'standard', candidates: [picked] })
+      },
+      status: loadedStatus()
+    })
+
+    const target = await resolveBotAgentLaunchTarget({
+      agent: 'gemini',
+      detectedAgents: DETECTED,
+      quotaRouting: qr,
+      now: () => NOW
+    })
+
+    expect(target.kind).toBe('recommended')
+    if (target.kind !== 'recommended') {
+      throw new Error(`expected recommended target, got ${target.kind}`)
+    }
+    expect(target.tier).toBe('standard')
+    expect(target.agent).toBe('gemini')
+    expect(target.degradedReason).toBe('heavy-no-eligible-candidate')
+    expect(qr.recommend).toHaveBeenCalledTimes(2)
   })
 
   it('still launches the picked agent when its pools are all cooling down', async () => {

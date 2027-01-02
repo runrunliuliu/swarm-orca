@@ -28,7 +28,6 @@ import {
   DEFAULT_DISABLED_TUI_AGENTS,
   filterEnabledTuiAgents
 } from '../../../../shared/tui-agent-selection'
-import { selectBotMenuQuotaRecommendations } from './bot-launch-target'
 import { cn } from '@/lib/utils'
 import { translate } from '@/i18n/i18n'
 
@@ -77,23 +76,17 @@ export function BotAgentMenuItems({
   const defaultAgent = useAppStore((s) => s.settings?.defaultTuiAgent)
   const openSettingsPage = useAppStore((s) => s.openSettingsPage)
   const openSettingsTarget = useAppStore((s) => s.openSettingsTarget)
-  // The menu mounts only while open, so both tiers fetch once per open; heavy
-  // stays preferred while it has a launchable candidate, standard is the
-  // display fallback — the same order resolveBotLaunchTarget walks.
-  const heavyQuota = useQuotaRoutingRecommendation({ enabled: true, taskTier: 'heavy' })
-  const standardQuota = useQuotaRoutingRecommendation({ enabled: true, taskTier: 'standard' })
+  // The menu mounts only while open, so the heavy decision fetches once per
+  // open; automatic BOT launches are locked to heavy and never preview standard.
+  const quotaRecommendations = useQuotaRoutingRecommendation({
+    enabled: true,
+    taskTier: 'heavy'
+  })
 
   const openAgentSettings = useCallback(() => {
     openSettingsTarget({ pane: 'agents', repoId: null })
     openSettingsPage()
   }, [openSettingsPage, openSettingsTarget])
-
-  const quotaRecommendations = selectBotMenuQuotaRecommendations({
-    heavy: heavyQuota,
-    standard: standardQuota,
-    detectedAgents: detectedIds,
-    disabledTuiAgents: disabledAgents
-  })
 
   const enabledDetectedIds = detectedIds ? filterEnabledTuiAgents(detectedIds, disabledAgents) : []
   const ordered = detectedIds ? orderAgents(defaultAgent, enabledDetectedIds) : []

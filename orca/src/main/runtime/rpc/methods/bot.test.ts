@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { eraseRpcMethods, isStreamingMethod, type RpcContext } from '../core'
 import type * as BotDispatchModule from '../../../../shared/bot-dispatch'
+import type {
+  RankedCandidate,
+  RoutingDecisionSnapshot
+} from '../../../../shared/agent-quota-routing-types'
+import type { BotAgentsResult } from '../../../../shared/bot-remote'
 
 const {
   runBotContextActionMock,
@@ -11,7 +16,8 @@ const {
   contextListeners,
   briefingListeners,
   briefingServiceMock,
-  dispatchBotWorktreeMock
+  dispatchBotWorktreeMock,
+  quotaRoutingServiceMock
 } = vi.hoisted(() => {
   const sendMock = vi.fn()
   const webContents = { send: sendMock }
@@ -24,7 +30,8 @@ const {
     contextListeners: new Set<(tabId: string) => void>(),
     briefingListeners: new Set<(event: { generatedAt: number; date: string }) => void>(),
     briefingServiceMock: vi.fn(),
-    dispatchBotWorktreeMock: vi.fn()
+    dispatchBotWorktreeMock: vi.fn(),
+    quotaRoutingServiceMock: vi.fn((): unknown => null)
   }
 })
 
@@ -59,7 +66,7 @@ vi.mock('../../../ipc/bot-briefing', () => ({
 }))
 
 vi.mock('../../../quota-routing/service', () => ({
-  getInstalledAgentQuotaRoutingService: () => null
+  getInstalledAgentQuotaRoutingService: quotaRoutingServiceMock
 }))
 
 vi.mock('../../../preflight/agent-detection', () => ({
@@ -95,6 +102,37 @@ const BOT_TABS = {
     { id: 'leaf-tab', type: 'terminal', parentTabId: 'bot-tab-2', title: 'Shell', isActive: false }
   ],
   activeTabId: 'bot-tab-1'
+}
+
+function rankedCandidate(
+  overrides: Partial<RankedCandidate> & { candidateId: string; agent: string }
+): RankedCandidate {
+  return {
+    profile: 'default',
+    poolId: `${overrides.agent}_pool`,
+    eligible: true,
+    skipReasons: [],
+    breakdown: null,
+    summary: 'subscription · 80% left',
+    ...overrides
+  }
+}
+
+function routingDecision(
+  tier: 'heavy' | 'standard',
+  candidates: RankedCandidate[]
+): RoutingDecisionSnapshot {
+  return {
+    schemaVersion: 1,
+    decisionId: `dec_${tier}`,
+    decidedAt: 1_800_000_000_000,
+    mode: 'advisory',
+    taskTier: tier,
+    requiredCapabilities: [],
+    selectedCandidateId: candidates[0]?.candidateId ?? null,
+    rankedCandidates: candidates,
+    poolSnapshots: {}
+  }
 }
 
 type BotRuntimeStub = {
@@ -135,6 +173,8 @@ function ctxWithRuntime(runtime: BotRuntimeStub): RpcContext {
 beforeEach(() => {
   getAllWindowsMock.mockReset()
   getAllWindowsMock.mockImplementation(() => [{ isDestroyed: () => false, webContents }])
+  quotaRoutingServiceMock.mockClear()
+  quotaRoutingServiceMock.mockReturnValue(null)
 })
 
 describe('bot.context RPC method', () => {
@@ -314,6 +354,65 @@ describe('bot.status RPC method', () => {
     expect(result.activeTabId).toBe('bot-tab-1')
     expect(result.tabs).toHaveLength(2)
     expect(result.tabs[1]?.task?.title).toBe('Bound')
+  })
+})
+
+describe('bot.agents RPC method', () => {
+  it('returns the heavy recommendation without querying standard', async () => {
+    const heavy = routingDecision('heavy', [
+      rankedCandidate({
+        candidateId: 'codex:deep',
+        agent: 'codex',
+        modelId: 'gpt-5.3-codex'
+      })
+    ])
+    const standard = routingDecision('standard', [
+      rankedCandidate({ candidateId: 'claude:pro', agent: 'claude', modelId: 'claude-opus' })
+    ])
+    const recommend = vi.fn(async (options?: { taskTier?: string }) =>
+      options?.taskTier === 'heavy' ? heavy : standard
+    )
+    quotaRoutingServiceMock.mockReturnValue({ recommend })
+
+    const ctx = ctxWithRuntime(runtimeWithTabs())
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: bot.agents returns BotAgentsResult; the erased handler types it as unknown.
+    const result = (await method('bot.agents').handler(undefined, ctx)) as BotAgentsResult
+
+    expect(result.recommended).toEqual({
+      tier: 'heavy',
+      agent: 'codex',
+      model: 'gpt-5.3-codex'
+    })
+    expect(result.degradedReason).toBeNull()
+    expect(recommend).toHaveBeenCalledTimes(1)
+    expect(recommend).toHaveBeenCalledWith({ taskTier: 'heavy', mode: 'advisory' })
+  })
+
+  it('returns no recommendation when heavy has no eligible candidate', async () => {
+    const heavy = routingDecision('heavy', [
+      rankedCandidate({
+        candidateId: 'codex:cold',
+        agent: 'codex',
+        eligible: false,
+        skipReasons: ['pool_cooldown']
+      })
+    ])
+    const standard = routingDecision('standard', [
+      rankedCandidate({ candidateId: 'claude:pro', agent: 'claude', modelId: 'claude-opus' })
+    ])
+    const recommend = vi.fn(async (options?: { taskTier?: string }) =>
+      options?.taskTier === 'heavy' ? heavy : standard
+    )
+    quotaRoutingServiceMock.mockReturnValue({ recommend })
+
+    const ctx = ctxWithRuntime(runtimeWithTabs())
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: bot.agents returns BotAgentsResult; the erased handler types it as unknown.
+    const result = (await method('bot.agents').handler(undefined, ctx)) as BotAgentsResult
+
+    expect(result.recommended).toBeNull()
+    expect(result.degradedReason).toBe('no-eligible-candidate')
+    expect(recommend).toHaveBeenCalledTimes(1)
+    expect(recommend).toHaveBeenCalledWith({ taskTier: 'heavy', mode: 'advisory' })
   })
 })
 
