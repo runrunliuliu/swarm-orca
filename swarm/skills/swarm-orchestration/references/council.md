@@ -3,8 +3,10 @@
 Applies to `council-v1`: a supervised, read-only multi-expert discussion carried inside an
 already-authorized strict TUI Run. The Coordinator hosts; experts are ordinary Workers on
 native Task/Dispatch/Mailbox. This file grants no operations, budget, concurrency or write
-access, and it does not open the `council-v1` entry — `coordinator_domain.py` still rejects it
-until the P3/P4 gates pass.
+access. `council-v1` is an admitted `domain_binding.adapter` on the supervised entry path —
+the one read-only discussion exception that still runs inside a Run
+([entry-paths](../../../docs/entry-paths.md)); admission still requires the full contract,
+pinned materials and a consistent checker receipt described below.
 
 Three documents divide the authority:
 

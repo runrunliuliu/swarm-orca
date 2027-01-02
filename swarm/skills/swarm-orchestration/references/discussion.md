@@ -74,6 +74,15 @@ conclusion.
 Investigation, experiments, synthesis, adjudication and rework are not extra exchanges. They draw on
 the same total budget and the same deadline.
 
+A discussion hosted under `council-v1` inside an already-authorized Run checkpoints each settled
+round with `terminal: null` until one of the four §7 states is reached. An unfinished round is a
+checkpoint, not an outcome: it does not reset or extend the exchange accounting, and it may not
+project a terminal control-chain decision (`complete`/`blocked`). Unlike the panel/debate default
+above, whose progress measure is the exchange count against the shared cap, council-v1 accounts
+progress by acceptance-stage milestones (blind drafts, aggregation, cross-examination, dual
+review, decision record); the `terminal: null` checkpoints feed that stage accounting, not the
+exchange cap.
+
 ## 6. One decision owner, fixed before the first exchange
 
 Fix in advance: the owner, who adjudicates without taking part in the argument, the evaluation

@@ -611,7 +611,9 @@ def check(binding, startup, source_ref, *, current=False):
             and source["decision_id"] == contract["decision_id"]
             and source["contract_sha256"] == binding["contract"]["sha256"]
             and source["deliverable"] == contract["deliverable"]
-            and source["terminal"] in TERMINALS, "council_source_binding_mismatch")
+            and (source["terminal"] is None
+                 or source["terminal"] in TERMINALS),
+            "council_source_binding_mismatch")
     observed = timestamp(source["observed_at"])
     require(observed <= timestamp(now()), "council_future_observation")
 
@@ -641,7 +643,8 @@ def check(binding, startup, source_ref, *, current=False):
     snap_seqs = {item["record"]["seq"] for item in snaps}
 
     proposal_items = source["proposals"]
-    require(isinstance(proposal_items, list) and proposal_items,
+    require(isinstance(proposal_items, list)
+            and (proposal_items or source["terminal"] is None),
             "council_proposals_required")
     proposals = []
     prop_pairs = set()
@@ -858,6 +861,11 @@ def check(binding, startup, source_ref, *, current=False):
                     "council_milestone_evidence_mismatch")
     all_met = route.decision == "complete"
     terminal = source["terminal"]
+    if terminal is None:
+        require(source["decision_record"] is None,
+                "council_in_progress_decision_record")
+        require(route.decision in ("continue", "wait"),
+                "council_in_progress_projection")
     if terminal == "decided":
         require(all_met, "council_decided_requires_complete_projection")
     elif source["deliverable"] == "choice":

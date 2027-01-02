@@ -1,12 +1,13 @@
 # Council v1 线级契约（council-schema）
 
-**状态：冻结契约提案，入口未开放。** 本文是 `council-v1` 的唯一权威线级契约，供并行推进的
-只读检查器（#849，`council.py`）与主持指引（#851，
-`skills/swarm-orchestration/references/council.md`）共同引用。设计依据是
+**状态：契约已冻结并接入受监督入口；P1–P3 已落地，P4 真实多专家实机试点 NOT_RUN。**
+本文是 `council-v1` 的唯一权威线级契约，供只读检查器（#849，`council.py`）与主持指引
+（#851，`skills/swarm-orchestration/references/council.md`）共同引用。设计依据是
 [Council 设计](council.md) 与 [开发计划](council-development-plan.md)；现行准入、权限、预算
 和决策记录仍以[讨论协议](../../skills/swarm-orchestration/references/discussion.md)为准。
-本文不授权任何启动、写入、合并或部署；在 P3 验收通过并更新入口判定之前，
-`coordinator_domain.py` 对 `council-v1` 的拒绝就是现行行为，本契约不改变它。
+本文不授权任何启动、写入、合并或部署；`council-v1` 现为 `domain_binding.adapter` 的合法值，
+只在既有授权 strict Run 内以只读讨论身份运行（见[入口选择](../entry-paths.md)），未完成轮次以
+`terminal: null` 落检查点，实机多专家验收仍属 P4。
 
 `ref` 一律指既有精确 `{path, sha256}` 原始字节 pin，路径为规范绝对路径，时间戳带时区。
 领域记录的未知字段一律拒绝。本文样例中的 `"<pin:...>"` 是占位记号：真实绑定在启动时把
@@ -54,7 +55,7 @@ reads: {operator: ref, coordinator: ref}
 `materials` 固定为 `swarm/skills/swarm-orchestration/` 下四个文件：
 `SKILL.md`（skill）、`references/discussion.md`（discussion）、
 `references/coordinator-loop.md`（coordinator_loop）、`references/council.md`
-（council_host，P3 交付后方有实际字节；绑定前该 pin 不可解析即拒绝启动）。
+（council_host，P3 已交付实际字节；绑定前该 pin 不可解析即拒绝启动）。
 四份材料共同构成主持人与检查器的协议面，缺任一不得绑定。
 
 Operator / Coordinator 的 read 记录与软件领域同形：`{actor, materials,
@@ -238,7 +239,8 @@ Dispatch 内定向问答可延续本人上下文，身份延续本身不触发�
   `domain_check` 且回执为 `continue` 的不可变 `scheduler-review-clear` 可放行，
   放行不清零；第四步仍无新增 `met` 计数为 4，再次停机，旧回执失效。已在等待态
   熔断时依赖完成、改写新头都不解锁，`wait`/`continue` 回执均报
-  `tui_scheduler_review_clear_binding_mismatch`。
+  `tui_scheduler_review_clear_binding_mismatch`；`continue` 回执只对投影为
+  `continue` 的停机检查点有效，`wait` 回执对 `continue` 停机点同样不匹配。
 - Council 把设计十阶段映射为阶段化验收项，使盲稿收齐、候选聚合、反例定界、双审
   完成、最终复议等成为可核验里程碑；里程碑须在触限前真实达到或提前交 Operator
   复核，禁止伪造 `met` 或重置历史。
@@ -254,7 +256,7 @@ decision_id
 input: {contract: ref, binding_sha256, checker: ref}
 check: {consistent: bool, coverage: string, open_points: [ref]}
 usage: {expert_net_tokens: {...}, system_total_tokens: {...}, unknown: [string]}
-terminal: decided | insufficient-evidence | escalate-value-choice | stopped-budget
+terminal: decided | insufficient-evidence | escalate-value-choice | stopped-budget | null
 decision_record: ref|null
 checkpoint_projection: {requirements, paths, barriers, decision, next_action}
 grants_authority: false
@@ -264,12 +266,19 @@ grants_authority: false
   `complete` 要求全部原始验收项有证据。若交付目标是完整评审记录，证据不足也能交付
   记录（`deliverable: record`）；若要求做出可验证选择，证据不足不能标成完成
   （`deliverable: choice`，此时 `terminal != decided` 时控制链不得 `complete`）。
+- **`terminal: null` 是未完成轮次**：讨论仍在进行、尚未进入四态终局时允许；此时
+  `decision_record` 必须为 `null`，`checkpoint_projection.decision` 只允许
+  `continue` 或 `wait`——不得投影 `complete`/`blocked`，也不得携带 `decision_record`。
+  `proposals` 允许为空（盲稿阶段尚无候选）；一旦出现提案仍按同一组完整性规则校验。
+  `terminal` 一旦取四态之一即为终局记录，回执 `terminal` 原样回显 `null` 或终局值。
 - 四态语义沿用讨论协议：`decided` 有理由与失效条件；`insufficient-evidence` 交最小
   实验与责任人；`escalate-value-choice` 交有决策权的属主；`stopped-budget` 列未决项，
   不强行选赢家。重开条件触发时追加原因到原记录，累计消耗不清零。
 - `checkpoint_projection` 五字段由 `coordinator_loop.checkpoint_route/transition`
   产生，`decision`/`next_action` 反映控制链状态而非讨论结论；检查器重算回执并拒绝
   篡改、旧版复核冒用、`context_exposed` 冒充独立签核、末轮新增未审方案和重复采纳。
+  未完成轮次的 `continue` 回执与终局回执走同一投影校验，`continue` 还要求存在
+  可执行路径与 dict 型 `next_action`。
 - `grants_authority` 恒为 `false`：讨论结论不自动授予业务仓写入、合并、部署或执行
   权限；下一步授权标签沿用讨论协议第 6 节三种记法。
 
@@ -636,9 +645,11 @@ A、B 修订为 `AB2`（升级时重新提醒）。C（原质疑者）与 D（�
 
 ## 验证范围
 
-本文档是契约冻结，不含实现。P1 的 `tests/core/test_council.py` 将以本文样例结构离线
-重放：超过两次往返的合法案例须通过；第二次主动再发散、旧版签核冒用、
+本文档是契约冻结；实现与验收分层推进。P1 的 `tests/core/test_council.py` 以本文样例结构
+离线重放：超过两次往返的合法案例须通过；第二次主动再发散、旧版签核冒用、
 `revision_authors` 自审、`context_exposed` 冒充独立初稿/复核、盲初稿共享落盘冒充
 隔离、缺失证据、无依据继续、路径越界、预算重置均须拒绝；相同输入得到相同回执。
-本阶段不新增测试模块，不改变 `coordinator_domain.py` 的 adapter 分派，入口保持
-关闭。
+P2 起 `coordinator_domain.py` 接受 `council-v1` adapter；P3 把检查点投影、隔离投递、
+恢复与受监督入口接入 strict TUI 路径，覆盖为离线契约测试加受控 TUI/邮筒替身集成回放
+（`tests/coordinator/test_coordinator_domain.py`）。原生跨专家隔离与真实多专家实机
+试点属 P4，当前 NOT_RUN；panel/debate 旧路径行为不变。
