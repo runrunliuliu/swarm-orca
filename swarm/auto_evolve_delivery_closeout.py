@@ -78,16 +78,10 @@ def is_post_merge(state):
 
     A request that blocked after the merge keeps ``stage='blocked'`` yet its
     ``resolved.state`` stays ``merged`` — routing and Mentor-recycle decisions
-    must read this, not only the stage.
+    must read this, not only the stage. Shares the queue fold's predicate so
+    claim accounting and closeout routing can never disagree (issue #867).
     """
-    if not isinstance(state, dict):
-        return False
-    if state.get('stage') == 'delivered':
-        return False
-    if state.get('stage') in ('merged', 'closing'):
-        return True
-    resolved = state.get('resolved')
-    return isinstance(resolved, dict) and resolved.get('state') == 'merged'
+    return lifecycle._delivery_queue_post_merge(state)
 
 
 def _fold(events):
