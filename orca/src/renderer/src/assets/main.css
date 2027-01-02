@@ -1376,6 +1376,38 @@ html.native-shell .app-layout {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--sidebar-ring) 18%, transparent);
 }
 
+/* Why: the compact card marks selection with the inset bar + wash only; a
+   second border would push the fixed two-row block past its 34/58px budget. */
+[data-worktree-card-surface][data-worktree-card-compact][data-worktree-card-active] {
+  border-color: transparent;
+}
+
+/* Why: the compact card shares one selected wash across its branch and agent
+   rows; the inset bar marks the current workspace without widening the card. */
+[data-worktree-card-surface][data-worktree-card-compact][data-worktree-card-active='primary'] {
+  box-shadow:
+    inset 3px 0 0 var(--sidebar-primary),
+    0 1px 2px color-mix(in srgb, var(--worktree-sidebar-foreground) 4%, transparent);
+}
+
+.dark
+  [data-worktree-card-surface][data-worktree-card-compact][data-worktree-card-active='primary'] {
+  box-shadow:
+    inset 3px 0 0 var(--sidebar-primary),
+    0 1px 2px color-mix(in srgb, var(--worktree-sidebar-foreground) 3%, transparent);
+}
+
+/* Why: the tree guide hangs under the group header's leading chevron/icon so
+   project → workspace reads as one hierarchy; -6px bridges the virtual row gap. */
+[data-worktree-group-guide] {
+  position: absolute;
+  top: 0;
+  bottom: -6px;
+  width: 1px;
+  background: var(--worktree-sidebar-border);
+  pointer-events: none;
+}
+
 /* Why: a sleeping card dims by mixing the theme's own text tokens toward the
    sidebar surface in oklab, not by painting opacity over whatever is behind it.
    An opacity step shrinks as the surface lightens, so the cue faded on lighter
@@ -1729,6 +1761,11 @@ html.native-shell .app-layout {
 .compact-agent-summary-panel-expanded {
   background: transparent;
   box-shadow: inset 0 0 0 1px transparent;
+}
+
+/* Why: the compact card budgets exactly two 24px rows; panel padding would push it past 58px. */
+.compact-agent-summary-panel-flush {
+  padding: 0;
 }
 
 [data-compact-agent-list='true'] {

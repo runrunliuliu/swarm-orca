@@ -239,7 +239,7 @@ export function renderWorktreeSectionHeaderRow(args: {
         className={cn(
           // Why: no row-level grab — only the title surface below shows the hand;
           // actions use cursor-pointer so … / + never look reorderable.
-          'group relative flex h-7 w-full items-center gap-1.5 pr-2 text-left transition-all',
+          'group relative flex h-9 w-full items-center gap-1.5 pr-2 text-left transition-all',
           !(isDraggableRepoHeader || isDraggableProjectGroupHeader) && 'cursor-pointer',
           ctx.highlightedRevealRowKey === row.key &&
             'rounded-md bg-worktree-sidebar-accent ring-1 ring-worktree-sidebar-ring/50',
@@ -305,7 +305,7 @@ export function renderWorktreeSectionHeaderRow(args: {
       >
         {/* Why: grab cursor on icon+title only. Row still has handle attrs so
             indent/padding can arm drag; actions are excluded via data-repo-header-actions.
-            self-stretch fills h-7 so grab matches the full title column height. */}
+            self-stretch fills h-9 so grab matches the full title column height. */}
         <div
           data-repo-header-drag-handle={isDraggableRepoHeader ? '' : undefined}
           data-project-group-header-drag-handle={isDraggableProjectGroupHeader ? '' : undefined}
@@ -315,6 +315,23 @@ export function renderWorktreeSectionHeaderRow(args: {
               'cursor-grab active:cursor-grabbing'
           )}
         >
+          {showHeaderCollapseAffordance ? (
+            <div
+              className="flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
+              data-repo-header-collapse-affordance=""
+              aria-hidden
+              onPointerDown={handleRepoHeaderCollapseAffordancePointerDown}
+              onClick={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                ctx.toggleGroupWithScrollAnchor(row.key)
+              }}
+            >
+              <ChevronDown
+                className={cn('size-3.5 transition-transform', isHeaderCollapsed && '-rotate-90')}
+              />
+            </div>
+          ) : null}
           {row.icon ? (
             <div
               className={cn(
@@ -337,7 +354,7 @@ export function renderWorktreeSectionHeaderRow(args: {
 
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
-              <div className="min-w-0 truncate text-[13px] font-semibold leading-none">
+              <div className="min-w-0 truncate text-sm font-semibold leading-none">
                 {row.label}
               </div>
               <RepoForkIndicator upstream={row.repo?.upstream} />
@@ -359,24 +376,6 @@ export function renderWorktreeSectionHeaderRow(args: {
               onOpen={ctx.onOpenAutoEvolveGoals}
             />
           ) : null}
-          {showHeaderCollapseAffordance ? (
-            <div
-              className="flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
-              data-repo-header-collapse-affordance=""
-              aria-hidden
-              onPointerDown={handleRepoHeaderCollapseAffordancePointerDown}
-              onClick={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                ctx.toggleGroupWithScrollAnchor(row.key)
-              }}
-            >
-              <ChevronDown
-                className={cn('size-3.5 transition-transform', isHeaderCollapsed && '-rotate-90')}
-              />
-            </div>
-          ) : null}
-
           {isProjectGroupHeader && !row.repo && projectGroupIdForHeader ? (
             <ProjectGroupHeaderMenu
               groupId={projectGroupIdForHeader}

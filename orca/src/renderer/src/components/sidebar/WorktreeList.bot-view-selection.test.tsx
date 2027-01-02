@@ -343,4 +343,25 @@ describe('WorktreeList sidebar selection vs full-page views', () => {
 
     expect(activeMarks(container)).toEqual([])
   })
+
+  it('renders repo group headers as 36px rows led by the collapse chevron', async () => {
+    setWorktreeListState({ groupBy: 'repo' })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    mountedRoots.push(root)
+
+    await renderList(root)
+
+    const affordance = container.querySelector<HTMLElement>(
+      '[data-repo-header-collapse-affordance]'
+    )
+    expect(affordance).not.toBeNull()
+    const headerRow = affordance!.closest<HTMLElement>('[role="button"]')
+    expect(headerRow?.className).toContain('h-9')
+    // Why: the spec puts arrow+icon+name on one collapse surface, so the
+    // chevron must be the leading element inside the header's title area.
+    expect(affordance!.parentElement?.firstElementChild).toBe(affordance)
+    expect(headerRow?.textContent).toContain('sidebar-selection')
+  })
 })

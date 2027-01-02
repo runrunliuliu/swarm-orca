@@ -118,15 +118,15 @@ describe('ExperimentalPane', () => {
     expect(getExperimentalPaneSearchEntries().map((entry) => entry.title)).toContain('Agent sleep')
   })
 
-  it('renders new card style as an off-by-default searchable experimental switch', () => {
+  it('renders new card style as an on-by-default searchable experimental switch', () => {
     const settings = getDefaultSettings('/tmp')
     const markup = renderToStaticMarkup(
       <ExperimentalPane settings={settings} updateSettings={vi.fn()} />
     )
 
-    expect(settings.experimentalNewWorktreeCardStyle).toBe(false)
+    expect(settings.experimentalNewWorktreeCardStyle).toBe(true)
     expect(markup).toContain('New card style')
-    expect(markup).toContain('aria-checked="false"')
+    expect(markup).toContain('aria-checked="true"')
     expect(getExperimentalPaneSearchEntries().map((entry) => entry.title)).toContain(
       'New card style'
     )
@@ -468,9 +468,15 @@ describe('ExperimentalPane', () => {
     root.unmount()
   })
 
-  it('enables new card style through the experimental switch', async () => {
+  it('toggles new card style through the experimental switch', async () => {
     const updateSettings = vi.fn()
-    const { root, container } = await renderExperimentalPane({ updateSettings })
+    const { root, container } = await renderExperimentalPane({
+      updateSettings,
+      settings: {
+        ...getDefaultSettings('/tmp'),
+        experimentalNewWorktreeCardStyle: false
+      }
+    })
 
     const switchButton = container.querySelector<HTMLButtonElement>(
       '#experimental-new-worktree-card-style button[role="switch"]'

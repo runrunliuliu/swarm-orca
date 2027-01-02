@@ -66,7 +66,11 @@ export function WorktreeCardParentContent({
 
   const identityContent = (
     <div
-      className="group/worktree-card flex w-full min-w-0 flex-col gap-1.5"
+      className={cn(
+        'group/worktree-card flex w-full min-w-0 flex-col',
+        // Why: compact rows are fixed 24px lines; any stack gap breaks the 34/58px budget.
+        newCardStyle ? 'gap-0' : 'gap-1.5'
+      )}
       data-worktree-card-hover-trigger=""
     >
       <WorktreeCardHeader card={card} presentation={presentation} />
@@ -134,7 +138,7 @@ export function WorktreeCardParentContent({
         <div
           className={cn(
             'flex shrink-0 justify-center',
-            newCardStyle ? 'mr-1 w-5 items-center' : 'items-start pt-[2px]',
+            newCardStyle ? 'mr-1 h-6 w-5 items-center' : 'items-start pt-[2px]',
             affiliateListMode && 'px-1'
           )}
           data-worktree-card-status-slot=""
@@ -157,11 +161,12 @@ export function WorktreeCardParentContent({
       {/* Content area */}
       <div
         className={cn(
-          'flex min-w-0 flex-1 flex-col gap-1.5',
+          'flex min-w-0 flex-1 flex-col',
           // Why: inline agent rows intentionally outdent into the card gutter; inner elements handle truncation.
           showInlineAgentList || (!newCardStyle && lineageChildren)
             ? 'overflow-visible'
-            : 'overflow-hidden'
+            : 'overflow-hidden',
+          newCardStyle ? 'gap-0' : 'gap-1.5'
         )}
       >
         {identityContentWithHover}

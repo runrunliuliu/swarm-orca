@@ -20,6 +20,9 @@ import {
   USER_SCROLL_MEASUREMENT_ADJUSTMENT_SUPPRESS_MS
 } from './use-scroll-suppression'
 
+// Why: midpoint of the compact card's 34px (no agents) / 58px (with agents) heights.
+const NEW_CARD_STYLE_ITEM_ROW_ESTIMATE = 64
+
 export type WorktreeListVirtualizer = ReturnType<typeof useWorktreeListVirtualizer>
 
 // The TanStack virtualizer plus the row-identity guards that stop a recycled DOM node
@@ -30,8 +33,9 @@ export function useWorktreeListVirtualizer(args: {
   scrollRef: React.RefObject<HTMLDivElement | null>
   scrollOffsetRef: React.MutableRefObject<number>
   suppressMeasurementAdjustmentUntilRef: React.MutableRefObject<number>
+  newCardStyle?: boolean
 }) {
-  const { renderRows, firstHeaderIndex, scrollRef, scrollOffsetRef } = args
+  const { renderRows, firstHeaderIndex, scrollRef, scrollOffsetRef, newCardStyle } = args
   const stickyHeaderIndexes = useMemo(() => getStickyHeaderIndexes(renderRows), [renderRows])
   const activeStickyHeaderIndexRef = useRef<number | null>(null)
   const activeStickyHostIndexRef = useRef<number | null>(null)
@@ -106,13 +110,20 @@ export function useWorktreeListVirtualizer(args: {
   const virtualizer = useVirtualizer({
     count: renderRows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (index) =>
-      estimateRenderRowSize(
+    estimateSize: (index) => {
+      const row = renderRows[index]
+      // Why: the compact card is a fixed two-row block (~34/58px); the legacy
+      // estimate overshoots it several-fold before first measurement.
+      if (newCardStyle && row?.type === 'item') {
+        return NEW_CARD_STYLE_ITEM_ROW_ESTIMATE
+      }
+      return estimateRenderRowSize(
         renderRows,
         index,
         firstHeaderIndex,
         activeStickyHeaderIndexRef.current
-      ),
+      )
+    },
     measureElement: measureCurrentVirtualRowElement,
     // Why: TanStack memoizes rangeExtractor by identity; header indexes must be deps or sticky slots go stale.
     rangeExtractor: useCallback(

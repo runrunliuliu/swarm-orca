@@ -140,30 +140,3 @@ export function summarizeAgentIdentities(agents: DashboardAgentRowData[]): strin
     })
     .join('; ')
 }
-
-export function selectSummaryGroupIconAgents(
-  agents: DashboardAgentRowData[],
-  maxCount: number
-): DashboardAgentRowData[] {
-  const groups = new Map<string, { agents: DashboardAgentRowData[]; firstIndex: number }>()
-  agents.forEach((agent, index) => {
-    const key = agent.agentType ?? 'unknown'
-    const group = groups.get(key)
-    if (group) {
-      group.agents.push(agent)
-    } else {
-      groups.set(key, { agents: [agent], firstIndex: index })
-    }
-  })
-  const sortedGroups = [...groups.values()].sort(
-    (a, b) => b.agents.length - a.agents.length || a.firstIndex - b.firstIndex
-  )
-  const selected: DashboardAgentRowData[] = []
-  for (const group of sortedGroups) {
-    if (selected.length >= maxCount) {
-      break
-    }
-    selected.push(group.agents[0])
-  }
-  return selected
-}

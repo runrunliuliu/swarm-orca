@@ -4,7 +4,7 @@ import { PINNED_GROUP_KEY, getWorktreeLineageGroupKey } from '../grouping/group-
 import { getRenderRowKey } from '../listing/render-row'
 import type { RenderRow } from '../listing/render-row'
 
-export const GROUP_HEADER_ROW_HEIGHT = 28
+export const GROUP_HEADER_ROW_HEIGHT = 36
 export const HOST_HEADER_ROW_HEIGHT = 32
 export const WORKTREE_SIDEBAR_VIRTUAL_ROW_GAP = 6
 const SECONDARY_GROUP_HEADER_TOP_MARGIN = 4

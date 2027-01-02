@@ -81,15 +81,16 @@ describe('compact agent summary pill wording', () => {
     expect(markup).not.toContain('No status reported')
   })
 
-  it('renders one pill per fact when both dashed-amber groups are present', () => {
+  it('leads with the higher-priority dashed group when both are present', () => {
     const markup = renderPills([
       agentRow('no-evidence', 'tab-1:leaf-1'),
       agentRow('unverifiable', 'tab-1:leaf-2')
     ])
 
-    expect(markup).toContain('No status reported')
+    // The flat row shows one state dot for the top-priority group; the rest of
+    // the vocabulary survives in the summary text and the button's aria-label.
     expect(markup).toContain('No recent update')
-    // One dashed ring per fact: the two groups no longer collapse into one pill.
-    expect([...markup.matchAll(/lucide-circle-dashed/g)]).toHaveLength(2)
+    expect(markup).toContain('no status reported')
+    expect([...markup.matchAll(/lucide-circle-dashed/g)]).toHaveLength(1)
   })
 })

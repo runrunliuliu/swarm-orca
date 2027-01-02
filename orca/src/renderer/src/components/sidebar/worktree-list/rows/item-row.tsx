@@ -15,6 +15,7 @@ import {
   getFolderBackedRepoWorktreeCardSurfaceInset,
   getLineageChildrenInlineStyle,
   getLineageNestedRowGeometry,
+  getProjectGroupHeaderPaddingLeft,
   getWorktreeCardContentIndent,
   getWorktreeCardSurfaceInset,
   LINEAGE_CHILDREN_INLINE_OFFSET
@@ -185,6 +186,18 @@ export function renderWorktreeItemRow(
         paddingLeft: surfaceInset > 0 ? `${surfaceInset}px` : undefined
       }}
     >
+      {ctx.groupBy === 'repo' && !nested && itemRow.sectionKey !== PINNED_GROUP_KEY ? (
+        // Why: the guide hangs under the parent header's leading chevron so the
+        // project → workspace tree reads at a glance; +10 centers it on the
+        // size-5 collapse affordance inside the header's padding box.
+        <span
+          data-worktree-group-guide=""
+          aria-hidden="true"
+          style={{
+            left: `${getProjectGroupHeaderPaddingLeft(itemRow.groupDepth) + 10}px`
+          }}
+        />
+      ) : null}
       <WorktreeCard
         worktree={itemRow.worktree}
         repo={itemRow.repo}

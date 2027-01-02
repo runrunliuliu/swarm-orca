@@ -5,9 +5,11 @@ import type { DashboardAgentRow as DashboardAgentRowData } from '@/components/da
 import { AgentIcon } from '@/lib/agent-catalog'
 import { agentTypeToIconAgent } from '@/lib/agent-status'
 import { cn } from '@/lib/utils'
+import { lastEnteredDoneAt } from '@/components/dashboard/agent-finished-timestamp'
+import { formatShortTimeAgo } from '@/lib/short-time-ago'
 import {
   buildSummaryAgentGroups,
-  selectSummaryGroupIconAgents,
+  formatSummaryStateLabel,
   summarizeAgentIdentities,
   summarizeAgents,
   summaryGroupTitle,
@@ -30,6 +32,18 @@ type CompactAgentSummaryButtonProps = {
   subjectLabel: string
   expanded: boolean
   onToggle: () => void
+  // Why: single-session rows also show the session time under the compact spec;
+  // callers pass it only for the compact card style.
+  now?: number
+}
+
+function getSingleAgentSummaryTime(agent: DashboardAgentRowData, now: number): string | null {
+  const doneAt = lastEnteredDoneAt(agent)
+  if (doneAt !== null) {
+    return formatShortTimeAgo(doneAt, now)
+  }
+  const startedAt = agent.startedAt > 0 ? agent.startedAt : agent.entry.stateStartedAt
+  return startedAt > 0 ? formatShortTimeAgo(startedAt, now) : null
 }
 
 type CompactAgentExpansionProps = {
@@ -81,15 +95,23 @@ export function CompactAgentSummaryButton({
   agents,
   subjectLabel,
   expanded,
-  onToggle
+  onToggle,
+  now
 }: CompactAgentSummaryButtonProps): React.JSX.Element {
   const summary = summarizeAgents(agents, subjectLabel)
   const groups = buildSummaryAgentGroups(agents)
-  const visibleGroups = groups.slice(0, 3)
-  const hiddenGroupAgentCount = groups
-    .slice(visibleGroups.length)
-    .reduce((count, group) => count + group.agents.length, 0)
+  // Why: groups are already priority-ordered (waiting first), so flattening
+  // them puts the agents that need attention into the visible icon cluster.
+  const priorityAgents = groups.flatMap((group) => group.agents)
+  const visibleIconAgents = priorityAgents.slice(0, 3)
+  const hiddenAgentCount = Math.max(0, agents.length - visibleIconAgents.length)
+  const topGroup = groups[0] ?? null
+  // Why: at 240px the "N agents: …" prefix truncates before "waiting"; lead
+  // with the count that needs attention so icon+text survive narrow widths.
+  const waitingLeadCount = topGroup?.state === 'waiting' ? topGroup.agents.length : 0
   const agentIdentitySummary = summarizeAgentIdentities(agents)
+  const singleAgent = !expanded && agents.length === 1 && now !== undefined ? agents[0] : null
+  const singleAgentTime = singleAgent ? getSingleAgentSummaryTime(singleAgent, now ?? 0) : null
   const stopPointerPropagation = useCallback((e: React.SyntheticEvent) => {
     e.stopPropagation()
   }, [])
@@ -107,16 +129,14 @@ export function CompactAgentSummaryButton({
       draggable={false}
       className={cn(
         'compact-agent-summary-button group/agent-summary flex h-6 w-full min-w-0 items-center gap-1 rounded-sm',
-        'px-1 text-left text-[11px] leading-none text-muted-foreground',
+        'px-1 text-left text-xs leading-none text-muted-foreground',
         'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-worktree-sidebar-ring',
         // Why: worktree-sidebar-accent is near-white in light mode and dark in dark
         // mode, so hover lightening needs a theme-specific token mix.
         'hover:bg-worktree-sidebar-accent/55 dark:hover:bg-worktree-sidebar-foreground/[0.035]',
         // Why: expanded is a tree header inside the card, so only the
         // standalone collapsed pill gets a resting surface and border.
-        expanded
-          ? 'compact-agent-summary-button-expanded'
-          : 'border border-worktree-sidebar-border/70 bg-worktree-sidebar-accent/35'
+        expanded && 'compact-agent-summary-button-expanded'
       )}
       aria-label={
         expanded
@@ -143,54 +163,47 @@ export function CompactAgentSummaryButton({
           {subjectLabel}
         </span>
       ) : (
-        <>
-          <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden" aria-hidden>
-            {visibleGroups.map((group) => {
-              const iconAgents = selectSummaryGroupIconAgents(group.agents, 3)
-              const hiddenIconCount = Math.max(0, group.agents.length - iconAgents.length)
-              return (
-                <span
-                  key={group.state}
-                  className="inline-flex min-w-0 shrink-0 items-center gap-0.5 rounded-sm bg-worktree-sidebar/70 px-1 py-0.5"
-                >
-                  {/* Why the explicit title: the dot's own label for this glyph describes a
-                      stale report; a pill whose members never reported needs its own words. */}
-                  <AgentStateDot
-                    state={summaryStateDotState(group.state)}
-                    size="sm"
-                    title={summaryGroupTitle(group.state)}
-                    // Why also the accessible name: the glyph's own state label describes a
-                    // stale report, so a group that never reported must not be announced as one.
-                    ariaLabel={summaryGroupTitle(group.state)}
-                    tooltipSide="right"
-                  />
-                  {/* Why: same-state agent identities read as one status cluster;
-                      overlapping them saves width without merging different states. */}
-                  <span className="inline-flex shrink-0 items-center -space-x-0.5 pl-0.5">
-                    {iconAgents.map((agent) => (
-                      <span
-                        key={agent.paneKey}
-                        className="inline-flex size-4 items-center justify-center rounded-full border border-worktree-sidebar-border/70 bg-worktree-sidebar"
-                      >
-                        <AgentIcon agent={agentTypeToIconAgent(agent.agentType)} size={13} />
-                      </span>
-                    ))}
-                  </span>
-                  {hiddenIconCount > 0 && (
-                    <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/70">
-                      +{hiddenIconCount}
-                    </span>
-                  )}
-                </span>
-              )
-            })}
+        <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden" aria-hidden>
+          {topGroup ? (
+            <AgentStateDot
+              state={summaryStateDotState(topGroup.state)}
+              size="sm"
+              title={summaryGroupTitle(topGroup.state)}
+              // Why also the accessible name: the glyph's own state label describes a
+              // stale report, so a group that never reported must not be announced as one.
+              ariaLabel={summaryGroupTitle(topGroup.state)}
+              tooltipSide="right"
+            />
+          ) : null}
+          {/* Why: one flat icon cluster reads as "these agents", not per-state
+                pills; priority order keeps waiting/failed identities visible. */}
+          <span className="inline-flex shrink-0 items-center -space-x-0.5">
+            {visibleIconAgents.map((agent) => (
+              <span
+                key={agent.paneKey}
+                className="inline-flex size-4 items-center justify-center rounded-full border border-worktree-sidebar-border/70 bg-worktree-sidebar"
+              >
+                <AgentIcon agent={agentTypeToIconAgent(agent.agentType)} size={13} />
+              </span>
+            ))}
           </span>
-          {hiddenGroupAgentCount > 0 && (
+          {hiddenAgentCount > 0 && (
             <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/70">
-              +{hiddenGroupAgentCount}
+              +{hiddenAgentCount}
             </span>
           )}
-        </>
+          {waitingLeadCount > 0 && (
+            <span className="shrink-0 font-medium text-status-warning">
+              {`${waitingLeadCount} ${formatSummaryStateLabel('waiting')}`}
+            </span>
+          )}
+          <span className="min-w-0 truncate">{summary}</span>
+          {singleAgentTime ? (
+            <span className="shrink-0 tabular-nums text-muted-foreground/70">
+              {singleAgentTime}
+            </span>
+          ) : null}
+        </span>
       )}
       <ChevronDown
         className={cn(

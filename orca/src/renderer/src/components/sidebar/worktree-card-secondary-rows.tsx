@@ -68,7 +68,9 @@ export function WorktreeCardSecondaryRows({
         <WorktreeCardAgents
           worktreeId={worktree.id}
           agents={agentActivityDisplayMode === 'compact' ? compactInlineAgentRows : undefined}
-          className={hasMetaRow || remoteBranchConflict ? 'mt-0' : '-mt-1'}
+          className={
+            newCardStyle || hasMetaRow || remoteBranchConflict ? 'mt-0' : '-mt-1'
+          }
         />
       )}
 

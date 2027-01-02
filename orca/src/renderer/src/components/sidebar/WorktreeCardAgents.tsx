@@ -122,6 +122,7 @@ const WorktreeCardAgentsBody = React.memo(function WorktreeCardAgentsBody({
 }: BodyProps) {
   const agentActivityDisplayMode =
     useAppStore((s) => s.agentActivityDisplayMode) ?? DEFAULT_AGENT_ACTIVITY_DISPLAY_MODE
+  const newCardStyle = useAppStore((s) => s.settings?.experimentalNewWorktreeCardStyle === true)
   const dropAgentStatus = useAppStore((s) => s.dropAgentStatus)
   const dismissRetainedAgent = useAppStore((s) => s.dismissRetainedAgent)
   const { targetMode: agentSendPopoverTargetMode, agentStatusEpoch } = useAppStore(
@@ -441,7 +442,12 @@ const WorktreeCardAgentsBody = React.memo(function WorktreeCardAgentsBody({
     return (
       <div
         ref={compactAgentListRootRef}
-        className={cn('flex flex-col mt-1 gap-0.5', className)}
+        className={cn(
+          'flex flex-col',
+          // Why: the compact card is a fixed two-row block; legacy spacing would break the 34/58px budget.
+          newCardStyle ? 'gap-0' : 'mt-1 gap-0.5',
+          className
+        )}
         onClick={stopBubble}
         onDoubleClick={stopBubble}
         onMouseDown={stopBubble}
@@ -455,6 +461,7 @@ const WorktreeCardAgentsBody = React.memo(function WorktreeCardAgentsBody({
           <div
             className={cn(
               'compact-agent-summary-panel',
+              newCardStyle && 'compact-agent-summary-panel-flush',
               compactRootListExpanded && 'compact-agent-summary-panel-expanded'
             )}
           >
@@ -462,6 +469,7 @@ const WorktreeCardAgentsBody = React.memo(function WorktreeCardAgentsBody({
               agents={summaryAgents}
               subjectLabel={subjectLabel}
               expanded={compactRootListExpanded}
+              now={newCardStyle ? now : undefined}
               onToggle={() => {
                 dispatchSuppressScrollAdjustment()
                 toggleCompactRootList()
