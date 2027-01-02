@@ -1,6 +1,6 @@
 # Council 开发计划
 
-**状态为待实施。** 依据 [Council 设计](council.md)，源码核对基线为 `925b4594`。本计划只描述拟议改动。现行行为以[入口判定](../entry-paths.md)和[讨论协议](../../skills/swarm-orchestration/references/discussion.md)为准。
+**Council 待实施，P0a 已完成离线定界。** 依据 [Council 设计](council.md)，P0a 核对基线为 `6f5234a8`。现行行为以[入口判定](../entry-paths.md)和[讨论协议](../../skills/swarm-orchestration/references/discussion.md)为准。
 
 ## 交付目标与边界
 
@@ -34,7 +34,41 @@ Peer 的 [controller](../../peer_controller.py) 自持 Run 所有权，与主持
 | 方案与争点 | 版本、父方案、`source_ideas`（溯源观点 ID 与原提出者）、`revision_authors`（当前版本执笔人）、反例、改动范围、收益与复杂度、证据、复核人及其结论 | 拆分思想溯源与当前执笔人（Standard 局单版执笔人限 1～2 人），避免 4 人局 `≥3` 源合成案无从安排双人复核。复核绑定确切版本：原质疑者和另一名不同视角的复核人均须 `∉ revision_authors`、`context_exposed == false` 且不共用终端或会话；人数不足或冲突则标为待验证。 |
 | 领域回执 | 输入引用、检查结果、未决项、Coordinator / Worker 分项累计用量引用、终局及决策记录引用 | 重算回执与检查点投影，拒绝篡改、旧版复核冒用、`context_exposed` 冒充独立签核、末轮新增未审方案和重复采纳。 |
 
-**兼容 Strict TUI 连续 3 步无验收推进熔断。** `coordinator_tui_continue.py` 与 `coordinator_tui_workflow.py` 在连续 3 个 settled actions 未新增 `status == "met"` 的原始验收项时，会触发 `tui_scheduler_no_acceptance_progress` 持久化停机。首版不放宽公共 `limit=3` 门禁：一是将议题 `acceptance.requirements` 拆为可客观核验的阶段里程碑（如盲初稿收齐、候选聚合、关键反例闭环或定界、独立终审完成、八项决策记录成文），常规推进在 3 步内自然跨过里程碑；二是当单一争点多轮修订或主动再发散连续满 3 个 settled actions 仍未满足下一里程碑时，停在 `review_required`，由独立 Operator 核验有效轮次增量与剩余预算后，通过既有 `apply-review-clear` 绑定不可变 `scheduler-review-clear` 回执放行，严禁伪造 `met` 或重置 outbox。
+## P0a 冻结契约（#847 → #848）
+
+### 会话与盲稿
+
+[Worker 计划夹具](../../tests/coordinator/test_coordinator_worker_plan.py)验证启动参数。新建使用固定模型配置，复用指定已有工作区的 `terminal`，不能覆盖启动配置。两者都只产出计划（`effectsApplied: false`、`runtime_verified: false`）。以下资格由 Council 判定，需逐次记录专家、Task、Dispatch、终端、会话和实际可见输入。
+
+| 情形 | 独立资格 |
+| --- | --- |
+| 同一专家连续参与 | 同一未结束的 Dispatch 内定向问答可延续本人上下文。身份延续本身不触发暴露，仍须核对可见材料。结束后可用新终端和全新会话再次指派同一专家。 |
+| 新派发指定 `terminal` | 即使仍是本人，也记 `context_exposed: true`，只可参与非独立工作。 |
+| 跨作者接管 | 换角色、接手作者会话或继承其私稿都不能洗掉暴露，记 `context_exposed: true`。新开终端但恢复旧作者会话同样降级。 |
+| 正式快照 | 盲稿收齐后按版本向复核人公开候选、反例和证据，记录快照引用。授权可见的共同输入本身不触发降级，也不能消除既有暴露。 |
+
+**四人安排。** A、B、C、D 各用全新且互不共享的终端和会话交稿。A、B 执笔 AB2。C 虽贡献 C1，仍是非执笔的原质疑者。复核时分别为 C、D 新开独占终端和全新会话，不传 `terminal`，只给同一 AB2 快照及各自问题。C 查升级漏报，D 查通知风暴，互不预见对方结论。核实二人均为 `context_exposed: false` 才计两票，缺任一证据则待验证。
+
+**收齐前的路径。** 默认 `mailbox_only`，只定向回复主持人，不在共享目录暂存。采用 `isolated_file` 时，在授权证据根下按议题、轮次、专家分配独立私有目录，解析真实路径并核对读权限，仅本人和主持人可读。拒绝越界、链接绕行及共享可读副本。同账号下仅分文件名或子目录不足以隔离，无法证明隔离时改用邮箱。已经互读或共享可读的稿件按 `shared_unisolated` 降级。收齐后由主持人另行发布正式快照。
+
+### 派发、回复与检查点
+
+[调度夹具](../../tests/coordinator/test_coordinator_tui_scheduler.py)重放 [续跑逻辑](../../coordinator_tui_continue.py) 与 [调度器](../../coordinator_tui_scheduler.py)。以下按 Coordinator 的 outbox 计数，讨论轮次另记。
+
+| 原生事件 | settled action 与检查点 |
+| --- | --- |
+| 一次主持动作派发多名专家 | 每次派发保存 Task / Dispatch 回执。仅当该主持动作以结果和证据结算时计一步，人数不乘入步数。 |
+| 回复、重投、ACK 或依赖轮询 | 按派发、消息和版本对账，单独到达计零步。多条回复在同一动作处理并结算计一步，分次结算则分别计步。 |
+| 动作结算后提交下一检查点 | 按 outbox 顺序比较已结算检查点及当前头。原始 requirement ID 首次变成 `met` 才清零，否则加一。新证据、改名或重复声明不清零。 |
+| 第三步后为 `continue` 或 `wait`（`dependency_wait`） | 公共 `limit=3`，两路均在下一次自动派送前持久化 `review_required`，原因为 `tui_scheduler_no_acceptance_progress`。 |
+
+**继续态。** 独立 Operator 核实增量、期限与预算后，可用 `apply-review-clear` 提交不可变的 `scheduler-review-clear`，须匹配配置、完整 stop、停机检查点和 `domain_check`，且回执与该检查点决策均为 `continue`。放行不清零。第四步仍无新增 `met` 时计数为 4，再次停机，旧回执失效。
+
+**等待态。** 预先把收齐盲稿、聚合候选、反例定界、完成双审等设为可核验的原始里程碑。需要等待时在触限前进入有界依赖等待，合并处理回复，避免把轮询做成结算动作。已有两步无进展且下一步仍需等待时，先评估能否真实达到里程碑，否则提前交 Operator 复核。已在等待态熔断时，依赖完成、改写新头都不会解锁，回执填 `wait` 或 `continue` 均报 `tui_scheduler_review_clear_binding_mismatch`。保留停机记录和 outbox，交 Operator 核对未决工作并决定停止或另行授权重开，沿用累计预算。禁止伪造 `met` 或重置历史。
+
+**实机待验。** 在获准环境核验同一 Dispatch 多轮问答、终端复用和新会话身份，验证邮箱收件范围与跨专家文件拒读，回放真实回复乱序、ACK、重启和停机放行。离线夹具不证明原生隔离或实际唤醒。
+
+### 轮次与恢复
 
 **两类计数分开。** 按实际完整往返记录交流，局部复核和分组也计入。只有主动探索新方向消耗再发散次数，首次组合和原争点修订不消耗。Standard 建议允许一次主动再发散。每次继续都须注明会改变哪项判断、怎么验证、谁参与以及剩余成本。没有增量就停止该争点。目标未变时可重查假设，范围变化交还决策人。所有路径共享原预算，必须为最终复议和收尾留出余量。
 
@@ -58,7 +92,7 @@ Peer 的 [controller](../../peer_controller.py) 自持 Run 所有权，与主持
 
 1. 4 名独立终端专家通过 `mailbox_only` 提交盲初稿（`context_exposed: false`）：A 提定时摘要，B 提异常即时通知，C 提重复合并，D 保留逐事件通知作为极简基线。收齐后主持人统一落盘公开快照；A、B 吸收 `A1/B1/C1`（记入 `source_ideas`）执笔合成 `AB1`（`revision_authors: [A, B]`）。
 2. C 指出严重度升级可能漏报。A、B 提交 `AB2`，升级时重新提醒并说明新增状态与代价。因 C、D 均不在 `revision_authors` 内且未复用上下文，定向只派 C 验证漏报、D 检查通知风暴。
-3. 在 C 回复后模拟主持人重启，重复投递 C 的回复，再到达一条针对 `AB1` 的旧意见；另在单争点连续第 3 个 settled action 无新里程碑满足时验证 `tui_scheduler_no_acceptance_progress` 停机与 Operator `apply-review-clear` 放行。恢复后 `AB2` 仍缺 D 的复核，不能重复派发或判定通过。
+3. 在 C 回复后模拟主持人重启，重复投递 C 的回复，再到达一条针对 `AB1` 的旧意见；另在 `continue` 检查点模拟单争点连续第 3 个 settled action 无新里程碑满足时验证 `tui_scheduler_no_acceptance_progress` 停机与 Operator `apply-review-clear` 放行。恢复后 `AB2` 仍缺 D 的复核，不能重复派发或判定通过。
 4. D 提交同版复核后，根据回放证据比较升级漏报数和通知量。复议后由有权者裁决。另跑两个对照负例分支：无回放数据时应交付最小实验和责任人；若 D 复用了 A/B 终端（`context_exposed: true`），检查器须拒绝其独立复核并停在待验证。
 
 ### 验证分层与投入判断
