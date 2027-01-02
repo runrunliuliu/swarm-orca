@@ -380,26 +380,11 @@ export const BOT_METHODS = [
         settings.disabledTuiAgents
       )
       const heavy = await recommendBotLaunch('heavy', detectedSet, settings.disabledTuiAgents)
-      if (heavy) {
-        return {
-          agents,
-          defaultAgent,
-          recommended: { tier: 'heavy', agent: heavy.agent, model: heavy.model },
-          degradedReason: null
-        }
-      }
-      const standard = await recommendBotLaunch(
-        'standard',
-        detectedSet,
-        settings.disabledTuiAgents
-      )
       return {
         agents,
         defaultAgent,
-        recommended: standard
-          ? { tier: 'standard', agent: standard.agent, model: standard.model }
-          : null,
-        degradedReason: standard ? null : 'no-eligible-candidate'
+        recommended: heavy ? { tier: 'heavy', agent: heavy.agent, model: heavy.model } : null,
+        degradedReason: heavy ? null : 'no-eligible-candidate'
       }
     }
   }),

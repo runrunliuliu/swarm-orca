@@ -62,6 +62,23 @@ export type BotQuotaRoutingClient = {
   releaseLaunch?: (poolId: string, clientMutationId?: string) => Promise<void>
 }
 
+function describeHeavyTierFailure(reason: string): string {
+  switch (reason) {
+    case 'heavy-recommend-error':
+      return 'heavy recommendation failed'
+    case 'heavy-decision-expired':
+      return 'heavy recommendation expired'
+    case 'heavy-no-eligible-candidate':
+      return 'no eligible heavy candidate'
+    case 'heavy-agent-unavailable':
+      return 'no launchable heavy agent on this host'
+    case 'heavy-reserve-failed':
+      return 'heavy pool reservation failed'
+    default:
+      return reason
+  }
+}
+
 function resolveDefaultAgent(args: {
   defaultTuiAgent?: GlobalSettings['defaultTuiAgent'] | null
   detectedAgents?: readonly TuiAgent[] | null
@@ -119,45 +136,34 @@ export async function resolveBotLaunchTarget(args: {
     return heavy.target
   }
 
-  const standard = await attemptTier({
-    tier: 'standard',
-    degradedReason: heavy.reason,
-    qr,
-    detectedAgents: args.detectedAgents,
-    disabledTuiAgents: args.disabledTuiAgents,
-    now
-  })
-  if (standard.ok) {
-    return standard.target
-  }
-
-  // Routing produced no launchable candidate. Distinguish "not configured /
-  // config error" (defaultAgent fallback is legitimate) from "configured and
-  // every pool judged cooldown/full/exhausted" (never silently bypass a pool
-  // the router already declared unavailable).
-  const status = await qr.getStatus?.().catch(() => null)
-  const configured = status
-    ? status.configLoaded && status.configError === null && status.candidateCount > 0
-    : [heavy.decision, standard.decision].some(
-        (decision) => (decision?.rankedCandidates.length ?? 0) > 0
-      )
-  const agent = fallbackAgent()
-
-  if (!configured) {
+  if (heavy.reason === 'heavy-recommend-error') {
+    const agent = fallbackAgent()
     return agent ? { kind: 'agent', agent } : unavailable('no-local-agent')
   }
 
-  const blocks = collectRoutingBlocks([heavy.decision, standard.decision], now)
-  if (agent && !blocks.blockedAgents.has(agent)) {
-    return { kind: 'agent', agent }
+  // Routing produced no launchable heavy candidate. Distinguish "not configured /
+  // config error" (defaultAgent fallback is legitimate) from "configured and
+  // every heavy candidate judged unavailable" (never silently downgrade or
+  // bypass the router's verdict).
+  const status = await qr.getStatus?.().catch(() => null)
+  const configured = status
+    ? status.configLoaded && status.configError === null && status.candidateCount > 0
+    : (heavy.decision?.rankedCandidates.length ?? 0) > 0
+
+  if (!configured) {
+    const agent = fallbackAgent()
+    return agent ? { kind: 'agent', agent } : unavailable('no-local-agent')
   }
-  if (agent) {
-    return unavailable('routing-unavailable', blocks.detail)
+
+  const blocks = collectRoutingBlocks([heavy.decision], now)
+  const detail = blocks.detail ?? describeHeavyTierFailure(heavy.reason)
+  if (!fallbackAgent()) {
+    return unavailable(
+      blocks.allUnavailable ? 'routing-unavailable' : 'no-local-agent',
+      detail
+    )
   }
-  return unavailable(
-    blocks.allUnavailable ? 'routing-unavailable' : 'no-local-agent',
-    blocks.detail
-  )
+  return unavailable('routing-unavailable', detail)
 }
 
 /** Releases the pool reservation taken by {@link resolveBotLaunchTarget} when
@@ -174,8 +180,4 @@ export function releaseBotLaunchReservation(
   void qr?.releaseLaunch?.(target.poolId, target.reservationId)?.catch(() => {})
 }
 
-export {
-  hasLaunchableBotCandidate,
-  resolveBotAgentLaunchTarget,
-  selectBotMenuQuotaRecommendations
-} from './bot-launch-tier-walk'
+export { resolveBotAgentLaunchTarget } from './bot-launch-tier-walk'
