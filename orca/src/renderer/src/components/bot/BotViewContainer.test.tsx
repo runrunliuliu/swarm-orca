@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
+import type { BotBriefing } from '../../../../shared/bot-briefing-types'
 import { BOT_REQUEST_CLOSE_TAB_EVENT } from '@/lib/bot-events'
 
 const mocks = vi.hoisted(() => {
@@ -62,11 +63,17 @@ const mocks = vi.hoisted(() => {
     clearTabPtyId: ReturnType<typeof vi.fn>
     setTabLayout: ReturnType<typeof vi.fn>
     botDrawerWidth: number
+    botBriefing: BotBriefing | null
+    botBriefingUnread: boolean
+    markBotBriefingRead: ReturnType<typeof vi.fn>
     setBotViewPresentation: ReturnType<typeof vi.fn>
     setBotDrawerWidth: ReturnType<typeof vi.fn>
   } = {
     activeView: 'bot',
     botDrawerWidth: 480,
+    botBriefing: null,
+    botBriefingUnread: false,
+    markBotBriefingRead: vi.fn(),
     setBotViewPresentation: vi.fn(),
     setBotDrawerWidth: vi.fn(),
     keybindings: {},
@@ -142,7 +149,10 @@ beforeEach(() => {
   mocks.state.setTabLayout.mockClear()
   mocks.state.setBotViewPresentation.mockClear()
   mocks.state.setBotDrawerWidth.mockClear()
+  mocks.state.markBotBriefingRead.mockClear()
   mocks.state.botDrawerWidth = 480
+  mocks.state.botBriefing = null
+  mocks.state.botBriefingUnread = false
   mocks.state.pendingStartupByTabId = {}
   mocks.state.terminalLayoutsByTabId = {
     t1: { ptyIdsByLeafId: { leaf: 'pty-1' } }
@@ -294,6 +304,42 @@ describe('BotViewContainer keepalive', () => {
   })
 })
 
+describe('BotViewContainer briefing popover', () => {
+  it('auto-opens for an unread briefing and marks it read while active', async () => {
+    mocks.state.botBriefing = {
+      schemaVersion: 1,
+      date: '2025-06-15',
+      generatedAt: 1,
+      sections: []
+    }
+    mocks.state.botBriefingUnread = true
+    act(() => {
+      root!.render(<BotViewContainer isActive presentation="fullscreen" />)
+    })
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+
+    expect(document.body.querySelector('[data-bot-briefing-card]')).not.toBeNull()
+    expect(mocks.state.markBotBriefingRead).toHaveBeenCalled()
+  })
+
+  it('shows the unread dot on the capsule without opening while inactive', () => {
+    mocks.state.botBriefing = {
+      schemaVersion: 1,
+      date: '2025-06-15',
+      generatedAt: 1,
+      sections: []
+    }
+    mocks.state.botBriefingUnread = true
+    act(() => {
+      root!.render(<BotViewContainer isActive={false} presentation="fullscreen" />)
+    })
+
+    expect(container!.querySelector('[data-bot-briefing-unread]')).not.toBeNull()
+    expect(document.body.querySelector('[data-bot-briefing-card]')).toBeNull()
+    expect(mocks.state.markBotBriefingRead).not.toHaveBeenCalled()
+  })
+})
+
 describe('BotViewContainer drawer presentation', () => {
   const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
 
@@ -306,6 +352,12 @@ describe('BotViewContainer drawer presentation', () => {
     expect(view.style.width).toBe('480px')
     expect(view.classList.contains('border-l')).toBe(true)
     expect(container!.querySelector('[role="separator"]')).not.toBeNull()
+    expect(container!.querySelector('[data-bot-tab-bar]')).not.toBeNull()
+    expect(container!.querySelector('[data-bot-header-bar]')).not.toBeNull()
+    expect(container!.querySelector('[data-bot-briefing-card]')).toBeNull()
+    expect(
+      container!.querySelector('button[aria-label="Daily briefing"]')
+    ).not.toBeNull()
     // Why: the drawer keeps the project column mounted beside it — panes stay live.
     expect(container!.querySelectorAll('[data-testid="terminal-pane"]')).toHaveLength(2)
   })

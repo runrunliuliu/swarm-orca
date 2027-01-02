@@ -183,4 +183,29 @@ describe('BotTabBar', () => {
     })
     expect(onSetCustomTitle).toHaveBeenCalledWith('t1', 'My rename')
   })
+
+  it('pins trailing controls right, applies the right inset, and labels the empty strip BOT', () => {
+    const noop = vi.fn()
+    render({
+      tabs: [],
+      activeTabId: null,
+      lifecycleByTabId: {},
+      pendingCloseTabId: null,
+      onActivate: noop,
+      onNewTab: noop,
+      onRequestClose: noop,
+      onConfirmClose: noop,
+      onCancelClose: noop,
+      onSetCustomTitle: noop,
+      rightInset: '12px',
+      trailing: <div data-testid="bot-top-bar-controls" />
+    })
+
+    const row = container!.querySelector<HTMLElement>('[data-bot-tab-bar] > div')!
+    expect(row.style.paddingRight).toBe('12px')
+    expect(container!.textContent).toContain('BOT')
+    const trailing = container!.querySelector('[data-testid="bot-top-bar-controls"]')
+    expect(trailing).not.toBeNull()
+    expect(trailing!.previousElementSibling?.classList.contains('flex-1')).toBe(true)
+  })
 })

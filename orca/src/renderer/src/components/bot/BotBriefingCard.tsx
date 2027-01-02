@@ -70,9 +70,8 @@ export function BotBriefingCard({
   const [refreshing, setRefreshing] = useState(false)
   const [draftError, setDraftError] = useState('')
 
-  // Viewing the card is the read receipt: any briefing on screen clears the
-  // sidebar unread dot. The container stays mounted while hidden, so the
-  // receipt only counts when the BOT surface is actually active.
+  // Opening the popover mounts this card; that is the read receipt. The receipt
+  // only counts while the BOT surface is actually active.
   useEffect(() => {
     if (isActive && briefing) {
       markRead()
@@ -144,7 +143,7 @@ export function BotBriefingCard({
 
   return (
     <section
-      className="shrink-0 border-b border-border bg-card/50"
+      className="w-full"
       data-bot-briefing-card=""
       aria-label={translate('auto.components.bot.BotBriefingCard.title', 'Daily briefing')}
     >

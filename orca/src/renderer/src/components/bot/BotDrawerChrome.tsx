@@ -1,5 +1,4 @@
-import { useCallback, useRef } from 'react'
-import { Maximize2, PanelRight, X } from 'lucide-react'
+import React, { useCallback, useRef } from 'react'
 import { translate } from '@/i18n/i18n'
 import { useAppStore } from '@/store'
 import {
@@ -17,39 +16,11 @@ function clampDrawerWidth(width: number): number {
   return Math.min(BOT_DRAWER_MAX_WIDTH, viewportCap, Math.max(BOT_DRAWER_MIN_WIDTH, width))
 }
 
-function PresentationButton({
-  label,
-  onClick,
-  children
-}: {
-  label: string
-  onClick: () => void
-  children: React.ReactNode
-}): React.JSX.Element {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-      onClick={onClick}
-    >
-      {children}
-    </button>
-  )
-}
-
-/**
- * Chrome for the BOT companion surface: presentation switcher (fullscreen ↔
- * drawer ↔ hidden) plus the drawer's left-edge drag handle. Rendered inside
- * BotViewContainer so the single mount keeps one chrome tree too.
- */
-export function BotDrawerChrome({
+export function BotDrawerResizeHandle({
   presentation
 }: {
   presentation: BotViewMode
-}): React.JSX.Element {
-  const setBotViewPresentation = useAppStore((s) => s.setBotViewPresentation)
+}): React.JSX.Element | null {
   const setBotDrawerWidth = useAppStore((s) => s.setBotDrawerWidth)
   const dragStateRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(
     null
@@ -87,65 +58,25 @@ export function BotDrawerChrome({
     }
   }, [])
 
-  const isDrawer = presentation === 'drawer'
+  if (presentation !== 'drawer') {
+    return null
+  }
+
   return (
-    <>
-      {isDrawer ? (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={translate(
-            'auto.components.bot.BotDrawerChrome.resize',
-            'Resize BOT drawer'
-          )}
-          className="group absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize touch-none"
-          onPointerDown={onHandlePointerDown}
-          onPointerMove={onHandlePointerMove}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
-        >
-          <div className="mx-auto h-full w-px bg-transparent transition-colors group-hover:bg-border" />
-        </div>
-      ) : null}
-      {/* Why: h-9 in drawer mode keeps the bar at titlebar height; controls sit left
-          of center so the RightSidebarToggle overlay (top-right) never covers them. */}
-      <div
-        className={`flex shrink-0 items-center gap-1 border-b border-border px-2 ${
-          isDrawer ? 'h-9' : 'h-8'
-        }`}
-      >
-        <span className="min-w-0 shrink-0 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-          {translate('auto.components.bot.BotDrawerChrome.title', 'BOT')}
-        </span>
-        {isDrawer ? (
-          <PresentationButton
-            label={translate(
-              'auto.components.bot.BotDrawerChrome.expand',
-              'Expand BOT to fullscreen'
-            )}
-            onClick={() => setBotViewPresentation('fullscreen')}
-          >
-            <Maximize2 className="size-3.5" />
-          </PresentationButton>
-        ) : (
-          <PresentationButton
-            label={translate(
-              'auto.components.bot.BotDrawerChrome.dock',
-              'Dock BOT as side drawer'
-            )}
-            onClick={() => setBotViewPresentation('drawer')}
-          >
-            <PanelRight className="size-3.5" />
-          </PresentationButton>
-        )}
-        <PresentationButton
-          label={translate('auto.components.bot.BotDrawerChrome.hide', 'Hide BOT')}
-          onClick={() => setBotViewPresentation('hidden')}
-        >
-          <X className="size-3.5" />
-        </PresentationButton>
-        <span className="min-w-0 flex-1" />
-      </div>
-    </>
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={translate(
+        'auto.components.bot.BotDrawerChrome.resize',
+        'Resize BOT drawer'
+      )}
+      className="group absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize touch-none"
+      onPointerDown={onHandlePointerDown}
+      onPointerMove={onHandlePointerMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+    >
+      <div className="mx-auto h-full w-px bg-transparent transition-colors group-hover:bg-border" />
+    </div>
   )
 }

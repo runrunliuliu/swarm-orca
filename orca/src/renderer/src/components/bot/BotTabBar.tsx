@@ -147,7 +147,9 @@ export function BotTabBar({
   onRequestClose,
   onConfirmClose,
   onCancelClose,
-  onSetCustomTitle
+  onSetCustomTitle,
+  trailing,
+  rightInset
 }: {
   tabs: readonly TerminalTab[]
   activeTabId: string | null
@@ -161,6 +163,8 @@ export function BotTabBar({
   onConfirmClose: (tabId: string) => void
   onCancelClose: () => void
   onSetCustomTitle: (tabId: string, title: string | null) => void
+  trailing?: React.ReactNode
+  rightInset?: string
 }): React.JSX.Element {
   const pendingTab = pendingCloseTabId
     ? (tabs.find((tab) => tab.id === pendingCloseTabId) ?? null)
@@ -173,7 +177,15 @@ export function BotTabBar({
       className="flex min-h-0 shrink-0 flex-col border-b border-border bg-card"
       data-bot-tab-bar=""
     >
-      <div className="flex h-9 min-w-0 items-center gap-1 px-2">
+      <div
+        className="flex h-9 min-w-0 items-center gap-1 px-2"
+        style={rightInset ? { paddingRight: rightInset } : undefined}
+      >
+        {tabs.length === 0 ? (
+          <span className="shrink-0 px-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            {translate('auto.components.bot.BotTabBar.botLabel', 'BOT')}
+          </span>
+        ) : null}
         <div className="flex min-w-0 flex-[0_1_auto] items-center gap-1 overflow-x-auto">
           {tabs.map((tab) => (
             <BotTab
@@ -189,6 +201,12 @@ export function BotTabBar({
           ))}
         </div>
         <BotNewTabMenu onLaunchAgent={onNewTab} />
+        {trailing ? (
+          <>
+            <span className="min-w-0 flex-1" />
+            {trailing}
+          </>
+        ) : null}
       </div>
       {pendingTab ? (
         <div

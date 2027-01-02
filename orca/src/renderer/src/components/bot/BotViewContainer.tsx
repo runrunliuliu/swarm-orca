@@ -14,21 +14,23 @@ import { BOT_WORKTREE_ID } from '../../../../shared/constants'
 import { isProvenProcessExit } from '../../../../shared/terminal-exit-cause'
 import TerminalPane from '../terminal-pane/TerminalPane'
 import { resolveBotActiveTabId } from './bot-tab-actions'
-import { BotDrawerChrome } from './BotDrawerChrome'
+import { BotDrawerResizeHandle } from './BotDrawerChrome'
 import { useBotViewShortcuts } from './use-bot-view-shortcuts'
 import { useBotMemoryPanel } from './use-bot-memory'
 import { BotMemoryDrawer } from './BotMemoryDrawer'
 import { BotHeaderBar } from './BotHeaderBar'
 import { BotTabBar } from './BotTabBar'
-import { BotBriefingCard } from './BotBriefingCard'
+import { BotTopBarControls } from './BotTopBarControls'
 import { useBotSessions, type BotSessionLaunchNotice } from './use-bot-sessions'
 
 export default function BotViewContainer({
   isActive,
-  presentation
+  presentation,
+  topBarRightInset = '0.5rem'
 }: {
   isActive: boolean
   presentation: BotViewMode
+  topBarRightInset?: string
 }): React.JSX.Element {
   const {
     tabs,
@@ -180,8 +182,7 @@ export default function BotViewContainer({
       aria-hidden={!isActive}
       data-bot-view-container=""
     >
-      <BotDrawerChrome presentation={presentation} />
-      <BotBriefingCard isActive={isActive} />
+      <BotDrawerResizeHandle presentation={presentation} />
       <BotTabBar
         tabs={tabs}
         activeTabId={activeTabId}
@@ -194,6 +195,8 @@ export default function BotViewContainer({
         onConfirmClose={confirmClose}
         onCancelClose={cancelClose}
         onSetCustomTitle={setTabCustomTitle}
+        rightInset={topBarRightInset}
+        trailing={<BotTopBarControls isActive={isActive} presentation={presentation} />}
       />
       {tabs.length > 0 ? (
         <BotHeaderBar
