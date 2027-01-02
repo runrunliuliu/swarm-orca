@@ -353,3 +353,49 @@ describe('buildTaskWorkbenchDeliverInstruction — archived verification gate (i
     expect(text).not.toContain('delivery_closeout.py check')
   })
 })
+
+describe('buildTaskWorkbenchDeliverInstruction — archiveAfter stop-condition gating (issue #739)', () => {
+  it('gates Step 8 archiving on all authorized steps succeeding and skips on stop conditions', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({ archiveAfter: true, mergePullRequest: true })
+    )
+    expect(text).toContain('Do not continue to a later write (including Step 7 and Step 8 / workspace archiving)')
+    expect(text).toContain(
+      'ONLY after every authorized step above has succeeded (including the authorized merge), Step 7 marked the workspace completed, no stop condition was triggered, and the report above is written'
+    )
+    expect(text).toContain('PR merge conflict / `CONFLICTING`, failing checks, or missing approval')
+    expect(text).toContain('MUST skip `orca worktree archive`')
+    expect(text).toContain('keep the workspace visible')
+    expect(text).toContain('explain in the report why archiving was skipped')
+    // Normal archive path after the report stays intact when all authorized steps succeed.
+    const reportIndex = text.indexOf('Report finished / unfinished / not authorized')
+    expect(reportIndex).toBeGreaterThan(-1)
+    expect(text.indexOf('orca worktree archive --worktree <self> --json')).toBeGreaterThan(
+      reportIndex
+    )
+  })
+
+  it('clarifies archiveAfter semantics when mergePullRequest is false (PR left for review)', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({ archiveAfter: true, mergePullRequest: false, closeIssue: false })
+    )
+    expect(text).toContain('leaving the merge unauthorized (PR left open for review)')
+    expect(text).toContain('Leaving the PR unmerged because merging was not authorized is expected, not a stop condition')
+    expect(text).toContain('MUST skip `orca worktree archive`')
+    expect(text).toContain('orca worktree archive --worktree <self> --json')
+  })
+
+  it('suppresses Step 8 archiving when noPullRequest leaves integration pending', () => {
+    const text = buildTaskWorkbenchDeliverInstruction(
+      baseInput({
+        archiveAfter: true,
+        grant: { commit: true, pushSource: false, createPr: false },
+        mergePullRequest: false,
+        closeIssue: false
+      })
+    )
+    expect(text).not.toContain('orca worktree archive')
+    expect(text).toContain('integration is still pending (no pull request was created)')
+    expect(text).toContain('keep this workspace visible for human integration')
+  })
+})
