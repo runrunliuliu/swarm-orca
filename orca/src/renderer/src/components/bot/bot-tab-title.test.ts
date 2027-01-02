@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TerminalTab } from '../../../../shared/terminal-tab-types'
-import { resolveBotTabTitle } from './bot-tab-title'
+import { resolveBotTabTitle, resolveBotTaskTitle } from './bot-tab-title'
 
 const tab = (overrides: Partial<TerminalTab>): TerminalTab => ({
   id: 't1',
@@ -87,5 +87,96 @@ describe('resolveBotTabTitle', () => {
       generatedTitlesEnabled: false
     })
     expect(info.label).toBe('Live work item')
+  })
+
+  it('lets a generated title override a persisted "Terminal N" task title', () => {
+    const info = resolveBotTabTitle({
+      tab: tab({ title: 'Terminal 3', generatedTitle: 'Fix the flaky test' }),
+      taskTitle: 'Terminal 3',
+      generatedTitlesEnabled: true
+    })
+    expect(info.label).toBe('Fix the flaky test')
+  })
+
+  it('lets an aiVault title override a persisted "Terminal N" task title', () => {
+    const info = resolveBotTabTitle({
+      tab: tab({
+        title: 'Terminal 3',
+        aiVaultTitle: { agent: 'claude', sessionId: 's1', title: 'Vault conversation' }
+      }),
+      taskTitle: 'Terminal 3',
+      generatedTitlesEnabled: false
+    })
+    expect(info.label).toBe('Vault conversation')
+  })
+
+  it('still shows a real task title over dynamic titles', () => {
+    const info = resolveBotTabTitle({
+      tab: tab({ title: 'Terminal 3', generatedTitle: 'Fix the flaky test' }),
+      taskTitle: 'Payments refactor',
+      generatedTitlesEnabled: true
+    })
+    expect(info.label).toBe('Payments refactor')
+  })
+
+  it('keeps the placeholder label when no dynamic title exists', () => {
+    const info = resolveBotTabTitle({
+      tab: tab({ title: 'Terminal 3' }),
+      taskTitle: 'Terminal 3',
+      generatedTitlesEnabled: true
+    })
+    expect(info.label).toBe('Terminal 3')
+  })
+})
+
+describe('resolveBotTaskTitle', () => {
+  it('prefers the generated title over a "Terminal N" live title', () => {
+    expect(
+      resolveBotTaskTitle({
+        tab: tab({ title: 'Terminal 3', generatedTitle: 'Refactor auth flow' }),
+        generatedTitlesEnabled: true
+      })
+    ).toBe('Refactor auth flow')
+  })
+
+  it('ignores generatedTitle when generated titles are disabled', () => {
+    expect(
+      resolveBotTaskTitle({
+        tab: tab({ title: 'Terminal 3', generatedTitle: 'Refactor auth flow' }),
+        generatedTitlesEnabled: false
+      })
+    ).toBe('BOT')
+  })
+
+  it('uses the customTitle and the stripped live title before placeholders', () => {
+    expect(
+      resolveBotTaskTitle({
+        tab: tab({ title: 'Terminal 3', customTitle: 'My session' }),
+        generatedTitlesEnabled: true
+      })
+    ).toBe('My session')
+    expect(
+      resolveBotTaskTitle({
+        tab: tab({ title: '✳ Fix login bug', launchAgent: 'claude' }),
+        generatedTitlesEnabled: false
+      })
+    ).toBe('Fix login bug')
+  })
+
+  it('mines a readable title from the conversation when the tab has none', () => {
+    expect(
+      resolveBotTaskTitle({
+        tab: tab({ title: 'Terminal 3' }),
+        generatedTitlesEnabled: true,
+        conversation: 'please fix the login bug\nmore scrollback'
+      })
+    ).toBe('Fix the login bug')
+  })
+
+  it('falls back to BOT when nothing semantic is available', () => {
+    expect(
+      resolveBotTaskTitle({ tab: tab({ title: 'Terminal 3' }), generatedTitlesEnabled: true })
+    ).toBe('BOT')
+    expect(resolveBotTaskTitle({ tab: undefined, generatedTitlesEnabled: true })).toBe('BOT')
   })
 })

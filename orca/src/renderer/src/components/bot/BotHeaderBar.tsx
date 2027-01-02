@@ -18,6 +18,7 @@ import { BotContextPicker } from './BotContextPicker'
 import { BotTasks } from './BotTasks'
 import { BotRelayMenu } from './BotRelayMenu'
 import { useBotTabLaunchInfo } from './bot-tab-launch-info'
+import { resolveBotTaskTitle } from './bot-tab-title'
 import { botRelayPhaseLabel, type BotRelayState } from './bot-session-relay'
 
 function AgentModelPoolBadge({
@@ -135,6 +136,9 @@ export function BotHeaderBar({
   const [relayCloseSource, setRelayCloseSource] = useState(false)
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
   const launchInfo = useBotTabLaunchInfo(activeTab?.id ?? null)
+  const generatedTitlesEnabled = useAppStore(
+    (state) => state.settings?.tabAutoGenerateTitle === true
+  )
   const quota = useQuotaRoutingRecommendation({ enabled: isActive, taskTier: 'heavy' })
   const openQuotaRoutingPage = useAppStore((state) => state.openQuotaRoutingPage)
   const openSettingsPage = useAppStore((state) => state.openSettingsPage)
@@ -202,7 +206,7 @@ export function BotHeaderBar({
             onInspectMemory={!memoryOpen ? onToggleMemory : undefined}
             key={activeTab.id}
             tabId={activeTab.id}
-            defaultTitle={activeTab.customTitle ?? activeTab.title ?? 'BOT'}
+            defaultTitle={resolveBotTaskTitle({ tab: activeTab, generatedTitlesEnabled })}
           />
         )}
         <div className="flex-1" />
