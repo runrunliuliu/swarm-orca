@@ -337,3 +337,19 @@ describe('the default Claude transcript root mobile falls back to', () => {
     }
   })
 })
+
+it('prefers an Antigravity hook file and falls back only inside the conversation directory', async () => {
+  const root = await makeRoot('orca-agy-')
+  const antigravityBrainDir = join(root, 'brain')
+  const transcriptPath = join(root, 'transcript_full.jsonl')
+  const resolve = (id: string) =>
+    resolveSessionFilePath('antigravity', id, { antigravityBrainDir, transcriptPath })
+  const file = join(antigravityBrainDir, 'agy-1', '.system_generated', 'logs', 'transcript.jsonl')
+  expect(await resolve('agy-1')).toBeNull()
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, '')
+  expect(await resolve('agy-1')).toBe(file)
+  expect(await resolve('../brain/agy-1')).toBeNull()
+  await writeFile(transcriptPath, '')
+  expect(await resolve('agy-1')).toBe(transcriptPath)
+})

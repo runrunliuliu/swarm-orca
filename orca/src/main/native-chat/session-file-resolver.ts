@@ -74,6 +74,7 @@ export type ResolveSessionFileOptions = {
   grokSessionsDir?: string
   /** Override the omp sessions root (`~/.omp/agent/sessions`). */
   ompSessionsDir?: string
+  antigravityBrainDir?: string
   /** Authoritative transcript path reported by the agent hook
    *  (`providerSession.transcriptPath`). When set and the file exists, it is used
    *  directly — recent Claude Code names the transcript with a UUID that differs
@@ -183,6 +184,17 @@ async function resolveSessionFileById(
       // user left stopped. Only pay that after this host's own Codex roots miss.
       overrideDirs ? undefined : wslCodexSessionsDirs,
       signal
+    )
+  }
+  if (transcriptAgent === 'antigravity') {
+    if (!/^[a-zA-Z0-9_-]+$/.test(trimmedId)) {
+      return null
+    }
+    const brain =
+      options.antigravityBrainDir ?? join(homedir(), '.gemini', 'antigravity-cli', 'brain')
+    return toHostReadableTranscriptPath(
+      join(brain, trimmedId, '.system_generated', 'logs', 'transcript.jsonl'),
+      { signal }
     )
   }
   if (transcriptAgent === 'grok') {
