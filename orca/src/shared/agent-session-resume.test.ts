@@ -21,6 +21,11 @@ describe('agent session resume metadata', () => {
       { conversationId: 'agy-conversation' },
       { key: 'conversation_id', id: 'agy-conversation' }
     ],
+    [
+      'antigravity',
+      { conversationId: 'agy', transcriptPath: '/tmp/transcript_full.jsonl' },
+      { key: 'conversation_id', id: 'agy', transcriptPath: '/tmp/transcript_full.jsonl' }
+    ],
     ['opencode', { sessionID: 'opencode-session' }, { key: 'session_id', id: 'opencode-session' }],
     [
       'pi',
